@@ -8,3 +8,6 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    ignore:
+      # Referenced by branch (stable, master) with an explicit toolchain input, not by release tag.
+      - dependency-name: "dtolnay/rust-toolchain"
