@@ -10,7 +10,7 @@ Pitu earns its place in Sokmo only by measuring well against the web servers peo
 | [Caddy](https://caddyserver.com) | What Sokmo uses today; automatic HTTPS |
 | [Apache httpd](https://httpd.apache.org) (event MPM) | Still widely deployed for PHP and Laravel |
 | [Traefik](https://traefik.io) | A modern proxy with automatic HTTPS and metrics |
-| **Pitu** | |
+| **Pitu** | Compare Pingora with hyper and rustls in phase 0 |
 
 Each runs its latest stable release, with the closest equivalent configuration: the same TLS certificates and ciphers, HTTP/2 on, access logs on, compression off unless the scenario says otherwise. The configurations live in `bench/servers/`.
 
@@ -50,18 +50,20 @@ nginx, Caddy, Apache and Traefik have no operation that matches S5 (switch a sit
 
 ## Features
 
-What each server offers out of the box (no paid tier or third-party module), and what Pitu aims for.
+The [server survey](research/existing-servers.md) distinguishes optional modules and paid features. [K] marks prior knowledge that was not re-checked and [U] marks an unconfirmed detail. Pitu's column lists [targets](features.md).
 
 | Feature | nginx | Apache | Caddy | Traefik | Pitu (target) |
 | --- | --- | --- | --- | --- | --- |
-| Automatic HTTPS (ACME) | No (certbot) | No (mod_md) | Yes | Yes | Yes |
-| HTTP/3 | Yes | No | Yes | Yes | Yes |
+| Automatic HTTPS (ACME) | Optional ACME module | Optional `mod_md` [K] | Yes | Yes [K] | Yes |
+| HTTP/3 | Yes | Unconfirmed [U] | Yes [K] | Yes [K] | Yes |
 | Memory-safe language | No (C) | No (C) | Yes (Go) | Yes (Go) | Yes (Rust, no `unsafe` in Pitu's code) |
 | Release switch with a health check | No | No | No | Partly | Yes |
 | Per-site metrics without parsing logs | Paid (Plus) | No | Partly | Yes | Yes |
-| Configuration validated before reload | `nginx -t` | `configtest` | Yes | Partly | Yes, typed |
+| Configuration validated before reload | `nginx -t` [K] | `configtest` [K] | Yes [K] | Partly | Yes, typed |
 
-Feature cells describe each project's documented behaviour at the time of writing; corrections are welcome in an issue.
+Pingora has no HTTP/3 server yet. Development of River, a proxy built on Pingora, is paused. The scenarios above measure HTTP/1.1 and HTTP/2. For either [engine candidate](rfcs/0001-pitu.md#engine), record the separate QUIC implementation used for the HTTP/3 parity check.
+
+S2 measures handshakes with an existing certificate. Test issuance and renewal of short-lived (six-day) certificates separately from handshake throughput.
 
 ## Publishing results
 

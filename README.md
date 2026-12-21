@@ -14,6 +14,8 @@
 
 <p align="center">
   <a href="docs/architecture.md">Architecture</a> ·
+  <a href="docs/features.md">Features</a> ·
+  <a href="docs/research/existing-servers.md">Server survey</a> ·
   <a href="#targets">Targets</a> ·
   <a href="docs/benchmarks.md">Benchmarks</a> ·
   <a href="#roadmap">Roadmap</a> ·
@@ -33,6 +35,10 @@ These capabilities are part of the [proposed design](docs/rfcs/0001-pitu.md).
 - Built-in per-site metrics for traffic, status codes and latency.
 - Typed configuration validated before each reload.
 - Memory-safe Rust, with no `unsafe` code in Pitu itself.
+- **Laravel-native**
+  - Serve a maintenance page with a bypass secret and check `/up` before switching releases.
+  - Enable Reverb with one switch and cache fingerprinted Vite assets as immutable.
+  - Protect Horizon, Telescope and Pulse, block scanner probes and trust configured proxies with built-in Cloudflare ranges.
 
 ## How it fits
 
@@ -49,7 +55,9 @@ The agent will manage sites and releases locally. Only Pitu will face the intern
 
 **Early development.** The workspace validates TOML, resolves hosts and aliases, selects loopback addresses and records metrics in memory. The binary checks configuration files. It does not serve traffic yet. The [published crate](https://crates.io/crates/pitu/0.0.1) reserves the name.
 
-Phase 0 chooses the engine, either Cloudflare's [Pingora](https://github.com/cloudflare/pingora) (the leading candidate) or [hyper](https://hyper.rs) with [rustls](https://github.com/rustls/rustls), by measuring both against the [benchmark targets](docs/benchmarks.md), then tests automatic HTTPS and release switches under load on two sites. Caddy remains Sokmo's default until Pitu meets the targets below.
+Phase 0 compares Cloudflare's [Pingora](https://github.com/cloudflare/pingora), the leading candidate, with [hyper](https://hyper.rs) and [rustls](https://github.com/rustls/rustls) against the [benchmark targets](docs/benchmarks.md). A two-site prototype will test automatic HTTPS and release switches under load. Caddy remains Sokmo's default until Pitu meets the targets below.
+
+The [feature inventory](docs/features.md) gives each feature a priority and a phase. The [survey of existing servers](docs/research/existing-servers.md) explains which approaches Pitu can use.
 
 ## Targets
 
@@ -57,10 +65,12 @@ Pitu replaces Caddy in Sokmo only when every target below is met.
 
 ### Parity with how Sokmo uses Caddy
 
-- [ ] Automatic HTTPS: ACME HTTP-01 and TLS-ALPN-01, renewal before expiry, OCSP stapling.
+- [ ] Automatic HTTPS with ACME HTTP-01 and TLS-ALPN-01, including issuance and renewal of short-lived (six-day) certificates.
 - [ ] HTTP/1.1, HTTP/2 and HTTP/3.
+- [ ] Passthrough for WebSockets and server-sent events (SSE), with no buffering of the event stream.
 - [ ] Routing by host and alias, the `www` redirect, and a fallback for unknown hosts.
 - [ ] Reverse proxy to each site's port on loopback, with the original client address and protocol forwarded.
+- [ ] Trusted proxies per site, including Cloudflare ranges, with untrusted forwarding headers replaced.
 - [ ] gzip and zstd, request size limits, and timeouts per site.
 - [ ] Access logs in the format the Sokmo panel reads today.
 - [ ] Configuration reload without dropping open connections.
@@ -83,18 +93,20 @@ Measured on the same server (2 vCPU, 4 GB, Ubuntu 26.04) with equivalent configu
 
 ### Compared with other web servers
 
+The [survey](docs/research/existing-servers.md) marks prior knowledge with [K] and unconfirmed details with [U].
+
 | Feature | nginx | Apache | Caddy | Traefik | Pitu (target) |
 | --- | --- | --- | --- | --- | --- |
-| Automatic HTTPS | No (certbot) | No (mod_md) | Yes | Yes | Yes |
-| HTTP/3 | Yes | No | Yes | Yes | Yes |
+| Automatic HTTPS (ACME) | Optional ACME module | Optional `mod_md` [K] | Yes | Yes [K] | Yes |
+| HTTP/3 | Yes | Unconfirmed [U] | Yes [K] | Yes [K] | Yes |
 | Memory-safe language | No (C) | No (C) | Yes (Go) | Yes (Go) | Yes (Rust) |
 | Release switch with a health check | No | No | No | Partly | Yes |
 | Per-site metrics without parsing logs | Paid (Plus) | No | Partly | Yes | Yes |
-| Configuration validated before reload | `nginx -t` | `configtest` | Yes | Partly | Yes, typed |
+| Configuration validated before reload | `nginx -t` [K] | `configtest` [K] | Yes [K] | Partly | Yes, typed |
 
 ### Beyond Caddy
 
-- [ ] Release switch API for the Sokmo agent: drain, switch, health check, roll back.
+- [ ] Release switches from the panel with health checks, rollback and confirmation that the old release has drained.
 - [ ] Per-site metrics endpoint: requests, status codes, p50/p95/p99 latency, bytes, over 1 minute and 1 hour.
 - [ ] Per-site rate limits and simple block rules set from the panel.
 
@@ -102,11 +114,11 @@ Measured on the same server (2 vCPU, 4 GB, Ubuntu 26.04) with equivalent configu
 
 | Phase | Goal | Done when |
 | --- | --- | --- |
-| **0. Research** | Prove the idea | A prototype serves two sites with automatic HTTPS on a test server, survives a release switch under load with no failed requests, and a published comparison with nginx and Caddy ([Benchmarks](docs/benchmarks.md)) decides the engine and whether to continue. |
-| **1. Parity** | Do what Sokmo needs from Caddy | Every parity target above passes in CI and on a test server. |
-| **2. Sokmo integration** | Run behind the panel | The Sokmo agent writes and validates Pitu's configuration; a server can switch between Caddy and Pitu and back. |
-| **3. Beyond Caddy** | Earn the switch | Release switches, metrics and rate limits are used by the panel; every performance target is met. |
-| **4. Default** | Ship it | New Sokmo servers use Pitu; Caddy stays available as an option. |
+| **0. Research** | Prove the idea | A prototype serves two sites with automatic HTTPS and switches releases under load with no failed requests. Published [benchmarks](docs/benchmarks.md) against nginx and Caddy inform the choice of engine and whether to continue. |
+| **1. Parity** | Do what Sokmo needs from Caddy | Tests for all [Must features](docs/features.md#priorities-and-phases) and every parity check pass in CI and on a test server. |
+| **2. Sokmo integration** | Run behind the panel | The phase 2 Should features work with the agent. It writes and validates configuration and can switch a server from Caddy to Pitu and back. |
+| **3. Beyond Caddy** | Earn the switch | All Should features are in place. The panel uses release switches, metrics and rate limits. Every performance and safety target is met. |
+| **4. Default** | Ship it | New Sokmo servers use Pitu by default and Caddy remains available. Could features are optional. |
 
 Progress and decisions are tracked in [sokmo-io/sokmo#55](https://github.com/sokmo-io/sokmo/issues/55).
 

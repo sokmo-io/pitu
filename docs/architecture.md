@@ -21,8 +21,9 @@ document describes the intended server. Phase 0 will choose the engine
 
 1. **Accept the connection.** Pitu selects a certificate using the TLS server
    name. The certificate manager will obtain certificates for configured names,
-   including redirects, via ACME HTTP-01 or TLS-ALPN-01. It will renew them
-   before expiry and refresh OCSP staples.
+   including redirects, via ACME HTTP-01 or TLS-ALPN-01. It will use each
+   certificate's lifetime to schedule renewal, including for short-lived
+   [six-day certificates](features.md#tls-and-certificates).
 2. **Resolve the site.** For each request, read the HTTP/1.1 `Host` header
    or the HTTP/2 or HTTP/3 `:authority`. The [router](../crates/pitu/src/routing.rs)
    ignores ASCII case, an optional final dot and a valid port. An unknown
@@ -33,6 +34,9 @@ document describes the intended server. Phase 0 will choose the engine
    directly. Apply the site's size limits and timeouts, then forward to
    `127.0.0.1` on the active release's port. Derive the client address and
    scheme from the connection and replace untrusted forwarding headers.
+   Accept forwarded details only from the site's trusted proxies. For
+   Cloudflare, check the peer against the current built-in ranges before
+   accepting `CF-Connecting-IP`.
 4. **Finish the request.** Stream the response, account for the status,
    bytes and elapsed time, and write an access log entry. A request keeps
    its chosen upstream even if the agent switches releases mid-response.
