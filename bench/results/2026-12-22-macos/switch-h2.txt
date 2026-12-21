@@ -1,0 +1,29 @@
+# scenario: switch h2, preliminary, one machine over loopback
+# commit: 1b485df
+# system: Darwin 27.3.0 arm64
+# macos: 27.3, Apple M5 Pro, cores: 18
+# rustc: rustc 1.100.1 (20ddd0171 2026-11-25)
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 4.96 5.76 5.52
+# connections in TIME_WAIT before: 0
+# caddy: v2.11.9
+# fixed rate: 500 req/s, 4 switches a run, 1 in 4 takes 100 ms
+server	run	requests	failed	reconnects	first	second	answers	slowest_switch_ms	app_connections
+hyper	1	3000	0	0	1756	1244	switched 0	82	105
+pingora	1	3000	0	0	1757	1243	switched 0	81	258
+caddy	1	3000	1	255	1754	1245	reload exit status: 0	46	254
+# caddy failed: http2 error: connection error received: not a result of an error
+hyper	2	3000	0	0	1757	1243	switched 0	79	105
+pingora	2	3000	0	0	1758	1242	switched 0	80	258
+caddy	2	3000	1	255	1754	1245	reload exit status: 0	45	255
+# caddy failed: http2 error: connection error received: not a result of an error
+hyper	3	3000	0	0	1758	1242	switched 0	80	105
+pingora	3	3000	0	0	1757	1243	switched 0	79	258
+caddy	3	3000	0	256	1754	1246	reload exit status: 0	45	254
+# load average after: 3.87 5.26 5.34
+# failed requests in total: 2

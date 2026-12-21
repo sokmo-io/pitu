@@ -1,6 +1,6 @@
 # Engine prototypes: hyper and Pingora
 
-**Evidence for [RFC 0002](../rfcs/0002-engine.md), which chooses hyper.** The tables for clean measurements are still empty. The decision rests on the findings here and on [interim figures](#interim-figures-behind-the-decision).
+**Evidence for [RFC 0002](../rfcs/0002-engine.md), which chooses hyper.** The decision was made on the findings here and on [interim figures](#interim-figures-behind-the-decision). A [clean local run](#clean-results) later the same day supports it. No Linux measurement exists yet.
 
 Phase 0 asked whether Pitu should build on Cloudflare's Pingora or on hyper with rustls. Two small prototypes serve the same data path, one on each engine. This page records how they compare, what each engine leaves to Pitu and what remains uncertain. The code is in [`bench/`](../../bench/README.md) and is never published.
 
@@ -9,6 +9,7 @@ Phase 0 asked whether Pitu should build on Cloudflare's Pingora or on hyper with
 - Both engines can do what this slice needs. Both pass the same 13 scenarios over HTTP/1.1 and HTTP/2, including a release switch under load with no failed requests.
 - Neither engine has HTTP/3 or ACME. Pitu has to add both whichever it uses.
 - Pingora brings more proxy behaviour that Pitu would otherwise write and maintain. It also brings about three times as many dependencies, a C build and a rustls back end that its authors call experimental.
+- On one Mac, hyper was faster and used less memory than Pingora. Tail latency and cold start do not separate them clearly.
 - With hyper, Pitu writes more proxy code itself and answers for its security.
 
 ## What was built
@@ -91,11 +92,11 @@ Adding `rcgen` or `pingora-core` to the shipped crate was tried in a copy, and t
 
 ## Findings about behaviour
 
-**Connection reuse.** Both engines reuse connections to the application. In a check of HTTP/2 throughput, each opened at most one new connection in a measured run of four seconds after the warm-up. In the switch test Pingora opened about 260 connections and hyper about 106. That comes from the prototypes: Pingora's pool is keyed by release and hyper's by port, and the test switches back and forth between the same two ports. A real deployment moves to a new port each time.
+**Connection reuse.** Both engines reuse connections to the application. After the warm-up, neither opened more than one new connection in any throughput or latency case. In the switch test Pingora opened about 258 connections a run and hyper about 105. That comes from the prototypes: Pingora's pool is keyed by release and hyper's by port, and the test switches back and forth between the same two ports. A real deployment moves to a new port each time.
 
-**The system certificate store.** Pingora loads the system's trusted certificates when it starts, even if every upstream is plain HTTP on loopback. On macOS this goes through the keychain and dominates its start time. With a trust store of one certificate the difference from hyper disappeared. `ca_file` in Pingora's server settings avoids the load. The cost on Linux, where the store is a file, is unknown.
+**The system certificate store.** Pingora loads the system's trusted certificates when it starts, even if every upstream is plain HTTP on loopback. On macOS this goes through the keychain and dominates its start time. With a trust store of one certificate the difference from hyper disappeared, and Pingora's idle memory fell from about 15.5 to 10 MiB. `ca_file` in Pingora's server settings avoids the load. The cost on Linux, where the store is a file, is unknown.
 
-**Caddy during a reload.** Caddy closes client connections when it reloads. Most clients reconnect without noticing, but a request sent at the same moment can fail. Caddy's reload includes no health check, so it is not equivalent to a release switch.
+**Caddy during a reload.** Caddy closes client connections when it reloads. Most clients reconnect without noticing, but a request sent at the same moment can fail. That happened to 8 of 18,000 requests over 24 reloads. A client that retries would hide it. Caddy's reload includes no health check, so it is not equivalent to a release switch.
 
 ## Benchmark method
 
@@ -120,22 +121,43 @@ The throughput ranges did not overlap: 95,309 to 99,324 for hyper and 62,974 to 
 
 ## Clean results
 
-> **Pending.** Every cell below waits for one run on a quiet machine. Raw output will go to `bench/results/`.
+Measured on 22 December 2026 with the code at commit `1b485df`. The [raw output](../../bench/results/2026-12-22-macos) has every case. Values are medians with the full range in brackets.
 
 | Measure | hyper | Pingora | Caddy | Application directly |
 | --- | --- | --- | --- | --- |
-| S1 throughput, HTTP/1.1 (req/s) | _pending_ | _pending_ | _pending_ | _pending_ |
-| S1 throughput, HTTP/2 (req/s) | _pending_ | _pending_ | _pending_ | – |
-| S1 p50 and p99 at 5,000 req/s, HTTP/1.1 | _pending_ | _pending_ | _pending_ | _pending_ |
-| S1 p50 and p99 at 5,000 req/s, HTTP/2 | _pending_ | _pending_ | _pending_ | – |
-| CPU time per request at 5,000 req/s | _pending_ | _pending_ | _pending_ | – |
-| S5 failed requests at 500 req/s | _pending_ | _pending_ | _pending_ (reload) | – |
-| S7 cold start, system trust store | _pending_ | _pending_ | _pending_ | – |
-| S7 cold start, one trusted certificate | _pending_ | _pending_ | _pending_ | – |
-| Resident memory, idle, 20 sites | _pending_ | _pending_ | _pending_ | – |
-| Resident memory, 1,000 connections | _pending_ | _pending_ | _pending_ | – |
+| S1 throughput, HTTP/1.1 (req/s) | 103,406 (99,746–105,488) | 80,231 (79,397–83,397) | 52,896 (52,393–54,007) | 178,368 (177,402–179,927) |
+| S1 throughput, HTTP/2 (req/s) | 98,329 (96,786–100,966) | 82,748 (80,922–85,897) | 37,939 (37,556–38,878) | – |
+| S1 p50 at 5,000 req/s, HTTP/1.1 (µs) | 169 (130–179) | 198 (183–203) | 217 (190–224) | 83 (76–87) |
+| S1 p99 at 5,000 req/s, HTTP/1.1 (µs) | 313 (250–355) | 386 (344–499) | 784 (646–871) | 167 (159–200) |
+| S1 p99.9 at 5,000 req/s, HTTP/1.1 (µs) | 721 (583–2,213) | 756 (600–2,726) | 1,164 (902–2,240) | 431 (306–1,700) |
+| S1 p50 at 5,000 req/s, HTTP/2 (µs) | 226 (172–227) | 236 (221–252) | 318 (307–324) | – |
+| S1 p99 at 5,000 req/s, HTTP/2 (µs) | 370 (353–380) | 430 (407–491) | 1,193 (1,172–1,340) | – |
+| S1 p99.9 at 5,000 req/s, HTTP/2 (µs) | 707 (534–1,020) | 1,873 (693–2,631) | 2,093 (1,859–2,847) | – |
+| CPU per request at full load, HTTP/1.1 (µs) | 18.6 (18.1–19.1) | 23.9 (23.1–24.2) | 36.9 (36.1–37.2) | – |
+| CPU per request at full load, HTTP/2 (µs) | 18.9 (18.5–19.2) | 22.8 (22.0–23.3) | 50.9 (49.9–51.4) | – |
+| S5 failed requests of 18,000, 24 switches | 0 | 0 | 8 (reloads) | – |
+| S7 cold start, system trust store (ms) | 5.9 (5.7–6.3) | 153.3 (150.4–154.6) | 40.3 (39.7–41.1) | – |
+| S7 cold start, one trusted certificate (ms) | 6.0 (5.6–6.3) | 5.9 (5.5–6.7) | 39.7 (38.4–40.5) | – |
+| Resident memory, idle, 20 sites (MiB) | 7.1 (6.9–7.3) | 15.4 (15.1–15.6) | 42.5 (41.8–42.9) | – |
+| Resident memory, 1,000 HTTP/1.1 connections (MiB) | 36.3 (36.3–36.3) | 78.2 (78.0–78.2) | 83.5 (83.0–84.9) | – |
+| Resident memory, 1,000 HTTP/2 connections (MiB) | 59.3 (59.2–59.4) | 96.8 (96.8–96.9) | 78.8 (78.6–82.7) | – |
 
-Load average, spread and failed requests: _pending_.
+Throughput and latency come from six cases each, in two separate runs. Switches, connected memory and idle memory come from three cases for each protocol, and cold start from 20 starts. The direct column uses plain HTTP/1.1. Its HTTP/2 runs repeat the same measurement and are only in the raw output.
+
+**Conditions.** No builds ran. The load average was 3.1 before the start and between 3.6 and 9.2 after each scenario, including the benchmark's own load. A local development web server on another port was up with little traffic, and a virtual machine used about half of one of the 18 cores. No run was marked invalid. No throughput, latency, memory or cold start case had a failed request.
+
+What the numbers show on this machine:
+
+- hyper answered 29% more HTTP/1.1 requests per second than Pingora and 19% more over HTTP/2. The ranges do not overlap.
+- hyper used 17% to 22% less CPU time per request at full load.
+- hyper needed 54% less memory than Pingora for 1,000 HTTP/1.1 connections and 39% less for HTTP/2.
+- Neither engine lost a request during a release switch.
+
+What they do not show:
+
+- **A clear latency difference for users.** hyper's median p99 was 60 to 73 µs lower. The HTTP/1.1 ranges overlap slightly. The HTTP/2 ranges do not, but the gap is a fraction of a millisecond. p99.9 varies too much to rank the two.
+- **An advantage in cold start.** The whole gap is Pingora loading the system certificates through the macOS keychain. With one trusted certificate both start in 6 ms.
+- **That hyper meets the memory target.** Its 59 MiB with 1,000 HTTP/2 connections is above the 50 MB target. The target applies to the Linux test bed, so this is a warning and not a result.
 
 ## Limits
 
@@ -148,7 +170,7 @@ Load average, spread and failed requests: _pending_.
 
 ## Next steps
 
-1. Fill in the results from a clean local run, and compare them with the reasons in RFC 0002.
-2. Run both prototypes, nginx and Caddy on the documented Linux server.
+1. Run both prototypes, nginx and Caddy on the documented Linux server.
+2. Find out what hyper's HTTP/2 connections use memory for, and whether smaller buffers help.
 3. Add WebSocket passthrough and malformed-request tests on hyper.
 4. Try one QUIC listener that shares certificates, routing and release state with the TCP listener.

@@ -1,0 +1,30 @@
+# scenario: memory h1, preliminary, one machine over loopback
+# commit: 1b485df
+# system: Darwin 27.3.0 arm64
+# macos: 27.3, Apple M5 Pro, cores: 18
+# rustc: rustc 1.100.1 (20ddd0171 2026-11-25)
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 3.64 5.64 5.46
+# connections in TIME_WAIT before: 0
+# caddy: v2.11.9
+# resident memory in MiB, 20 sites, 1000 open connections
+server	run	idle	connected	after_load
+hyper	1	6.9	36.3	41.8
+pingora	1	15.2	78.2	85.2
+caddy	1	42.5	83.0	97.0
+hyper	2	7.0	36.3	41.4
+pingora	2	15.1	78.0	84.9
+caddy	2	41.8	84.9	96.5
+hyper	3	6.9	36.3	41.8
+pingora	3	15.3	78.2	85.2
+caddy	3	41.8	83.5	97.8
+# hyper connected: median 36.3, range 36.3 to 36.3
+# pingora connected: median 78.2, range 78.0 to 78.2
+# caddy connected: median 83.5, range 83.0 to 84.9
+# load average after: 5.31 5.84 5.54
+# failed requests in total: 0

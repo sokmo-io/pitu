@@ -1,0 +1,33 @@
+# scenario: throughput h1, preliminary, one machine over loopback
+# commit: 1b485df
+# system: Darwin 27.3.0 arm64
+# macos: 27.3, Apple M5 Pro, cores: 18
+# rustc: rustc 1.100.1 (20ddd0171 2026-11-25)
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 3.13 4.39 4.65
+# connections in TIME_WAIT before: 0
+# caddy: v2.11.9
+server	run	req_per_s	p50_us	p99_us	cpu_us_per_req	failed	reconnects	app_connections	load_average
+direct	1	177402	356	585	0.0	0	0	64	3.84 4.51 4.69
+hyper	1	105044	600	968	18.2	0	0	0	4.58 4.65 4.74
+pingora	1	79576	780	1520	24.0	0	0	0	4.80 4.70 4.76
+caddy	1	54007	993	3029	36.1	0	0	0	4.74 4.68 4.75
+direct	2	178152	354	588	0.0	0	0	64	5.56 4.85 4.81
+hyper	2	105488	597	976	18.1	0	0	0	5.83 4.92 4.83
+pingora	2	79995	782	1417	24.0	0	0	1	6.33 5.04 4.88
+caddy	2	52678	1014	3159	37.0	0	0	0	6.38 5.07 4.89
+direct	3	178583	354	582	0.0	0	0	64	6.99 5.22 4.94
+hyper	3	102556	613	1033	18.6	0	0	0	7.23 5.30 4.97
+pingora	3	82188	764	1367	23.4	0	0	1	7.21 5.33 4.98
+caddy	3	52484	1022	3175	37.0	0	0	0	7.28 5.37 5.00
+# direct req_per_s: median 178152.0, range 177402.3 to 178583.2
+# hyper req_per_s: median 105043.8, range 102556.4 to 105488.4
+# pingora req_per_s: median 79995.1, range 79575.7 to 82188.2
+# caddy req_per_s: median 52677.5, range 52484.0 to 54007.0
+# load average after: 7.28 5.37 5.00
+# failed requests in total: 0

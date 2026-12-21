@@ -1,0 +1,82 @@
+# scenario: cold-start h1, preliminary, one machine over loopback
+# commit: 1b485df
+# system: Darwin 27.3.0 arm64
+# macos: 27.3, Apple M5 Pro, cores: 18
+# rustc: rustc 1.100.1 (20ddd0171 2026-11-25)
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# trust store: SSL_CERT_FILE instead of the system certificates
+# load average before: 5.47 5.52 5.44
+# connections in TIME_WAIT before: 0
+# caddy: v2.11.9
+# process start to first response, 20 starts, files already cached
+server	run	ms
+hyper	1	6.3
+pingora	1	5.7
+caddy	1	39.3
+hyper	2	6.0
+pingora	2	5.7
+caddy	2	39.9
+hyper	3	5.7
+pingora	3	5.9
+caddy	3	40.1
+hyper	4	5.7
+pingora	4	6.7
+caddy	4	39.0
+hyper	5	6.2
+pingora	5	6.3
+caddy	5	39.2
+hyper	6	6.2
+pingora	6	5.9
+caddy	6	39.6
+hyper	7	6.1
+pingora	7	5.7
+caddy	7	40.0
+hyper	8	5.9
+pingora	8	5.7
+caddy	8	40.5
+hyper	9	5.8
+pingora	9	6.4
+caddy	9	39.2
+hyper	10	6.1
+pingora	10	6.1
+caddy	10	39.4
+hyper	11	6.0
+pingora	11	6.0
+caddy	11	39.7
+hyper	12	5.8
+pingora	12	5.7
+caddy	12	40.1
+hyper	13	5.6
+pingora	13	5.5
+caddy	13	40.2
+hyper	14	5.9
+pingora	14	6.4
+caddy	14	38.9
+hyper	15	6.0
+pingora	15	6.1
+caddy	15	38.4
+hyper	16	6.2
+pingora	16	5.9
+caddy	16	38.9
+hyper	17	6.1
+pingora	17	5.8
+caddy	17	40.1
+hyper	18	6.0
+pingora	18	5.8
+caddy	18	40.2
+hyper	19	5.7
+pingora	19	6.0
+caddy	19	40.2
+hyper	20	5.8
+pingora	20	6.4
+caddy	20	39.2
+# hyper ms: median 6.0, range 5.6 to 6.3
+# pingora ms: median 5.9, range 5.5 to 6.7
+# caddy ms: median 39.7, range 38.4 to 40.5
+# load average after: 5.47 5.52 5.44
+# failed requests in total: 0
