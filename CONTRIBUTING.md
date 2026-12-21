@@ -1,0 +1,34 @@
+# Contributing to Pitu
+
+Start with [Sokmo's contributing guide](https://github.com/sokmo-io/.github/blob/main/CONTRIBUTING.md)
+and [code of conduct](https://github.com/sokmo-io/.github/blob/main/CODE_OF_CONDUCT.md).
+Use [private reporting](SECURITY.md) for security issues.
+
+## Build and test
+
+Use stable Rust with rustfmt and Clippy. The minimum supported Rust version
+is 1.85. From the repository root, run
+
+```sh
+cargo build --locked --workspace
+cargo run --locked -p pitu -- --check examples/pitu.toml
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+With the toolchain and dependencies cached, set `CARGO_NET_OFFLINE=true`
+to run these checks offline. The separate `cargo deny check` job needs
+cargo-deny and a current advisory database.
+
+## Propose a change
+
+For a bug, [open an issue](https://github.com/sokmo-io/pitu/issues) with a
+reproducer. Keep pull requests focused and add a test for the behaviour you
+change. If you change the schema, update the example and architecture notes.
+
+For a change to the configuration contract, release protocol or project
+scope, discuss the problem in an issue first. Open a pull request adding
+`docs/rfcs/NNNN-short-title.md` with the next available number. Follow
+[RFC 0001](docs/rfcs/0001-pitu.md) and explain the trade-offs, failure cases
+and how to verify the result. Link the issue so the decision is easy to find.

@@ -1,0 +1,17 @@
+[package]
+name = "pitu-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "TOML configuration schema and validation for Pitu and the Sokmo agent"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[lints]
+workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "pitu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "A web server and reverse proxy for Laravel sites on Sokmo (early development)"
+readme = "../../README.md"
+keywords = ["web-server", "reverse-proxy", "https", "laravel", "sokmo"]
+categories = ["web-programming::http-server", "network-programming"]
+
+[dependencies]
+pitu-config = { path = "../pitu-config", version = "0.0.2" }
+
+[lints]
+workspace = true

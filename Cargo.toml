@@ -1,13 +1,21 @@
-[package]
-name = "pitu"
-version = "0.0.1"
+[workspace]
+members = ["crates/pitu", "crates/pitu-config"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.2"
 edition = "2024"
-description = "Pitu by Sokmo: a Rust web server and reverse proxy for Sokmo sites (early research, not usable yet)."
+rust-version = "1.85"
 license = "MIT"
 repository = "https://github.com/sokmo-io/pitu"
 homepage = "https://sokmo.io"
-readme = "README.md"
-keywords = ["web-server", "reverse-proxy", "https", "pingora", "sokmo"]
-categories = ["web-programming::http-server", "network-programming"]
+authors = ["Sokmo contributors"]
 
-[dependencies]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
