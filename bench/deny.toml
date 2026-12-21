@@ -1,0 +1,40 @@
+# Policy for the whole workspace, including the unpublished bench crate.
+#
+# Run `cargo deny --config bench/deny.toml check` from the repository root.
+# It matches ../deny.toml except for the two exceptions below. Each one fails
+# the check when it is no longer needed.
+[advisories]
+yanked = "deny"
+unused-ignored-advisory = "deny"
+ignore = [
+    # time 0.3.45: stack exhaustion when parsing RFC 2822 dates. The fix in
+    # 0.3.47 needs Rust 1.88 and Pitu supports 1.85. Pingora and rcgen use time
+    # for certificate dates, which are not in that format.
+    { id = "RUSTSEC-2026-0009", reason = "the fix needs Rust 1.88, and bench parses no RFC 2822 dates" },
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+]
+unused-license-exception = "deny"
+exceptions = [
+    # A public domain dedication. Pingora's ahash runs it at compile time, and
+    # it does not become part of a binary.
+    { crate = "tiny-keccak@2.0.2", allow = ["CC0-1.0"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -20,8 +20,10 @@ cargo test --locked --workspace
 ```
 
 With the toolchain and dependencies cached, set `CARGO_NET_OFFLINE=true`
-to run these checks offline. The separate `cargo deny check` job needs
-cargo-deny and a current advisory database.
+to run these checks offline. The separate dependency policy job needs
+cargo-deny and a current advisory database. It runs `cargo deny check` for
+the shipped crates and `cargo deny --config bench/deny.toml check` for the
+whole workspace.
 
 ## Propose a change
 

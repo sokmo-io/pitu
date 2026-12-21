@@ -1,10 +1,11 @@
+# Policy for the crates Pitu ships. The unpublished bench crate has its own
+# policy in bench/deny.toml, so its exceptions cannot apply here.
+[graph]
+exclude = ["pitu-bench"]
+
 [advisories]
 yanked = "deny"
-ignore = [
-    # The fix needs Rust 1.88 and Pitu supports 1.85. Only the unpublished bench
-    # crate depends on time, and nothing there parses the affected format.
-    { id = "RUSTSEC-2026-0009", reason = "bench only, see docs/research/engine-prototypes.md" },
-]
+ignore = []
 
 [licenses]
 allow = [
@@ -17,8 +18,6 @@ allow = [
     "Unicode-DFS-2016",
     "Zlib",
 ]
-# Pingora builds with this crate through ahash. Only the bench crate uses it.
-exceptions = [{ crate = "tiny-keccak", allow = ["CC0-1.0"] }]
 
 [bans]
 multiple-versions = "warn"
