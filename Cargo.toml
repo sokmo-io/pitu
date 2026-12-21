@@ -1,5 +1,6 @@
 [workspace]
-members = ["crates/pitu", "crates/pitu-config"]
+members = ["crates/pitu", "crates/pitu-config", "bench"]
+default-members = ["crates/pitu", "crates/pitu-config"]
 resolver = "3"
 
 [workspace.package]

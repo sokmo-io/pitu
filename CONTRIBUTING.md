@@ -7,7 +7,9 @@ Use [private reporting](SECURITY.md) for security issues.
 ## Build and test
 
 Use stable Rust with rustfmt and Clippy. The minimum supported Rust version
-is 1.85. From the repository root, run
+is 1.85. The `--workspace` commands also build the experimental
+[bench crate](bench/README.md), which needs CMake for Pingora. From the
+repository root, run
 
 ```sh
 cargo build --locked --workspace
