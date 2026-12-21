@@ -1,0 +1,31 @@
+# scenario: memory h2, preliminary, one machine over loopback
+# commit: 1b485df
+# system: Darwin 27.3.0 arm64
+# macos: 27.3, Apple M5 Pro, cores: 18
+# rustc: rustc 1.100.1 (20ddd0171 2026-11-25)
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# trust store: SSL_CERT_FILE instead of the system certificates
+# load average before: 5.27 5.48 5.42
+# connections in TIME_WAIT before: 0
+# caddy: v2.11.9
+# resident memory in MiB, 20 sites, 1000 open connections
+server	run	idle	connected	after_load
+hyper	1	7.3	59.3	63.7
+pingora	1	10.0	92.0	95.8
+caddy	1	42.5	79.0	110.6
+hyper	2	7.3	59.4	64.2
+pingora	2	10.0	92.1	95.8
+caddy	2	42.4	82.1	110.9
+hyper	3	7.3	59.4	63.7
+pingora	3	10.0	92.1	95.8
+caddy	3	42.6	81.5	110.4
+# hyper connected: median 59.4, range 59.3 to 59.4
+# pingora connected: median 92.1, range 92.0 to 92.1
+# caddy connected: median 81.5, range 79.0 to 82.1
+# load average after: 5.93 5.61 5.47
+# failed requests in total: 0

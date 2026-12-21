@@ -1,3 +1,8 @@
+# Policy for the crates Pitu ships. The unpublished bench crate has its own
+# policy in bench/deny.toml, so its exceptions cannot apply here.
+[graph]
+exclude = ["pitu-bench"]
+
 [advisories]
 yanked = "deny"
 ignore = []

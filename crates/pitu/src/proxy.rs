@@ -1,4 +1,4 @@
-//! Upstream selection for the planned Pingora proxy.
+//! Upstream selection for the planned proxy.
 //!
 //! Only the port comes from the site. The request cannot select an address.
 

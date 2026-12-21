@@ -7,7 +7,9 @@ Use [private reporting](SECURITY.md) for security issues.
 ## Build and test
 
 Use stable Rust with rustfmt and Clippy. The minimum supported Rust version
-is 1.85. From the repository root, run
+is 1.85. The `--workspace` commands also build the experimental
+[bench crate](bench/README.md), which needs CMake for Pingora. From the
+repository root, run
 
 ```sh
 cargo build --locked --workspace
@@ -18,8 +20,10 @@ cargo test --locked --workspace
 ```
 
 With the toolchain and dependencies cached, set `CARGO_NET_OFFLINE=true`
-to run these checks offline. The separate `cargo deny check` job needs
-cargo-deny and a current advisory database.
+to run these checks offline. The separate dependency policy job needs
+cargo-deny and a current advisory database. It runs `cargo deny check` for
+the shipped crates and `cargo deny --config bench/deny.toml check` for the
+whole workspace.
 
 ## Propose a change
 
