@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pitu · Custom wordmarks</title>
+  <link rel="icon" href="dot/favicon.svg" type="image/svg+xml">
+  <style>
+    * { box-sizing: border-box }
+    body {
+      margin: auto;
+      padding: clamp(20px, 3vw, 48px) clamp(12px, 3vw, 44px);
+      max-width: 1580px;
+      background: #e9edf0;
+      color: #10161c;
+      font: 15px/1.4 system-ui, sans-serif;
+    }
+    header { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 10px }
+    h1, h2, p, figure { margin: 0 }
+    h1 { font-size: clamp(26px, 3vw, 40px); line-height: 1.1; letter-spacing: -.05em }
+    p { color: #4b5762; font-size: 14px }
+    main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 28px }
+    h2 { font-size: 19px; letter-spacing: -.025em; font-weight: 650; margin: 0 0 10px 2px }
+    h2 span, figcaption, .label { font: 12px/1.4 ui-monospace, Menlo, monospace }
+    h2 span { margin-right: 10px; color: #56636d }
+    .tile { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 0 2%; text-align: center }
+    .dark { background: #080a0c; color: #f4f6f8; color-scheme: dark; border-radius: 10px 10px 0 0 }
+    .light { background: #fcfdfd; color-scheme: light; border-radius: 0 0 10px 10px }
+    a { display: grid; justify-items: center; color: inherit; text-decoration: none }
+    a:hover, a:focus-visible { outline: 2px solid #81919f; outline-offset: -3px }
+    .word { grid-template-columns: minmax(0, 1fr); padding: 20px 0 23px; gap: 20px }
+    .label, figcaption { opacity: .73 }
+    img { display: block }
+    .large { width: 84%; max-width: 210px }
+    .icons {
+      grid-column: 1 / -1;
+      grid-template-columns: repeat(3, 1fr);
+      margin: 0 4%;
+      padding: 16px 0;
+      border-top: 1px solid #8493a033;
+    }
+    figure { display: grid; place-items: center; grid-template-rows: 64px auto; gap: 6px }
+    @media (max-width: 1030px) {
+      main { grid-template-columns: 1fr; gap: 26px }
+      section { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+      h2 { grid-column: 1 / -1 }
+      .dark { border-radius: 10px 0 0 10px }
+      .light { border-radius: 0 10px 10px 0 }
+    }
+    @media (max-width: 680px) {
+      section { display: block }
+      .dark { border-radius: 10px 10px 0 0 }
+      .light { border-radius: 0 0 10px 10px }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Pitu wordmarks</h1>
+    <p>Each wordmark repeats at 24 px. Select a wordmark or favicon to open its SVG.</p>
+  </header>
+  <main>
+    <section>
+      <h2><span>01</span>Dot</h2>
+      <div class="tile dark">
+        <a class="word" href="dot/wordmark-teal-dark.svg">
+          <span class="label">Teal</span>
+          <img class="large" src="dot/wordmark-teal-dark.svg" alt="Pitu dot on dark">
+          <img src="dot/wordmark-teal-dark.svg" height="24" alt="">
+        </a>
+        <a class="word" href="dot/wordmark-amber-dark.svg">
+          <span class="label">Amber</span>
+          <img class="large" src="dot/wordmark-amber-dark.svg" alt="Pitu dot on dark">
+          <img src="dot/wordmark-amber-dark.svg" height="24" alt="">
+        </a>
+        <a class="icons" href="dot/favicon.svg" aria-label="Pitu dot favicon on dark">
+          <figure><img src="dot/favicon.svg" width="64" height="64" alt=""><figcaption>64 px</figcaption></figure>
+          <figure><img src="dot/favicon.svg" width="32" height="32" alt=""><figcaption>32 px</figcaption></figure>
+          <figure><img src="dot/favicon.svg" width="16" height="16" alt=""><figcaption>16 px</figcaption></figure>
+        </a>
+      </div>
+      <div class="tile light">
+        <a class="word" href="dot/wordmark-teal-light.svg">
+          <span class="label">Teal</span>
+          <img class="large" src="dot/wordmark-teal-light.svg" alt="Pitu dot on light">
+          <img src="dot/wordmark-teal-light.svg" height="24" alt="">
+        </a>
+        <a class="word" href="dot/wordmark-amber-light.svg">
+          <span class="label">Amber</span>
+          <img class="large" src="dot/wordmark-amber-light.svg" alt="Pitu dot on light">
+          <img src="dot/wordmark-amber-light.svg" height="24" alt="">
+        </a>
+        <a class="icons" href="dot/favicon.svg" aria-label="Pitu dot favicon on light">
+          <figure><img src="dot/favicon.svg" width="64" height="64" alt=""><figcaption>64 px</figcaption></figure>
+          <figure><img src="dot/favicon.svg" width="32" height="32" alt=""><figcaption>32 px</figcaption></figure>
+          <figure><img src="dot/favicon.svg" width="16" height="16" alt=""><figcaption>16 px</figcaption></figure>
+        </a>
+      </div>
+    </section>
+    <section>
+      <h2><span>02</span>Cut</h2>
+      <div class="tile dark">
+        <a class="word" href="cut/wordmark-teal-dark.svg">
+          <span class="label">Teal</span>
+          <img class="large" src="cut/wordmark-teal-dark.svg" alt="Pitu cut on dark">
+          <img src="cut/wordmark-teal-dark.svg" height="24" alt="">
+        </a>
+        <a class="word" href="cut/wordmark-amber-dark.svg">
+          <span class="label">Amber</span>
+          <img class="large" src="cut/wordmark-amber-dark.svg" alt="Pitu cut on dark">
+          <img src="cut/wordmark-amber-dark.svg" height="24" alt="">
+        </a>
+        <a class="icons" href="cut/favicon.svg" aria-label="Pitu cut favicon on dark">
+          <figure><img src="cut/favicon.svg" width="64" height="64" alt=""><figcaption>64 px</figcaption></figure>
+          <figure><img src="cut/favicon.svg" width="32" height="32" alt=""><figcaption>32 px</figcaption></figure>
+          <figure><img src="cut/favicon.svg" width="16" height="16" alt=""><figcaption>16 px</figcaption></figure>
+        </a>
+      </div>
+      <div class="tile light">
+        <a class="word" href="cut/wordmark-teal-light.svg">
+          <span class="label">Teal</span>
+          <img class="large" src="cut/wordmark-teal-light.svg" alt="Pitu cut on light">
+          <img src="cut/wordmark-teal-light.svg" height="24" alt="">
+        </a>
+        <a class="word" href="cut/wordmark-amber-light.svg">
+          <span class="label">Amber</span>
+          <img class="large" src="cut/wordmark-amber-light.svg" alt="Pitu cut on light">
+          <img src="cut/wordmark-amber-light.svg" height="24" alt="">
+        </a>
+        <a class="icons" href="cut/favicon.svg" aria-label="Pitu cut favicon on light">
+          <figure><img src="cut/favicon.svg" width="64" height="64" alt=""><figcaption>64 px</figcaption></figure>
+          <figure><img src="cut/favicon.svg" width="32" height="32" alt=""><figcaption>32 px</figcaption></figure>
+          <figure><img src="cut/favicon.svg" width="16" height="16" alt=""><figcaption>16 px</figcaption></figure>
+        </a>
+      </div>
+    </section>
+    <section>
+      <h2><span>03</span>Flow</h2>
+      <div class="tile dark">
+        <a class="word" href="flow/wordmark-teal-dark.svg">
+          <span class="label">Teal</span>
+          <img class="large" src="flow/wordmark-teal-dark.svg" alt="Pitu flow on dark">
+          <img src="flow/wordmark-teal-dark.svg" height="24" alt="">
+        </a>
+        <a class="word" href="flow/wordmark-amber-dark.svg">
+          <span class="label">Amber</span>
+          <img class="large" src="flow/wordmark-amber-dark.svg" alt="Pitu flow on dark">
+          <img src="flow/wordmark-amber-dark.svg" height="24" alt="">
+        </a>
+        <a class="icons" href="flow/favicon.svg" aria-label="Pitu flow favicon on dark">
+          <figure><img src="flow/favicon.svg" width="64" height="64" alt=""><figcaption>64 px</figcaption></figure>
+          <figure><img src="flow/favicon.svg" width="32" height="32" alt=""><figcaption>32 px</figcaption></figure>
+          <figure><img src="flow/favicon.svg" width="16" height="16" alt=""><figcaption>16 px</figcaption></figure>
+        </a>
+      </div>
+      <div class="tile light">
+        <a class="word" href="flow/wordmark-teal-light.svg">
+          <span class="label">Teal</span>
+          <img class="large" src="flow/wordmark-teal-light.svg" alt="Pitu flow on light">
+          <img src="flow/wordmark-teal-light.svg" height="24" alt="">
+        </a>
+        <a class="word" href="flow/wordmark-amber-light.svg">
+          <span class="label">Amber</span>
+          <img class="large" src="flow/wordmark-amber-light.svg" alt="Pitu flow on light">
+          <img src="flow/wordmark-amber-light.svg" height="24" alt="">
+        </a>
+        <a class="icons" href="flow/favicon.svg" aria-label="Pitu flow favicon on light">
+          <figure><img src="flow/favicon.svg" width="64" height="64" alt=""><figcaption>64 px</figcaption></figure>
+          <figure><img src="flow/favicon.svg" width="32" height="32" alt=""><figcaption>32 px</figcaption></figure>
+          <figure><img src="flow/favicon.svg" width="16" height="16" alt=""><figcaption>16 px</figcaption></figure>
+        </a>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

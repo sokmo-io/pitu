@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pitu by Sokmo · Wordmark studies</title>
+  <style>
+    * { box-sizing: border-box }
+    body {
+      margin: auto;
+      max-width: 1840px;
+      padding: 32px clamp(12px, 2.5vw, 48px) 48px;
+      background: #e9edef;
+      color: #10161c;
+      font: 15px/1.4 system-ui, sans-serif;
+    }
+    header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px 24px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid #c6ced1;
+      margin-bottom: 24px;
+    }
+    h1, h2, p { margin: 0 }
+    h1 { font-size: 30px; line-height: 1.2; letter-spacing: -.045em }
+    h1 span { font-weight: 450 }
+    p { color: #475760 }
+    main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 24px }
+    h2 { font-size: 18px; font-weight: 650; letter-spacing: -.02em; margin-bottom: 10px }
+    h2 span, small { font: 12px/1.3 ui-monospace, Menlo, monospace; letter-spacing: 0 }
+    h2 span { margin-right: 12px; color: #028779 }
+    .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-radius: 10px; overflow: hidden }
+    .dark { background: #080a0c; color: #f4f6f8; --line: #272e34 }
+    .light { background: #fcfdfd; color: #10161c; --line: #e1e6e8 }
+    a { display: grid; place-items: center; text-decoration: none; color: inherit }
+    a:focus-visible, a:hover { outline: 2px solid currentColor; outline-offset: -2px }
+    img, svg { display: block }
+    .display { height: 164px }
+    .display img { height: 88px; width: 84%; object-fit: contain }
+    .samples {
+      margin: 0 5%;
+      display: grid;
+      grid-template-columns: 1.3fr 1.2fr .8fr .65fr;
+      border-top: 1px solid var(--line);
+      padding: 10px 0 14px;
+    }
+    .samples a { grid-template-rows: 64px auto; gap: 6px }
+    .samples img { height: 24px; width: auto }
+    small { opacity: .7; font-size: 11px }
+    @media (min-width: 1620px) {
+      main { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+    }
+    @media (max-width: 1080px) {
+      main { grid-template-columns: minmax(0, 1fr) }
+      body { max-width: 880px }
+    }
+    @media (max-width: 540px) {
+      .pair { grid-template-columns: minmax(0, 1fr) }
+      .display { height: 142px }
+      body { padding-top: 20px }
+    }
+    @media print {
+      body { print-color-adjust: exact; -webkit-print-color-adjust: exact }
+      section { break-inside: avoid }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Pitu <span>by Sokmo</span></h1>
+    <p>Wordmark studies · Select a sample to open its SVG</p>
+  </header>
+  <main>
+    <section>
+      <h2><span>01</span>Flow fixed</h2>
+      <div class="pair">
+        <div class="dark">
+          <a class="display" href="1-flow-fixed/wordmark-dark.svg">
+            <img src="1-flow-fixed/wordmark-dark.svg" alt="Pitu · Flow fixed on dark">
+          </a>
+          <div class="samples">
+            <a href="1-flow-fixed/wordmark-dark.svg">
+              <img src="1-flow-fixed/wordmark-dark.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="1-flow-fixed/icon.svg" aria-label="Flow fixed icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1.5 2H4V4H6V6H4V10.3Q4 10.782 4.107 11.128L4.05 12.1L2.25 12.65L1.747 12.249Q1.5 11.556 1.5 10.62V6H0V4H1.5Z"/>
+                  <path d="M7 4H9.5V10C9.5 11.36 10.22 12.02 11.36 12.02C12.6 12.02 13.5 11.13 13.5 9.69V4H16V14H13.64L13.5 12.46Q12.58 14.22 10.82 14.22Q9.18 14.22 8.1 13.25L6.35 12.28Q7 11.56 7 10.3Z"/>
+                  <path fill="#2bcbb4" d="M1.747 12.249L4.107 11.128Q4.384 12.02 5.37 12.02C6.37 12.02 7 11.25 7 10.3Q7 12.29 8.1 13.25Q6.89 14.22 5.16 14.22Q2.452 14.22 1.747 12.249Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="1-flow-fixed/icon.svg" aria-label="Flow fixed icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1.5 2H4V4H6V6H4V10.3Q4 10.782 4.107 11.128L4.05 12.1L2.25 12.65L1.747 12.249Q1.5 11.556 1.5 10.62V6H0V4H1.5Z"/>
+                  <path d="M7 4H9.5V10C9.5 11.36 10.22 12.02 11.36 12.02C12.6 12.02 13.5 11.13 13.5 9.69V4H16V14H13.64L13.5 12.46Q12.58 14.22 10.82 14.22Q9.18 14.22 8.1 13.25L6.35 12.28Q7 11.56 7 10.3Z"/>
+                  <path fill="#2bcbb4" d="M1.747 12.249L4.107 11.128Q4.384 12.02 5.37 12.02C6.37 12.02 7 11.25 7 10.3Q7 12.29 8.1 13.25Q6.89 14.22 5.16 14.22Q2.452 14.22 1.747 12.249Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="1-flow-fixed/icon.svg" aria-label="Flow fixed icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1.5 2H4V4H6V6H4V10.3Q4 10.782 4.107 11.128L4.05 12.1L2.25 12.65L1.747 12.249Q1.5 11.556 1.5 10.62V6H0V4H1.5Z"/>
+                  <path d="M7 4H9.5V10C9.5 11.36 10.22 12.02 11.36 12.02C12.6 12.02 13.5 11.13 13.5 9.69V4H16V14H13.64L13.5 12.46Q12.58 14.22 10.82 14.22Q9.18 14.22 8.1 13.25L6.35 12.28Q7 11.56 7 10.3Z"/>
+                  <path fill="#2bcbb4" d="M1.747 12.249L4.107 11.128Q4.384 12.02 5.37 12.02C6.37 12.02 7 11.25 7 10.3Q7 12.29 8.1 13.25Q6.89 14.22 5.16 14.22Q2.452 14.22 1.747 12.249Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+        <div class="light">
+          <a class="display" href="1-flow-fixed/wordmark-light.svg">
+            <img src="1-flow-fixed/wordmark-light.svg" alt="Pitu · Flow fixed on light">
+          </a>
+          <div class="samples">
+            <a href="1-flow-fixed/wordmark-light.svg">
+              <img src="1-flow-fixed/wordmark-light.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="1-flow-fixed/icon.svg" aria-label="Flow fixed icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1.5 2H4V4H6V6H4V10.3Q4 10.782 4.107 11.128L4.05 12.1L2.25 12.65L1.747 12.249Q1.5 11.556 1.5 10.62V6H0V4H1.5Z"/>
+                  <path d="M7 4H9.5V10C9.5 11.36 10.22 12.02 11.36 12.02C12.6 12.02 13.5 11.13 13.5 9.69V4H16V14H13.64L13.5 12.46Q12.58 14.22 10.82 14.22Q9.18 14.22 8.1 13.25L6.35 12.28Q7 11.56 7 10.3Z"/>
+                  <path fill="#028779" d="M1.747 12.249L4.107 11.128Q4.384 12.02 5.37 12.02C6.37 12.02 7 11.25 7 10.3Q7 12.29 8.1 13.25Q6.89 14.22 5.16 14.22Q2.452 14.22 1.747 12.249Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="1-flow-fixed/icon.svg" aria-label="Flow fixed icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1.5 2H4V4H6V6H4V10.3Q4 10.782 4.107 11.128L4.05 12.1L2.25 12.65L1.747 12.249Q1.5 11.556 1.5 10.62V6H0V4H1.5Z"/>
+                  <path d="M7 4H9.5V10C9.5 11.36 10.22 12.02 11.36 12.02C12.6 12.02 13.5 11.13 13.5 9.69V4H16V14H13.64L13.5 12.46Q12.58 14.22 10.82 14.22Q9.18 14.22 8.1 13.25L6.35 12.28Q7 11.56 7 10.3Z"/>
+                  <path fill="#028779" d="M1.747 12.249L4.107 11.128Q4.384 12.02 5.37 12.02C6.37 12.02 7 11.25 7 10.3Q7 12.29 8.1 13.25Q6.89 14.22 5.16 14.22Q2.452 14.22 1.747 12.249Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="1-flow-fixed/icon.svg" aria-label="Flow fixed icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1.5 2H4V4H6V6H4V10.3Q4 10.782 4.107 11.128L4.05 12.1L2.25 12.65L1.747 12.249Q1.5 11.556 1.5 10.62V6H0V4H1.5Z"/>
+                  <path d="M7 4H9.5V10C9.5 11.36 10.22 12.02 11.36 12.02C12.6 12.02 13.5 11.13 13.5 9.69V4H16V14H13.64L13.5 12.46Q12.58 14.22 10.82 14.22Q9.18 14.22 8.1 13.25L6.35 12.28Q7 11.56 7 10.3Z"/>
+                  <path fill="#028779" d="M1.747 12.249L4.107 11.128Q4.384 12.02 5.37 12.02C6.37 12.02 7 11.25 7 10.3Q7 12.29 8.1 13.25Q6.89 14.22 5.16 14.22Q2.452 14.22 1.747 12.249Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2><span>02</span>Dot</h2>
+      <div class="pair">
+        <div class="dark">
+          <a class="display" href="2-dot/wordmark-dark.svg">
+            <img src="2-dot/wordmark-dark.svg" alt="Pitu · Dot on dark">
+          </a>
+          <div class="samples">
+            <a href="2-dot/wordmark-dark.svg">
+              <img src="2-dot/wordmark-dark.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="2-dot/icon.svg" aria-label="Dot icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1 15V2H3.7V3.2Q4.85 1.8 7 1.8C9.82 1.8 12 4.06 12 7S9.82 12.2 7 12.2Q4.92 12.2 3.8 10.88V15Z M3.7 7A2.75 2.75 0 1 0 9.2 7A2.75 2.75 0 1 0 3.7 7Z"/>
+                  <path fill="#2bcbb4" d="M12 10.25A1.75 1.75 0 1 0 15.5 10.25A1.75 1.75 0 1 0 12 10.25Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="2-dot/icon.svg" aria-label="Dot icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1 15V2H3.7V3.2Q4.85 1.8 7 1.8C9.82 1.8 12 4.06 12 7S9.82 12.2 7 12.2Q4.92 12.2 3.8 10.88V15Z M3.7 7A2.75 2.75 0 1 0 9.2 7A2.75 2.75 0 1 0 3.7 7Z"/>
+                  <path fill="#2bcbb4" d="M12 10.25A1.75 1.75 0 1 0 15.5 10.25A1.75 1.75 0 1 0 12 10.25Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="2-dot/icon.svg" aria-label="Dot icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1 15V2H3.7V3.2Q4.85 1.8 7 1.8C9.82 1.8 12 4.06 12 7S9.82 12.2 7 12.2Q4.92 12.2 3.8 10.88V15Z M3.7 7A2.75 2.75 0 1 0 9.2 7A2.75 2.75 0 1 0 3.7 7Z"/>
+                  <path fill="#2bcbb4" d="M12 10.25A1.75 1.75 0 1 0 15.5 10.25A1.75 1.75 0 1 0 12 10.25Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+        <div class="light">
+          <a class="display" href="2-dot/wordmark-light.svg">
+            <img src="2-dot/wordmark-light.svg" alt="Pitu · Dot on light">
+          </a>
+          <div class="samples">
+            <a href="2-dot/wordmark-light.svg">
+              <img src="2-dot/wordmark-light.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="2-dot/icon.svg" aria-label="Dot icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1 15V2H3.7V3.2Q4.85 1.8 7 1.8C9.82 1.8 12 4.06 12 7S9.82 12.2 7 12.2Q4.92 12.2 3.8 10.88V15Z M3.7 7A2.75 2.75 0 1 0 9.2 7A2.75 2.75 0 1 0 3.7 7Z"/>
+                  <path fill="#028779" d="M12 10.25A1.75 1.75 0 1 0 15.5 10.25A1.75 1.75 0 1 0 12 10.25Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="2-dot/icon.svg" aria-label="Dot icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1 15V2H3.7V3.2Q4.85 1.8 7 1.8C9.82 1.8 12 4.06 12 7S9.82 12.2 7 12.2Q4.92 12.2 3.8 10.88V15Z M3.7 7A2.75 2.75 0 1 0 9.2 7A2.75 2.75 0 1 0 3.7 7Z"/>
+                  <path fill="#028779" d="M12 10.25A1.75 1.75 0 1 0 15.5 10.25A1.75 1.75 0 1 0 12 10.25Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="2-dot/icon.svg" aria-label="Dot icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1 15V2H3.7V3.2Q4.85 1.8 7 1.8C9.82 1.8 12 4.06 12 7S9.82 12.2 7 12.2Q4.92 12.2 3.8 10.88V15Z M3.7 7A2.75 2.75 0 1 0 9.2 7A2.75 2.75 0 1 0 3.7 7Z"/>
+                  <path fill="#028779" d="M12 10.25A1.75 1.75 0 1 0 15.5 10.25A1.75 1.75 0 1 0 12 10.25Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2><span>03</span>Mono</h2>
+      <div class="pair">
+        <div class="dark">
+          <a class="display" href="3-mono/wordmark-dark.svg">
+            <img src="3-mono/wordmark-dark.svg" alt="Pitu · Mono on dark">
+          </a>
+          <div class="samples">
+            <a href="3-mono/wordmark-dark.svg">
+              <img src="3-mono/wordmark-dark.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="3-mono/icon.svg" aria-label="Mono icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1 15V2H3.65V3L4.65 2H8L10 4V10L8 12H4.72L3.75 11V15Z M3.75 8.6L4.8 9.65H6.5L7.25 8.9V5.1L6.5 4.35H4.8L3.75 5.4Z"/>
+                  <path fill="#2bcbb4" d="M9 13H16V15H9Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="3-mono/icon.svg" aria-label="Mono icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1 15V2H3.65V3L4.65 2H8L10 4V10L8 12H4.72L3.75 11V15Z M3.75 8.6L4.8 9.65H6.5L7.25 8.9V5.1L6.5 4.35H4.8L3.75 5.4Z"/>
+                  <path fill="#2bcbb4" d="M9 13H16V15H9Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="3-mono/icon.svg" aria-label="Mono icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1 15V2H3.65V3L4.65 2H8L10 4V10L8 12H4.72L3.75 11V15Z M3.75 8.6L4.8 9.65H6.5L7.25 8.9V5.1L6.5 4.35H4.8L3.75 5.4Z"/>
+                  <path fill="#2bcbb4" d="M9 13H16V15H9Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+        <div class="light">
+          <a class="display" href="3-mono/wordmark-light.svg">
+            <img src="3-mono/wordmark-light.svg" alt="Pitu · Mono on light">
+          </a>
+          <div class="samples">
+            <a href="3-mono/wordmark-light.svg">
+              <img src="3-mono/wordmark-light.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="3-mono/icon.svg" aria-label="Mono icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1 15V2H3.65V3L4.65 2H8L10 4V10L8 12H4.72L3.75 11V15Z M3.75 8.6L4.8 9.65H6.5L7.25 8.9V5.1L6.5 4.35H4.8L3.75 5.4Z"/>
+                  <path fill="#028779" d="M9 13H16V15H9Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="3-mono/icon.svg" aria-label="Mono icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1 15V2H3.65V3L4.65 2H8L10 4V10L8 12H4.72L3.75 11V15Z M3.75 8.6L4.8 9.65H6.5L7.25 8.9V5.1L6.5 4.35H4.8L3.75 5.4Z"/>
+                  <path fill="#028779" d="M9 13H16V15H9Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="3-mono/icon.svg" aria-label="Mono icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1 15V2H3.65V3L4.65 2H8L10 4V10L8 12H4.72L3.75 11V15Z M3.75 8.6L4.8 9.65H6.5L7.25 8.9V5.1L6.5 4.35H4.8L3.75 5.4Z"/>
+                  <path fill="#028779" d="M9 13H16V15H9Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2><span>04</span>Rounded</h2>
+      <div class="pair">
+        <div class="dark">
+          <a class="display" href="4-rounded/wordmark-dark.svg">
+            <img src="4-rounded/wordmark-dark.svg" alt="Pitu · Rounded on dark">
+          </a>
+          <div class="samples">
+            <a href="4-rounded/wordmark-dark.svg">
+              <img src="4-rounded/wordmark-dark.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="4-rounded/icon.svg" aria-label="Rounded icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M2 6.5A1.5 1.5 0 0 1 5 6.5V14A1.5 1.5 0 0 1 2 14Z"/>
+                  <path fill="#2bcbb4" d="M2 6.5A6 5.5 0 1 1 14 6.5A6 5.5 0 1 1 2 6.5Z M5 6.5A3 2.85 0 1 0 11 6.5A3 2.85 0 1 0 5 6.5Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="4-rounded/icon.svg" aria-label="Rounded icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M2 6.5A1.5 1.5 0 0 1 5 6.5V14A1.5 1.5 0 0 1 2 14Z"/>
+                  <path fill="#2bcbb4" d="M2 6.5A6 5.5 0 1 1 14 6.5A6 5.5 0 1 1 2 6.5Z M5 6.5A3 2.85 0 1 0 11 6.5A3 2.85 0 1 0 5 6.5Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="4-rounded/icon.svg" aria-label="Rounded icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M2 6.5A1.5 1.5 0 0 1 5 6.5V14A1.5 1.5 0 0 1 2 14Z"/>
+                  <path fill="#2bcbb4" d="M2 6.5A6 5.5 0 1 1 14 6.5A6 5.5 0 1 1 2 6.5Z M5 6.5A3 2.85 0 1 0 11 6.5A3 2.85 0 1 0 5 6.5Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+        <div class="light">
+          <a class="display" href="4-rounded/wordmark-light.svg">
+            <img src="4-rounded/wordmark-light.svg" alt="Pitu · Rounded on light">
+          </a>
+          <div class="samples">
+            <a href="4-rounded/wordmark-light.svg">
+              <img src="4-rounded/wordmark-light.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="4-rounded/icon.svg" aria-label="Rounded icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M2 6.5A1.5 1.5 0 0 1 5 6.5V14A1.5 1.5 0 0 1 2 14Z"/>
+                  <path fill="#028779" d="M2 6.5A6 5.5 0 1 1 14 6.5A6 5.5 0 1 1 2 6.5Z M5 6.5A3 2.85 0 1 0 11 6.5A3 2.85 0 1 0 5 6.5Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="4-rounded/icon.svg" aria-label="Rounded icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M2 6.5A1.5 1.5 0 0 1 5 6.5V14A1.5 1.5 0 0 1 2 14Z"/>
+                  <path fill="#028779" d="M2 6.5A6 5.5 0 1 1 14 6.5A6 5.5 0 1 1 2 6.5Z M5 6.5A3 2.85 0 1 0 11 6.5A3 2.85 0 1 0 5 6.5Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="4-rounded/icon.svg" aria-label="Rounded icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M2 6.5A1.5 1.5 0 0 1 5 6.5V14A1.5 1.5 0 0 1 2 14Z"/>
+                  <path fill="#028779" d="M2 6.5A6 5.5 0 1 1 14 6.5A6 5.5 0 1 1 2 6.5Z M5 6.5A3 2.85 0 1 0 11 6.5A3 2.85 0 1 0 5 6.5Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2><span>05</span>Slant</h2>
+      <div class="pair">
+        <div class="dark">
+          <a class="display" href="5-slant/wordmark-dark.svg">
+            <img src="5-slant/wordmark-dark.svg" alt="Pitu · Slant on dark">
+          </a>
+          <div class="samples">
+            <a href="5-slant/wordmark-dark.svg">
+              <img src="5-slant/wordmark-dark.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="5-slant/icon.svg" aria-label="Slant icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g transform="translate(2.49 0) skewX(-10) scale(.88 1)" fill="#f4f6f8">
+                  <path d="M0 14V3H2.65V4.04Q3.5 2.84 4.89 2.84C6.82 2.84 7.8 4.42 7.8 7S6.73 11.16 4.82 11.16Q3.58 11.16 2.7 10.18V13.3Z M2.6 7Q2.6 9 3.91 9Q5.16 9 5.16 7Q5.16 5 3.91 5Q2.6 5 2.6 7Z"/>
+                  <path fill="#2bcbb4" d="M8.55 3H11.15V7.52Q11.15 8.95 12.08 8.95Q13.15 8.95 13.15 7.3V3H15.75V11H13.25V10.05Q12.41 11.17 11.08 11.17Q8.55 11.17 8.55 8.16Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="5-slant/icon.svg" aria-label="Slant icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g transform="translate(2.49 0) skewX(-10) scale(.88 1)" fill="#f4f6f8">
+                  <path d="M0 14V3H2.65V4.04Q3.5 2.84 4.89 2.84C6.82 2.84 7.8 4.42 7.8 7S6.73 11.16 4.82 11.16Q3.58 11.16 2.7 10.18V13.3Z M2.6 7Q2.6 9 3.91 9Q5.16 9 5.16 7Q5.16 5 3.91 5Q2.6 5 2.6 7Z"/>
+                  <path fill="#2bcbb4" d="M8.55 3H11.15V7.52Q11.15 8.95 12.08 8.95Q13.15 8.95 13.15 7.3V3H15.75V11H13.25V10.05Q12.41 11.17 11.08 11.17Q8.55 11.17 8.55 8.16Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="5-slant/icon.svg" aria-label="Slant icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g transform="translate(2.49 0) skewX(-10) scale(.88 1)" fill="#f4f6f8">
+                  <path d="M0 14V3H2.65V4.04Q3.5 2.84 4.89 2.84C6.82 2.84 7.8 4.42 7.8 7S6.73 11.16 4.82 11.16Q3.58 11.16 2.7 10.18V13.3Z M2.6 7Q2.6 9 3.91 9Q5.16 9 5.16 7Q5.16 5 3.91 5Q2.6 5 2.6 7Z"/>
+                  <path fill="#2bcbb4" d="M8.55 3H11.15V7.52Q11.15 8.95 12.08 8.95Q13.15 8.95 13.15 7.3V3H15.75V11H13.25V10.05Q12.41 11.17 11.08 11.17Q8.55 11.17 8.55 8.16Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+        <div class="light">
+          <a class="display" href="5-slant/wordmark-light.svg">
+            <img src="5-slant/wordmark-light.svg" alt="Pitu · Slant on light">
+          </a>
+          <div class="samples">
+            <a href="5-slant/wordmark-light.svg">
+              <img src="5-slant/wordmark-light.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="5-slant/icon.svg" aria-label="Slant icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g transform="translate(2.49 0) skewX(-10) scale(.88 1)" fill="#10161c">
+                  <path d="M0 14V3H2.65V4.04Q3.5 2.84 4.89 2.84C6.82 2.84 7.8 4.42 7.8 7S6.73 11.16 4.82 11.16Q3.58 11.16 2.7 10.18V13.3Z M2.6 7Q2.6 9 3.91 9Q5.16 9 5.16 7Q5.16 5 3.91 5Q2.6 5 2.6 7Z"/>
+                  <path fill="#028779" d="M8.55 3H11.15V7.52Q11.15 8.95 12.08 8.95Q13.15 8.95 13.15 7.3V3H15.75V11H13.25V10.05Q12.41 11.17 11.08 11.17Q8.55 11.17 8.55 8.16Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="5-slant/icon.svg" aria-label="Slant icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g transform="translate(2.49 0) skewX(-10) scale(.88 1)" fill="#10161c">
+                  <path d="M0 14V3H2.65V4.04Q3.5 2.84 4.89 2.84C6.82 2.84 7.8 4.42 7.8 7S6.73 11.16 4.82 11.16Q3.58 11.16 2.7 10.18V13.3Z M2.6 7Q2.6 9 3.91 9Q5.16 9 5.16 7Q5.16 5 3.91 5Q2.6 5 2.6 7Z"/>
+                  <path fill="#028779" d="M8.55 3H11.15V7.52Q11.15 8.95 12.08 8.95Q13.15 8.95 13.15 7.3V3H15.75V11H13.25V10.05Q12.41 11.17 11.08 11.17Q8.55 11.17 8.55 8.16Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="5-slant/icon.svg" aria-label="Slant icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g transform="translate(2.49 0) skewX(-10) scale(.88 1)" fill="#10161c">
+                  <path d="M0 14V3H2.65V4.04Q3.5 2.84 4.89 2.84C6.82 2.84 7.8 4.42 7.8 7S6.73 11.16 4.82 11.16Q3.58 11.16 2.7 10.18V13.3Z M2.6 7Q2.6 9 3.91 9Q5.16 9 5.16 7Q5.16 5 3.91 5Q2.6 5 2.6 7Z"/>
+                  <path fill="#028779" d="M8.55 3H11.15V7.52Q11.15 8.95 12.08 8.95Q13.15 8.95 13.15 7.3V3H15.75V11H13.25V10.05Q12.41 11.17 11.08 11.17Q8.55 11.17 8.55 8.16Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section>
+      <h2><span>06</span>Stack</h2>
+      <div class="pair">
+        <div class="dark">
+          <a class="display" href="6-stack/wordmark-dark.svg">
+            <img src="6-stack/wordmark-dark.svg" alt="Pitu · Stack on dark">
+          </a>
+          <div class="samples">
+            <a href="6-stack/wordmark-dark.svg">
+              <img src="6-stack/wordmark-dark.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="6-stack/icon.svg" aria-label="Stack icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1 8.5V2H3.55V2.8C4.1 2.15 4.92 1.82 6 1.82C8.27 1.82 9.65 3 9.65 4.73S8.27 7.6 6 7.6C5 7.6 4.15 7.28 3.6 6.7V8.5Z M3.55 4.73C3.55 5.51 4.16 5.98 5.25 5.98S6.95 5.51 6.95 4.73S6.34 3.46 5.25 3.46S3.55 3.95 3.55 4.73Z"/>
+                  <path d="M11.5 3H14.75V7.5H11.5Z M11.45 1.12A1.675 1.12 0 1 0 14.8 1.12A1.675 1.12 0 1 0 11.45 1.12Z"/>
+                  <path fill="#2bcbb4" d="M1 9.35H3.6V10.8H6V12.5H3.6V13Q3.6 14.2 5.03 14.2H7.6Q7 13.6 7 12.62V10.25H9.6V12.86Q9.6 14.15 10.96 14.15Q12.4 14.15 12.4 12.76V10.25H15V16H12.4V15.12Q11.56 16 10.02 16H4.6Q1 16 1 13.16Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="6-stack/icon.svg" aria-label="Stack icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1 8.5V2H3.55V2.8C4.1 2.15 4.92 1.82 6 1.82C8.27 1.82 9.65 3 9.65 4.73S8.27 7.6 6 7.6C5 7.6 4.15 7.28 3.6 6.7V8.5Z M3.55 4.73C3.55 5.51 4.16 5.98 5.25 5.98S6.95 5.51 6.95 4.73S6.34 3.46 5.25 3.46S3.55 3.95 3.55 4.73Z"/>
+                  <path d="M11.5 3H14.75V7.5H11.5Z M11.45 1.12A1.675 1.12 0 1 0 14.8 1.12A1.675 1.12 0 1 0 11.45 1.12Z"/>
+                  <path fill="#2bcbb4" d="M1 9.35H3.6V10.8H6V12.5H3.6V13Q3.6 14.2 5.03 14.2H7.6Q7 13.6 7 12.62V10.25H9.6V12.86Q9.6 14.15 10.96 14.15Q12.4 14.15 12.4 12.76V10.25H15V16H12.4V15.12Q11.56 16 10.02 16H4.6Q1 16 1 13.16Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="6-stack/icon.svg" aria-label="Stack icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#f4f6f8">
+                  <path d="M1 8.5V2H3.55V2.8C4.1 2.15 4.92 1.82 6 1.82C8.27 1.82 9.65 3 9.65 4.73S8.27 7.6 6 7.6C5 7.6 4.15 7.28 3.6 6.7V8.5Z M3.55 4.73C3.55 5.51 4.16 5.98 5.25 5.98S6.95 5.51 6.95 4.73S6.34 3.46 5.25 3.46S3.55 3.95 3.55 4.73Z"/>
+                  <path d="M11.5 3H14.75V7.5H11.5Z M11.45 1.12A1.675 1.12 0 1 0 14.8 1.12A1.675 1.12 0 1 0 11.45 1.12Z"/>
+                  <path fill="#2bcbb4" d="M1 9.35H3.6V10.8H6V12.5H3.6V13Q3.6 14.2 5.03 14.2H7.6Q7 13.6 7 12.62V10.25H9.6V12.86Q9.6 14.15 10.96 14.15Q12.4 14.15 12.4 12.76V10.25H15V16H12.4V15.12Q11.56 16 10.02 16H4.6Q1 16 1 13.16Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+        <div class="light">
+          <a class="display" href="6-stack/wordmark-light.svg">
+            <img src="6-stack/wordmark-light.svg" alt="Pitu · Stack on light">
+          </a>
+          <div class="samples">
+            <a href="6-stack/wordmark-light.svg">
+              <img src="6-stack/wordmark-light.svg" alt="Pitu wordmark" height="24">
+              <small>24px</small>
+            </a>
+            <a href="6-stack/icon.svg" aria-label="Stack icon at 64px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1 8.5V2H3.55V2.8C4.1 2.15 4.92 1.82 6 1.82C8.27 1.82 9.65 3 9.65 4.73S8.27 7.6 6 7.6C5 7.6 4.15 7.28 3.6 6.7V8.5Z M3.55 4.73C3.55 5.51 4.16 5.98 5.25 5.98S6.95 5.51 6.95 4.73S6.34 3.46 5.25 3.46S3.55 3.95 3.55 4.73Z"/>
+                  <path d="M11.5 3H14.75V7.5H11.5Z M11.45 1.12A1.675 1.12 0 1 0 14.8 1.12A1.675 1.12 0 1 0 11.45 1.12Z"/>
+                  <path fill="#028779" d="M1 9.35H3.6V10.8H6V12.5H3.6V13Q3.6 14.2 5.03 14.2H7.6Q7 13.6 7 12.62V10.25H9.6V12.86Q9.6 14.15 10.96 14.15Q12.4 14.15 12.4 12.76V10.25H15V16H12.4V15.12Q11.56 16 10.02 16H4.6Q1 16 1 13.16Z"/>
+                </g>
+              </svg>
+              <small>64px</small>
+            </a>
+            <a href="6-stack/icon.svg" aria-label="Stack icon at 32px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="32" height="32" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1 8.5V2H3.55V2.8C4.1 2.15 4.92 1.82 6 1.82C8.27 1.82 9.65 3 9.65 4.73S8.27 7.6 6 7.6C5 7.6 4.15 7.28 3.6 6.7V8.5Z M3.55 4.73C3.55 5.51 4.16 5.98 5.25 5.98S6.95 5.51 6.95 4.73S6.34 3.46 5.25 3.46S3.55 3.95 3.55 4.73Z"/>
+                  <path d="M11.5 3H14.75V7.5H11.5Z M11.45 1.12A1.675 1.12 0 1 0 14.8 1.12A1.675 1.12 0 1 0 11.45 1.12Z"/>
+                  <path fill="#028779" d="M1 9.35H3.6V10.8H6V12.5H3.6V13Q3.6 14.2 5.03 14.2H7.6Q7 13.6 7 12.62V10.25H9.6V12.86Q9.6 14.15 10.96 14.15Q12.4 14.15 12.4 12.76V10.25H15V16H12.4V15.12Q11.56 16 10.02 16H4.6Q1 16 1 13.16Z"/>
+                </g>
+              </svg>
+              <small>32px</small>
+            </a>
+            <a href="6-stack/icon.svg" aria-label="Stack icon at 16px, opens adaptive SVG">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" role="img" aria-label="Pitu">
+                <g fill="#10161c">
+                  <path d="M1 8.5V2H3.55V2.8C4.1 2.15 4.92 1.82 6 1.82C8.27 1.82 9.65 3 9.65 4.73S8.27 7.6 6 7.6C5 7.6 4.15 7.28 3.6 6.7V8.5Z M3.55 4.73C3.55 5.51 4.16 5.98 5.25 5.98S6.95 5.51 6.95 4.73S6.34 3.46 5.25 3.46S3.55 3.95 3.55 4.73Z"/>
+                  <path d="M11.5 3H14.75V7.5H11.5Z M11.45 1.12A1.675 1.12 0 1 0 14.8 1.12A1.675 1.12 0 1 0 11.45 1.12Z"/>
+                  <path fill="#028779" d="M1 9.35H3.6V10.8H6V12.5H3.6V13Q3.6 14.2 5.03 14.2H7.6Q7 13.6 7 12.62V10.25H9.6V12.86Q9.6 14.15 10.96 14.15Q12.4 14.15 12.4 12.76V10.25H15V16H12.4V15.12Q11.56 16 10.02 16H4.6Q1 16 1 13.16Z"/>
+                </g>
+              </svg>
+              <small>16px</small>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

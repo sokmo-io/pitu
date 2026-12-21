@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" role="img" aria-label="Pitu">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      .letter { fill: #f4f6f8 }
+      .accent { fill: #2bcbb4 }
+    }
+  </style>
+  <g class="letter" fill="#10161c">
+    <path d="M1 15V2H3.65V3L4.65 2H8L10 4V10L8 12H4.72L3.75 11V15Z M3.75 8.6L4.8 9.65H6.5L7.25 8.9V5.1L6.5 4.35H4.8L3.75 5.4Z"/>
+    <path class="accent" fill="#028779" d="M9 13H16V15H9Z"/>
+  </g>
+</svg>

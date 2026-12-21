@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" role="img" aria-label="Pitu">
+  <style>
+    @media (prefers-color-scheme: dark) { path { fill: #2bcbb4 } }
+  </style>
+  <path fill="#028779" d="M3 15V1H5.82L5.93 2.75H6.04C6.55 1.68 7.56 1 9.23 1C11.94 1 14 2.95 14 6.5C14 10.13 11.88 12 9.23 12C7.57 12 6.58 11.23 6.1 10.23H6V15Z M6 6.5C6 8.48 6.93 9.7 8.5 9.7C10.09 9.7 11 8.41 11 6.5C11 4.59 10.11 3.3 8.5 3.3C6.92 3.3 6 4.52 6 6.5Z"/>
+</svg>

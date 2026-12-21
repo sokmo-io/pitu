@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" role="img" aria-label="Pitu">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      svg:root[aria-label="Pitu"] { color: #fcfdfd }
+      svg:root[aria-label="Pitu"] > path:first-of-type { fill: #2bcbb4 }
+    }
+  </style>
+  <path fill="#028779" d="M2 15V2H5V4C6 2.7 7.3 2 9 2A5 5 0 0 1 9 12C7.3 12 6 11.3 5 10V15Z M6 9H10V5H6Z"/>
+  <path fill="currentColor" d="M6 5L8 4V10L6 9Z"/>
+</svg>
