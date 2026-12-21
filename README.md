@@ -53,9 +53,9 @@ The agent will manage sites and releases locally. Only Pitu will face the intern
 
 ## Status
 
-**Early development.** The workspace validates TOML, resolves hosts and aliases, selects loopback addresses and records metrics in memory. The binary checks configuration files. It does not serve traffic yet. The [published crate](https://crates.io/crates/pitu/0.0.1) reserves the name.
+**Early development.** The workspace validates TOML, resolves hosts and aliases, selects loopback addresses and records metrics in memory. The binary checks configuration files. It does not serve traffic yet. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) reserves the name and is owned by the Sokmo maintainers team.
 
-Phase 0 compares Cloudflare's [Pingora](https://github.com/cloudflare/pingora), the leading candidate, with [hyper](https://hyper.rs) and [rustls](https://github.com/rustls/rustls) against the [benchmark targets](docs/benchmarks.md). A two-site prototype will test automatic HTTPS and release switches under load. Caddy remains Sokmo's default until Pitu meets the targets below.
+Phase 0 chooses the engine against the [benchmark targets](docs/benchmarks.md). Cloudflare's [Pingora](https://github.com/cloudflare/pingora) is the leading candidate for proxying, but it has no HTTP/3 or ACME yet, so Pitu would add both. The alternative is [hyper](https://hyper.rs) with [rustls](https://github.com/rustls/rustls). A two-site prototype will test automatic HTTPS and release switches under load. Caddy remains Sokmo's default until Pitu meets the targets below.
 
 The [feature inventory](docs/features.md) gives each feature a priority and a phase. The [survey of existing servers](docs/research/existing-servers.md) explains which approaches Pitu can use.
 
@@ -124,7 +124,7 @@ Progress and decisions are tracked in [sokmo-io/sokmo#55](https://github.com/sok
 
 ## Getting involved
 
-With stable Rust installed, build from the repository root and check the [sample configuration](examples/pitu.toml).
+With Rust 1.85 or newer (the minimum version, checked in CI), build from the repository root and check the [sample configuration](examples/pitu.toml).
 
 ```sh
 cargo build --locked --workspace
@@ -132,7 +132,7 @@ cargo test --locked --workspace
 cargo run --locked -p pitu -- --check examples/pitu.toml
 ```
 
-Read [RFC 0001](docs/rfcs/0001-pitu.md) for the design and open questions. [Open an issue](https://github.com/sokmo-io/pitu/issues) to report a bug or discuss a change. The [contributing guide](CONTRIBUTING.md) covers local checks and new RFCs.
+Read [RFC 0001](docs/rfcs/0001-pitu.md) for the design and open questions. [Open an issue](https://github.com/sokmo-io/pitu/issues) to report a bug or discuss a change. The [contributing guide](CONTRIBUTING.md) covers local checks and new RFCs, and the [changelog](CHANGELOG.md) lists every change.
 
 ## Security
 
