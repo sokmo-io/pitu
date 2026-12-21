@@ -36,8 +36,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@1.85.0
-      - run: cargo +1.85.0 check --locked --workspace --all-targets
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.85"
+      - run: cargo +1.85 check --locked --workspace --all-targets
 
   deny:
     name: Dependency policy
