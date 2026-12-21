@@ -46,4 +46,12 @@ target/release/bench throughput h1
 
 The second argument is `h1` or `h2`. Each command takes about a minute and prints tab-separated values, with a median and range at the end. Caddy joins the comparison if `caddy` is on the path. It runs with its own configuration, data directory and admin socket. For Caddy, `switch` means a configuration reload, which has no health check.
 
+A run checks itself:
+
+- `failed` counts requests without a complete 200 response, and each distinct error is printed. Outside `switch`, any failure ends the run with `INVALID` and an error status.
+- `app_connections` counts connections the application accepted while measuring. A number far above the 64 concurrent requests means that a proxy does not reuse connections, which can use up the machine's ports.
+- Each case waits until fewer than 1,000 sockets are in `TIME_WAIT`, for at most a minute.
+
+All proxies may keep 1,024 idle connections to the application. Caddy's default of 32 is lower than the number of concurrent requests here, so it would open connections constantly.
+
 These runs are **preliminary**. The client, the server and the application share one machine over loopback, so the numbers only compare servers with each other on that machine. They cannot show that Pitu meets the [published targets](../docs/benchmarks.md#targets), which need the documented test bed. Results are in [`results/`](results/).

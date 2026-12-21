@@ -3,6 +3,8 @@
 //! Run `cargo run --release -p pitu-bench --bin bench -- <scenario> <protocol>`.
 //! See `bench/README.md` for the scenarios and what the numbers can support.
 
+use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::env;
 use std::fmt::Write;
 use std::fs;
@@ -13,7 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use http::{Method, StatusCode};
+use http_body_util::BodyExt;
 use pitu_bench::Error;
+use pitu_bench::app::upstream::MAX_IDLE;
 use pitu_bench::backend::Backend;
 use pitu_bench::client::{Connection, Target, empty};
 use pitu_bench::load::{Plan, Report};
@@ -64,6 +68,14 @@ async fn main() -> Result<(), Error> {
     }
     println!("# load average after: {}", load_average());
     fs::remove_dir_all(&bench.workspace.directory)?;
+    let failures = bench.failures.get();
+    println!("# failed requests in total: {failures}");
+    // Failures are what the switch scenario measures. Elsewhere they mean the
+    // servers did different amounts of work.
+    if failures > 0 && scenario != "switch" {
+        println!("# INVALID: do not use these numbers");
+        return Err(format!("{failures} requests failed").into());
+    }
     Ok(())
 }
 
@@ -120,6 +132,16 @@ impl Running {
     }
 }
 
+/// One measured run against one server.
+struct Case {
+    report: Report,
+    /// The server's CPU time per request in microseconds.
+    cpu: f64,
+    /// Connections the application accepted. Many more than the concurrent
+    /// requests means that the server does not reuse them.
+    connections: usize,
+}
+
 struct Bench {
     protocol: &'static str,
     workspace: Workspace,
@@ -127,6 +149,7 @@ struct Bench {
     /// Two releases of the same application.
     ports: [u16; 2],
     servers: Vec<Server>,
+    failures: Cell<usize>,
     _backends: [Child; 2],
 }
 
@@ -171,6 +194,7 @@ impl Bench {
             workspace,
             ports,
             servers,
+            failures: Cell::new(0),
             _backends: backends.try_into().map_err(|_| "two backends")?,
         })
     }
@@ -202,6 +226,7 @@ impl Bench {
     }
 
     async fn start(&self, server: Server) -> Result<Running, Error> {
+        settle().await;
         let mut running = self.spawn(server)?;
         match &mut running {
             Running::Direct(_) => {}
@@ -228,7 +253,8 @@ impl Bench {
             write!(
                 text,
                 "https://{host}:{} {{\n bind 127.0.0.1\n tls {directory}/{host}.pem {directory}/{host}.key\n \
-                 reverse_proxy 127.0.0.1:{port}\n}}\n",
+                 reverse_proxy 127.0.0.1:{port} {{\n  transport http {{\n   \
+                 keepalive_idle_conns_per_host {MAX_IDLE}\n  }}\n }}\n}}\n",
                 address.port()
             )?;
         }
@@ -301,41 +327,81 @@ impl Bench {
         })
     }
 
-    async fn warm_up(&self, running: &Running) -> Result<(), Error> {
+    async fn warm_up(&self, server: Server, running: &Running) -> Result<(), Error> {
         let plan = Plan {
             duration: WARM_UP,
             ..self.plan(running)?
         };
-        plan.run().await?;
+        self.record_failures(server, &plan.run().await?);
         sleep(PAUSE).await;
         Ok(())
     }
 
-    /// Run a plan and return the server's CPU time per request in microseconds.
-    async fn measure(&self, running: &Running, plan: &Plan) -> Result<(Report, f64), Error> {
-        let before = cpu_time(running.process())?;
+    /// Count failures and print each distinct one.
+    fn record_failures(&self, server: Server, report: &Report) {
+        self.failures
+            .set(self.failures.get() + report.failures.len());
+        for failure in report.failures.iter().collect::<BTreeSet<_>>() {
+            println!("# {} failed: {failure}", server.name());
+        }
+    }
+
+    async fn measure(&self, server: Server, running: &Running, plan: &Plan) -> Result<Case, Error> {
+        let connections = self.application_connections().await?;
+        let cpu = cpu_time(running.process())?;
         let report = plan.run().await?;
-        let cpu = cpu_time(running.process())?.saturating_sub(before);
+        let cpu = cpu_time(running.process())?.saturating_sub(cpu);
+        let connections = self.application_connections().await? - connections - self.ports.len();
+        self.record_failures(server, &report);
         let requests = u32::try_from(report.requests)?;
-        Ok((report, cpu.as_secs_f64() * 1e6 / f64::from(requests)))
+        Ok(Case {
+            report,
+            cpu: cpu.as_secs_f64() * 1e6 / f64::from(requests),
+            connections,
+        })
+    }
+
+    /// Connections that both releases of the application have accepted so far.
+    /// Each reading opens one more to each of them.
+    async fn application_connections(&self) -> Result<usize, Error> {
+        let mut total = 0;
+        for port in self.ports {
+            let mut connection =
+                Connection::open(&Target::plain(([127, 0, 0, 1], port).into())).await?;
+            let request = connection
+                .request(&Method::GET, HOST, "/connections")
+                .body(empty())?;
+            let body = connection.send(request).await?.into_body();
+            total += std::str::from_utf8(&body.collect().await?.to_bytes())?.parse::<usize>()?;
+        }
+        Ok(total)
     }
 
     async fn throughput(&self) -> Result<(), Error> {
-        println!("server\trun\treq_per_s\tp50_us\tp99_us\tcpu_us_per_req\tfailed\tload_average");
+        println!(
+            "server\trun\treq_per_s\tp50_us\tp99_us\tcpu_us_per_req\tfailed\treconnects\tapp_connections\tload_average"
+        );
         let mut summary = Summary::new("req_per_s");
         for run in 1..=REPEATS {
             for &server in &self.servers {
                 let running = self.start(server).await?;
-                self.warm_up(&running).await?;
-                let (report, cpu) = self.measure(&running, &self.plan(&running)?).await?;
+                self.warm_up(server, &running).await?;
+                let Case {
+                    report,
+                    cpu,
+                    connections,
+                } = self
+                    .measure(server, &running, &self.plan(&running)?)
+                    .await?;
                 summary.add(server, report.throughput());
                 println!(
-                    "{}\t{run}\t{:.0}\t{}\t{}\t{cpu:.1}\t{}\t{}",
+                    "{}\t{run}\t{:.0}\t{}\t{}\t{cpu:.1}\t{}\t{}\t{connections}\t{}",
                     server.name(),
                     report.throughput(),
                     report.latency(500).as_micros(),
                     report.latency(990).as_micros(),
                     report.failures.len(),
+                    report.reconnects,
                     load_average()
                 );
                 running.stop().await?;
@@ -348,7 +414,7 @@ impl Bench {
     async fn latency(&self) -> Result<(), Error> {
         println!("# fixed rate: {LATENCY_RATE} req/s");
         println!(
-            "server\trun\tachieved\tp50_us\tp99_us\tp999_us\tcpu_us_per_req\tfailed\tload_average"
+            "server\trun\tachieved\tp50_us\tp99_us\tp999_us\tcpu_us_per_req\tfailed\treconnects\tapp_connections\tload_average"
         );
         let mut p50 = Summary::new("p50_us");
         let mut p99 = Summary::new("p99_us");
@@ -356,23 +422,28 @@ impl Bench {
         for run in 1..=REPEATS {
             for &server in &self.servers {
                 let running = self.start(server).await?;
-                self.warm_up(&running).await?;
+                self.warm_up(server, &running).await?;
                 let plan = Plan {
                     rate: Some(LATENCY_RATE),
                     ..self.plan(&running)?
                 };
-                let (report, cpu) = self.measure(&running, &plan).await?;
+                let Case {
+                    report,
+                    cpu,
+                    connections,
+                } = self.measure(server, &running, &plan).await?;
                 p50.add(server, report.latency(500).as_secs_f64() * 1e6);
                 p99.add(server, report.latency(990).as_secs_f64() * 1e6);
                 cpu_time.add(server, cpu);
                 println!(
-                    "{}\t{run}\t{:.0}\t{}\t{}\t{}\t{cpu:.1}\t{}\t{}",
+                    "{}\t{run}\t{:.0}\t{}\t{}\t{}\t{cpu:.1}\t{}\t{}\t{connections}\t{}",
                     server.name(),
                     report.throughput(),
                     report.latency(500).as_micros(),
                     report.latency(990).as_micros(),
                     report.latency(999).as_micros(),
                     report.failures.len(),
+                    report.reconnects,
                     load_average()
                 );
                 running.stop().await?;
@@ -389,7 +460,7 @@ impl Bench {
             "# fixed rate: {SWITCH_RATE} req/s, {SWITCHES} switches a run, 1 in 4 takes 100 ms"
         );
         println!(
-            "server\trun\trequests\tfailed\treconnects\tfirst\tsecond\tanswers\tslowest_switch_ms"
+            "server\trun\trequests\tfailed\treconnects\tfirst\tsecond\tanswers\tslowest_switch_ms\tapp_connections"
         );
         for run in 1..=REPEATS {
             for server in self.proxies() {
@@ -401,6 +472,7 @@ impl Bench {
                     ..self.plan(&running)?
                 };
                 let interval = plan.duration / u32::try_from(SWITCHES + 1)?;
+                let before = self.application_connections().await?;
                 let load = tokio::spawn(async move { plan.run().await });
                 let mut answers = Vec::new();
                 let mut slowest = Duration::ZERO;
@@ -411,10 +483,11 @@ impl Bench {
                     slowest = slowest.max(begin.elapsed());
                 }
                 let report = load.await??;
+                let connections = self.application_connections().await? - before - self.ports.len();
                 answers.dedup();
                 let served = |name| report.releases.get(name).copied().unwrap_or_default();
                 println!(
-                    "{}\t{run}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "{}\t{run}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{connections}",
                     server.name(),
                     report.requests,
                     report.failures.len(),
@@ -424,12 +497,7 @@ impl Bench {
                     answers.join(", "),
                     slowest.as_millis()
                 );
-                let mut failures = report.failures;
-                failures.sort_unstable();
-                failures.dedup();
-                for failure in failures {
-                    println!("# {}: {failure}", server.name());
-                }
+                self.record_failures(server, &report);
                 running.stop().await?;
             }
         }
@@ -492,14 +560,18 @@ impl Bench {
                 for _ in 0..MEMORY_CONNECTIONS {
                     let mut connection = Connection::open(&target).await?;
                     let request = connection.request(&Method::GET, HOST, "/").body(empty())?;
-                    connection.send(request).await?;
+                    let status = connection.send(request).await?.status();
+                    if status != StatusCode::OK {
+                        return Err(format!("{} answered {status}", server.name()).into());
+                    }
                     connections.push(connection);
                 }
                 sleep(PAUSE).await;
                 let open = resident_memory(running.process())?;
                 connected.add(server, open);
 
-                self.plan(&running)?.run().await?;
+                let report = self.plan(&running)?.run().await?;
+                self.record_failures(server, &report);
                 let loaded = resident_memory(running.process())?;
                 println!(
                     "{}\t{run}\t{idle:.1}\t{open:.1}\t{loaded:.1}",
@@ -550,6 +622,27 @@ impl Summary {
     }
 }
 
+/// Wait until closed connections have released their ports, so that one case
+/// cannot starve the next. The system keeps each port for 30 to 60 seconds.
+async fn settle() {
+    const ENOUGH: usize = 1_000;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while closing_connections() > ENOUGH {
+        if Instant::now() > deadline {
+            println!(
+                "# warning: {} connections in TIME_WAIT",
+                closing_connections()
+            );
+            return;
+        }
+        sleep(Duration::from_secs(1)).await;
+    }
+}
+
+fn closing_connections() -> usize {
+    output("netstat", &["-an"]).matches("TIME_WAIT").count()
+}
+
 /// Print what a reader needs to judge the numbers, without identifying the machine.
 fn describe_run(scenario: &str, protocol: &str) {
     println!("# scenario: {scenario} {protocol}, preliminary, one machine over loopback");
@@ -574,6 +667,10 @@ fn describe_run(scenario: &str, protocol: &str) {
         println!("# trust store: SSL_CERT_FILE instead of the system certificates");
     }
     println!("# load average before: {}", load_average());
+    println!(
+        "# connections in TIME_WAIT before: {}",
+        closing_connections()
+    );
 }
 
 fn output(program: &str, arguments: &[&str]) -> String {

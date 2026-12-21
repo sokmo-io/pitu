@@ -37,6 +37,7 @@ pub struct Backend {
     payload: Bytes,
     healthy_checks: usize,
     checks: AtomicUsize,
+    connections: AtomicUsize,
     /// Each permit lets one `/events` response send its second and last event.
     pub events: Semaphore,
 }
@@ -50,6 +51,7 @@ impl Backend {
             payload: format!(r#"{{"data":"{}"}}"#, "x".repeat(padding)).into(),
             healthy_checks,
             checks: AtomicUsize::new(0),
+            connections: AtomicUsize::new(0),
             events: Semaphore::new(0),
         })
     }
@@ -63,6 +65,7 @@ impl Backend {
         loop {
             let (stream, _) = listener.accept().await?;
             stream.set_nodelay(true)?;
+            self.connections.fetch_add(1, Ordering::Relaxed);
             let backend = Arc::clone(&self);
             tokio::spawn(async move {
                 let service = service_fn(|request| {
@@ -86,6 +89,11 @@ impl Backend {
                     status = StatusCode::SERVICE_UNAVAILABLE;
                 }
                 full(Bytes::new())
+            }
+            "/connections" => {
+                content_type = "text/plain";
+                let accepted = self.connections.load(Ordering::Relaxed);
+                full(accepted.to_string().into())
             }
             "/request" => {
                 content_type = "text/plain";
