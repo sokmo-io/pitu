@@ -1,6 +1,6 @@
 # Engine prototypes and local benchmarks
 
-**Experimental and unpublished.** This crate helps choose Pitu's engine. It is not the server.
+**Experimental and unpublished.** This crate holds the evidence for choosing hyper as Pitu's engine in [RFC 0002](../docs/rfcs/0002-engine.md), and lets anyone repeat the comparison with Pingora. It is not the server.
 
 `pitu-hyper` and `pitu-pingora` serve the same data path: HTTP/1.1 and HTTP/2 over TLS, host and alias routing, the `www` redirect, a streaming proxy to `127.0.0.1`, replaced forwarding headers and a release switch. They share the routing, header and release code in `src/`. Only `src/hyper_engine.rs` and `src/pingora_engine.rs` differ.
 
@@ -54,4 +54,4 @@ A run checks itself:
 
 All proxies may keep 1,024 idle connections to the application. Caddy's default of 32 is lower than the number of concurrent requests here, so it would open connections constantly.
 
-These runs are **preliminary**. The client, the server and the application share one machine over loopback, so the numbers only compare servers with each other on that machine. They cannot show that Pitu meets the [published targets](../docs/benchmarks.md#targets), which need the documented test bed. Results are in [`results/`](results/).
+These runs are **preliminary**. The client, the server and the application share one machine over loopback, so the numbers only compare servers with each other on that machine. They cannot show that Pitu meets the [published targets](../docs/benchmarks.md#targets), which need the documented test bed. No clean run has been recorded yet. Results will go to `bench/results/`.

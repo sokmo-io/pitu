@@ -1,7 +1,7 @@
 //! Pitu is a web server and reverse proxy in development for Laravel sites on Sokmo.
 //!
 //! The current library validates configuration, resolves host names and
-//! records measurements. Phase 0 will connect these parts to Pingora.
+//! records measurements. A server built on hyper will connect these parts.
 
 pub mod config;
 pub mod metrics;

@@ -14,8 +14,8 @@ flowchart LR
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
 a router, loopback address selection and in-memory metrics. The rest of this
-document describes the intended server. Phase 0 will choose the engine
-(Pingora or hyper with rustls) and add the first network listeners.
+document describes the intended server. It will use hyper with
+rustls, as decided in [RFC 0002](rfcs/0002-engine.md).
 
 ## Request lifecycle
 

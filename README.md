@@ -55,7 +55,7 @@ The agent will manage sites and releases locally. Only Pitu will face the intern
 
 **Early development.** The workspace validates TOML, resolves hosts and aliases, selects loopback addresses and records metrics in memory. The binary checks configuration files. It does not serve traffic yet. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) reserves the name and is owned by the Sokmo maintainers team.
 
-Phase 0 chooses the engine against the [benchmark targets](docs/benchmarks.md). Cloudflare's [Pingora](https://github.com/cloudflare/pingora) is the leading candidate for proxying, but it has no HTTP/3 or ACME yet, so Pitu would add both. The alternative is [hyper](https://hyper.rs) with [rustls](https://github.com/rustls/rustls). A two-site prototype will test automatic HTTPS and release switches under load. Caddy remains Sokmo's default until Pitu meets the targets below.
+Pitu will use [hyper](https://hyper.rs) with [rustls](https://github.com/rustls/rustls) as its engine. [RFC 0002](docs/rfcs/0002-engine.md) explains why it was chosen over Cloudflare's [Pingora](https://github.com/cloudflare/pingora) and what Pitu has to build itself. The choice still has to hold up against the [benchmark targets](docs/benchmarks.md). Experimental [prototypes](bench/README.md) on both engines route two sites and switch releases under load. Automatic HTTPS comes next. Caddy remains Sokmo's default until Pitu meets the targets below.
 
 The [feature inventory](docs/features.md) gives each feature a priority and a phase. The [survey of existing servers](docs/research/existing-servers.md) explains which approaches Pitu can use.
 
@@ -114,7 +114,7 @@ The [survey](docs/research/existing-servers.md) marks prior knowledge with [K] a
 
 | Phase | Goal | Done when |
 | --- | --- | --- |
-| **0. Research** | Prove the idea | A prototype serves two sites with automatic HTTPS and switches releases under load with no failed requests. Published [benchmarks](docs/benchmarks.md) against nginx and Caddy inform the choice of engine and whether to continue. |
+| **0. Research** | Prove the idea | A prototype serves two sites with automatic HTTPS and switches releases under load with no failed requests. Published [benchmarks](docs/benchmarks.md) against nginx and Caddy confirm the choice of engine and inform whether to continue. |
 | **1. Parity** | Do what Sokmo needs from Caddy | Tests for all [Must features](docs/features.md#priorities-and-phases) and every parity check pass in CI and on a test server. |
 | **2. Sokmo integration** | Run behind the panel | The phase 2 Should features work with the agent. It writes and validates configuration and can switch a server from Caddy to Pitu and back. |
 | **3. Beyond Caddy** | Earn the switch | All Should features are in place. The panel uses release switches, metrics and rate limits. Every performance and safety target is met. |

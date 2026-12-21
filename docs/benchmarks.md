@@ -10,7 +10,7 @@ Pitu earns its place in Sokmo only by measuring well against the web servers peo
 | [Caddy](https://caddyserver.com) | What Sokmo uses today; automatic HTTPS |
 | [Apache httpd](https://httpd.apache.org) (event MPM) | Still widely deployed for PHP and Laravel |
 | [Traefik](https://traefik.io) | A modern proxy with automatic HTTPS and metrics |
-| **Pitu** | Compare Pingora with hyper and rustls in phase 0 |
+| **Pitu** | Built on hyper with rustls. Phase 0 also runs the Pingora prototype to confirm [that choice](rfcs/0002-engine.md) |
 
 Each runs its latest stable release, with the closest equivalent configuration: the same TLS certificates and ciphers, HTTP/2 on, access logs on, compression off unless the scenario says otherwise. The configurations live in `bench/servers/`.
 
@@ -61,7 +61,7 @@ The [server survey](research/existing-servers.md) distinguishes optional modules
 | Per-site metrics without parsing logs | Paid (Plus) | No | Partly | Yes | Yes |
 | Configuration validated before reload | `nginx -t` [K] | `configtest` [K] | Yes [K] | Partly | Yes, typed |
 
-Pingora has no HTTP/3 server yet. Development of River, a proxy built on Pingora, is paused. The scenarios above measure HTTP/1.1 and HTTP/2. For either [engine candidate](rfcs/0001-pitu.md#engine), record the separate QUIC implementation used for the HTTP/3 parity check.
+Neither hyper nor Pingora has an HTTP/3 server. The scenarios above measure HTTP/1.1 and HTTP/2. Record the separate QUIC implementation used for the HTTP/3 parity check.
 
 S2 measures handshakes with an existing certificate. Test issuance and renewal of short-lived (six-day) certificates separately from handshake throughput.
 
