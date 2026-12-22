@@ -1,0 +1,83 @@
+# Phase 1 plan: parity
+
+Phase 1 builds the server that Sokmo needs to replace Caddy. It ends when every
+[Must feature](../features.md#priorities-and-phases) has tests and every
+[parity check](../../README.md#parity-with-how-sokmo-uses-caddy) passes in CI
+and on a test server. This page splits the work into slices, one pull request
+each. The order can change. A slice that grows too big is split again.
+
+## What done means for every slice
+
+- Unit tests, table tests for hostile input, and an invariant in the
+  [shared checks](../../crates/pitu/tests/invariants/mod.rs) for any new
+  decision about untrusted input.
+- No `unsafe`, and no input that causes a panic.
+- CI passes, including Rust 1.85, both dependency policies and the fuzz targets.
+- The architecture notes, example file and changelog match the code.
+- The pull request justifies each new dependency.
+
+A slice that serves traffic also needs an integration test over real sockets.
+
+## Slices
+
+Slice 1 does not depend on the engine. The others build on hyper, which the
+Linux benchmarks still have to [confirm](../rfcs/0002-engine.md#how-to-verify).
+
+| # | Slice | Features it completes | Done when |
+| --- | --- | --- | --- |
+| 1 | **Configuration, routing and request checks**, as a library | Host names, Configuration validation (both phase 0) | Errors give line and column. A failed reload keeps the old revision. Ambiguous requests are refused, and forged forwarding headers never reach the application. |
+| 2 | **HTTP/1.1 server** on a plain listener, with a streaming proxy and reload on `SIGHUP` | HTTP/1.1, Loopback TCP, Server-sent events (SSE), Aliases, Canonical host, Unknown hosts, Forwarded headers, Live reload | The [raw socket cases](#raw-socket-cases) pass. A reload under load drops no connection. Events arrive without buffering. |
+| 3 | **RFC for site settings**: limits, trusted proxies, path rules and access rules in the schema | None | The RFC is accepted. Slices 4, 9, 10 and 13 to 16 depend on it. |
+| 4 | **Limits** | Timeouts, Request size, Slow requests, Connection caps | Slow, oversized and excess clients are cut off while other clients are served. |
+| 5 | **TLS and HTTP/2** with certificates from disk | TLS defaults, HTTP/2, Certificate storage | Certificates change without closing connections. The request checks pass over HTTP/2. A TLS name and authority for different sites have a tested rule. |
+| 6 | **ACME HTTP-01** and renewal | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
+| 7 | **ACME TLS-ALPN-01** | ACME TLS-ALPN-01 | Issuance works with port 80 closed. |
+| 8 | **Releases** over a local socket, after an RFC for the protocol | Release switch and rollback, Release health check, Local admin API, Configuration on disk, Passive health checks | A switch at 500 requests per second loses none. An unhealthy candidate leaves the old release active. A restart keeps the active port. |
+| 9 | **Trusted proxies** | Trusted proxies, Laravel trusted proxies | Only a configured peer can state the client address. A Laravel app reports the right address and scheme. |
+| 10 | **Paths and WebSockets** | Path routing, WebSocket passthrough, Reverb | A Reverb client stays connected through a reload. No spelling of a path avoids its rule. |
+| 11 | **Access logs** | Access logs, Log rotation | The panel reads the logs unchanged. A header value cannot forge a log entry. |
+| 12 | **Metrics endpoint** | Prometheus metrics | Unknown hosts create no series. The endpoint is not public. |
+| 13 | **Access rules** | IP rules, Staging authentication, Sensitive paths | Rules hold for encoded and unusual paths. ACME challenges and health probes still work. |
+| 14 | **Rate limits** | Rate limits | Memory stays bounded with many client addresses. |
+| 15 | **Response rules** | Security headers, Immutable assets, Vite, Compression, Conditional and range requests | Headers from the application win where the inventory says so. Event streams are never compressed into a buffer. |
+| 16 | **Maintenance mode** | Maintenance mode | The page is served with the application stopped, and the bypass cookie works. |
+| 17 | **HTTP/3** | HTTP/3 over QUIC | The same tests pass over HTTP/3, with shared certificates, routes and counters. |
+
+Phase 1 then ends with the parity checks on a test server.
+
+## Slice 1 in detail
+
+| Part | Where |
+| --- | --- |
+| Schema, validation and errors with a location | [pitu-config](../../crates/pitu-config/src/lib.rs) |
+| One normal form for a host and port | [authority](../../crates/pitu/src/authority.rs) |
+| Checks on the target, host, body length and `Connection` header | [request](../../crates/pitu/src/request.rs) |
+| Hop-by-hop, forwarding and cookie headers | [forwarding](../../crates/pitu/src/forwarding.rs) |
+| Host lookup | [routing](../../crates/pitu/src/routing.rs) |
+| The complete decision for one request | [proxy](../../crates/pitu/src/proxy.rs) |
+| Atomic reload | [live](../../crates/pitu/src/live.rs) |
+
+The schema does not change, and `pitu` still only checks files. Until slice 9,
+no peer is trusted, so every forwarding header from a client is replaced.
+
+## Raw socket cases
+
+An engine parses a request before Pitu's checks see it. With hyper 1.13.1,
+
+- `Content-Length` together with `Transfer-Encoding: chunked`, in either order,
+  arrives without `Content-Length`. hyper reads the body as chunked and closes
+  the connection after the response. RFC 9112 allows this, and a request hidden
+  in the body does not reach the application. Pitu's refusal does not run.
+- Repeated `Content-Length` headers with the same value arrive as one.
+- Different lengths, a space before the colon and folded headers get a 400
+  from hyper.
+
+Slice 2 turns these into tests that send raw bytes and record what the
+application receives. It must also decide whether to refuse the first case,
+and close the connection after a refused request.
+
+## Open decisions
+
+- **Unknown hosts** get 421, as in the prototypes. [RFC 0001](../rfcs/0001-pitu.md#open-questions) leaves the answer open.
+- **Canonical host** only redirects `www` to the primary name, with 308 as in the prototypes. A site whose primary name starts with `www.` needs a schema change for the other direction. That belongs in slice 3.
+- **A port change in a reload** and a release switch can both set a site's port. Slice 8 must define which one wins.
