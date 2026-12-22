@@ -1,0 +1,142 @@
+//! Dates as seconds since 1970, without a calendar library.
+
+/// The seconds of a date in UTC. Dates before 1970 count as 1970.
+///
+/// Returns nothing for a date that does not exist. A leap second counts as the
+/// first second of the next minute.
+pub(crate) fn unix(date: [u32; 3], time: [u32; 3]) -> Option<u64> {
+    let [year, month, day] = date;
+    let [hour, minute, second] = time;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 28 + u32::from(leap),
+        _ => return None,
+    };
+    if year > 9999 || !(1..=days).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    // Years start in March here, so that the leap day is the last day.
+    let shifted = (month + 9) % 12;
+    let years = u64::from(year + 400) - u64::from(month < 3);
+    let day_of_year = u64::from((153 * shifted + 2) / 5 + day - 1);
+    let days = years * 365 + years / 4 - years / 100 + years / 400 + day_of_year;
+    // The same sum for 1 January 1970, which is in the shifted year 1969.
+    let since = days.saturating_sub(865_565);
+    let seconds = u64::from(hour) * 3600 + u64::from(minute) * 60 + u64::from(second);
+    Some(if days < 865_565 {
+        0
+    } else {
+        since * 86_400 + seconds
+    })
+}
+
+/// Read a number of exactly this many digits from the start of a text.
+pub(crate) fn digits(text: &mut &[u8], count: usize) -> Option<u32> {
+    let (number, rest) = text.split_at_checked(count)?;
+    *text = rest;
+    number.iter().try_fold(0_u32, |sum, &b| {
+        let digit = b.is_ascii_digit().then(|| u32::from(b - b'0'))?;
+        sum.checked_mul(10)?.checked_add(digit)
+    })
+}
+
+fn skip(text: &mut &[u8], expected: &[u8]) -> Option<()> {
+    let (first, rest) = text.split_first()?;
+    *text = rest;
+    expected.contains(first).then_some(())
+}
+
+/// Read a date of RFC 3339, such as `2026-12-28T10:00:00Z`.
+pub(crate) fn rfc3339(text: &str) -> Option<u64> {
+    let text = &mut text.as_bytes();
+    let year = digits(text, 4)?;
+    skip(text, b"-")?;
+    let month = digits(text, 2)?;
+    skip(text, b"-")?;
+    let day = digits(text, 2)?;
+    skip(text, b"Tt ")?;
+    let hour = digits(text, 2)?;
+    skip(text, b":")?;
+    let minute = digits(text, 2)?;
+    skip(text, b":")?;
+    let second = digits(text, 2)?;
+    let local = unix([year, month, day], [hour, minute, second])?;
+    if text.first() == Some(&b'.') {
+        *text = &text[1..];
+        let end = text.iter().position(|b| !b.is_ascii_digit())?;
+        if end == 0 {
+            return None;
+        }
+        *text = &text[end..];
+    }
+    let (&sign, rest) = text.split_first()?;
+    *text = rest;
+    if matches!(sign, b'Z' | b'z') {
+        return text.is_empty().then_some(local);
+    }
+    let hours = digits(text, 2)?;
+    skip(text, b":")?;
+    let minutes = digits(text, 2)?;
+    if !text.is_empty() || hours > 23 || minutes > 59 {
+        return None;
+    }
+    let ahead = u64::from(hours) * 3600 + u64::from(minutes) * 60;
+    match sign {
+        b'+' => Some(local.saturating_sub(ahead)),
+        b'-' => Some(local + ahead),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_counted_in_seconds() {
+        for (text, expected) in [
+            ("1970-01-01T00:00:00Z", 0),
+            ("1970-03-01T00:00:00Z", 5_097_600),
+            ("2000-02-29T12:30:01Z", 951_827_401),
+            ("2026-12-22T00:00:00Z", 1_797_897_600),
+            ("2026-12-22t00:00:00.123z", 1_797_897_600),
+            ("2026-12-22T02:00:00+02:00", 1_797_897_600),
+            ("2026-12-21T18:30:00-05:30", 1_797_897_600),
+            ("2016-12-31T23:59:60Z", 1_483_228_800),
+            ("1969-12-31T23:59:59Z", 0),
+            ("0000-01-01T00:00:00Z", 0),
+            ("9999-12-31T23:59:59Z", 253_402_300_799),
+        ] {
+            assert_eq!(rfc3339(text), Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn other_texts_are_no_dates() {
+        for text in [
+            "",
+            "2026",
+            "2026-12-22",
+            "2026-12-22T00:00:00",
+            "2026-12-22T00:00:00.Z",
+            "2026-12-22T00:00:00.1",
+            "2026-12-22T00:00:00Zx",
+            "2026-13-22T00:00:00Z",
+            "2026-00-22T00:00:00Z",
+            "2026-02-29T00:00:00Z",
+            "2100-02-29T00:00:00Z",
+            "2026-12-00T00:00:00Z",
+            "2026-12-22T24:00:00Z",
+            "2026-12-22T00:60:00Z",
+            "2026-12-22T00:00:61Z",
+            "2026-12-22T00:00:00+24:00",
+            "2026-12-22T00:00:00+0100",
+            "+026-12-22T00:00:00Z",
+            "2026-12-22T00:00:00\u{e9}",
+        ] {
+            assert_eq!(rfc3339(text), None, "{text}");
+        }
+    }
+}

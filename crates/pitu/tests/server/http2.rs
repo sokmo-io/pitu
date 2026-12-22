@@ -712,8 +712,11 @@ fn stopping_finishes_open_requests_and_closes_unused_connections() {
 #[test]
 fn damaged_frames_reach_no_other_site_and_leave_nothing_behind() {
     let app = App::echo("");
-    let (proxy, client, _certificates) = serve("damaged", &site(app.port, ""));
-    let bystander = Bystander::start(&proxy);
+    // The bystander uses plain HTTP, so its site has no certificate.
+    let other = format!("[[sites]]\nhost = 'other'\nport = {}\n", app.port);
+    let config = site(app.port, "") + &other;
+    let (proxy, client, _certificates) = serve("damaged", &config);
+    let bystander = Bystander::asking(&proxy, "other");
     // Marsaglia's xorshift64. A failure repeats on every machine.
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
     let mut below = |limit: usize| {

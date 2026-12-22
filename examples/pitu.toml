@@ -6,6 +6,14 @@ header_seconds = 10
 header_kib = 32
 idle_seconds = 60
 
+[acme]
+email = "admin@example.com"
+# For tests. Browsers do not trust these certificates. Without this line, Pitu
+# uses Let's Encrypt itself.
+directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
+profile = "shortlived"
+storage = "/var/lib/pitu/acme"
+
 [[sites]]
 host = "example.com"
 aliases = ["example.org"]

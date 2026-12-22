@@ -30,5 +30,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "certificate"
+path = "fuzz_targets/certificate.rs"
+test = false
+doc = false
+bench = false
+
 # Separate from the main workspace, because fuzzing needs a nightly compiler.
 [workspace]

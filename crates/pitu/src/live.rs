@@ -5,6 +5,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use tokio::sync::Notify;
+
+use crate::acme::Challenges;
 use crate::certificates::{Folder, Problem};
 use crate::config::{Config, ConfigError, LoadError};
 use crate::routing::Router;
@@ -14,7 +17,7 @@ use crate::tls::Certificates;
 /// it.
 #[derive(Debug)]
 pub struct Revision {
-    router: Router<'static>,
+    router: Arc<Router<'static>>,
     certificates: Certificates,
 }
 
@@ -54,6 +57,9 @@ pub struct Live {
     /// Changes after `current` does.
     version: AtomicUsize,
     reloading: Mutex<()>,
+    /// Tells the part that gets certificates about a new configuration.
+    reloaded: Notify,
+    challenges: Challenges,
     open_files: u64,
     cores: usize,
 }
@@ -91,7 +97,7 @@ impl Live {
 
     fn start(router: Router<'static>, certificates: Certificates, folder: Option<Folder>) -> Self {
         let revision = Revision {
-            router,
+            router: Arc::new(router),
             certificates,
         };
         Self {
@@ -99,6 +105,8 @@ impl Live {
             folder,
             version: AtomicUsize::new(0),
             reloading: Mutex::new(()),
+            reloaded: Notify::new(),
+            challenges: Challenges::default(),
             open_files: u64::MAX,
             cores: 1,
         }
@@ -145,13 +153,53 @@ impl Live {
             Some(folder) => folder.load(router.config(), &current.certificates),
             None => Default::default(),
         };
+        self.publish(Arc::new(router), certificates);
+        self.reloaded.notify_one();
+        Ok(Reloaded { lowered, problems })
+    }
+
+    /// Read the certificate of one site again, after a new one was issued.
+    pub(crate) fn refresh(&self, id: &str) -> Vec<Problem> {
+        let _reloading = self
+            .reloading
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let Some(folder) = &self.folder else {
+            return Vec::new();
+        };
+        let current = self.current();
+        let last = &current.certificates;
+        let (certificates, problems) = folder.refresh(current.config(), last, id);
+        self.publish(Arc::clone(&current.router), certificates);
+        problems
+    }
+
+    /// Only for the holder of the `reloading` lock.
+    fn publish(&self, router: Arc<Router<'static>>, certificates: Certificates) {
         let revision = Arc::new(Revision {
             router,
             certificates,
         });
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = revision;
         self.version.fetch_add(1, Ordering::Release);
-        Ok(Reloaded { lowered, problems })
+    }
+
+    /// Whether the certificate of a site is not for Pitu to get, because the
+    /// operator provides it or there is no HTTPS.
+    pub(crate) fn provides(&self, id: &str) -> bool {
+        self.folder
+            .as_ref()
+            .is_none_or(|folder| folder.provides(id))
+    }
+
+    /// Wait for the next configuration.
+    pub(crate) async fn reloaded(&self) {
+        self.reloaded.notified().await;
+    }
+
+    /// The answers for issuers that check a name.
+    pub fn challenges(&self) -> &Challenges {
+        &self.challenges
     }
 }
 
@@ -182,6 +230,11 @@ impl View {
     fn read(live: &Live) -> (usize, Held) {
         let version = live.version.load(Ordering::Acquire);
         (version, Arc::new(live.current()))
+    }
+
+    /// What this is a view of.
+    pub fn live(&self) -> &Live {
+        &self.live
     }
 
     /// The same as [`Live::current`]. A finished reload is always seen.

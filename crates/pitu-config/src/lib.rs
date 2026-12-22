@@ -4,6 +4,7 @@
 //! [`Config::validate`] for configurations assembled in memory. A configuration
 //! describes the entire server.
 
+mod acme;
 mod error;
 mod limits;
 
@@ -18,6 +19,7 @@ use toml::de::DeTable;
 
 use limits::{out_of_range, port};
 
+pub use acme::Acme;
 pub use error::{ConfigError, LoadError, Location};
 pub use limits::{Limits, Server};
 
@@ -28,6 +30,9 @@ pub struct Config {
     /// Settings that apply before Pitu knows the site of a request.
     #[serde(default)]
     pub server: Server,
+    /// Automatic certificates. Without it, Pitu asks nobody for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acme: Option<Acme>,
     /// At least one site must be present.
     pub sites: Vec<Site>,
 }
@@ -67,6 +72,12 @@ impl Site {
     /// Names that route directly to the application.
     pub fn hosts(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.host.as_str()).chain(self.aliases.iter().map(String::as_str))
+    }
+
+    /// Every name of the site, with those that redirect.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.hosts()
+            .chain(self.redirect_from.iter().map(String::as_str))
     }
 }
 
@@ -138,6 +149,9 @@ impl Config {
 
     fn check(&self) -> Result<(), Invalid> {
         self.server.check()?;
+        if let Some(acme) = &self.acme {
+            acme.check()?;
+        }
         if self.sites.is_empty() {
             return Err(Invalid {
                 key: Key::Sites,
@@ -207,6 +221,7 @@ enum Key {
     Server(&'static str),
     /// An address in one of the two lists.
     Address(&'static str, usize),
+    Acme(&'static str),
     Sites,
     Site(usize, Field),
 }
@@ -233,6 +248,7 @@ impl Key {
                 let addresses = document.get("server")?.get_ref().get(key)?;
                 addresses.get_ref().get(index)?
             }
+            Self::Acme(key) => document.get("acme")?.get_ref().get(key)?,
             Self::Sites => document.get("sites")?,
             Self::Site(index, field) => {
                 let site = site(index)?;

@@ -172,7 +172,7 @@ impl Certificate {
 }
 
 /// The certificates of one revision.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Certificates {
     names: HashMap<String, Arc<Certificate>>,
     sites: HashMap<String, Arc<Certificate>>,
@@ -194,6 +194,13 @@ impl Certificates {
             self.names.insert(name.clone(), Arc::clone(&certificate));
         }
         self.sites.insert(site, certificate);
+    }
+
+    /// Forget the certificate of a site.
+    pub(crate) fn remove(&mut self, site: &str) {
+        if let Some(old) = self.sites.remove(site) {
+            self.names.retain(|_, other| !Arc::ptr_eq(other, &old));
+        }
     }
 
     /// The certificate of a site, by its id.

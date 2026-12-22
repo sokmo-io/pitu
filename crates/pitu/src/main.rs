@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pitu::acme::Manager;
 use pitu::certificates::{self, Folder, Problem};
 use pitu::config::{Config, LoadError};
 use pitu::cores;
@@ -30,8 +31,9 @@ Usage: pitu --check <config> [--certificates <folder>]
       --serve <config>  Serve the sites. Experimental: do not use it in
                         production
       --certificates <folder>
-                        Folder with <site id>.crt and <site id>.key for each
-                        site. The default is /var/lib/pitu/certs
+                        Folder with <site id>.crt and <site id>.key for sites
+                        with their own files. The default is
+                        /var/lib/pitu/certs
       --listen <address>
                         Serve plain HTTP on this address only
       --listen-https <address>
@@ -171,6 +173,11 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         live
     };
     let live = Arc::new(live.with_open_files(open_files, cores));
+    // An issuer always asks over plain HTTP first.
+    let automatic = !http.is_empty() && !https.is_empty();
+    if live.current().config().acme.is_some() && !automatic {
+        eprintln!("No certificate is requested, because that needs both HTTP and HTTPS");
+    }
     // Only for signals, reloads and new connections. Requests run on the cores.
     let runtime = runtime::Builder::new_current_thread()
         .enable_all()
@@ -191,6 +198,12 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
             }
         }
 
+        let _manager = if automatic {
+            let report = |line: &str| eprintln!("{line}");
+            Some(Manager::start(Arc::clone(&live), Arc::default(), report)?)
+        } else {
+            None
+        };
         let reloads = reload(hangup, Arc::clone(&live), path.to_owned(), open_files);
         tokio::spawn(reloads);
         let shutdown = async move {

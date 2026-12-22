@@ -15,25 +15,24 @@ Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
 request checks, a router, header rules for the proxy, limits on time and size,
 atomic reload, in-memory metrics and an experimental [server](../crates/pitu/src/server.rs) for
-development. It speaks HTTP/1.1 and HTTP/2, has [TLS](#tls-and-http2) with certificates from disk and
-runs [one runtime for each core](#cores). The rest of this document describes the intended server. It uses
-hyper and rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
+development. It speaks HTTP/1.1 and HTTP/2, has [TLS](#tls-and-http2) with certificates from disk
+or [from an issuer](#automatic-certificates), and runs [one runtime for each core](#cores).
+The rest of this document describes the intended server. It uses hyper and rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
 [phase 1 plan](plans/phase-1.md) lists what works and what comes next.
 
 ## Request lifecycle
 
 1. **Accept the connection.** Pitu selects a certificate using the TLS server
-   name. The certificate manager will obtain certificates for configured names,
-   including redirects, via ACME HTTP-01 or TLS-ALPN-01. It will use each
-   certificate's lifetime to schedule renewal, including for short-lived
-   [six-day certificates](features.md#tls-and-certificates).
+   name. [Automatic certificates](#automatic-certificates) cover all configured
+   names, including redirects. They use ACME HTTP-01 today, and TLS-ALPN-01 later.
 2. **Resolve the site.** For each request, read the HTTP/1.1 `Host` header
    or the HTTP/2 or HTTP/3 `:authority`. The [router](../crates/pitu/src/routing.rs)
    ignores ASCII case, an optional final dot and a valid port. An unknown
    host never falls through to the first site. The [request checks](#request-checks)
    refuse malformed or conflicting authorities first.
-3. **Redirect or proxy.** For a name in `redirect_from`, use the configured
-   primary name and retain the path and query. An alias serves the site
+3. **Redirect or proxy.** Answer the [check of an issuer](#automatic-certificates)
+   first. Send plain HTTP to HTTPS if the name has a certificate. For a name in
+   `redirect_from`, use the configured primary name and retain the path and query. An alias serves the site
    directly. Apply the site's size limits and timeouts, then forward to
    `127.0.0.1` on the active release's port. Derive the client address and
    scheme from the connection and replace untrusted forwarding headers.
@@ -47,7 +46,7 @@ hyper and rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
 ### Request checks
 
 [`proxy::decide`](../crates/pitu/src/proxy.rs) takes the parsed request and
-facts about the connection. It returns the site, a redirect or a refusal. It
+facts about the connection. It returns the site, a redirect, the answer to a check of an issuer or a refusal. It
 does no input or output and does not depend on the engine.
 
 | Request | Answer |
@@ -181,6 +180,36 @@ HTTP/1.1 remembers nothing, so it needs no copy. A
 
 Trailers, the fields after a body, are dropped in both directions and over both
 protocols. They arrive when every decision has been made.
+
+## Automatic certificates
+
+[`acme`](../crates/pitu/src/acme.rs) runs on one thread of its own, with its own
+runtime. It works on at most four sites at a time, and a slow issuer never holds
+up a request. A new certificate is published like a [reload](#what-cores-share), but with
+the routes that are in use. So a handshake finds it like any other certificate, with one
+lookup and without a lock.
+
+- **One order.** Pitu makes a new key for each certificate, asks for an order, answers a
+  check for each name, and downloads the chain. It writes each step to disk before the
+  next one, so a restart goes on with the open order in place of a new one.
+- **The answer to a check.** The issuer asks for
+  `/.well-known/acme-challenge/<token>` over plain HTTP. `proxy::decide` answers only if
+  Pitu waits for that token and name, before redirects and later rules. The path is never
+  a file. Pitu compares the token with every open one, all in full, so the time of an
+  answer says nothing about them. Only such a path takes the lock on the list. Any other
+  challenge path goes the normal way.
+- **The way to the issuer.** Only `https`, with the authorities of the system. A request
+  ends after 30 seconds and an answer after 256 KiB. Redirects are not followed, and an
+  issuer cannot send Pitu to plain HTTP. A new certificate must fit its key and names
+  before Pitu uses it.
+- **Limits of the issuer.** Pauses [grow](configuration.md#automatic-certificates) and have
+  a random part. Two certificates for the same names are at least a sixth of their
+  lifetime apart, at most six hours, whatever the clock or the issuer says. If the issuer
+  is busy, all sites wait. A renewal names the certificate that it replaces, which Let's
+  Encrypt does not count.
+- **Files.** The folders have mode `0700` and the files `0600`. Each is written under
+  another name, flushed and renamed. The names come from the `id` of a site and a hash of
+  the directory address, and never from an answer.
 
 ## Cores
 
@@ -324,7 +353,7 @@ complete file. The checker rejects unknown fields, empty site lists,
 numbers outside their range, invalid DNS names and name collisions, including
 names that redirect.
 An error gives the file, line and column.
-It looks at the certificates on disk and prints every problem with them. It does not
+It looks at the certificates on disk and their dates, and prints every problem. It does not
 contact upstreams, check DNS or request certificates.
 
 For a reload, the agent will write a complete TOML revision to a temporary
@@ -368,7 +397,7 @@ weight as busy ones.
 - **Site boundaries.** Only the agent assigns application ports. Loopback
   alone cannot distinguish a site from another local service. The agent
   must verify port ownership before requesting a switch. Certificate keys are
-  in `/var/lib/pitu/certs`, outside site directories. Pitu refuses a key that other
+  in `/var/lib/pitu/certs` and `/var/lib/pitu/acme`, outside site directories. Pitu refuses a key that other
   users can use, and no message contains any part of one.
 - **Rust code.** Both crates inherit `unsafe_code = "forbid"`. This covers
   Pitu's own code. Dependencies need separate review and advisory checks.

@@ -274,7 +274,13 @@ fn the_file_can_name_several_addresses() {
     let server = format!(
         "[server]\nhttp = ['127.0.0.1:{first}', '[::]:{second}']\nhttps = ['[::]:{third}']\n"
     );
-    fs::write(&config, server.clone() + &revision(app.port)).unwrap();
+    // This site has no certificate, so it stays on HTTP.
+    let plain = format!(
+        "[[sites]]\nhost = 'plain.example.com'\nport = {}\n",
+        app.port
+    );
+    let sites = revision(app.port) + &plain;
+    fs::write(&config, server.clone() + &sites).unwrap();
     let certificates = Certificates::new("addresses");
     let client = certificates.issue("example.com", &["example.com"]);
     let mut command = Command::new(BINARY);
@@ -291,10 +297,17 @@ fn the_file_can_name_several_addresses() {
     let mut wire = connect(&client.config(), secured, "example.com").unwrap();
     assert_eq!(wire.ask(get("/")).0, 200);
     assert_eq!(pitu.address.port(), first);
+    let plain = "GET / HTTP/1.1\r\nHost: plain.example.com\r\n\r\n";
     // The second address accepts IPv4 too, and the application gets IPv4.
     for port in ports {
         let mut client = Wire::open(([127, 0, 0, 1], port).into());
-        assert_eq!(client.ask(get("/")).0, 200);
+        client.send(get("/a?b"));
+        let head = client.head().unwrap();
+        assert_eq!(status(&head), 308);
+        let secured = format!("https://example.com:{third}/a?b");
+        assert_eq!(header(&head, "location"), Some(secured.as_str()));
+        client.body(&head).unwrap();
+        assert_eq!(client.ask(plain).0, 200);
         let head = app.heads().pop().unwrap();
         assert_eq!(header(&head, "x-forwarded-for"), Some("127.0.0.1"));
         let port = port.to_string();
@@ -307,7 +320,7 @@ fn the_file_can_name_several_addresses() {
     assert!(error.contains("Restart Pitu"), "{error}");
     assert_eq!(pitu.message(), "Keeping the previous configuration");
     let mut client = Wire::open(pitu.address);
-    assert_eq!(client.ask(get("/")).0, 200);
+    assert_eq!(client.ask(plain).0, 200);
 }
 
 #[test]

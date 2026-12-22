@@ -3,11 +3,14 @@
 //! Only the port comes from the site. The request cannot select an address.
 
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::sync::Arc;
 
+use http::Method;
 use http::header::HeaderValue;
 use http::request::Parts;
 use http::uri::Scheme;
 
+use crate::acme::Challenges;
 use crate::config::Site;
 use crate::forwarding::{self, Peer};
 use crate::request::{Refusal, announced_length, validate};
@@ -18,6 +21,17 @@ pub fn upstream(site: &Site) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, site.port)
 }
 
+/// What a request without TLS can be told about HTTPS.
+#[derive(Clone, Copy)]
+pub struct Https<'a> {
+    /// The port for HTTPS, if Pitu serves it.
+    pub port: Option<u16>,
+    /// Whether there is a certificate for a name.
+    pub covers: &'a dyn Fn(&str) -> bool,
+    /// Answers for an issuer.
+    pub challenges: &'a Challenges,
+}
+
 /// The outcome for a request that passed every check.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action<'a> {
@@ -25,6 +39,8 @@ pub enum Action<'a> {
     Proxy(&'a Site),
     /// Answer with a permanent redirect to this URL.
     Redirect(HeaderValue),
+    /// Answer an issuer that checks who controls the name.
+    Challenge(Arc<str>),
 }
 
 /// Check and route one request, and prepare its headers for the application.
@@ -34,6 +50,7 @@ pub enum Action<'a> {
 /// Returns the reason to refuse the request. Its headers may have changed.
 pub fn decide<'a>(
     router: &'a Router<'_>,
+    https: Https<'_>,
     request: &mut Parts,
     peer: &Peer<'_>,
 ) -> Result<Action<'a>, Refusal> {
@@ -44,7 +61,28 @@ pub fn decide<'a>(
         None if request.uri.scheme() == Some(&Scheme::HTTPS) => return Err(Refusal::NotSecured),
         _ => {}
     }
-    match router.route(&authority).ok_or(Refusal::UnknownHost)? {
+    let route = router.route(&authority).ok_or(Refusal::UnknownHost)?;
+    // Before every other rule, because the answer proves control of the name
+    // and nothing else.
+    if matches!(request.method, Method::GET | Method::HEAD) {
+        let answer = https.challenges.find(authority.host(), request.uri.path());
+        if let Some(answer) = answer {
+            return Ok(Action::Challenge(answer));
+        }
+    }
+    let host = match route {
+        Route::Proxy(_) => authority.host(),
+        Route::Redirect(primary) => primary,
+    };
+    // A site without a certificate stays on HTTP, where the issuer can reach it.
+    let secure = https
+        .port
+        .filter(|_| peer.names.is_none() && (https.covers)(host));
+    if let Some(port) = secure {
+        let port = Some(port).filter(|&port| port != 443);
+        return location("https", host, port, request);
+    }
+    match route {
         Route::Proxy(site) => {
             let host = authority.to_string();
             forwarding::prepare(&mut request.headers, &host, peer)?;
@@ -55,31 +93,56 @@ pub fn decide<'a>(
             }
             Ok(Action::Proxy(site))
         }
-        Route::Redirect(primary) => {
-            let scheme = peer.scheme();
-            let port = authority.port().map(|port| format!(":{port}"));
-            let port = port.unwrap_or_default();
-            // The target "*" has no path of its own.
-            let path = Some(request.uri.path()).filter(|path| path.starts_with('/'));
-            let path = path.unwrap_or("/");
-            let query = request.uri.query().map(|query| format!("?{query}"));
-            let query = query.unwrap_or_default();
-            HeaderValue::try_from(format!("{scheme}://{primary}{port}{path}{query}"))
-                .map(Action::Redirect)
-                .map_err(|_| Refusal::InvalidTarget)
-        }
+        Route::Redirect(primary) => location(peer.scheme(), primary, authority.port(), request),
     }
+}
+
+/// A redirect to the same path on another scheme, host or port.
+fn location<'a>(
+    scheme: &str,
+    host: &str,
+    port: Option<u16>,
+    request: &Parts,
+) -> Result<Action<'a>, Refusal> {
+    let port = port.map(|port| format!(":{port}")).unwrap_or_default();
+    // The target "*" has no path of its own.
+    let path = Some(request.uri.path()).filter(|path| path.starts_with('/'));
+    let path = path.unwrap_or("/");
+    let query = request.uri.query().map(|query| format!("?{query}"));
+    let query = query.unwrap_or_default();
+    HeaderValue::try_from(format!("{scheme}://{host}{port}{path}{query}"))
+        .map(Action::Redirect)
+        .map_err(|_| Refusal::InvalidTarget)
 }
 
 #[cfg(test)]
 mod tests {
-    use http::{Method, Request, Version};
+    use http::{Request, Version};
 
     use super::*;
     use crate::config::Config;
     use crate::tls::Names;
 
+    /// A server without HTTPS.
+    fn plain(challenges: &Challenges) -> Https<'_> {
+        Https {
+            port: None,
+            covers: &|_| true,
+            challenges,
+        }
+    }
+
     fn decide_for(host: &str, target: &str, secure: bool) -> Result<String, Refusal> {
+        let challenges = Challenges::default();
+        decide_with(plain(&challenges), host, target, secure)
+    }
+
+    fn decide_with(
+        https: Https<'_>,
+        host: &str,
+        target: &str,
+        secure: bool,
+    ) -> Result<String, Refusal> {
         let config = Config::parse(include_str!("../../../examples/pitu.toml")).unwrap();
         let router = Router::new(&config).unwrap();
         let method = if target == "*" {
@@ -107,7 +170,8 @@ mod tests {
             port: if secure { 443 } else { 80 },
             names: secure.then_some(&names),
         };
-        Ok(match decide(&router, &mut request, &peer)? {
+        Ok(match decide(&router, https, &mut request, &peer)? {
+            Action::Challenge(answer) => format!("answer {answer}"),
             Action::Redirect(location) => location.to_str().unwrap().to_owned(),
             Action::Proxy(site) => {
                 assert_eq!(request.headers["x-forwarded-for"], "192.0.2.1");
@@ -163,6 +227,144 @@ mod tests {
     }
 
     #[test]
+    fn plain_requests_move_to_https_once_there_is_a_certificate() {
+        let challenges = Challenges::default();
+        for (port, names, host, target, secure, expected) in [
+            (
+                443,
+                &["example.com"][..],
+                "example.com",
+                "/a?b=c",
+                false,
+                "https://example.com/a?b=c",
+            ),
+            (
+                443,
+                &["example.com"],
+                "Example.com.:80",
+                "/",
+                false,
+                "https://example.com/",
+            ),
+            (
+                8443,
+                &["example.com"],
+                "example.com:8080",
+                "/",
+                false,
+                "https://example.com:8443/",
+            ),
+            (
+                443,
+                &["example.com"],
+                "example.com",
+                "*",
+                false,
+                "https://example.com/",
+            ),
+            // One step instead of two, even if the old name has no certificate.
+            (
+                443,
+                &["example.com"],
+                "www.example.com",
+                "/a",
+                false,
+                "https://example.com/a",
+            ),
+            // An alias keeps its own name.
+            (
+                443,
+                &["example.com", "example.org"],
+                "example.org",
+                "/",
+                false,
+                "https://example.org/",
+            ),
+            // No certificate yet, or only for other names.
+            (
+                443,
+                &[],
+                "example.com",
+                "/",
+                false,
+                "127.0.0.1:8001 for example.com",
+            ),
+            (
+                443,
+                &["example.com"],
+                "example.org",
+                "/",
+                false,
+                "127.0.0.1:8001 for example.org",
+            ),
+            (
+                443,
+                &["www.example.com"],
+                "www.example.com",
+                "/a",
+                false,
+                "http://example.com/a",
+            ),
+            // Already there.
+            (
+                443,
+                &["example.com"],
+                "example.com",
+                "/",
+                true,
+                "127.0.0.1:8001 for example.com",
+            ),
+        ] {
+            let https = Https {
+                port: Some(port),
+                covers: &|host| names.contains(&host),
+                challenges: &challenges,
+            };
+            let decision = decide_with(https, host, target, secure);
+            assert_eq!(decision.unwrap(), expected, "{host}{target}");
+        }
+        let https = Https {
+            port: Some(443),
+            covers: &|_| true,
+            challenges: &challenges,
+        };
+        let decision = decide_with(https, "example.net", "/", false);
+        assert_eq!(decision, Err(Refusal::UnknownHost));
+    }
+
+    #[test]
+    fn a_challenge_comes_before_every_redirect() {
+        let challenges = Challenges::default();
+        let _first = challenges.wait("example.com", "token", "one").unwrap();
+        let _second = challenges.wait("www.example.com", "token", "two").unwrap();
+        let https = Https {
+            port: Some(443),
+            covers: &|_| true,
+            challenges: &challenges,
+        };
+        let path = "/.well-known/acme-challenge/token";
+        for secure in [false, true] {
+            for (host, expected) in [("example.com", "one"), ("WWW.Example.com:80", "two")] {
+                let decision = decide_with(https, host, path, secure);
+                assert_eq!(decision.unwrap(), format!("answer {expected}"));
+            }
+        }
+        // Everything else follows the rules like a normal path.
+        for (host, path) in [
+            ("shop.example.com", path),
+            ("example.com", "/.well-known/acme-challenge/other"),
+            ("example.com", "/.well-known/acme-challenge/"),
+            ("example.com", "/.well-known/acme-challenge/token/"),
+            ("example.com", "/.well-known/acme-challenge/../../token"),
+        ] {
+            let decision = decide_with(https, host, path, false);
+            assert_eq!(decision.unwrap(), format!("https://{host}{path}"));
+        }
+        let decision = decide_with(https, "example.net", path, false);
+        assert_eq!(decision, Err(Refusal::UnknownHost));
+    }
+
+    #[test]
     fn a_body_may_be_as_large_as_the_limit_of_its_site() {
         let input = "[[sites]]\nhost = 'small'\nport = 1\nlimits = { body_mib = 1 }\n\
                      redirect_from = ['old']\n[[sites]]\nhost = 'large'\nport = 2\n";
@@ -173,6 +375,7 @@ mod tests {
             port: 80,
             names: None,
         };
+        let challenges = Challenges::default();
         let large = Err(Refusal::BodyTooLarge);
         for (host, name, value, expected) in [
             ("small", "content-length", "0", Ok(())),
@@ -196,7 +399,7 @@ mod tests {
         ] {
             let request = Request::post("/").header("host", host).header(name, value);
             let mut request = request.body(()).unwrap().into_parts().0;
-            let decision = decide(&router, &mut request, &peer).map(drop);
+            let decision = decide(&router, plain(&challenges), &mut request, &peer).map(drop);
             assert_eq!(decision, expected, "{host} {name}: {value}");
         }
     }
@@ -217,6 +420,7 @@ mod tests {
         let router = Router::new(&config).unwrap();
         // The certificate of the first site lacks one of its aliases.
         let names = Names::from_iter(["example.com", "www.example.com"]);
+        let challenges = Challenges::default();
         let other = Err(Refusal::OtherCertificate);
         for (version, target, host, secure, expected) in [
             (Version::HTTP_11, "/", Some("example.com"), true, Ok(())),
@@ -282,7 +486,7 @@ mod tests {
                 port: 443,
                 names: secure.then_some(&names),
             };
-            let decision = decide(&router, &mut request, &peer).map(drop);
+            let decision = decide(&router, plain(&challenges), &mut request, &peer).map(drop);
             assert_eq!(decision, expected, "{target} for {host:?}");
         }
     }

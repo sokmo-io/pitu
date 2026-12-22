@@ -2,12 +2,15 @@
 //!
 //! The library validates and reloads configuration, checks requests, resolves
 //! host names, limits time and size, and records measurements. [`server`] connects these parts to
-//! hyper. The other modules do not depend on the engine.
+//! hyper. [`acme`] gets certificates on a thread of its own. The other modules do
+//! not depend on the engine.
 
+pub mod acme;
 pub mod authority;
 pub mod certificates;
 pub mod config;
 pub mod cores;
+mod dates;
 pub mod forwarding;
 pub mod limits;
 pub mod live;
@@ -23,3 +26,4 @@ pub mod server;
 pub mod streams;
 pub mod tls;
 pub mod watch;
+pub mod x509;

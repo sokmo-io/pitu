@@ -26,6 +26,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - 421 for a request whose host does not belong to the site and certificate of its TLS connection.
 - Session tickets that work on every core. Their keys change every six hours.
 - The option `--listen-https`, beside `--listen`.
+- Automatic certificates over ACME HTTP-01, turned on with an [`[acme]` table](docs/configuration.md#automatic-certificates). Pitu renews when the issuer suggests it or with a third of the lifetime left, and an open order survives a restart. Your own files win.
+- A `status.json` and a log line that report a failed renewal while there is time to act.
 - Property tests and fuzz targets for requests and configurations, run in CI.
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).
@@ -33,6 +35,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Plain HTTP answers 308 to HTTPS for each name that has a certificate.
+- `pitu --check` and a reload report a certificate that has expired or is not valid yet.
 - Pitu listens on port 443 too, unless `https`, `--listen` or `--listen-https` says otherwise.
 - Trailers after a body are dropped in both directions.
 - Fewer memory allocations for the headers of each request.

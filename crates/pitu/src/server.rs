@@ -1,6 +1,7 @@
 //! The HTTP server and streaming proxy, built on hyper and rustls.
 //!
-//! Only this module and the one below it know the engine. They ask
+//! Only this module, the one below it and the client for certificates in
+//! [`acme`](crate::acme) know the engine. They ask
 //! [`proxy::decide`] what to do with a request, move the bytes and apply the
 //! [`limits`]. One thread accepts all connections and applies the cap.
 //! [`Cores`] serve them. `secured` adds TLS and HTTP/2.
@@ -37,7 +38,7 @@ use crate::limits::{self, MAX_WAITING, Pace};
 use crate::live::{Live, View};
 use crate::load::{Load, Taken};
 use crate::pool::Pool;
-use crate::proxy::{self, Action, upstream};
+use crate::proxy::{self, Action, Https, upstream};
 use crate::streams;
 use crate::tls::Certificate;
 use crate::watch::{Alarm, Watch, Watched};
@@ -111,12 +112,17 @@ impl Server {
         for listener in &listeners {
             ports.push(listener.local_addr()?.port());
         }
+        // Where plain requests are sent once their site has a certificate.
+        let secured = &ports[plain..];
+        let https = secured.iter().find(|&&port| port == 443);
+        let https = https.or(secured.first()).copied();
         let pools: Arc<[_]> = load.cores.iter().map(|_| Pool::default()).collect();
         let mut cores = Cores::start(&load.cores, drain, |core| {
             let gateway = Arc::new(Gateway {
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
                 pools: Arc::clone(&pools),
+                https,
                 core,
             });
             move |client, stopping| Arc::clone(&gateway).connection(client, stopping)
@@ -242,6 +248,8 @@ struct Gateway {
     /// The unused connections of every core. A core uses only its own, but can
     /// close any of them to stay below the cap.
     pools: Arc<[Pool<Route, client::SendRequest<Upload<Incoming>>>]>,
+    /// The port for HTTPS, if there is one.
+    https: Option<u16>,
     core: usize,
 }
 
@@ -341,7 +349,19 @@ impl Gateway {
         let mut response = if place.is_none() {
             refuse(StatusCode::SERVICE_UNAVAILABLE)
         } else {
-            match proxy::decide(&revision, &mut parts, peer) {
+            let certificates = revision.certificates();
+            let https = Https {
+                port: self.https,
+                covers: &|host| certificates.find(host).is_some(),
+                challenges: self.view.live().challenges(),
+            };
+            match proxy::decide(&revision, https, &mut parts, peer) {
+                Ok(Action::Challenge(answer)) => {
+                    let mut response = status(StatusCode::OK);
+                    let answer = Bytes::copy_from_slice(answer.as_bytes());
+                    *response.body_mut() = Either::Right(Full::from(answer));
+                    response
+                }
                 Ok(Action::Redirect(location)) => {
                     let mut response = status(StatusCode::PERMANENT_REDIRECT);
                     response.headers_mut().insert(header::LOCATION, location);

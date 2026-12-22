@@ -1,6 +1,6 @@
 # Getting started
 
-This guide serves an application through Pitu on your own machine. **Do not use Pitu in production yet:** it does not get certificates by itself and writes no access logs.
+This guide serves an application through Pitu on your own machine. **Do not use Pitu in production yet:** it writes no access logs yet.
 
 You need Rust 1.85 or newer, on Linux or macOS.
 
@@ -107,9 +107,9 @@ Listening on https://127.0.0.1:8443
 curl -i --cacert certs/example.com.crt --resolve example.com:8443:127.0.0.1 https://example.com:8443/
 ```
 
-The answer starts with `HTTP/2 200`. Add `--http1.1` to use HTTP/1.1. After you replace the files, `pkill -HUP pitu` loads them for new connections.
+The answer starts with `HTTP/2 200`. Plain HTTP on port 8080 now answers 308 to the HTTPS address, because the site has a certificate. Add `--http1.1` to use HTTP/1.1. After you replace the files, `pkill -HUP pitu` loads them for new connections.
 
-[HTTPS](configuration.md#https) in the configuration reference explains the files and every message.
+[HTTPS](configuration.md#https) in the configuration reference explains the files and every message. On a server that the internet can reach, Pitu can [get certificates by itself](configuration.md#automatic-certificates).
 
 ## Next
 
