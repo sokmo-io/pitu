@@ -1,0 +1,116 @@
+# scenario: throughput h1, load from a second machine
+# warm-up: 10 s, run: 30 s, 3 runs
+# commit: uncommitted experiment for issue 9
+# system: Linux 7.0.0-48-generic x86_64
+# distribution: "Ubuntu 26.04.1 LTS"
+# processors: 2
+# rustc: unknown
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 1.44, 1.84, 1.89
+# connections in TIME_WAIT before: 907
+# nginx: nginx/1.30.9, built with OpenSSL 3.5.5 27 Jan 2026
+# hyper: this commit
+# hyper+lto: this commit
+# hyper+percore: this commit
+# hyper+percore+inline: this commit
+# hyper+percore+inline+lean+lto: this commit
+# hyper+percore+inline+lean+lto+mimalloc: this commit
+server	run	req_per_s	p50_us	p99_us	p999_us	cpu_us_per_req	rss_mib	pss_mib	failed	reconnects	app_connections	server_busy_pct	server_steal_pct	generator_busy_pct	generator_steal_pct
+# nginx negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(X25519)
+# nginx run 1 threads: nginx 27.59 s, nginx 27.87 s
+nginx	1	22695	2641	5895	9104	61.3	58.1	27.0	0	0	2	98.2	0.0	11.8	0.0
+# hyper negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(secp384r1)
+# hyper run 1 threads: tokio-rt-worker 29.01 s, tokio-rt-worker 29.26 s
+hyper	1	18779	3334	6165	8759	77.5	13.0	10.5	0	0	0	97.1	0.1	8.9	0.0
+# hyper+lto negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(secp384r1)
+# hyper+lto run 1 threads: tokio-rt-worker 28.40 s, tokio-rt-worker 28.43 s
+hyper+lto	1	21346	2921	5442	7752	66.6	11.2	8.7	0	0	0	98.0	0.0	10.8	0.0
+# hyper+percore negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(secp384r1)
+# hyper+percore run 1 threads: worker-0 29.37 s, worker-1 27.35 s
+hyper+percore	1	22249	2723	6003	8634	63.1	11.9	9.6	0	0	5	97.9	0.0	10.8	0.0
+# hyper+percore+inline negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(secp384r1)
+# hyper+percore+inline run 1 threads: worker-0 28.01 s, worker-1 29.30 s
+hyper+percore+inline	1	21122	2830	6434	9149	67.4	10.8	8.5	0	0	2	98.0	0.0	10.3	0.0
+# hyper+percore+inline+lean+lto negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(secp384r1)
+# hyper+percore+inline+lean+lto run 1 threads: worker-0 28.13 s, worker-1 27.58 s
+hyper+percore+inline+lean+lto	1	24700	2441	5178	7719	56.1	9.7	7.4	0	0	1	97.9	0.0	12.8	0.0
+# hyper+percore+inline+lean+lto+mimalloc negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(secp384r1)
+# hyper+percore+inline+lean+lto+mimalloc run 1 threads: worker-0 29.45 s, worker-1 26.01 s
+hyper+percore+inline+lean+lto+mimalloc	1	23883	2507	5731	8487	58.0	20.1	17.7	0	0	4	97.7	0.0	12.1	0.0
+# nginx run 2 threads: nginx 27.50 s, nginx 27.97 s
+nginx	2	23370	2558	5836	9128	59.2	58.2	27.1	0	0	2	98.2	0.0	12.1	0.0
+# hyper run 2 threads: tokio-rt-worker 28.96 s, tokio-rt-worker 29.36 s
+hyper	2	18695	3349	6312	9312	78.0	12.2	9.7	0	0	0	98.1	0.1	8.5	0.0
+# hyper+lto run 2 threads: tokio-rt-worker 27.92 s, tokio-rt-worker 28.77 s
+hyper+lto	2	21054	2942	5896	8428	66.7	11.6	9.1	0	0	0	97.9	0.1	10.3	0.0
+# hyper+percore run 2 threads: worker-0 29.47 s, worker-1 27.33 s
+hyper+percore	2	21801	2755	6087	9055	64.7	11.8	9.4	0	0	5	97.8	0.0	10.8	0.0
+# hyper+percore+inline run 2 threads: worker-0 29.35 s, worker-1 28.13 s
+hyper+percore+inline	2	21237	2816	6337	9783	67.3	10.9	8.6	0	0	3	98.1	0.0	9.9	0.0
+# hyper+percore+inline+lean+lto run 2 threads: worker-0 26.24 s, worker-1 29.22 s
+hyper+percore+inline+lean+lto	2	24391	2455	5493	8478	56.8	9.9	7.6	0	0	3	97.8	0.0	12.1	0.0
+# hyper+percore+inline+lean+lto+mimalloc run 2 threads: worker-0 26.99 s, worker-1 28.19 s
+hyper+percore+inline+lean+lto+mimalloc	2	24226	2474	5534	8805	57.0	19.9	17.5	0	0	6	97.8	0.0	12.6	0.0
+# nginx run 3 threads: nginx 26.98 s, nginx 28.44 s
+nginx	3	23157	2591	5777	8371	59.8	58.1	27.1	0	0	4	98.0	0.1	12.0	0.0
+# hyper run 3 threads: tokio-rt-worker 28.86 s, tokio-rt-worker 29.30 s
+hyper	3	18843	3320	6229	8699	76.5	13.3	10.7	0	0	0	98.3	0.0	9.3	0.0
+# hyper+lto run 3 threads: tokio-rt-worker 28.10 s, tokio-rt-worker 28.55 s
+hyper+lto	3	21581	2876	5594	8256	65.1	12.1	9.4	0	0	0	98.1	0.0	10.9	0.0
+# hyper+percore run 3 threads: worker-0 28.63 s, worker-1 28.27 s
+hyper+percore	3	22291	2734	5796	8266	63.5	11.6	9.3	0	0	2	97.7	0.0	11.2	0.1
+# hyper+percore+inline run 3 threads: worker-0 28.90 s, worker-1 28.38 s
+hyper+percore+inline	3	21583	2780	6071	9202	66.2	11.0	8.7	0	0	8	98.0	0.0	10.7	0.0
+# hyper+percore+inline+lean+lto run 3 threads: worker-0 29.52 s, worker-1 25.83 s
+hyper+percore+inline+lean+lto	3	24379	2433	5605	8963	56.7	10.0	7.6	0	0	8	97.7	0.0	12.1	0.0
+# hyper+percore+inline+lean+lto+mimalloc run 3 threads: worker-0 25.10 s, worker-1 30.26 s
+hyper+percore+inline+lean+lto+mimalloc	3	24386	2436	5538	8324	56.7	19.9	17.6	0	0	6	97.7	0.1	11.6	0.0
+# nginx req_per_s: median 23156.9, range 22695.2 to 23370.5
+# hyper req_per_s: median 18778.8, range 18695.3 to 18843.1
+# hyper+lto req_per_s: median 21345.8, range 21053.6 to 21581.4
+# hyper+percore req_per_s: median 22248.6, range 21800.9 to 22290.7
+# hyper+percore+inline req_per_s: median 21237.5, range 21122.1 to 21583.0
+# hyper+percore+inline+lean+lto req_per_s: median 24390.5, range 24378.7 to 24700.5
+# hyper+percore+inline+lean+lto+mimalloc req_per_s: median 24226.3, range 23882.6 to 24386.1
+# nginx p50_us: median 2591.0, range 2558.0 to 2641.0
+# hyper p50_us: median 3334.0, range 3320.0 to 3349.0
+# hyper+lto p50_us: median 2921.0, range 2876.0 to 2942.0
+# hyper+percore p50_us: median 2734.0, range 2723.0 to 2755.0
+# hyper+percore+inline p50_us: median 2816.0, range 2780.0 to 2830.0
+# hyper+percore+inline+lean+lto p50_us: median 2441.0, range 2433.0 to 2455.0
+# hyper+percore+inline+lean+lto+mimalloc p50_us: median 2474.0, range 2436.0 to 2507.0
+# nginx p99_us: median 5836.0, range 5777.0 to 5895.0
+# hyper p99_us: median 6229.0, range 6165.0 to 6312.0
+# hyper+lto p99_us: median 5594.0, range 5442.0 to 5896.0
+# hyper+percore p99_us: median 6003.0, range 5796.0 to 6087.0
+# hyper+percore+inline p99_us: median 6337.0, range 6071.0 to 6434.0
+# hyper+percore+inline+lean+lto p99_us: median 5493.0, range 5178.0 to 5605.0
+# hyper+percore+inline+lean+lto+mimalloc p99_us: median 5538.0, range 5534.0 to 5731.0
+# nginx p999_us: median 9104.0, range 8371.0 to 9128.0
+# hyper p999_us: median 8759.0, range 8699.0 to 9312.0
+# hyper+lto p999_us: median 8256.0, range 7752.0 to 8428.0
+# hyper+percore p999_us: median 8634.0, range 8266.0 to 9055.0
+# hyper+percore+inline p999_us: median 9202.0, range 9149.0 to 9783.0
+# hyper+percore+inline+lean+lto p999_us: median 8478.0, range 7719.0 to 8963.0
+# hyper+percore+inline+lean+lto+mimalloc p999_us: median 8487.0, range 8324.0 to 8805.0
+# nginx cpu_us_per_req: median 59.8, range 59.2 to 61.3
+# hyper cpu_us_per_req: median 77.5, range 76.5 to 78.0
+# hyper+lto cpu_us_per_req: median 66.6, range 65.1 to 66.7
+# hyper+percore cpu_us_per_req: median 63.5, range 63.1 to 64.7
+# hyper+percore+inline cpu_us_per_req: median 67.3, range 66.2 to 67.4
+# hyper+percore+inline+lean+lto cpu_us_per_req: median 56.7, range 56.1 to 56.8
+# hyper+percore+inline+lean+lto+mimalloc cpu_us_per_req: median 57.0, range 56.7 to 58.0
+# nginx rss_mib: median 58.1, range 58.1 to 58.2
+# hyper rss_mib: median 13.0, range 12.2 to 13.3
+# hyper+lto rss_mib: median 11.6, range 11.2 to 12.1
+# hyper+percore rss_mib: median 11.8, range 11.6 to 11.9
+# hyper+percore+inline rss_mib: median 10.9, range 10.8 to 11.0
+# hyper+percore+inline+lean+lto rss_mib: median 9.9, range 9.7 to 10.0
+# hyper+percore+inline+lean+lto+mimalloc rss_mib: median 19.9, range 19.9 to 20.1
+# load average after: 3.50, 3.32, 2.80
+# failed requests in total: 0

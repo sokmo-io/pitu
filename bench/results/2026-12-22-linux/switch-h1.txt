@@ -1,0 +1,44 @@
+# scenario: switch h1, load from a second machine
+# warm-up: 30 s, run: 60 s, 3 runs
+# commit: the commit that adds this file
+# system: Linux 7.0.0-48-generic x86_64
+# distribution: "Ubuntu 26.04.1 LTS"
+# processors: 2
+# rustc: unknown
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 2.16, 1.51, 1.59
+# connections in TIME_WAIT before: 129
+# direct: this commit
+# hyper: this commit
+# pingora: this commit
+# nginx: nginx/1.30.9, built with OpenSSL 3.5.5 27 Jan 2026
+# caddy: v2.11.9
+# fixed rate: 500 req/s, 4 switches a run, 1 in 4 takes 100 ms
+# command: until the switch or reload command ends
+# effective: until a new connection reaches the other release
+server	run	requests	failed	reconnects	first	second	answers	slowest_command_ms	slowest_effective_ms	app_connections
+hyper	1	30000	0	0	17911	12089	switched 0	103	5	107
+pingora	1	30000	0	0	17997	12003	switched 0	100	2	263
+nginx	1	30000	4	252	17951	12045	reload exit status: 0	24	51	273
+# nginx failed: connection closed before message completed
+caddy	1	30000	3	253	17907	12090	reload exit status: 0	92	90	259
+# caddy failed: connection closed before message completed
+hyper	2	30000	0	0	17997	12003	switched 0	101	5	107
+pingora	2	30000	0	0	17995	12005	switched 0	103	2	263
+nginx	2	30000	5	252	17949	12046	reload exit status: 0	24	53	273
+# nginx failed: connection closed before message completed
+caddy	2	30000	5	251	17906	12089	reload exit status: 0	91	91	261
+# caddy failed: connection closed before message completed
+hyper	3	30000	0	0	17996	12004	switched 0	101	3	107
+pingora	3	30000	0	0	17996	12004	switched 0	102	2	264
+nginx	3	30000	1	255	17946	12053	reload exit status: 0	22	57	274
+# nginx failed: connection closed before message completed
+caddy	3	30000	9	247	17905	12086	reload exit status: 0	89	93	261
+# caddy failed: connection closed before message completed
+# load average after: 0.71, 0.56, 0.96
+# failed requests in total: 27

@@ -1,0 +1,31 @@
+# scenario: cross-check h1, load from a second machine
+# warm-up: 30 s, run: 60 s, 3 runs
+# commit: the commit that adds this file
+# system: Linux 7.0.0-48-generic x86_64
+# distribution: "Ubuntu 26.04.1 LTS"
+# processors: 2
+# rustc: unknown
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 0.71, 0.56, 0.96
+# connections in TIME_WAIT before: 380
+# direct: this commit
+# hyper: this commit
+# pingora: this commit
+# nginx: nginx/1.30.9, built with OpenSSL 3.5.5 27 Jan 2026
+# caddy: v2.11.9
+server	load	req_per_s	p50_ms	p99_ms	p999_ms	status
+hyper	full	19096.5525	3.3034	5.5721	7.3565	[200] 1146038 responses
+hyper	5000	4999.8212	0.5397	0.8969	16.4621	[200] 299992 responses
+pingora	full	11961.6494	5.3375	8.4076	11.5167	[200] 717782 responses
+pingora	5000	4999.8216	0.6525	1.2262	23.8752	[200] 299997 responses
+nginx	full	23409.4779	2.5892	5.2103	7.5701	[200] 1404686 responses
+nginx	5000	4999.8156	0.5140	1.0246	18.0672	[200] 299997 responses
+caddy	full	7653.7133	7.4969	21.8111	28.8980	[200] 459283 responses
+caddy	5000	4999.8087	1.0401	31.8821	77.9028	[200] 299996 responses
+# load average after: 2.54, 2.07, 1.56
+# failed requests in total: 0

@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
 use std::sync::Arc;
@@ -73,6 +73,8 @@ pub struct Workspace {
     pub directory: PathBuf,
     /// Parsed configuration.
     pub config: Config,
+    /// Address that servers listen on. Loopback unless changed.
+    pub address: IpAddr,
 }
 
 impl Workspace {
@@ -89,6 +91,20 @@ impl Workspace {
         Ok(Self {
             directory: directory.to_owned(),
             config,
+            address: Ipv4Addr::LOCALHOST.into(),
+        })
+    }
+
+    /// Read files that [`Workspace::new`] wrote, perhaps on another machine.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration is missing or invalid.
+    pub fn open(directory: &Path) -> Result<Self, Error> {
+        Ok(Self {
+            directory: directory.to_owned(),
+            config: Config::parse(&fs::read_to_string(directory.join("pitu.toml"))?)?,
+            address: Ipv4Addr::LOCALHOST.into(),
         })
     }
 
@@ -131,7 +147,7 @@ impl Prototype {
         let options = Options {
             config: workspace.directory.join("pitu.toml"),
             certificates: workspace.directory.clone(),
-            listen: free_address()?,
+            listen: SocketAddr::new(workspace.address, free_address()?.port()),
             control: control.clone(),
             threads,
             drain,
