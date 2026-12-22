@@ -41,7 +41,9 @@ test case with the fix.
 
 For a bug, [open an issue](https://github.com/sokmo-io/pitu/issues) with a
 reproducer. Keep pull requests focused and add a test for the behaviour you
-change. If you change the schema, update the example and architecture notes.
+change. If you change the schema, update the example, the
+[configuration reference](docs/configuration.md) and the architecture notes.
+The [roadmap](docs/roadmap.md) shows what is open.
 
 For a change to the configuration contract, release protocol or project
 scope, discuss the problem in an issue first. Open a pull request adding

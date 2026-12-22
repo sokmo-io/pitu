@@ -20,14 +20,14 @@ survey did not compare performance under controlled conditions.
 | Aspect | Findings |
 | --- | --- |
 | Best at | Serving static files and proxying to HTTP or PHP-FPM on small servers. Event-driven workers have a reputation for low memory use. [K] |
-| Notable features | HTTP, FastCGI, uwsgi, gRPC and Unix sockets. The open-source edition has passive checks, retries and, since 1.27.3, DNS updates with `resolve`. Plus adds active checks and an API to change upstreams. Its other features include a key-value store, JWT and OIDC, session persistence, cache purge and shared state. [K] |
-| Configuration and reload | Include site files from `nginx.conf`. Test with `nginx -t` [K]. On `nginx -s reload`, new workers accept connections while old workers drain. `USR2` starts a binary upgrade. [K] |
-| TLS and ACME | The Rust module `ngx_http_acme_module` brought ACME to both editions in August 2025. The preview supported HTTP-01, with TLS-ALPN-01 and DNS-01 planned. Certbot was the usual external option. The `ssl_stapling` directive controls OCSP stapling. [K] |
-| HTTP/3 | Available through `ngx_http_v3_module` since 1.25. Users report low throughput on some high-latency links. Production readiness across workloads remains uncertain [U]. With early data enabled, pass `$ssl_early_data` upstream so the app can guard against replay. [K] |
+| Notable features | HTTP, FastCGI, uwsgi, gRPC and Unix sockets. The open-source edition has passive checks, retries, DNS updates with `resolve` (1.27.3), Early Hints (1.29.0), HTTP/2 to upstreams (1.29.4), session persistence with draining (1.29.6) and `least_time` balancing (1.31.0). Plus adds active checks and an API to change upstreams. Its other features include a key-value store, JWT and OIDC, cache purge and shared state. [K] |
+| Configuration and reload | Include site files from `nginx.conf`. Test with `nginx -t` [K]. On `nginx -s reload`, new workers accept connections while old workers drain, which can take hours with WebSockets unless `worker_shutdown_timeout` cuts them off. A control API arrived in 1.31.5 and starts the same kind of reload. `USR2` starts a binary upgrade. [K] |
+| TLS and ACME | The Rust module `ngx_http_acme_module` brought ACME to both editions in August 2025. It supports HTTP-01 and, since module version 0.2.0, TLS-ALPN-01. It is a separate module. Certbot was the usual external option. The `ssl_stapling` directive controls OCSP stapling. [K] |
+| HTTP/3 | Available through `ngx_http_v3_module` since 1.25. The documentation still calls it experimental, and it needs a build option. Users report low throughput on some high-latency links. Production readiness across workloads remains uncertain [U]. With early data enabled, pass `$ssl_early_data` upstream so the app can guard against replay. [K] |
 | Observability | `stub_status` gives basic counters and `log_format` supports JSON. [K] Plus has per-zone and upstream statistics and a dashboard. [K] OpenTelemetry uses a separate module. [K] |
 | Security | Request and connection limits, IP rules, basic authentication, body limits, read timeouts and trusted proxy settings. [K] A connector supports ModSecurity v3. F5 also sells App Protect. [K] |
 | Licence | BSD-2-Clause for nginx. Plus is commercial. [K] |
-| Common complaints | Many changes need a reload. Interactions between `location`, `if` and `try_files` are easy to misread. Active checks require Plus. |
+| Common complaints | Site changes need a reload. Interactions between `location`, `if` and `try_files` are easy to misread. Active checks require Plus. |
 
 ## Caddy
 
@@ -212,7 +212,7 @@ the module's terms.
 
 ## Open questions
 
-- How does nginx HTTP/3 behave on high-latency links, and which open-source releases support 103 Early Hints? [U]
+- How does nginx HTTP/3 behave on high-latency links? [U]
 - Has Apache shipped HTTP/3 in a stable 2.4 release? [U]
 - Which HAProxy 3.x releases support each ACME challenge, particularly DNS-01? [U]
 - Which licence covers Pingap, and does it serve HTTP/3? [U]
@@ -223,7 +223,7 @@ the module's terms.
 
 ## Sources
 
-- **nginx** — [ACME announcement](https://blog.nginx.org/blog/native-support-for-acme-protocol), [module directives](https://nginx.org/en/docs/http/ngx_http_acme_module.html), [module source](https://github.com/nginx/nginx-acme), [F5 setup guide](https://docs.f5.com/nginx/admin-guide/dynamic-modules/acme/), [upstream module](https://nginx.org/en/docs/http/ngx_http_upstream_module.html), [DNS updates in 1.27.3](https://www.getpagespeed.com/server-setup/nginx/nginx-upstream-resolve), [Gateway Fabric health checks](https://docs.nginx.com/nginx-gateway-fabric/how-to/control-plane-configuration/), [QUIC throughput report](https://community.nginx.org/t/http-3-quic-very-poor-throughput-with-high-latency-high-bandwidth-connections/245).
+- **nginx** — [changelog up to 1.31.11](https://nginx.org/en/CHANGES), [reload and control](https://nginx.org/en/docs/control.html), [HTTP/3 module](https://nginx.org/en/docs/http/ngx_http_v3_module.html), [active checks](https://nginx.org/en/docs/http/ngx_http_upstream_hc_module.html), [ACME announcement](https://blog.nginx.org/blog/native-support-for-acme-protocol), [module directives](https://nginx.org/en/docs/http/ngx_http_acme_module.html), [module source](https://github.com/nginx/nginx-acme), [F5 setup guide](https://docs.f5.com/nginx/admin-guide/dynamic-modules/acme/), [upstream module](https://nginx.org/en/docs/http/ngx_http_upstream_module.html), [DNS updates in 1.27.3](https://www.getpagespeed.com/server-setup/nginx/nginx-upstream-resolve), [Gateway Fabric health checks](https://docs.nginx.com/nginx-gateway-fabric/how-to/control-plane-configuration/), [QUIC throughput report](https://community.nginx.org/t/http-3-quic-very-poor-throughput-with-high-latency-high-bandwidth-connections/245).
 - **Caddy** — [Automatic HTTPS](https://caddyserver.com/docs/automatic-https), [on-demand permissions](https://caddyserver.com/docs/json/apps/tls/automation/on_demand/permission), [metrics](https://caddyserver.com/docs/metrics), [issue 4885](https://github.com/caddyserver/caddy/issues/4885), [issue 3784](https://github.com/caddyserver/caddy/issues/3784), [issue 6531](https://github.com/caddyserver/caddy/issues/6531).
 - **Apache** — [HTTP/2](https://httpd.apache.org/docs/trunk/mod/mod_http2.html), [Managed Domains](https://github.com/icing/mod_md), [HTTP/3 issue 951](https://github.com/apache/httpd/issues/951), [issue 948](https://github.com/apache/httpd/issues/948).
 - **Traefik** — [Rate limiting](https://doc.traefik.io/traefik/middlewares/http/ratelimit/), [Hub WAF](https://doc.traefik.io/traefik/reference/routing-configuration/http/middlewares/waf/), [Coraza plugin](https://traefik.io/blog/traefik-3-deep-dive-into-wasm-support-with-coraza-waf-plugin).

@@ -20,8 +20,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Docs
 
+- A [documentation index](docs/README.md), a [getting started guide](docs/getting-started.md), a [configuration reference](docs/configuration.md) and a [roadmap](docs/roadmap.md) with an issue for each piece of work.
+- The README says what works today and how to try it.
+- Rules for coding agents in [AGENTS.md](AGENTS.md).
+- The comparison with nginx matches its releases up to 1.31.11.
 - A [plan for phase 1](docs/plans/phase-1.md) in 17 slices.
-- [RFC 0004](docs/rfcs/0004-site-settings.md) proposes the settings for limits, trusted proxies, paths, access rules, rate limits, responses and maintenance.
+- [RFC 0004](docs/rfcs/0004-site-settings.md) defines the settings for limits, trusted proxies, paths, access rules, rate limits, responses and maintenance.
 - [RFC 0002](docs/rfcs/0002-engine.md) chooses hyper with rustls as the engine, with a [comparison of the two prototypes](docs/research/engine-prototypes.md) as evidence, including a preliminary benchmark on one Mac.
 - A [survey of existing servers](docs/research/existing-servers.md) and a [feature inventory](docs/features.md) for Pitu.
 

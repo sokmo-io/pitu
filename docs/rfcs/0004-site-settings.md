@@ -1,6 +1,6 @@
 # RFC 0004 — Settings for limits, trusted proxies, paths and access
 
-**Proposed** on 22 December 2026 · [Tracking issue](https://github.com/sokmo-io/pitu/issues/10) · Slice 3 of the [phase 1 plan](../plans/phase-1.md)
+**Accepted** on 22 December 2026 · [Pull request](https://github.com/sokmo-io/pitu/pull/26) · [Tracking issue](https://github.com/sokmo-io/pitu/issues/10) · Slice 3 of the [phase 1 plan](../plans/phase-1.md)
 
 ## Problem
 

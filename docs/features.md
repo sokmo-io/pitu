@@ -15,8 +15,8 @@ these Laravel defaults together. Pitu will provide them per site.
 
 ## Priorities and phases
 
-These are proposed features. The [current status](../README.md#status)
-and [roadmap](../README.md#roadmap) describe what runs today and how
+These are proposed features. The [roadmap](roadmap.md) links each to its issue. The [current status](../README.md#status)
+and [phases](../README.md#roadmap) describe what runs today and how
 Sokmo will decide when to switch.
 
 - **Must** features land by phase 1 (parity). Phase 0 covers the first routing and validation work and tests HTTPS and release switches on two sites.
@@ -35,8 +35,8 @@ assuming a fixed renewal date.
 
 | Feature | What Pitu will do | Priority | Phase | Other servers |
 | --- | --- | --- | --- | --- |
-| ACME HTTP-01 | Answer `/.well-known/acme-challenge/` for configured names before redirects or authentication. | Must | 1 | Caddy automates this. nginx offers an ACME module and HAProxy 3.2 introduced experimental support. |
-| ACME TLS-ALPN-01 | Prove control of a name on port 443 when port 80 is unavailable. | Must | 1 | Caddy, Traefik and Apache's `mod_md` support it. [K] |
+| ACME HTTP-01 | Answer `/.well-known/acme-challenge/` for configured names before redirects or authentication. | Must | 1 | Caddy automates this. nginx offers a separate ACME module and HAProxy 3.2 introduced experimental support. |
+| ACME TLS-ALPN-01 | Prove control of a name on port 443 when port 80 is unavailable. | Must | 1 | Caddy, Traefik and Apache's `mod_md` support it [K], and so does the nginx module. |
 | Certificate storage | Keep keys in `/var/lib/pitu/certs` with mode `0600`, outside site directories. | Must | 1 | Caddy manages local certificate storage. |
 | Short-lived certificates | Renew six-day certificates using ACME Renewal Information (ARI) where available. Otherwise renew with a third of the lifetime left and stagger retries. | Must | 1 | Caddy manages renewal automatically. |
 | TLS defaults | Negotiate TLS 1.2 or 1.3. Assess optional hybrid key exchange (X25519MLKEM768) with rustls [K]. | Must | 1 | Pingora offers several TLS back ends, including rustls. |
@@ -57,7 +57,7 @@ assuming a fixed renewal date.
 | WebSocket passthrough | Handle upgrades automatically and allow long idle periods on WebSocket routes. | Must | 1 | nginx needs explicit `Upgrade` and `Connection` headers. |
 | Server-sent events (SSE) | Stream events as they arrive. Honour `text/event-stream` and `X-Accel-Buffering: no`. | Must | 1 | nginx streams when proxy buffering is disabled. |
 | Inbound PROXY protocol | Accept v1 and v2 only from allowlisted load balancers on a configured listener. | Should | 2 | HAProxy, nginx and Traefik accept it, as do Caddy [K] and Sozu [K]. |
-| HTTP/2 upstreams | Offer cleartext HTTP/2 (h2c) for applications that request it. | Could | 4 | Pingora supports HTTP/2 upstreams. nginx support is limited to gRPC [K]. |
+| HTTP/2 upstreams | Offer cleartext HTTP/2 (h2c) for applications that request it. | Could | 4 | Pingora supports HTTP/2 upstreams, and nginx does since 1.29.4. |
 | gRPC | Forward calls over HTTP/2 to an h2c upstream. | Could | 4 | Pingora proxies gRPC. Pingap lists gRPC-Web. |
 | Outbound PROXY protocol | Send connection details to an upstream that explicitly expects them. | Could | 4 | HAProxy and Traefik can send the header. |
 | TLS early data (0-RTT) | Leave off by default. Restrict opt-in to safe methods and pass `Early-Data: 1` so the app can refuse a replay. | Could | 4 | nginx exposes `ssl_early_data`. Caddy also supports early data [K]. |
@@ -88,6 +88,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | Forwarded headers | Replace untrusted values. Set `Forwarded` and `X-Forwarded-For`, `-Proto`, `-Host` and `-Port` from validated details. | Must | 1 | Caddy sets forwarding headers in `reverse_proxy`. |
 | Passive health checks | After repeated failures or timeouts, mark the upstream unavailable and serve a 502 or 503 page. | Must | 1 | nginx uses `max_fails` and `fail_timeout`. |
 | Timeouts | Set connect, read, write and idle limits per route. Start with 5 s to connect, 5 min for the response to start and 1 h idle for streams and WebSockets. | Must | 1 | HAProxy separates connection and request timeouts [K]. |
+| Waiting for a restart | Hold new requests for up to 10 s while the application restarts, then answer 502. At most 1,000 per site wait at once. | Must | 1 | Caddy holds requests with `lb_try_duration`. |
 | Release switch and rollback | Check the candidate, switch new requests in one step, verify and roll back on failure. Report outstanding requests until the old release drains. | Must | 1 | nginx reloads upstreams. Plus offers live updates. Neither operation confirms an application release. |
 | Unix sockets | Let the agent select a local socket with file permissions instead of a TCP port. | Should | 2 | nginx, Caddy and Pingora support Unix sockets. |
 | Active health checks | Probe the configured health route every 5–10 s and report changes to the panel. | Should | 2 | Caddy provides active checks [K]. nginx requires Plus. |
@@ -97,7 +98,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | FastCGI | Connect to PHP-FPM if Sokmo needs direct PHP support alongside HTTP upstreams. | Should | 3 | Caddy offers `php_fastcgi`. Traefik, Envoy, Pingora and Pingap lack a built-in equivalent [K]. |
 | Circuit breaker | Pause requests after repeated failures and send a trial request before reopening. | Could | 4 | Envoy and Traefik have circuit breakers. |
 | Weighted releases | Send a chosen share of new traffic to a candidate. | Could | 4 | Traefik uses weighted services [K]. |
-| Sticky sessions | Keep a client on one instance when a site has several. | Could | 4 | HAProxy uses stick tables [K]. |
+| Sticky sessions | Keep a client on one instance when a site has several. | Could | 4 | HAProxy uses stick tables [K]. nginx has `sticky` since 1.29.6. |
 
 ## Static files and caching
 
@@ -110,7 +111,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | Precompressed files | Select a `.br`, `.zst` or `.gz` sibling when the client accepts it. | Should | 2 | Caddy selects precompressed variants [K]. nginx has `gzip_static`. |
 | Micro-caching | Cache explicitly public responses for 1–10 s. Exclude responses that set cookies. | Could | 4 | nginx has `proxy_cache` and LiteSpeed has LSCache. Pingora's cache API is experimental. |
 | Stale responses | Honour `stale-while-revalidate` and `stale-if-error` within the allowed window. | Could | 4 | nginx can update in the background. Envoy also supports stale responses [K]. |
-| 103 Early Hints | Forward upstream hints and optionally generate preload hints for Vite assets. | Could | 4 | FrankenPHP and Caddy support hints [K]. nginx [U] and LiteSpeed [U] need checking. |
+| 103 Early Hints | Forward upstream hints and optionally generate preload hints for Vite assets. | Could | 4 | FrankenPHP and Caddy support hints [K], and nginx does since 1.29.0. LiteSpeed needs checking [U]. |
 
 ## Security
 
