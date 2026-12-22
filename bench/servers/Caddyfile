@@ -1,0 +1,14 @@
+# Caddy with the features of the prototypes. It adds the forwarding headers and
+# has no access log unless asked. `bench` replaces the words between @ signs and
+# sets GOMAXPROCS to the same number of threads as every other server.
+{
+	admin unix/@directory@/caddy.sock
+	auto_https off
+	persist_config off
+	skip_install_trust
+	servers {
+		protocols h1 h2
+	}
+}
+
+@sites@

@@ -1,0 +1,109 @@
+# scenario: cold-start h1, preliminary, one machine over loopback
+# warm-up: 30 s, run: 60 s, 3 runs
+# commit: the commit that adds this file
+# system: Linux 7.0.0-48-generic x86_64
+# distribution: "Ubuntu 26.04.1 LTS"
+# processors: 2
+# rustc: unknown
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 2.34, 1.68, 1.62
+# connections in TIME_WAIT before: 108
+# direct: this commit
+# hyper: this commit
+# pingora: this commit
+# nginx: nginx/1.30.9, built with OpenSSL 3.5.5 27 Jan 2026
+# caddy: v2.11.9
+# process start to first response, 20 starts, files already cached
+# the client is on this machine
+server	run	ms
+hyper	1	4.8
+pingora	1	15.9
+nginx	1	33.8
+caddy	1	72.1
+hyper	2	4.7
+pingora	2	15.4
+nginx	2	33.7
+caddy	2	68.9
+hyper	3	4.7
+pingora	3	16.5
+nginx	3	32.7
+caddy	3	68.7
+hyper	4	4.9
+pingora	4	15.0
+nginx	4	32.7
+caddy	4	69.0
+hyper	5	4.8
+pingora	5	16.4
+nginx	5	34.8
+caddy	5	70.1
+hyper	6	4.6
+pingora	6	17.7
+nginx	6	36.6
+caddy	6	76.4
+hyper	7	4.7
+pingora	7	16.0
+nginx	7	33.0
+caddy	7	69.4
+hyper	8	4.9
+pingora	8	16.8
+nginx	8	33.6
+caddy	8	70.9
+hyper	9	4.7
+pingora	9	15.6
+nginx	9	34.1
+caddy	9	73.8
+hyper	10	4.5
+pingora	10	15.5
+nginx	10	33.3
+caddy	10	73.2
+hyper	11	4.5
+pingora	11	15.9
+nginx	11	33.7
+caddy	11	77.4
+hyper	12	4.8
+pingora	12	16.5
+nginx	12	35.4
+caddy	12	73.1
+hyper	13	4.9
+pingora	13	15.6
+nginx	13	33.7
+caddy	13	97.8
+hyper	14	4.5
+pingora	14	15.4
+nginx	14	33.7
+caddy	14	69.0
+hyper	15	4.9
+pingora	15	15.9
+nginx	15	33.5
+caddy	15	70.1
+hyper	16	5.0
+pingora	16	16.4
+nginx	16	35.2
+caddy	16	74.6
+hyper	17	4.9
+pingora	17	16.7
+nginx	17	35.2
+caddy	17	78.1
+hyper	18	4.9
+pingora	18	16.4
+nginx	18	34.5
+caddy	18	77.0
+hyper	19	5.0
+pingora	19	16.3
+nginx	19	34.6
+caddy	19	72.9
+hyper	20	4.9
+pingora	20	16.2
+nginx	20	33.5
+caddy	20	72.0
+# hyper ms: median 4.8, range 4.5 to 5.0
+# pingora ms: median 16.2, range 15.0 to 17.7
+# nginx ms: median 33.7, range 32.7 to 36.6
+# caddy ms: median 72.9, range 68.7 to 97.8
+# load average after: 2.39, 1.71, 1.63
+# failed requests in total: 0

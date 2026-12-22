@@ -1,6 +1,6 @@
 # Phase 1 plan: parity
 
-Phase 1 builds the server that Sokmo needs to replace Caddy. It ends when every
+Phase 1 builds a server that can do what Caddy does for Sokmo. It ends when every
 [Must feature](../features.md#priorities-and-phases) has tests and every
 [parity check](../../README.md#parity-with-how-sokmo-uses-caddy) passes in CI
 and on a test server. This page splits the work into slices, one pull request
@@ -20,8 +20,9 @@ A slice that serves traffic also needs an integration test over real sockets.
 
 ## Slices
 
-Slice 1 does not depend on the engine. The others build on hyper, which the
-Linux benchmarks still have to [confirm](../rfcs/0002-engine.md#how-to-verify).
+Slice 1 does not depend on the engine. The others build on hyper. The
+[Linux benchmark](../rfcs/0002-engine.md#how-to-verify) supports that choice on speed and found a memory
+problem with busy HTTP/2 connections, which slice 5 has to solve.
 
 | # | Slice | Status | Features it completes | Done when |
 | --- | --- | --- | --- | --- |

@@ -59,7 +59,7 @@ The agent will manage sites and releases locally. Only Pitu will face the intern
 - Request checks that refuse malformed or ambiguous requests, tested with hostile input and fuzzing in CI.
 - A configuration check that names the line and column, and a reload that keeps connections open.
 
-HTTPS, HTTP/2, limits and release switches come next. The [roadmap](docs/roadmap.md) links each step to its issue. Caddy remains Sokmo's default until Pitu meets the targets below.
+HTTPS, HTTP/2, limits and release switches come next. The [roadmap](docs/roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
 
 Pitu is built on [hyper](https://hyper.rs) and will use [rustls](https://github.com/rustls/rustls) for TLS. [RFC 0002](docs/rfcs/0002-engine.md) explains the choice. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the name.
 
@@ -77,7 +77,7 @@ curl -H 'Host: example.com' http://127.0.0.1:8080/   # in another terminal
 
 ## Targets
 
-Pitu replaces Caddy in Sokmo only when every target below is met.
+Sokmo will let you choose between Caddy, nginx and Pitu ([sokmo#52](https://github.com/sokmo-io/sokmo/issues/52)). It recommends Pitu only when every target below is met.
 
 ### Parity with how Sokmo uses Caddy
 
@@ -133,8 +133,8 @@ The [survey](docs/research/existing-servers.md) marks prior knowledge with [K] a
 | **0. Research** | Prove the idea | A prototype serves two sites with automatic HTTPS and switches releases under load with no failed requests. Published [benchmarks](docs/benchmarks.md) against nginx and Caddy confirm the choice of engine and inform whether to continue. |
 | **1. Parity** | Do what Sokmo needs from Caddy | Tests for all [Must features](docs/features.md#priorities-and-phases) and every parity check pass in CI and on a test server. |
 | **2. Sokmo integration** | Run behind the panel | The phase 2 Should features work with the agent. It writes and validates configuration and can switch a server from Caddy to Pitu and back. |
-| **3. Beyond Caddy** | Earn the switch | All Should features are in place. The panel uses release switches, metrics and rate limits. Every performance and safety target is met. |
-| **4. Default** | Ship it | New Sokmo servers use Pitu by default and Caddy remains available. Could features are optional. |
+| **3. Beyond Caddy** | Be a reason to choose it | All Should features are in place. The panel uses release switches, metrics and rate limits. Every performance and safety target is met. |
+| **4. Stable** | Recommend it | Pitu 1.0 is a full choice beside Caddy and nginx on every Sokmo server. Could features are optional. |
 
 The [roadmap](docs/roadmap.md) has an issue for each piece of work.
 

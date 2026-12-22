@@ -18,7 +18,7 @@ use crate::app::{App, Decision, upstream};
 use crate::options::Options;
 use crate::releases::Lease;
 use crate::request::Rewrite;
-use crate::{Error, control};
+use crate::{Error, control, tls};
 
 struct Gateway(Arc<App>);
 
@@ -30,6 +30,7 @@ struct Control(Arc<App>);
 ///
 /// Returns an error if the configuration or certificates are invalid.
 pub fn run(options: &Options) -> Result<(), Error> {
+    tls::install_provider();
     let app = App::load(options)?;
     let configuration = ServerConf {
         threads: options.threads,

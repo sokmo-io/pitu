@@ -1,0 +1,9 @@
+
+ Performance counter stats for process id '102894':
+
+           6917.44 msec task-clock
+             31664      context-switches
+            511400      raw_syscalls:sys_enter
+
+       5.005193859 seconds time elapsed
+

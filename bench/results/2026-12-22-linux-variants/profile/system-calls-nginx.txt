@@ -1,0 +1,213 @@
+== processes
+    PID COMMAND             TIME
+  64178 bench           00:00:06
+  64186 nginx           00:00:09
+  64187 nginx           00:00:08
+== processor time by program, whole machine, 8 s
+    38.71%    64186:nginx
+    30.88%    64187:nginx
+    14.18%    64179:tokio-rt-worker
+    13.60%    64180:tokio-rt-worker
+     0.33%        0:swapper
+     0.18%    64168:bench
+     0.10%    64252:pgrep
+     0.10%    64248:pgrep
+== counters, 8 s
+
+ Performance counter stats for process id '64186,64187':
+
+          10803.78 msec task-clock
+             39576      context-switches
+                16      cpu-migrations
+                 0      page-faults
+           1071636      raw_syscalls:sys_enter
+
+       8.004241852 seconds time elapsed
+
+== allocator calls, 4 s
+
+ Performance counter stats for process id '64186,64187':
+
+            180315      probe_libc:malloc
+           1109665      probe_libc:free
+                 0      probe_libc:realloc
+                 0      probe_libc:calloc
+
+       4.004950351 seconds time elapsed
+
+== application counters, 4 s
+
+ Performance counter stats for process id '64178':
+
+           2105.66 msec task-clock
+             18690      context-switches
+            222741      raw_syscalls:sys_enter
+
+       4.005614934 seconds time elapsed
+
+== system calls, 4 s
+ Summary of events:
+ nginx (64186), 232639 events, 43.7%
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   writev             19178      0   372.608     0.009     0.019     1.048      0.36%
+   write              19204      0   331.884     0.006     0.017     0.167      0.23%
+   read               38356  19178   191.766     0.001     0.005     0.082      0.27%
+   recvfrom           19205      0   111.999     0.002     0.006     0.704      0.72%
+   getsockopt         19178      0    86.535     0.002     0.005     0.069      0.43%
+   epoll_wait          1199      0    16.830     0.000     0.014     1.144      6.80%
+ nginx (64187), 299363 events, 56.3%
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   write              24587      0   445.550     0.006     0.018     0.166      0.33%
+   writev             24590      0   395.671     0.008     0.016     0.148      0.27%
+   read               49101  24526   222.125     0.001     0.005     0.197      0.37%
+   recvfrom           24560      0   120.696     0.002     0.005     0.103      0.66%
+   epoll_wait          2199      0   111.445     0.000     0.051     2.960      8.80%
+   getsockopt         24583      0   107.655     0.002     0.004     0.075      0.47%
+== by library
+    58.67%  [kernel.kallsyms]
+    19.52%  nginx
+     9.10%  libcrypto.so.3
+     6.84%  libc.so.6
+     5.71%  libssl.so.3
+     0.13%  [nft_compat]
+     0.03%  [vdso]
+== by function
+     1.10%  [kernel.kallsyms]  [k] nft_do_chain
+     1.05%  [kernel.kallsyms]  [k] __nf_conntrack_find_get
+     0.89%  nginx              [.] ngx_http_parse_header_line
+     0.76%  [kernel.kallsyms]  [k] fdget_pos
+     0.76%  nginx              [.] ngx_hash_find
+     0.76%  [kernel.kallsyms]  [k] aa_inet_msg_perm
+     0.73%  [kernel.kallsyms]  [k] fdget
+     0.71%  [kernel.kallsyms]  [k] rep_movs_alternative
+     0.70%  [kernel.kallsyms]  [k] tcp_sendmsg_locked
+     0.63%  libcrypto.so.3     [.] ERR_clear_error
+     0.63%  [kernel.kallsyms]  [k] memset_orig
+     0.63%  [kernel.kallsyms]  [k] __tcp_transmit_skb
+     0.59%  [kernel.kallsyms]  [k] tcp_in_window
+     0.59%  [kernel.kallsyms]  [k] tcp_recvmsg_locked
+     0.59%  [kernel.kallsyms]  [k] pvclock_clocksource_read_nowd
+     0.56%  [kernel.kallsyms]  [k] clear_bhb_loop
+     0.55%  [kernel.kallsyms]  [k] __irqentry_text_start
+     0.52%  [kernel.kallsyms]  [k] tcp_clean_rtx_queue
+     0.51%  [kernel.kallsyms]  [k] kfree
+     0.51%  [kernel.kallsyms]  [k] kmem_cache_alloc_node_noprof
+     0.50%  [kernel.kallsyms]  [k] kernel_init_pages
+     0.50%  [kernel.kallsyms]  [k] iowrite16
+     0.48%  [kernel.kallsyms]  [k] tcp_rcv_established
+     0.47%  libc.so.6          [.] cfree
+     0.46%  [kernel.kallsyms]  [k] native_queued_spin_lock_slowpath
+     0.46%  libc.so.6          [.] malloc
+     0.45%  [kernel.kallsyms]  [k] tcp_write_xmit
+     0.44%  [kernel.kallsyms]  [k] tcp_ack
+     0.43%  [kernel.kallsyms]  [k] nft_counter_eval
+     0.42%  [kernel.kallsyms]  [k] sk_filter_trim_cap
+     0.41%  [kernel.kallsyms]  [k] nf_hook_slow
+     0.41%  nginx              [.] ngx_rbtree_insert_timer_value
+     0.41%  [kernel.kallsyms]  [k] skb_release_data
+     0.40%  nginx              [.] ngx_http_parse_request_line
+     0.40%  [kernel.kallsyms]  [k] aa_file_perm
+     0.39%  [kernel.kallsyms]  [k] native_apic_msr_eoi
+     0.39%  [kernel.kallsyms]  [k] arch_exit_to_user_mode_prepare.isra.0
+     0.38%  [kernel.kallsyms]  [k] __inet_lookup_established
+     0.38%  [kernel.kallsyms]  [k] vfs_write
+     0.38%  [kernel.kallsyms]  [k] sock_write_iter
+     0.37%  [kernel.kallsyms]  [k] __rcu_read_unlock
+     0.37%  nginx              [.] ngx_rbtree_delete
+     0.37%  nginx              [.] ngx_http_write_filter
+     0.36%  [kernel.kallsyms]  [k] nf_conntrack_tcp_packet
+     0.36%  [kernel.kallsyms]  [k] tcp_v4_rcv
+     0.36%  [kernel.kallsyms]  [k] __netif_receive_skb_core.constprop.0
+     0.36%  [kernel.kallsyms]  [k] _raw_spin_lock_bh
+     0.35%  [kernel.kallsyms]  [k] kmem_cache_free
+     0.35%  [kernel.kallsyms]  [k] ep_poll_callback
+     0.34%  [kernel.kallsyms]  [k] net_rx_action
+     0.34%  [kernel.kallsyms]  [k] entry_SYSCALL_64
+     0.34%  [kernel.kallsyms]  [k] __rcu_read_lock
+     0.33%  [kernel.kallsyms]  [k] __raw_spin_lock_irqsave
+     0.32%  [kernel.kallsyms]  [k] vring_interrupt
+     0.32%  [kernel.kallsyms]  [k] ip_finish_output2
+     0.31%  [kernel.kallsyms]  [k] __alloc_skb
+     0.31%  [kernel.kallsyms]  [k] __ip_queue_xmit
+     0.31%  [kernel.kallsyms]  [k] sock_poll
+     0.30%  libcrypto.so.3     [.] CRYPTO_free
+     0.30%  [kernel.kallsyms]  [k] x64_sys_call
+sed: couldn't write 89 items to stdout: Broken pipe
+grep: write error: Broken pipe
+== with callees
+    98.26%     0.00%  [.] __libc_start_main
+    98.26%     0.00%  [.] _start
+    98.26%     0.00%  [.] main
+    98.26%     0.00%  [.] ngx_master_process_cycle
+    98.26%     0.00%  [.] ngx_spawn_process
+    98.26%     0.00%  [.] 0x000062f309177010
+    98.26%     0.00%  [.] 0x0000762d44e2a601
+    98.24%     0.00%  [.] 0x000062f30917fed1
+    98.24%     0.04%  [.] ngx_process_events_and_timers
+    95.61%     0.00%  [.] 0x000062f30917e716
+    49.74%     0.06%  [.] entry_SYSCALL_64_after_hwframe
+    49.50%     0.00%  [.] 0x0000762d44ea04c6
+    49.11%     0.30%  [.] do_syscall_64
+    46.73%     0.30%  [.] x64_sys_call
+    44.06%     0.00%  [.] 0x000062f3091c4ee2
+    34.75%     0.38%  [.] sock_write_iter
+    33.59%     0.17%  [.] inet_sendmsg
+    33.29%     0.09%  [.] tcp_sendmsg
+    32.55%     0.00%  [.] 0x000062f3091b837e
+    32.51%     0.70%  [.] tcp_sendmsg_locked
+    31.55%     0.00%  [.] 0x000062f3091b7d18
+    31.27%     0.13%  [.] ngx_http_core_run_phases
+    29.83%     0.11%  [.] ngx_http_core_content_phase
+    29.24%     0.00%  [.] 0x000062f30921289a
+    29.07%     0.12%  [.] ngx_http_read_client_request_body
+    28.90%     0.00%  [.] 0x000062f3091ed884
+    28.62%     0.10%  [.] ngx_http_send_special
+    28.59%     0.00%  [.] 0x000062f3091c7d15
+    28.20%     0.37%  [.] ngx_http_write_filter
+    27.72%     0.19%  [.] ngx_ssl_send_chain
+    27.63%     0.08%  [.] tcp_push
+    27.50%     0.08%  [.] __tcp_push_pending_frames
+    27.20%     0.45%  [.] tcp_write_xmit
+    25.45%     0.00%  [.] 0x000062f3091862dd
+    25.42%     0.05%  [.] SSL_write
+    24.64%     0.63%  [.] __tcp_transmit_skb
+    23.34%     0.07%  [.] ip_queue_xmit
+    23.03%     0.31%  [.] __ip_queue_xmit
+    22.99%     0.00%  [.] 0x000062f3091cea8f
+    22.87%     0.17%  [.] ngx_chain_writer
+    22.56%     0.19%  [.] ngx_linux_sendfile_chain
+    22.47%     0.06%  [.] ip_local_out
+    22.30%     0.15%  [.] ngx_writev
+    22.17%     0.09%  [.] writev
+    20.42%     0.07%  [.] __x64_sys_writev
+    20.32%     0.03%  [.] do_writev
+    20.20%     0.24%  [.] vfs_writev
+    20.04%     0.30%  [.] handle_softirqs
+    19.94%     0.00%  [.] 0x0000762d45a90262
+    19.65%     0.34%  [.] net_rx_action
+    19.49%     0.07%  [.] do_iter_readv_writev
+    18.61%     0.08%  [.] __napi_poll
+    17.98%     0.05%  [.] BIO_write
+    17.61%     0.00%  [.] 0x0000762d453276e3
+    17.59%     0.00%  [.] 0x0000762d45325a2a
+    17.36%     0.08%  [.] write
+    17.30%     0.00%  [.] 0x0000762d45334c48
+    16.47%     0.01%  [.] __x64_sys_write
+    16.45%     0.01%  [.] ksys_write
+    16.21%     0.10%  [.] ip_output
+    16.07%     0.38%  [.] vfs_write
+    15.74%     0.13%  [.] ip_finish_output
+    15.57%     0.00%  [.] 0x000062f3091b8f18
+    15.55%     0.07%  [.] __ip_finish_output
+    15.42%     0.23%  [.] ngx_ssl_recv
+    15.24%     0.32%  [.] ip_finish_output2
+    14.90%     0.07%  [.] neigh_hh_output
+    14.77%     0.27%  [.] __dev_queue_xmit
+    14.75%     0.00%  [.] 0x0000762d45a98e1f
+    13.69%     0.11%  [.] SSL_read
+sed: couldn't write 80 items to stdout: Broken pipe
+grep: write error: Broken pipe

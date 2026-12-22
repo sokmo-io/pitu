@@ -1,0 +1,41 @@
+# scenario: handshakes h1, load from a second machine
+# warm-up: 30 s, run: 60 s, 3 runs
+# commit: the commit that adds this file, but servers with the rustls default groups
+# system: Linux 7.0.0-48-generic x86_64
+# distribution: "Ubuntu 26.04.1 LTS"
+# processors: 2
+# rustc: unknown
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 2.39, 1.71, 1.63
+# connections in TIME_WAIT before: 218
+# hyper: this commit
+# pingora: this commit
+# a new connection with a full handshake for every request
+server	run	req_per_s	p50_us	p99_us	p999_us	cpu_us_per_req	rss_mib	pss_mib	failed	reconnects	app_connections	server_busy_pct	server_steal_pct	generator_busy_pct	generator_steal_pct
+# hyper negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(secp384r1)
+hyper	1	794	78715	135387	180153	2391.8	13.0	10.5	0	0	0	99.4	0.0	21.0	0.2
+# pingora negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(secp384r1)
+pingora	1	771	80948	142234	193826	2468.2	31.7	29.2	0	0	0	99.4	0.0	20.1	0.2
+hyper	2	797	78668	133860	179301	2387.6	13.6	11.2	0	0	5	99.3	0.1	21.1	0.2
+pingora	2	767	81239	146561	195210	2481.2	32.9	30.4	0	0	7	99.3	0.0	20.1	0.2
+hyper	3	794	78978	137584	186460	2397.8	13.1	10.6	0	0	1	99.4	0.0	21.0	0.2
+pingora	3	767	81475	140815	184605	2487.9	32.5	30.0	0	0	0	99.4	0.0	20.1	0.1
+# hyper req_per_s: median 794.4, range 794.3 to 796.8
+# pingora req_per_s: median 766.7, range 766.6 to 771.0
+# hyper p50_us: median 78715.0, range 78668.0 to 78978.0
+# pingora p50_us: median 81239.0, range 80948.0 to 81475.0
+# hyper p99_us: median 135387.0, range 133860.0 to 137584.0
+# pingora p99_us: median 142234.0, range 140815.0 to 146561.0
+# hyper p999_us: median 180153.0, range 179301.0 to 186460.0
+# pingora p999_us: median 193826.0, range 184605.0 to 195210.0
+# hyper cpu_us_per_req: median 2391.8, range 2387.6 to 2397.8
+# pingora cpu_us_per_req: median 2481.2, range 2468.2 to 2487.9
+# hyper rss_mib: median 13.1, range 13.0 to 13.6
+# pingora rss_mib: median 32.5, range 31.7 to 32.9
+# load average after: 2.29, 2.19, 1.95
+# failed requests in total: 0

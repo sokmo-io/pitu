@@ -21,7 +21,7 @@ Sokmo will decide when to switch.
 
 - **Must** features land by phase 1 (parity). Phase 0 covers the first routing and validation work and tests HTTPS and release switches on two sites.
 - **Should** features land in phase 2 (agent integration) or phase 3 (panel features and performance).
-- **Could** features are options for phase 4. None is a condition for making Pitu the default.
+- **Could** features are options for phase 4. None is a condition for Pitu 1.0.
 
 The tables give the phase for the complete feature, even when a prototype
 comes earlier. As in the survey, **[K]** marks prior knowledge that was

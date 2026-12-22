@@ -1,0 +1,44 @@
+# scenario: switch h2, load from a second machine
+# warm-up: 30 s, run: 60 s, 3 runs
+# commit: the commit that adds this file
+# system: Linux 7.0.0-48-generic x86_64
+# distribution: "Ubuntu 26.04.1 LTS"
+# processors: 2
+# rustc: unknown
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 2.07, 1.50, 1.72
+# connections in TIME_WAIT before: 111
+# direct: this commit
+# hyper: this commit
+# pingora: this commit
+# nginx: nginx/1.30.9, built with OpenSSL 3.5.5 27 Jan 2026
+# caddy: v2.11.9
+# fixed rate: 500 req/s, 4 switches a run, 1 in 4 takes 100 ms
+# command: until the switch or reload command ends
+# effective: until a new connection reaches the other release
+server	run	requests	failed	reconnects	first	second	answers	slowest_command_ms	slowest_effective_ms	app_connections
+hyper	1	30000	0	0	17940	12060	switched 0	58	2	107
+pingora	1	30000	0	0	17996	12004	switched 0	101	2	264
+nginx	1	30000	2	254	17941	12057	reload exit status: 0	27	72	283
+# nginx failed: http2 error: connection error received: not a result of an error
+caddy	1	30000	5	251	17907	12088	reload exit status: 0	100	104	262
+# caddy failed: http2 error: connection error received: not a result of an error
+hyper	2	30000	0	0	17997	12003	switched 0	99	7	107
+pingora	2	30000	0	0	17995	12005	switched 0	102	4	263
+nginx	2	30000	1	255	17945	12054	reload exit status: 0	22	60	278
+# nginx failed: http2 error: connection error received: not a result of an error
+caddy	2	30000	4	252	17902	12094	reload exit status: 0	99	107	261
+# caddy failed: http2 error: connection error received: not a result of an error
+hyper	3	30000	0	0	17996	12004	switched 0	99	4	107
+pingora	3	30000	0	0	17996	12004	switched 0	99	2	263
+nginx	3	30000	3	253	17946	12051	reload exit status: 0	23	60	274
+# nginx failed: http2 error: connection error received: not a result of an error
+caddy	3	30000	4	252	17878	12118	reload exit status: 0	152	154	264
+# caddy failed: http2 error: connection error received: not a result of an error
+# load average after: 0.37, 0.43, 0.94
+# failed requests in total: 19
