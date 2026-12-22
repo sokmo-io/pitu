@@ -12,6 +12,7 @@ use http::{HeaderMap, HeaderValue, Request, Uri, Version};
 use pitu::config::{Config, Site};
 use pitu::forwarding::Peer;
 use pitu::proxy::{Action, decide};
+use pitu::request::MOST_HEADERS;
 use pitu::routing::{Route, Router};
 use pitu::tls::Names;
 
@@ -127,8 +128,11 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
             }
             check_forwarded(&before.headers, &request.headers, &claims[0]);
             let once = request.headers.clone();
-            assert_eq!(decide(&ROUTER, &mut request, &peer), Ok(action));
-            assert_eq!(request.headers, once, "a second pass changes nothing");
+            // The limit is for the client's headers, before Pitu adds its own.
+            if once.len() <= MOST_HEADERS {
+                assert_eq!(decide(&ROUTER, &mut request, &peer), Ok(action));
+                assert_eq!(request.headers, once, "a second pass changes nothing");
+            }
         }
     }
     Some(true)

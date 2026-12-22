@@ -5,6 +5,7 @@
 mod invariants;
 
 use invariants::{check_config, check_request};
+use pitu::request::MOST_HEADERS;
 
 const ROUNDS: usize = 40_000;
 
@@ -145,6 +146,18 @@ fn no_request_breaks_an_invariant() {
     // Otherwise the generator no longer tests anything.
     assert!(accepted > ROUNDS / 20, "{accepted} accepted");
     assert!(refused > ROUNDS / 20, "{refused} refused");
+}
+
+/// Found by fuzzing. Pitu adds headers of its own to a request that already has
+/// as many as it takes.
+#[test]
+fn a_request_with_the_most_headers_keeps_the_invariants() {
+    let with = |headers: usize| {
+        let more = "\nX-A:1".repeat(headers - 1);
+        check_request(format!("GET / HTTP/1.1\nHost:example.com{more}").as_bytes())
+    };
+    assert_eq!(with(MOST_HEADERS), Some(true));
+    assert_eq!(with(MOST_HEADERS + 1), Some(false));
 }
 
 #[test]
