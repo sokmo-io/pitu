@@ -1,0 +1,39 @@
+sites:1                nginx                 during PSS    10.7 private dirty     7.4 sockets    0.0 
+sites:1                pitu-main             during PSS     4.2 private dirty     0.6 sockets    0.0 
+sites:1                apache                during PSS     9.9 private dirty     5.2 sockets    0.0 
+sites:400              nginx                 during PSS    33.4 private dirty     7.7 sockets    0.0 
+sites:400              pitu-main             during PSS     5.5 private dirty     1.9 sockets    0.0 
+sites:400              apache                during PSS    40.8 private dirty    20.9 sockets    0.0 
+idle:h1:1000           nginx                before   10.7  during PSS    25.7 private dirty    22.1 sockets    0.0  per connection   15.3 KiB  after   25.7 closed 0
+idle:h1:1000           pitu-main            before    4.1  during PSS    34.9 private dirty    30.9 sockets    0.0  per connection   31.5 KiB  after   35.0 closed 0
+idle:h1:1000           apache               before    9.9  during PSS   116.7 private dirty   109.7 sockets    0.0  per connection  109.3 KiB  after   84.0 closed 0
+idle:h1:5000           nginx                before   10.7  during PSS    82.6 private dirty    79.1 sockets    0.0  per connection   14.7 KiB  after   82.6 closed 0
+idle:h1:5000           pitu-main            before    4.1  during PSS   152.6 private dirty   148.6 sockets    0.0  per connection   30.4 KiB  after  152.6 closed 0
+idle:h1:5000           apache               before    9.9  during PSS   295.0 private dirty   287.2 sockets    0.0  per connection   58.4 KiB  after  212.0 closed 3046
+idle:h2:1000           nginx                before   10.7  during PSS    31.0 private dirty    27.5 sockets    0.0  per connection   20.8 KiB  after   31.0 closed 0
+idle:h2:1000           pitu-main            before    4.0  during PSS    41.5 private dirty    37.5 sockets    0.0  per connection   38.4 KiB  after   41.5 closed 0
+idle:h2:1000           apache               before    9.9  during PSS   199.6 private dirty   192.6 sockets    0.0  per connection  194.2 KiB  after  110.2 closed 0
+idle:h2:5000           nginx                before   10.7  during PSS   109.6 private dirty   106.1 sockets    0.0  per connection   20.3 KiB  after  109.7 closed 0
+idle:h2:5000           pitu-main            before    4.0  during PSS   185.1 private dirty   181.0 sockets    0.0  per connection   37.1 KiB  after  185.1 closed 0
+idle:h2:5000           apache               before    9.9  during PSS   506.1 private dirty   498.2 sockets    0.0  per connection  101.6 KiB  after  302.0 closed 3042
+slow:h1:200            nginx                before   10.7  during PSS    28.1 private dirty    24.5 sockets  261.3  per connection   88.9 KiB  after   27.0 closed 0
+slow:h1:200            pitu-main            before    4.1  during PSS    48.3 private dirty    44.3 sockets  253.2  per connection  226.6 KiB  after   40.6 closed 0
+slow:h1:200            apache               before    9.9  during PSS    39.5 private dirty    34.3 sockets  266.7  per connection  151.6 KiB  after   34.3 closed 0
+slow:h2:200            nginx                before   10.7  during PSS    30.6 private dirty    27.0 sockets  259.0  per connection  101.7 KiB  after   29.3 closed 0
+slow:h2:200            pitu-main            before    4.1  during PSS    60.5 private dirty    56.4 sockets  214.3  per connection  289.0 KiB  after   35.7 closed 0
+slow:h2:200            apache               before    9.9  during PSS    93.2 private dirty    87.6 sockets  224.2  per connection  426.4 KiB  after   51.9 closed 0
+full:h2:1:1000:1:5000  nginx                before   10.7  during PSS    36.4 private dirty    32.9 sockets    0.0  per connection   26.4 KiB  after   36.2  5000/s p50 0.5 p99 2.3 ms core 75us busy 41% fail 0 retry 0 
+full:h2:1:1000:1:5000  pitu-main            before    4.2  during PSS    64.2 private dirty    60.0 sockets    1.1  per connection   61.4 KiB  after   60.9  5000/s p50 0.6 p99 80.9 ms core 107us busy 55% fail 0 retry 0 
+full:h2:1:1000:1:5000  apache               before    9.9  during PSS   276.5 private dirty   268.8 sockets    2.0  per connection  273.0 KiB  after  209.0  2158/s p50 9044.0 p99 19136.5 ms core 455us busy 98% fail 0 retry 467 
+full:h2:1:1000:1       nginx                before   10.7  during PSS    49.5 private dirty    46.0 sockets    3.9  per connection   39.8 KiB  after   48.2  9686/s p50 80.9 p99 151.6 ms core 103us busy 100% fail 0 retry 0 
+full:h2:1:1000:1       pitu-main            before    4.1  during PSS    84.1 private dirty    80.0 sockets    1.0  per connection   81.9 KiB  after   83.0  7275/s p50 135.2 p99 176.1 ms core 137us busy 100% fail 0 retry 0 
+full:h2:1:1000:1       apache               before    9.9  during PSS   245.1 private dirty   237.3 sockets    1.4  per connection  240.8 KiB  after  222.8  2396/s p50 235.5 p99 4718.6 ms core 417us busy 100% fail 0 retry 654 
+full:h1:1:500:1        nginx                before   10.7  during PSS    21.9 private dirty    18.3 sockets    1.9  per connection   22.8 KiB  after   21.9  10504/s p50 47.6 p99 56.8 ms core 95us busy 100% fail 0 retry 0 
+full:h1:1:500:1        pitu-main            before    4.1  during PSS    39.2 private dirty    35.0 sockets    0.9  per connection   71.8 KiB  after   35.9  10173/s p50 47.1 p99 71.7 ms core 97us busy 99% fail 0 retry 0 
+full:h1:1:500:1        apache               before    9.8  during PSS   113.8 private dirty   107.0 sockets    1.9  per connection  212.8 KiB  after  105.0  3639/s p50 107.5 p99 712.7 ms core 261us busy 95% fail 0 retry 145 
+full:h1:100:500:1      nginx                before   10.7  during PSS    23.6 private dirty    20.1 sockets   29.4  per connection   26.4 KiB  after   21.4  2779/s p50 147.5 p99 270.3 ms core 350us busy 97% fail 0 retry 0 
+full:h1:100:500:1      pitu-main            before    4.1  during PSS   117.2 private dirty   113.1 sockets   15.3  per connection  231.6 KiB  after   65.8  3821/s p50 127.0 p99 227.3 ms core 260us busy 99% fail 0 retry 0 
+full:h1:100:500:1      apache               before    9.9  during PSS   116.7 private dirty   109.8 sockets   18.4  per connection  218.7 KiB  after  113.3  1565/s p50 225.3 p99 2916.4 ms core 638us busy 100% fail 0 retry 18 
+full:h2:100:1000:1     nginx                before   10.7  during PSS    62.2 private dirty    58.7 sockets    1.8  per connection   52.8 KiB  after   32.8  2679/s p50 159.7 p99 331.8 ms core 368us busy 99% fail 0 retry 0 
+full:h2:100:1000:1     pitu-main            before    4.2  during PSS   137.1 private dirty   132.9 sockets   29.7  per connection  136.1 KiB  after  100.9  2793/s p50 356.4 p99 401.4 ms core 357us busy 100% fail 0 retry 0 
+full:h2:100:1000:1     apache               before    9.9  during PSS   297.9 private dirty   290.1 sockets   10.2  per connection  294.9 KiB  after  260.6  672/s p50 356.4 p99 12976.1 ms core 1415us busy 95% fail 0 retry 22 

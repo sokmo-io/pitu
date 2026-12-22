@@ -1,0 +1,561 @@
+== pitu-main h2:1:8:8
+{"rps":13308,"p50":4544,"p99":8960,"p999":17920,"web_us":73.93,"user_us":38.23,"system_us":35.70,"core_us":74.73,"soft_us":13.71,"core_busy":99.6,"core_steal":0.1,"load_busy":63.9,"load_steal":0.2,"mem":8.7,"done":266174,"failed":0,"retried":0,"reopened":0,"reasons":{},"suite":"Some(TLS13_AES_128_GCM_SHA256) Some(X25519) Some(\"h2\")"}
+
+ Summary of events:
+
+ pitu-main (152155), 6 events, 0.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   epoll_wait             3      0  1406.902     0.000   468.967  1381.913     97.35%
+
+
+ core-0 (152157), 194031 events, 100.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   writev             57412      0  1119.734     0.009     0.020     0.207      0.16%
+   recvfrom           36849      0   330.804     0.003     0.009     0.221      0.36%
+   epoll_wait          2727      0    29.337     0.002     0.011     0.065      0.77%
+   madvise                1      0     0.051     0.051     0.051     0.051      0.00%
+
+
+     5.43%  [kernel.kallsyms]  [k] _raw_spin_unlock_irqrestore                -      -
+     1.81%  [kernel.kallsyms]  [k] nft_do_chain                               -      -
+     1.41%  libc.so.6          [.] writev                                     -      -
+     1.06%  libc.so.6          [.] malloc                                     -      -
+     0.98%  [kernel.kallsyms]  [k] rep_movs_alternative                       -      -
+     0.84%  [kernel.kallsyms]  [k] __nf_conntrack_find_get                    -      -
+     0.79%  libc.so.6          [.] recv                                       -      -
+     0.75%  libc.so.6          [.] 0x0000000000188a11                         -      -
+     0.73%  [kernel.kallsyms]  [k] do_syscall_64                              -      -
+     0.71%  [kernel.kallsyms]  [k] tcp_sendmsg_locked                         -      -
+     0.69%  [kernel.kallsyms]  [k] __tcp_transmit_skb                         -      -
+     0.61%  [kernel.kallsyms]  [k] tcp_clean_rtx_queue.constprop.0            -      -
+     0.57%  libc.so.6          [.] 0x0000000000188bb3                         -      -
+     0.55%  [kernel.kallsyms]  [k] __inet_lookup_established                  -      -
+     0.53%  [kernel.kallsyms]  [k] vfs_writev                                 -      -
+     0.50%  libc.so.6          [.] 0x0000000000188ba9                         -      -
+     0.49%  [kernel.kallsyms]  [k] skb_release_data                           -      -
+     0.49%  [kernel.kallsyms]  [k] mod_memcg_state                            -      -
+     0.49%  libc.so.6          [.] cfree                                      -      -
+     0.47%  [kernel.kallsyms]  [k] aa_inet_msg_perm                           -      -
+     0.47%  [kernel.kallsyms]  [k] pvclock_clocksource_read_nowd              -      -
+     0.45%  [kernel.kallsyms]  [k] net_rx_action                              -      -
+     0.43%  [kernel.kallsyms]  [k] nft_immediate_eval                         -      -
+     0.40%  pitu-main          [.] 0x00000000001e03f6                         -      -
+     0.38%  [kernel.kallsyms]  [k] kmem_cache_free                            -      -
+     0.38%  [kernel.kallsyms]  [k] memset_orig                                -      -
+     0.38%  [kernel.kallsyms]  [k] tcp_rcv_established                        -      -
+     0.38%  [kernel.kallsyms]  [k] tcp_in_window                              -      -
+     0.37%  [vdso]             [.] 0x0000000000000c6a                         -      -
+     0.36%  [kernel.kallsyms]  [k] __dev_queue_xmit                           -      -
+     0.36%  [kernel.kallsyms]  [k] nf_hook_slow                               -      -
+     0.36%  libc.so.6          [.] 0x0000000000188bbb                         -      -
+     0.36%  [kernel.kallsyms]  [k] tcp_recvmsg_locked                         -      -
+     0.35%  [kernel.kallsyms]  [k] kmem_cache_alloc_node                      -      -
+     0.34%  [kernel.kallsyms]  [k] sk_filter_trim_cap                         -      -
+     0.34%  [kernel.kallsyms]  [k] nf_conntrack_tcp_packet                    -      -
+     0.34%  [kernel.kallsyms]  [k] refill_stock                               -      -
+     0.33%  [kernel.kallsyms]  [k] __skb_datagram_iter                        -      -
+     0.33%  [kernel.kallsyms]  [k] init_misc_binfmt                           -      -
+     0.33%  [kernel.kallsyms]  [k] tcp_ack                                    -      -
+== pitu-main h2:1:8:10
+{"rps":15994,"p50":4800,"p99":9088,"p999":10368,"web_us":62.28,"user_us":34.04,"system_us":28.24,"core_us":62.33,"soft_us":10.10,"core_busy":99.9,"core_steal":0.0,"load_busy":64.6,"load_steal":0.2,"mem":9.6,"done":319886,"failed":0,"retried":0,"reopened":0,"reasons":{},"suite":"Some(TLS13_AES_128_GCM_SHA256) Some(X25519) Some(\"h2\")"}
+
+ Summary of events:
+
+ pitu-main (152212), 6 events, 0.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   epoll_wait             3      0  1405.909     0.000   468.636  1382.829     97.55%
+
+
+ core-0 (152214), 217330 events, 100.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   writev             66839      0  1038.214     0.006     0.016     1.841      0.27%
+   recvfrom           38758      0   278.444     0.002     0.007     0.205      0.40%
+   epoll_wait          3065      0    31.373     0.002     0.010     0.102      0.90%
+
+
+     4.00%  [kernel.kallsyms]  [k] _raw_spin_unlock_irqrestore                -      -
+     1.82%  [kernel.kallsyms]  [k] nft_do_chain                               -      -
+     1.66%  libc.so.6          [.] writev                                     -      -
+     1.32%  libc.so.6          [.] malloc                                     -      -
+     1.18%  [kernel.kallsyms]  [k] rep_movs_alternative                       -      -
+     0.91%  libc.so.6          [.] 0x0000000000188a11                         -      -
+     0.85%  [kernel.kallsyms]  [k] do_syscall_64                              -      -
+     0.80%  libc.so.6          [.] recv                                       -      -
+     0.76%  [kernel.kallsyms]  [k] __nf_conntrack_find_get                    -      -
+     0.73%  [kernel.kallsyms]  [k] tcp_sendmsg_locked                         -      -
+     0.71%  libc.so.6          [.] cfree                                      -      -
+     0.71%  [kernel.kallsyms]  [k] tcp_clean_rtx_queue.constprop.0            -      -
+     0.59%  [kernel.kallsyms]  [k] vfs_writev                                 -      -
+     0.58%  libc.so.6          [.] 0x0000000000188ba9                         -      -
+     0.57%  [kernel.kallsyms]  [k] __tcp_transmit_skb                         -      -
+     0.56%  [kernel.kallsyms]  [k] __inet_lookup_established                  -      -
+     0.55%  [kernel.kallsyms]  [k] pvclock_clocksource_read_nowd              -      -
+     0.54%  libc.so.6          [.] 0x0000000000188bbb                         -      -
+     0.51%  [kernel.kallsyms]  [k] skb_release_data                           -      -
+     0.49%  [vdso]             [.] 0x0000000000000c6a                         -      -
+     0.49%  [kernel.kallsyms]  [k] memset_orig                                -      -
+     0.48%  libc.so.6          [.] 0x0000000000188bb3                         -      -
+     0.46%  [kernel.kallsyms]  [k] nft_immediate_eval                         -      -
+     0.44%  [kernel.kallsyms]  [k] net_rx_action                              -      -
+     0.44%  pitu-main          [.] 0x00000000001e03f6                         -      -
+     0.42%  [kernel.kallsyms]  [k] tcp_ack                                    -      -
+     0.41%  [kernel.kallsyms]  [k] __fdget_pos                                -      -
+     0.41%  [kernel.kallsyms]  [k] _raw_spin_lock_bh                          -      -
+     0.41%  [kernel.kallsyms]  [k] kmem_cache_alloc_node                      -      -
+     0.38%  [kernel.kallsyms]  [k] native_queued_spin_lock_slowpath           -      -
+     0.38%  [kernel.kallsyms]  [k] sk_filter_trim_cap                         -      -
+     0.37%  [kernel.kallsyms]  [k] handle_softirqs                            -      -
+     0.37%  libc.so.6          [.] 0x0000000000188bc0                         -      -
+     0.36%  [kernel.kallsyms]  [k] kmem_cache_free                            -      -
+     0.36%  [kernel.kallsyms]  [k] tcp_rcv_established                        -      -
+     0.36%  [kernel.kallsyms]  [k] tcp_v4_rcv                                 -      -
+     0.36%  libc.so.6          [.] 0x00000000000a99d6                         -      -
+     0.34%  [kernel.kallsyms]  [k] mod_memcg_state                            -      -
+     0.34%  [kernel.kallsyms]  [k] tcp_check_space                            -      -
+     0.34%  [kernel.kallsyms]  [k] clear_page_erms                            -      -
+== pitu-main h2:1:1000:1
+{"rps":7668,"p50":126976,"p99":192512,"p999":200704,"web_us":130.28,"user_us":75.80,"system_us":54.48,"core_us":130.28,"soft_us":19.82,"core_busy":99.9,"core_steal":0.1,"load_busy":54.0,"load_steal":0.3,"mem":85.2,"done":153362,"failed":0,"retried":0,"reopened":0,"reasons":{},"suite":"Some(TLS13_AES_128_GCM_SHA256) Some(X25519) Some(\"h2\")"}
+
+ Summary of events:
+
+ pitu-main (152248), 6 events, 0.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   epoll_wait             3      0  1405.904     0.000   468.635  1383.831     97.65%
+
+
+ core-0 (152250), 147998 events, 100.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   writev             35876      0   669.959     0.009     0.019     1.779      0.36%
+   recvfrom           36050      0   547.260     0.003     0.015     0.319      0.22%
+   epoll_wait          2069      0    35.108     0.002     0.017     0.661      2.64%
+
+
+     4.04%  [kernel.kallsyms]  [k] _raw_spin_unlock_irqrestore                -      -
+     1.67%  [kernel.kallsyms]  [k] nft_do_chain                               -      -
+     1.48%  [kernel.kallsyms]  [k] __nf_conntrack_find_get                    -      -
+     1.28%  pitu-main          [.] 0x00000000003b90b8                         -      -
+     1.18%  libc.so.6          [.] 0x0000000000188a11                         -      -
+     1.12%  libc.so.6          [.] malloc                                     -      -
+     1.08%  [kernel.kallsyms]  [k] __inet_lookup_established                  -      -
+     0.90%  libc.so.6          [.] 0x00000000000a98d3                         -      -
+     0.89%  [kernel.kallsyms]  [k] rep_movs_alternative                       -      -
+     0.82%  libc.so.6          [.] recv                                       -      -
+     0.79%  libc.so.6          [.] writev                                     -      -
+     0.71%  [kernel.kallsyms]  [k] __tcp_transmit_skb                         -      -
+     0.69%  pitu-main          [.] 0x00000000001e03f6                         -      -
+     0.68%  pitu-main          [.] 0x00000000003a6cd7                         -      -
+     0.64%  [kernel.kallsyms]  [k] tcp_check_space                            -      -
+     0.64%  pitu-main          [.] 0x00000000001dfdf8                         -      -
+     0.63%  [kernel.kallsyms]  [k] do_syscall_64                              -      -
+     0.62%  [kernel.kallsyms]  [k] aa_inet_msg_perm                           -      -
+     0.59%  libc.so.6          [.] 0x00000000000abe68                         -      -
+     0.58%  [kernel.kallsyms]  [k] __fdget                                    -      -
+     0.57%  libc.so.6          [.] 0x00000000000a98cd                         -      -
+     0.56%  libc.so.6          [.] 0x00000000000a98b9                         -      -
+     0.55%  libc.so.6          [.] cfree                                      -      -
+     0.52%  [kernel.kallsyms]  [k] tcp_sendmsg_locked                         -      -
+     0.48%  libc.so.6          [.] 0x0000000000188bb3                         -      -
+     0.48%  pitu-main          [.] 0x00000000001dfe59                         -      -
+     0.47%  [kernel.kallsyms]  [k] __fdget_pos                                -      -
+     0.47%  [kernel.kallsyms]  [k] apparmor_socket_recvmsg                    -      -
+     0.47%  [kernel.kallsyms]  [k] mod_memcg_state                            -      -
+     0.47%  [kernel.kallsyms]  [k] vfs_writev                                 -      -
+     0.46%  [kernel.kallsyms]  [k] __sys_recvfrom                             -      -
+     0.46%  [kernel.kallsyms]  [k] refill_stock                               -      -
+     0.46%  pitu-main          [.] 0x00000000003ad875                         -      -
+     0.45%  pitu-main          [.] 0x0000000000217082                         -      -
+     0.44%  [kernel.kallsyms]  [k] pvclock_clocksource_read_nowd              -      -
+     0.44%  [kernel.kallsyms]  [k] tcp_v4_rcv                                 -      -
+     0.43%  [kernel.kallsyms]  [k] _raw_spin_unlock_irq                       -      -
+     0.43%  [kernel.kallsyms]  [k] tcp_rcv_established                        -      -
+     0.43%  libc.so.6          [.] 0x00000000000a99d6                         -      -
+     0.41%  libc.so.6          [.] 0x00000000000abc6b                         -      -
+== pitu-final h2:1:8:8
+{"rps":19916,"p50":3104,"p99":5440,"p999":7104,"web_us":49.56,"user_us":28.72,"system_us":20.83,"core_us":49.76,"soft_us":7.83,"core_busy":99.4,"core_steal":0.1,"load_busy":67.4,"load_steal":0.0,"mem":8.3,"done":398345,"failed":0,"retried":0,"reopened":0,"reasons":{},"suite":"Some(TLS13_AES_128_GCM_SHA256) Some(X25519) Some(\"h2\")"}
+
+ Summary of events:
+
+ pitu-final (152304), 6 events, 0.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   epoll_wait             3      0  1406.911     0.000   468.970  1383.838     97.55%
+
+
+ core-0 (152306), 269112 events, 100.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   writev             65036      0   952.408     0.007     0.015     0.270      0.20%
+   recvfrom           64746      0   284.525     0.002     0.004     0.196      0.26%
+   epoll_wait          4737      0    38.291     0.002     0.008     0.798      2.17%
+
+
+     4.81%  [kernel.kallsyms]  [k] _raw_spin_unlock_irqrestore                -      -
+     1.50%  libc.so.6          [.] malloc                                     -      -
+     1.45%  [kernel.kallsyms]  [k] nft_do_chain                               -      -
+     1.31%  libc.so.6          [.] writev                                     -      -
+     1.15%  libc.so.6          [.] recv                                       -      -
+     1.10%  [kernel.kallsyms]  [k] rep_movs_alternative                       -      -
+     0.92%  [kernel.kallsyms]  [k] do_syscall_64                              -      -
+     0.90%  libc.so.6          [.] 0x0000000000188a11                         -      -
+     0.74%  [kernel.kallsyms]  [k] tcp_sendmsg_locked                         -      -
+     0.64%  [kernel.kallsyms]  [k] clear_page_erms                            -      -
+     0.62%  [kernel.kallsyms]  [k] __nf_conntrack_find_get                    -      -
+     0.59%  libc.so.6          [.] cfree                                      -      -
+     0.54%  [vdso]             [.] 0x0000000000000c6a                         -      -
+     0.54%  [kernel.kallsyms]  [k] tcp_clean_rtx_queue.constprop.0            -      -
+     0.53%  libc.so.6          [.] 0x0000000000188a00                         -      -
+     0.53%  [kernel.kallsyms]  [k] pvclock_clocksource_read_nowd              -      -
+     0.49%  [kernel.kallsyms]  [k] __tcp_transmit_skb                         -      -
+     0.48%  [kernel.kallsyms]  [k] __inet_lookup_established                  -      -
+     0.48%  [kernel.kallsyms]  [k] mod_memcg_state                            -      -
+     0.48%  [kernel.kallsyms]  [k] vfs_writev                                 -      -
+     0.47%  pitu-final         [.] 0x00000000001e19c6                         -      -
+     0.45%  [kernel.kallsyms]  [k] memset_orig                                -      -
+     0.44%  [kernel.kallsyms]  [k] skb_release_data                           -      -
+     0.39%  [kernel.kallsyms]  [k] __fdget_pos                                -      -
+     0.37%  [kernel.kallsyms]  [k] net_rx_action                              -      -
+     0.37%  [kernel.kallsyms]  [k] tcp_recvmsg_locked                         -      -
+     0.36%  [kernel.kallsyms]  [k] aa_inet_msg_perm                           -      -
+     0.34%  [kernel.kallsyms]  [k] _raw_spin_lock_bh                          -      -
+     0.34%  [kernel.kallsyms]  [k] kmem_cache_alloc_node                      -      -
+     0.33%  [kernel.kallsyms]  [k] nft_immediate_eval                         -      -
+     0.33%  [kernel.kallsyms]  [k] refill_stock                               -      -
+     0.32%  [kernel.kallsyms]  [k] tcp_current_mss                            -      -
+     0.32%  libc.so.6          [.] realloc                                    -      -
+     0.31%  [kernel.kallsyms]  [k] __fdget                                    -      -
+     0.29%  [kernel.kallsyms]  [k] init_misc_binfmt                           -      -
+     0.29%  [kernel.kallsyms]  [k] sk_filter_trim_cap                         -      -
+     0.29%  pitu-final         [.] 0x00000000001b6e7e                         -      -
+     0.29%  pitu-final         [.] 0x00000000001e2318                         -      -
+     0.29%  [kernel.kallsyms]  [k] kmem_cache_free                            -      -
+     0.29%  [kernel.kallsyms]  [k] kvm_clock_get_cycles                       -      -
+== pitu-final h2:1:8:10
+{"rps":20210,"p50":3872,"p99":6912,"p999":8704,"web_us":48.92,"user_us":29.38,"system_us":19.54,"core_us":48.98,"soft_us":7.10,"core_busy":99.4,"core_steal":0.1,"load_busy":62.7,"load_steal":0.2,"mem":9.4,"done":404221,"failed":0,"retried":0,"reopened":0,"reasons":{},"suite":"Some(TLS13_AES_128_GCM_SHA256) Some(X25519) Some(\"h2\")"}
+
+ Summary of events:
+
+ pitu-final (152342), 6 events, 0.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   epoll_wait             3      0  1406.912     0.000   468.971  1383.842     97.55%
+
+
+ core-0 (152344), 236421 events, 100.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   writev             56896      0   901.808     0.007     0.016     1.728      0.30%
+   recvfrom           56737      0   279.661     0.002     0.005     0.167      0.28%
+   epoll_wait          4526      0    41.837     0.001     0.009     1.115      3.25%
+
+
+     3.75%  [kernel.kallsyms]  [k] _raw_spin_unlock_irqrestore                -      -
+     1.65%  libc.so.6          [.] malloc                                     -      -
+     1.46%  [kernel.kallsyms]  [k] nft_do_chain                               -      -
+     1.12%  libc.so.6          [.] 0x0000000000188a11                         -      -
+     1.06%  libc.so.6          [.] writev                                     -      -
+     1.03%  [kernel.kallsyms]  [k] rep_movs_alternative                       -      -
+     0.98%  libc.so.6          [.] recv                                       -      -
+     0.83%  [kernel.kallsyms]  [k] do_syscall_64                              -      -
+     0.67%  [kernel.kallsyms]  [k] __nf_conntrack_find_get                    -      -
+     0.64%  [kernel.kallsyms]  [k] tcp_clean_rtx_queue.constprop.0            -      -
+     0.61%  [vdso]             [.] 0x0000000000000c6a                         -      -
+     0.58%  [kernel.kallsyms]  [k] pvclock_clocksource_read_nowd              -      -
+     0.56%  [kernel.kallsyms]  [k] vfs_writev                                 -      -
+     0.55%  [kernel.kallsyms]  [k] __inet_lookup_established                  -      -
+     0.54%  [kernel.kallsyms]  [k] tcp_sendmsg_locked                         -      -
+     0.52%  [kernel.kallsyms]  [k] clear_page_erms                            -      -
+     0.50%  [kernel.kallsyms]  [k] tcp_recvmsg_locked                         -      -
+     0.50%  libc.so.6          [.] cfree                                      -      -
+     0.48%  pitu-final         [.] 0x00000000001e19c6                         -      -
+     0.46%  [kernel.kallsyms]  [k] __tcp_transmit_skb                         -      -
+     0.46%  libc.so.6          [.] 0x0000000000188a00                         -      -
+     0.43%  libc.so.6          [.] 0x00000000000a98b9                         -      -
+     0.39%  [kernel.kallsyms]  [k] sk_filter_trim_cap                         -      -
+     0.39%  [kernel.kallsyms]  [k] tcp_ack                                    -      -
+     0.37%  [kernel.kallsyms]  [k] _raw_spin_lock_bh                          -      -
+     0.36%  libc.so.6          [.] 0x00000000000a99d6                         -      -
+     0.35%  libc.so.6          [.] realloc                                    -      -
+     0.34%  [kernel.kallsyms]  [k] __fdget                                    -      -
+     0.34%  [kernel.kallsyms]  [k] skb_release_data                           -      -
+     0.33%  [kernel.kallsyms]  [k] net_rx_action                              -      -
+     0.33%  [kernel.kallsyms]  [k] tcp_rcv_established                        -      -
+     0.32%  [kernel.kallsyms]  [k] __fdget_pos                                -      -
+     0.32%  [kernel.kallsyms]  [k] memset_orig                                -      -
+     0.32%  [kernel.kallsyms]  [k] tcp_check_space                            -      -
+     0.31%  pitu-final         [.] 0x00000000001e13c8                         -      -
+     0.31%  [kernel.kallsyms]  [k] mod_memcg_state                            -      -
+     0.31%  pitu-final         [.] 0x00000000001a00c3                         -      -
+     0.29%  [kernel.kallsyms]  [k] __ip_queue_xmit                            -      -
+     0.29%  [kernel.kallsyms]  [k] aa_inet_msg_perm                           -      -
+     0.29%  libc.so.6          [.] 0x0000000000188bb3                         -      -
+== pitu-final h2:1:1000:1
+{"rps":7214,"p50":133120,"p99":202752,"p999":237568,"web_us":137.02,"user_us":79.29,"system_us":57.73,"core_us":138.34,"soft_us":21.28,"core_busy":99.8,"core_steal":0.2,"load_busy":58.8,"load_steal":0.6,"mem":74.0,"done":144278,"failed":0,"retried":0,"reopened":0,"reasons":{},"suite":"Some(TLS13_AES_128_GCM_SHA256) Some(X25519) Some(\"h2\")"}
+
+ Summary of events:
+
+ pitu-final (152379), 2 events, 0.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   epoll_wait             1      0     0.000     0.000     0.000     0.000      0.00%
+
+
+ core-0 (152381), 140949 events, 100.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   writev             34211      0   697.141     0.009     0.020     0.215      0.22%
+   recvfrom           34285      0   488.689     0.003     0.014     1.754      0.45%
+   epoll_wait          1972      0    37.162     0.002     0.019     0.123      1.31%
+
+
+     3.99%  [kernel.kallsyms]  [k] _raw_spin_unlock_irqrestore                -      -
+     1.76%  [kernel.kallsyms]  [k] nft_do_chain                               -      -
+     1.54%  [kernel.kallsyms]  [k] __nf_conntrack_find_get                    -      -
+     1.36%  libc.so.6          [.] 0x0000000000188a11                         -      -
+     1.20%  pitu-final         [.] 0x00000000003b9af8                         -      -
+     1.06%  libc.so.6          [.] malloc                                     -      -
+     1.03%  [kernel.kallsyms]  [k] __inet_lookup_established                  -      -
+     0.91%  [kernel.kallsyms]  [k] __tcp_transmit_skb                         -      -
+     0.82%  [kernel.kallsyms]  [k] rep_movs_alternative                       -      -
+     0.82%  libc.so.6          [.] writev                                     -      -
+     0.79%  libc.so.6          [.] 0x00000000000a98d3                         -      -
+     0.70%  [kernel.kallsyms]  [k] do_syscall_64                              -      -
+     0.69%  libc.so.6          [.] recv                                       -      -
+     0.68%  [kernel.kallsyms]  [k] refill_stock                               -      -
+     0.64%  [kernel.kallsyms]  [k] tcp_check_space                            -      -
+     0.64%  pitu-final         [.] 0x00000000001e19c6                         -      -
+     0.62%  [kernel.kallsyms]  [k] aa_inet_msg_perm                           -      -
+     0.62%  pitu-final         [.] 0x00000000001e13c8                         -      -
+     0.60%  [kernel.kallsyms]  [k] __fdget                                    -      -
+     0.60%  libc.so.6          [.] cfree                                      -      -
+     0.57%  libc.so.6          [.] 0x00000000000a98b9                         -      -
+     0.55%  [kernel.kallsyms]  [k] vfs_writev                                 -      -
+     0.55%  [kernel.kallsyms]  [k] pvclock_clocksource_read_nowd              -      -
+     0.55%  [kernel.kallsyms]  [k] tcp_sendmsg_locked                         -      -
+     0.52%  [kernel.kallsyms]  [k] __fdget_pos                                -      -
+     0.52%  pitu-final         [.] 0x00000000003a77d7                         -      -
+     0.52%  pitu-final         [.] 0x00000000003ae2b5                         -      -
+     0.51%  libc.so.6          [.] 0x00000000000abc6b                         -      -
+     0.49%  libc.so.6          [.] 0x00000000000a98cd                         -      -
+     0.48%  [kernel.kallsyms]  [k] tcp_v4_rcv                                 -      -
+     0.47%  [kernel.kallsyms]  [k] mod_memcg_state                            -      -
+     0.47%  [kernel.kallsyms]  [k] sk_filter_trim_cap                         -      -
+     0.47%  [kernel.kallsyms]  [k] tcp_recvmsg_locked                         -      -
+     0.46%  [kernel.kallsyms]  [k] apparmor_socket_recvmsg                    -      -
+     0.44%  [kernel.kallsyms]  [k] tcp_ack                                    -      -
+     0.43%  [kernel.kallsyms]  [k] tcp_clean_rtx_queue.constprop.0            -      -
+     0.43%  pitu-final         [.] 0x00000000001c5740                         -      -
+     0.42%  [kernel.kallsyms]  [k] nft_immediate_eval                         -      -
+     0.42%  pitu-final         [.] 0x00000000001d24a5                         -      -
+     0.41%  libc.so.6          [.] 0x00000000000abe68                         -      -
+== nginx h2:1:8:8
+{"rps":17137,"p50":3712,"p99":6656,"p999":8192,"web_us":57.77,"user_us":24.73,"system_us":33.04,"core_us":58.06,"soft_us":12.72,"core_busy":99.7,"core_steal":0.1,"load_busy":81.2,"load_steal":0.1,"mem":12.4,"done":342752,"failed":0,"retried":0,"reopened":0,"reasons":{},"suite":"Some(TLS13_AES_128_GCM_SHA256) Some(X25519) Some(\"h2\")"}
+
+ Summary of events:
+
+ nginx (152435), 333272 events, 100.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   write              38825      0   637.869     0.000     0.016     0.329      0.20%
+   writev             38845      0   560.970     0.008     0.014     0.209      0.20%
+   recvfrom           38794      0   154.959     0.002     0.004     0.259      0.35%
+   getsockopt         38863      0   123.222     0.001     0.003     0.093      0.31%
+   read               10078   5231    59.398     0.002     0.006     0.165      0.82%
+   epoll_wait          1221      0    20.050     0.008     0.016     0.101      0.99%
+
+
+     6.97%  [kernel.kallsyms]  [k] _raw_spin_unlock_irqrestore                   -      -
+     1.82%  [kernel.kallsyms]  [k] nft_do_chain                                  -      -
+     1.63%  nginx              [.] ngx_hash_find                                 -      -
+     1.51%  nginx              [.] ngx_http_parse_header_line                    -      -
+     1.34%  nginx              [.] ngx_http_huff_encode                          -      -
+     1.28%  [kernel.kallsyms]  [k] do_syscall_64                                 -      -
+     1.09%  [kernel.kallsyms]  [k] rep_movs_alternative                          -      -
+     1.01%  [kernel.kallsyms]  [k] __nf_conntrack_find_get                       -      -
+     0.91%  libc.so.6          [.] writev                                        -      -
+     0.84%  libc.so.6          [.] write                                         -      -
+     0.83%  [kernel.kallsyms]  [k] tcp_sendmsg_locked                            -      -
+     0.79%  libc.so.6          [.] recv                                          -      -
+     0.73%  [kernel.kallsyms]  [k] __inet_lookup_established                     -      -
+     0.72%  [kernel.kallsyms]  [k] __tcp_transmit_skb                            -      -
+     0.71%  libc.so.6          [.] getsockopt                                    -      -
+     0.69%  [kernel.kallsyms]  [k] _raw_spin_lock_bh                             -      -
+     0.68%  [kernel.kallsyms]  [k] tcp_clean_rtx_queue.constprop.0               -      -
+     0.66%  [kernel.kallsyms]  [k] skb_release_data                              -      -
+     0.62%  [kernel.kallsyms]  [k] pvclock_clocksource_read_nowd                 -      -
+     0.58%  [kernel.kallsyms]  [k] tcp_rcv_established                           -      -
+     0.53%  [kernel.kallsyms]  [k] net_rx_action                                 -      -
+     0.52%  [kernel.kallsyms]  [k] tcp_recvmsg_locked                            -      -
+     0.49%  [kernel.kallsyms]  [k] nft_immediate_eval                            -      -
+     0.49%  libc.so.6          [.] cfree                                         -      -
+     0.48%  nginx              [.] ngx_http_v2_get_indexed_header                -      -
+     0.46%  [kernel.kallsyms]  [k] memset_orig                                   -      -
+     0.46%  [kernel.kallsyms]  [k] __dev_queue_xmit                              -      -
+     0.46%  nginx              [.] ngx_palloc                                    -      -
+     0.44%  libcrypto.so.3     [.] ERR_clear_error                               -      -
+     0.43%  [kernel.kallsyms]  [k] tcp_ack                                       -      -
+     0.43%  [kernel.kallsyms]  [k] __fdget                                       -      -
+     0.42%  [kernel.kallsyms]  [k] init_misc_binfmt                              -      -
+     0.41%  [kernel.kallsyms]  [k] kmem_cache_alloc_node                         -      -
+     0.40%  [kernel.kallsyms]  [k] tcp_in_window                                 -      -
+     0.38%  [kernel.kallsyms]  [k] __ip_queue_xmit                               -      -
+     0.38%  [kernel.kallsyms]  [k] kmem_cache_free                               -      -
+     0.38%  [kernel.kallsyms]  [k] kvm_clock_get_cycles                          -      -
+     0.37%  [kernel.kallsyms]  [k] nf_hook_slow                                  -      -
+     0.37%  [kernel.kallsyms]  [k] slab_update_freelist.isra.0                   -      -
+     0.36%  [kernel.kallsyms]  [k] vfs_writev                                    -      -
+== nginx h2:1:8:10
+{"rps":18053,"p50":4416,"p99":7360,"p999":8576,"web_us":54.85,"user_us":24.10,"system_us":30.75,"core_us":55.00,"soft_us":12.05,"core_busy":99.7,"core_steal":0.0,"load_busy":81.6,"load_steal":0.0,"mem":12.6,"done":361078,"failed":0,"retried":0,"reopened":0,"reasons":{},"suite":"Some(TLS13_AES_128_GCM_SHA256) Some(X25519) Some(\"h2\")"}
+
+ Summary of events:
+
+ nginx (152471), 369723 events, 100.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   write              43650      0   642.598     0.007     0.015     0.834      0.23%
+   writev             43675      0   571.525     0.008     0.013     0.122      0.18%
+   recvfrom           43627      0   160.707     0.002     0.004     0.212      0.32%
+   getsockopt         43691      0   128.220     0.001     0.003     0.098      0.30%
+   read                9106   4738    53.443     0.001     0.006     0.040      0.84%
+   epoll_wait          1110      0    20.842     0.005     0.019     0.081      1.20%
+
+
+     8.08%  [kernel.kallsyms]  [k] _raw_spin_unlock_irqrestore                   -      -
+     2.11%  [kernel.kallsyms]  [k] nft_do_chain                                  -      -
+     1.53%  nginx              [.] ngx_hash_find                                 -      -
+     1.40%  nginx              [.] ngx_http_parse_header_line                    -      -
+     1.34%  nginx              [.] ngx_http_huff_encode                          -      -
+     1.29%  [kernel.kallsyms]  [k] do_syscall_64                                 -      -
+     1.11%  [kernel.kallsyms]  [k] rep_movs_alternative                          -      -
+     0.99%  libc.so.6          [.] write                                         -      -
+     0.98%  [kernel.kallsyms]  [k] tcp_sendmsg_locked                            -      -
+     0.93%  [kernel.kallsyms]  [k] __nf_conntrack_find_get                       -      -
+     0.93%  libc.so.6          [.] writev                                        -      -
+     0.83%  [kernel.kallsyms]  [k] tcp_clean_rtx_queue.constprop.0               -      -
+     0.74%  libc.so.6          [.] recv                                          -      -
+     0.71%  libc.so.6          [.] getsockopt                                    -      -
+     0.68%  [kernel.kallsyms]  [k] skb_release_data                              -      -
+     0.67%  [kernel.kallsyms]  [k] __tcp_transmit_skb                            -      -
+     0.59%  [kernel.kallsyms]  [k] _raw_spin_lock_bh                             -      -
+     0.59%  libc.so.6          [.] cfree                                         -      -
+     0.56%  [kernel.kallsyms]  [k] pvclock_clocksource_read_nowd                 -      -
+     0.53%  [kernel.kallsyms]  [k] tcp_ack                                       -      -
+     0.52%  [kernel.kallsyms]  [k] __fdget                                       -      -
+     0.48%  [kernel.kallsyms]  [k] __inet_lookup_established                     -      -
+     0.48%  [kernel.kallsyms]  [k] tcp_v4_rcv                                    -      -
+     0.48%  [kernel.kallsyms]  [k] memset_orig                                   -      -
+     0.48%  nginx              [.] ngx_http_v2_get_indexed_header                -      -
+     0.45%  [kernel.kallsyms]  [k] clear_page_erms                               -      -
+     0.44%  nginx              [.] ngx_palloc                                    -      -
+     0.44%  [kernel.kallsyms]  [k] vfs_writev                                    -      -
+     0.43%  [kernel.kallsyms]  [k] net_rx_action                                 -      -
+     0.43%  libcrypto.so.3     [.] ERR_clear_error                               -      -
+     0.43%  [kernel.kallsyms]  [k] kmem_cache_alloc_node                         -      -
+     0.43%  [kernel.kallsyms]  [k] mod_memcg_state                               -      -
+     0.43%  [kernel.kallsyms]  [k] tcp_rcv_established                           -      -
+     0.42%  libc.so.6          [.] malloc                                        -      -
+     0.41%  [kernel.kallsyms]  [k] nft_immediate_eval                            -      -
+     0.38%  [kernel.kallsyms]  [k] tcp_check_space                               -      -
+     0.38%  [kernel.kallsyms]  [k] tcp_in_window                                 -      -
+     0.38%  [kernel.kallsyms]  [k] tcp_recvmsg_locked                            -      -
+     0.36%  [kernel.kallsyms]  [k] __ip_queue_xmit                               -      -
+     0.36%  [kernel.kallsyms]  [k] init_misc_binfmt                              -      -
+== nginx h2:1:1000:1
+{"rps":8025,"p50":79872,"p99":139264,"p999":145408,"web_us":120.90,"user_us":56.61,"system_us":64.29,"core_us":123.79,"soft_us":22.80,"core_busy":99.4,"core_steal":0.6,"load_busy":71.7,"load_steal":1.8,"mem":49.0,"done":160510,"failed":0,"retried":0,"reopened":0,"reasons":{},"suite":"Some(TLS13_AES_128_GCM_SHA256) Some(X25519) Some(\"h2\")"}
+
+ Summary of events:
+
+ nginx (152507), 259986 events, 100.0%
+
+   syscall            calls  errors  total       min       avg       max       stddev
+                                     (msec)    (msec)    (msec)    (msec)        (%)
+   --------------- --------  ------ -------- --------- --------- ---------     ------
+   write              21495      0   460.052     0.009     0.021     0.218      0.27%
+   writev             21322      0   433.704     0.010     0.020     0.365      0.26%
+   read               42957  21492   197.485     0.001     0.005     2.194      1.17%
+   recvfrom           21253      0   130.501     0.003     0.006     0.169      0.38%
+   getsockopt         21313      0    92.732     0.002     0.004     0.085      0.41%
+   epoll_wait            83      0    33.325     0.343     0.402     0.485      0.94%
+   brk                  498      0     8.615     0.004     0.017     0.151      6.32%
+   getpid               722      0     3.576     0.001     0.005     0.039      2.88%
+   accept4               83      0     2.486     0.019     0.030     0.193      7.75%
+   epoll_ctl             85      0     1.163     0.003     0.014     0.113     11.92%
+   setsockopt           166      0     1.108     0.003     0.007     0.033      5.30%
+   connect                2      2     0.096     0.033     0.048     0.064     32.34%
+   socket                 2      0     0.049     0.010     0.025     0.039     58.40%
+   ioctl                  2      0     0.004     0.002     0.002     0.002     12.50%
+
+
+     7.19%  [kernel.kallsyms]  [k] _raw_spin_unlock_irqrestore                   -      -
+     1.58%  [kernel.kallsyms]  [k] nft_do_chain                                  -      -
+     1.26%  [kernel.kallsyms]  [k] __nf_conntrack_find_get                       -      -
+     1.08%  [kernel.kallsyms]  [k] __inet_lookup_established                     -      -
+     0.99%  [kernel.kallsyms]  [k] do_syscall_64                                 -      -
+     0.86%  nginx              [.] ngx_hash_find                                 -      -
+     0.85%  nginx              [.] ngx_http_parse_header_line                    -      -
+     0.84%  libc.so.6          [.] read                                          -      -
+     0.82%  [kernel.kallsyms]  [k] rep_movs_alternative                          -      -
+     0.81%  [kernel.kallsyms]  [k] __tcp_transmit_skb                            -      -
+     0.76%  nginx              [.] ngx_http_huff_encode                          -      -
+     0.73%  [kernel.kallsyms]  [k] tcp_recvmsg_locked                            -      -
+     0.70%  [kernel.kallsyms]  [k] aa_inet_msg_perm                              -      -
+     0.69%  nginx              [.] ngx_http_v2_get_indexed_header                -      -
+     0.68%  libc.so.6          [.] 0x00000000000aae05                            -      -
+     0.65%  libcrypto.so.3     [.] BIO_ctrl                                      -      -
+     0.64%  [kernel.kallsyms]  [k] __fdget_pos                                   -      -
+     0.63%  libcrypto.so.3     [.] EVP_CIPHER_CTX_get_iv_length                  -      -
+     0.57%  [kernel.kallsyms]  [k] tcp_check_space                               -      -
+     0.57%  [kernel.kallsyms]  [k] sock_poll                                     -      -
+     0.55%  [kernel.kallsyms]  [k] tcp_sendmsg_locked                            -      -
+     0.54%  [kernel.kallsyms]  [k] refill_stock                                  -      -
+     0.53%  [kernel.kallsyms]  [k] apparmor_socket_recvmsg                       -      -
+     0.53%  [kernel.kallsyms]  [k] clear_page_erms                               -      -
+     0.52%  libc.so.6          [.] 0x00000000000a98b9                            -      -
+     0.51%  [kernel.kallsyms]  [k] __fdget                                       -      -
+     0.50%  [kernel.kallsyms]  [k] handle_softirqs                               -      -
+     0.50%  [kernel.kallsyms]  [k] mod_memcg_state                               -      -
+     0.49%  [kernel.kallsyms]  [k] aa_file_perm                                  -      -
+     0.48%  [kernel.kallsyms]  [k] do_user_addr_fault                            -      -
+     0.47%  nginx              [.] ngx_ssl_send_chain                            -      -
+     0.46%  libc.so.6          [.] recv                                          -      -
+     0.46%  libcrypto.so.3     [.] ERR_clear_error                               -      -
+     0.45%  [kernel.kallsyms]  [k] tcp_rcv_established                           -      -
+     0.45%  libc.so.6          [.] writev                                        -      -
+     0.45%  nginx              [.] ngx_http_v2_send_output_queue                 -      -
+     0.45%  libcrypto.so.3     [.] 0x00000000003e4a6d                            -      -
+     0.44%  [kernel.kallsyms]  [k] sk_filter_trim_cap                            -      -
+     0.44%  libc.so.6          [.] cfree                                         -      -
+     0.44%  libc.so.6          [.] write                                         -      -

@@ -19,6 +19,7 @@ http-body-util = "0.1"
 httpdate = "1"
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+pin-project-lite = "0.2"
 pitu-config = { path = "../pitu-config", version = "0.0.2" }
 rlimit = "0.12"
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

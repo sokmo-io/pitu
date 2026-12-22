@@ -95,3 +95,32 @@ Results on one machine over loopback are **preliminary**: the client, the server
 Everything except the load runs on the server, so the harness can start processes and read their memory. Load runs on the other machine through `bench load`. `cold-start` and `memory` use a client on the server, because neither depends on where the client is. The scripts replace both addresses in the results.
 
 Raw output is in [`results/`](results), and the [comparison](../docs/research/engine-prototypes.md#clean-results) explains it. The first [run on two machines](../docs/research/engine-prototypes.md#linux-results) is from 22 December 2026.
+
+## HTTPS on one small server
+
+[`https/`](https) compares Pitu itself with nginx and Apache httpd as an HTTPS proxy, on one Linux machine with two processors. The web server has one processor to itself. The application and the load share the other, and do so little for each request that the web server is the one that is busy. That gives up the network and more than one processor for a comparison that anyone can repeat in minutes.
+
+The load tool is a program of this crate, `https-load`. It sends the headers of a browser, and the application answers with those of a Laravel page. Copy it with `https/*` and `servers/*-https.*` to one directory on the server, together with builds of Pitu named `pitu-<name>`. nginx comes from nginx.org and Apache from Ubuntu's `apache2` package, with neither running as a service. Then, as root:
+
+```sh
+python3 run.py results.jsonl 5 3 6 nginx,pitu-main,apache h1:1:16:1,h2:1:1000:1
+python3 report.py results.jsonl nginx
+```
+
+A cell is the protocol, the size of an answer in KB, the connections and the requests at once on each. A fifth number asks for a fixed rate of requests per second.
+
+| Script | Measures |
+| --- | --- |
+| `run.py` | Each server alone, started again for each run |
+| `report.py` | Medians of `run.py`, and ratios of runs that are neighbours |
+| `duel.py` | Small differences between builds, which take turns every two seconds |
+| `memory.py` | Memory of all processes: quiet, busy and slow connections, 400 sites, and one minute after the load |
+| `waves.py` | Whether memory grows when the same clients come again and again |
+| `reload.py` | Latency and lost requests while the configuration changes ten times |
+| `profile.sh` | Processor time by function, and system calls (needs `perf`) |
+
+- `core_us` is all the time that the server's processor was busy for each request, also with network packets. It is the best measure here, because it does not depend on how fast the load is.
+- A run is repeated if the host gave more than 1.5% of the server's processor to other machines.
+- [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
+
+The [results](../docs/research/engine-prototypes.md#https-against-nginx-and-apache) of 23 December 2026 have their raw output in [`results/2026-12-23-https`](results/2026-12-23-https).

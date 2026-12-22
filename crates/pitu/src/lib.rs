@@ -7,6 +7,7 @@
 
 pub mod acme;
 pub mod authority;
+mod batch;
 pub mod certificates;
 pub mod config;
 pub mod cores;

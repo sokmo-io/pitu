@@ -1,0 +1,34 @@
+# one machine, server and load
+processor: shared virtual processors, no hardware counters
+processors: 2 (0: the web server, 1: the application and the load)
+memory: 3915 MiB
+system: Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic, glibc 2.39
+net.core.somaxconn = 4096
+net.ipv4.ip_local_port_range = 32768	60999
+net.ipv4.tcp_congestion_control = cubic
+open files: 65536 for each process
+# servers
+pitu-main: commit 17a63f4
+pitu-final: 17a63f4 with the two changes that were kept
+nginx 1.30.9 from nginx.org, OpenSSL 3.0.13
+Apache httpd 2.4.58-1ubuntu8.21 from Ubuntu, event MPM, OpenSSL 3.0.13
+# every connection
+TLS 1.3, TLS_AES_128_GCM_SHA256, X25519, a P-256 certificate
+# what else ran
+An agent of the hosting provider (droplet-agent) holds a raw socket, so the kernel copies the head of
+each packet for it. A firewall of 416 lines (nftables) and Caddy, without traffic, were active too.
+All of that costs every server the same for each packet.
+# files
+baseline            nginx, Pitu before the changes and Apache
+table               nginx, Pitu before and Pitu now, in one session
+before-after        the same three, taking turns every two seconds
+changes-1, -2       each change alone (changes-1 is h2:1:8:8, changes-2 the rest)
+references          things that are not in Pitu: mimalloc, one arena, no copied header values, a Unix socket
+allocator           mimalloc on top of the changes that were kept
+access-logs         what an access log costs nginx and Apache
+memory*, reload     see bench/https/memory.py and reload.py
+memory-waves        five times the same clients, against one process
+profiles            system calls of 3 seconds, and the 40 functions that took the most time
+
+"gather" in changes-1 and -2 is an earlier form of the change. The final form also waits until TLS has
+passed everything on. table, before-after, memory and allocator have the final form.

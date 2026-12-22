@@ -32,6 +32,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).
 - nginx, TLS handshakes, 1,000 connections and 20 sites in the benchmark runner, and [scripts](bench/README.md#two-machines) to run it on two Linux machines. The first [Linux results](docs/research/engine-prototypes.md#linux-results) put hyper ahead of Pingora and Caddy but behind nginx, and show a memory problem with busy HTTP/2 connections.
+- A [comparison over HTTPS](docs/research/engine-prototypes.md#https-against-nginx-and-apache) of Pitu, nginx and Apache httpd: speed, latency, memory and reloads, with the [scripts](bench/README.md#https-on-one-small-server) to repeat it.
 
 ### Changed
 
@@ -40,6 +41,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Pitu listens on port 443 too, unless `https`, `--listen` or `--listen-https` says otherwise.
 - Trailers after a body are dropped in both directions.
 - Fewer memory allocations for the headers of each request.
+- Small HTTP/2 answers that are ready together leave in one write. With 8 connections and 8 requests open on each, Pitu answers 27% more requests than before.
+- A quiet HTTPS connection needs 7% to 9% less memory.
 - Release builds optimize the whole program as one unit.
 
 ### Docs

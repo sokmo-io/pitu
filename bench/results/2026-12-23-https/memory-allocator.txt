@@ -1,0 +1,14 @@
+sites:1              pitu-final-mimalloc  before   10.1 MiB (private 6.5)
+sites:1              pitu-final-mimalloc+MIMALLOC_PURGE_DELAY=0 before    9.9 MiB (private 6.1)
+idle:h1:1000         pitu-final-mimalloc  before   10.3 MiB (private 6.5)  during   46.0 (private 41.7, sockets 0)  after   45.9    36.5 KiB for each connection  closed 0
+idle:h1:1000         pitu-final-mimalloc+MIMALLOC_PURGE_DELAY=0 before    9.9 MiB (private 6.1)  during   45.1 (private 41.0, sockets 0)  after   15.6    36.1 KiB for each connection  closed 0
+idle:h2:1000         pitu-final-mimalloc  before   10.0 MiB (private 6.5)  during   61.8 (private 57.7, sockets 0)  after   61.3    53.0 KiB for each connection  closed 0
+idle:h2:1000         pitu-final-mimalloc+MIMALLOC_PURGE_DELAY=0 before    9.8 MiB (private 6.1)  during   60.0 (private 55.8, sockets 0)  after   16.1    51.4 KiB for each connection  closed 0
+idle:h2:5000         pitu-final-mimalloc  before   10.4 MiB (private 6.5)  during  250.7 (private 246.4, sockets 0)  after  250.6    49.2 KiB for each connection  closed 0
+idle:h2:5000         pitu-final-mimalloc+MIMALLOC_PURGE_DELAY=0 before    9.7 MiB (private 6.1)  during  248.3 (private 244.2, sockets 0)  after   21.9    48.9 KiB for each connection  closed 0
+slow:h2:200          pitu-final-mimalloc  before   10.0 MiB (private 6.5)  during   78.8 (private 74.8, sockets 208)  after   77.9   352.2 KiB for each connection  closed 0
+slow:h2:200          pitu-final-mimalloc+MIMALLOC_PURGE_DELAY=0 before   10.0 MiB (private 6.1)  during   78.7 (private 74.3, sockets 199)  after   17.3   351.6 KiB for each connection  closed 0
+full:h2:1:1000:1     pitu-final-mimalloc  before   10.2 MiB (private 6.5)  during   95.4 (private 91.2, sockets 2)  after   28.6    87.3 KiB for each connection  9071/s p50 106.5 p99 159.7 ms  failed 0
+full:h2:1:1000:1     pitu-final-mimalloc+MIMALLOC_PURGE_DELAY=0 before    9.9 MiB (private 6.1)  during   91.2 (private 86.8, sockets 1)  after   13.4    83.2 KiB for each connection  8301/s p50 118.8 p99 163.8 ms  failed 0
+full:h1:100:500:1    pitu-final-mimalloc  before   10.1 MiB (private 6.5)  during  145.2 (private 141.1, sockets 10)  after   87.8   276.7 KiB for each connection  4065/s p50 123.9 p99 145.4 ms  failed 0
+full:h1:100:500:1    pitu-final-mimalloc+MIMALLOC_PURGE_DELAY=0 before    9.9 MiB (private 6.1)  during  119.6 (private 115.2, sockets 15)  after   16.4   224.5 KiB for each connection  4187/s p50 116.7 p99 153.6 ms  failed 0
