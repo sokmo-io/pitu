@@ -26,6 +26,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [x] HTTP/1.1 server with a streaming proxy and reload
 - [x] [Settings of a site](rfcs/0004-site-settings.md)
 - [ ] Limits ([#11](https://github.com/sokmo-io/pitu/issues/11))
+- [ ] One runtime for each CPU core ([#50](https://github.com/sokmo-io/pitu/issues/50))
 - [ ] TLS and HTTP/2 ([#12](https://github.com/sokmo-io/pitu/issues/12))
 - [ ] Automatic certificates ([#13](https://github.com/sokmo-io/pitu/issues/13), [#14](https://github.com/sokmo-io/pitu/issues/14))
 - [ ] Release switches ([#15](https://github.com/sokmo-io/pitu/issues/15))
@@ -50,11 +51,14 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] Load balancers and Unix sockets ([#35](https://github.com/sokmo-io/pitu/issues/35))
 - [ ] Protected dashboards and a server behind its CDN ([#36](https://github.com/sokmo-io/pitu/issues/36))
 - [ ] Request IDs ([#37](https://github.com/sokmo-io/pitu/issues/37))
+- [ ] Tell the agent when errors rise after a switch ([#52](https://github.com/sokmo-io/pitu/issues/52))
+- [ ] A website for Pitu ([#53](https://github.com/sokmo-io/pitu/issues/53))
 
 ## Phase 3: Beyond Caddy
 
 - [ ] Faster than nginx at proxying ([#9](https://github.com/sokmo-io/pitu/issues/9))
 - [ ] What nginx cannot do, or charges for ([#27](https://github.com/sokmo-io/pitu/issues/27))
+- [ ] Cached public responses, cleared by tag ([#51](https://github.com/sokmo-io/pitu/issues/51))
 - [ ] Numbers and controls for each site ([#38](https://github.com/sokmo-io/pitu/issues/38))
 - [ ] PHP sites through PHP-FPM ([#39](https://github.com/sokmo-io/pitu/issues/39))
 - [ ] Retries and buffering ([#40](https://github.com/sokmo-io/pitu/issues/40))
