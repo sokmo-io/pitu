@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::authority::Authority;
-use crate::config::{Config, ConfigError, Site};
+use crate::config::{Config, ConfigError, Server, Site};
 
 /// A decision for a recognised HTTP authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub struct Router<'a> {
 #[derive(Debug, Clone, Copy)]
 enum Target {
     Site(usize),
-    Www(usize),
+    Redirect(usize),
 }
 
 impl<'a> Router<'a> {
@@ -46,11 +46,21 @@ impl<'a> Router<'a> {
             for host in site.hosts() {
                 names.insert(host.to_ascii_lowercase(), Target::Site(index));
             }
-            if let Some(www) = site.www_host() {
-                names.insert(www.to_ascii_lowercase(), Target::Www(index));
+            for host in &site.redirect_from {
+                names.insert(host.to_ascii_lowercase(), Target::Redirect(index));
             }
         }
         Ok(Self { config, names })
+    }
+
+    /// The complete revision behind the routes.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Settings that do not depend on the site.
+    pub fn server(&self) -> &Server {
+        &self.config.server
     }
 
     /// Resolve the text of a Host header. Unknown and malformed names return
@@ -64,7 +74,7 @@ impl<'a> Router<'a> {
         let site = |index: usize| self.config.sites.get(index);
         match *self.names.get(authority.host())? {
             Target::Site(index) => site(index).map(Route::Proxy),
-            Target::Www(index) => site(index).map(|site| Route::Redirect(&site.host)),
+            Target::Redirect(index) => site(index).map(|site| Route::Redirect(&site.host)),
         }
     }
 }
@@ -99,7 +109,7 @@ mod tests {
     }
 
     #[test]
-    fn redirects_only_the_configured_www_name() {
+    fn redirects_only_the_configured_names() {
         let config = Config::parse(include_str!("../../../examples/pitu.toml")).unwrap();
         let router = Router::new(&config).unwrap();
         assert_eq!(

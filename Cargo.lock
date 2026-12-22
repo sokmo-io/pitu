@@ -1480,6 +1480,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "pitu-config",
+ "rlimit",
  "tokio",
 ]
 
@@ -1663,6 +1664,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rlimit"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89be6f31978e7fb890f29af88b6040c1524cb9b254d20724190c2bb4d438d550"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -1,0 +1,423 @@
+//! Decisions about time and size, without a clock, a socket or the engine.
+//!
+//! The caller passes the time in, so a test can try any order of events.
+
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use crate::config::Server;
+
+/// Lowest speed of a request body in bytes per second.
+///
+/// This is not a setting. Someone on a very slow line is still faster, and a
+/// client that sends a byte now and then only keeps a connection busy.
+pub const LOWEST_RATE: u64 = 500;
+/// How long a request body may stand still before its speed matters.
+pub const RATE_GRACE: Duration = Duration::from_secs(20);
+/// Pause between two attempts to reach an application that restarts.
+pub const RETRY_PAUSE: Duration = Duration::from_millis(250);
+/// How many requests of one site may wait for its application at once.
+pub const MAX_WAITING: usize = 1_000;
+/// How long Pitu reads on after it refused a body. Closing at once would
+/// destroy the answer before a client that is still sending could read it.
+pub const LINGER: Duration = Duration::from_secs(5);
+
+/// Whether a request body arrives fast enough.
+///
+/// Only time in which Pitu waits for the client counts, so an application that
+/// reads slowly is not held against it. Waiting uses up credit and bytes earn
+/// it back. The credit never grows, so a fast start does not pay for a later
+/// standstill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pace {
+    credit: Duration,
+}
+
+impl Default for Pace {
+    fn default() -> Self {
+        Self { credit: RATE_GRACE }
+    }
+}
+
+impl Pace {
+    /// How much longer Pitu may wait for the next bytes.
+    pub fn credit(&self) -> Duration {
+        self.credit
+    }
+
+    /// Account for bytes that arrived after a wait.
+    pub fn arrived(&mut self, waited: Duration, bytes: usize) {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let earned = Duration::from_micros(bytes.saturating_mul(1_000_000 / LOWEST_RATE));
+        let credit = self.credit.saturating_sub(waited).saturating_add(earned);
+        self.credit = credit.min(RATE_GRACE);
+    }
+}
+
+/// How long to pause before the next attempt to connect, or `None` when the
+/// time is up. The last pause is shorter, so that the wait ends on time.
+///
+/// The first pause depends on the request's place in the queue. Requests that
+/// started to wait together would otherwise all connect in the same moment. An
+/// application that just came back has a short queue for new connections, and
+/// some systems reset those that do not fit.
+pub fn retry_pause(waited: Duration, limit: Duration, place: usize) -> Option<Duration> {
+    let left = limit.checked_sub(waited).filter(|left| !left.is_zero())?;
+    let pause = if waited.is_zero() {
+        // 157 shares no factor with 250, so 250 places get 250 different times.
+        let spread = u64::try_from(place % 250).unwrap_or(0) * 157 % 250;
+        Duration::from_millis(spread + 1)
+    } else {
+        RETRY_PAUSE
+    };
+    Some(left.min(pause))
+}
+
+/// What a client connection is doing, and since when.
+#[derive(Debug)]
+pub struct Activity {
+    phase: Phase,
+    since: Instant,
+    header: Duration,
+    idle: Duration,
+    /// The idle limit of the last response.
+    stream: Duration,
+    /// Part of the current request body has not arrived.
+    body_open: bool,
+    /// Bytes of the next request arrived during the current one.
+    ahead: bool,
+    /// The client does not take the bytes that are ready for it.
+    blocked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// No request, not even a part of one.
+    Idle,
+    /// A part of the request line and headers arrived.
+    Head,
+    /// The request is with Pitu or the application, which have their own limits.
+    Asked,
+    /// A response body is open.
+    Answering,
+    /// Pitu reads and ignores what the client still sends.
+    Lingering,
+}
+
+impl Activity {
+    /// A connection that was just accepted.
+    pub fn new(now: Instant, server: &Server) -> Self {
+        let mut activity = Self {
+            phase: Phase::Idle,
+            since: now,
+            header: Duration::ZERO,
+            idle: Duration::ZERO,
+            stream: Duration::ZERO,
+            body_open: false,
+            ahead: false,
+            blocked: false,
+        };
+        activity.configure(server);
+        activity
+    }
+
+    fn configure(&mut self, server: &Server) {
+        self.header = Duration::from_secs(server.header_seconds.into());
+        self.idle = Duration::from_secs(server.idle_seconds.into());
+    }
+
+    fn enter(&mut self, phase: Phase, now: Instant) {
+        self.phase = phase;
+        self.since = now;
+    }
+
+    /// When to close the connection, if nothing happens before that.
+    pub fn deadline(&self) -> Option<Instant> {
+        let limit = match self.phase {
+            Phase::Idle if self.blocked => self.stream,
+            Phase::Idle => self.idle,
+            Phase::Head => self.header,
+            Phase::Asked => return None,
+            Phase::Answering => self.stream,
+            Phase::Lingering => LINGER,
+        };
+        Some(self.since + limit)
+    }
+
+    /// Bytes from the client arrived.
+    pub fn received(&mut self, now: Instant) {
+        match self.phase {
+            Phase::Idle => self.enter(Phase::Head, now),
+            // The limit counts from the first byte, so more bytes buy no time.
+            Phase::Head | Phase::Lingering => {}
+            Phase::Asked | Phase::Answering => {
+                self.ahead |= !self.body_open;
+                self.since = now;
+            }
+        }
+    }
+
+    /// The client took some bytes.
+    pub fn sent(&mut self, now: Instant) {
+        self.blocked = false;
+        // The end of a response can still be on its way after it finished.
+        if matches!(self.phase, Phase::Idle | Phase::Answering) {
+            self.since = now;
+        }
+    }
+
+    /// The client did not take bytes that are ready.
+    pub fn blocked(&mut self) {
+        self.blocked = true;
+    }
+
+    /// A complete request head arrived. The limits of the current revision
+    /// apply from here on.
+    pub fn asked(&mut self, now: Instant, has_body: bool, server: &Server) {
+        self.configure(server);
+        self.body_open = has_body;
+        self.ahead = false;
+        self.enter(Phase::Asked, now);
+    }
+
+    /// The whole request body arrived.
+    pub fn body_ended(&mut self) {
+        self.body_open = false;
+    }
+
+    /// A response starts, with its limit on time without a byte.
+    pub fn answering(&mut self, now: Instant, stream: Duration) {
+        self.stream = stream;
+        self.enter(Phase::Answering, now);
+    }
+
+    /// The response is complete.
+    pub fn answered(&mut self, now: Instant) {
+        let phase = if self.ahead { Phase::Head } else { Phase::Idle };
+        self.enter(phase, now);
+    }
+
+    /// The connection is about to close. Returns whether the client may still
+    /// be sending, so that Pitu should read on for a moment.
+    pub fn closing(&mut self, now: Instant) -> bool {
+        let unread = self.body_open || self.phase == Phase::Head;
+        self.enter(Phase::Lingering, now);
+        unread
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[test]
+    fn a_silent_body_uses_up_its_credit_and_bytes_earn_it_back() {
+        let mut pace = Pace::default();
+        pace.arrived(SECOND * 15, 1_000);
+        assert_eq!(pace.credit(), SECOND * 7);
+        pace.arrived(SECOND * 8, 0);
+        assert_eq!(pace.credit(), Duration::ZERO);
+        pace.arrived(Duration::ZERO, 500);
+        assert_eq!(pace.credit(), SECOND);
+        // A lot of data is worth no more than the grace.
+        for bytes in [1 << 30, usize::MAX] {
+            pace.arrived(Duration::ZERO, bytes);
+            assert_eq!(pace.credit(), RATE_GRACE);
+        }
+    }
+
+    /// Seconds until a client that sends one byte per `pause` is cut off.
+    fn survives(pause: Duration, limit: Duration) -> Option<Duration> {
+        let (mut pace, mut time) = (Pace::default(), Duration::ZERO);
+        while time < limit {
+            if pause > pace.credit() {
+                return Some(time + pace.credit());
+            }
+            pace.arrived(pause, 1);
+            time += pause;
+        }
+        None
+    }
+
+    #[test]
+    fn the_lowest_rate_separates_a_slow_line_from_an_attack() {
+        let hour = SECOND * 3600;
+        for (micros, cut_off) in [
+            (1_990, None),
+            (2_000, None),
+            // One percent too slow takes a while to show.
+            (2_020, Some(2_020)),
+            (4_000, Some(40)),
+            (1_000_000, Some(20)),
+            (30_000_000, Some(20)),
+        ] {
+            let found = survives(Duration::from_micros(micros), hour);
+            match (found, cut_off) {
+                (None, None) => {}
+                (Some(found), Some(expected)) => {
+                    assert!(found.abs_diff(SECOND * expected) < SECOND * 25, "{found:?}");
+                }
+                _ => panic!("one byte per {micros} µs: {found:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn retries_stop_exactly_at_the_limit() {
+        let ms = Duration::from_millis;
+        for (waited, limit, pause) in [
+            (ms(0), ms(0), None),
+            (ms(1), ms(10_000), Some(ms(250))),
+            (ms(9_750), ms(10_000), Some(ms(250))),
+            (ms(9_900), ms(10_000), Some(ms(100))),
+            (ms(10_000), ms(10_000), None),
+            (ms(10_001), ms(10_000), None),
+        ] {
+            let found = retry_pause(waited, limit, 0);
+            assert_eq!(found, pause, "{waited:?} of {limit:?}");
+        }
+    }
+
+    #[test]
+    fn requests_that_wait_together_come_back_apart() {
+        let limit = SECOND * 10;
+        let first = |place| retry_pause(Duration::ZERO, limit, place).unwrap();
+        let mut pauses: Vec<_> = (0..MAX_WAITING).map(first).collect();
+        pauses.sort_unstable();
+        assert!(pauses[0] > Duration::ZERO);
+        assert_eq!(pauses[MAX_WAITING - 1], RETRY_PAUSE);
+        // At most four in the same millisecond, also with a full queue.
+        assert!(pauses.windows(5).all(|five| five[0] < five[4]));
+        // The first ones are spread too.
+        let near = |a: usize, b: usize| first(a).abs_diff(first(b)) < SECOND / 100;
+        assert!((0..100).all(|place| !near(place, place + 1)));
+        assert!(retry_pause(Duration::ZERO, SECOND / 1000, 1).unwrap() <= SECOND / 1000);
+        assert!(retry_pause(Duration::ZERO, limit, usize::MAX).is_some());
+    }
+
+    /// One thing that happens to a connection.
+    #[derive(Debug, Clone, Copy)]
+    enum Event {
+        Received,
+        Sent,
+        Blocked,
+        Asked { body: bool },
+        BodyEnded,
+        Answering,
+        Answered,
+        Closing,
+    }
+    use Event::{Answered, Answering, Asked, Blocked, BodyEnded, Closing, Received, Sent};
+
+    const STREAM: Duration = Duration::from_secs(100);
+
+    fn apply(activity: &mut Activity, event: Event, now: Instant) {
+        match event {
+            Received => activity.received(now),
+            Sent => activity.sent(now),
+            Blocked => activity.blocked(),
+            Asked { body } => activity.asked(now, body, &Server::default()),
+            BodyEnded => activity.body_ended(),
+            Answering => activity.answering(now, STREAM),
+            Answered => activity.answered(now),
+            Closing => drop(activity.closing(now)),
+        }
+    }
+
+    /// Seconds from the start to the deadline, for events a second apart.
+    #[tokio::test]
+    async fn every_phase_has_its_own_deadline() {
+        let get = Asked { body: false };
+        let post = Asked { body: true };
+        for (events, expected) in [
+            (vec![], Some(60)),
+            // Header time counts from the first byte only.
+            (vec![Received], Some(1 + 10)),
+            (vec![Received, Received, Received], Some(1 + 10)),
+            (vec![Received, get], None),
+            (vec![Received, get, Answering], Some(3 + 100)),
+            (vec![Received, get, Answering, Sent, Sent], Some(5 + 100)),
+            (vec![Received, get, Answering, Answered], Some(4 + 60)),
+            // The rest of the answer leaves slowly, or not at all.
+            (vec![Received, get, Answering, Answered, Sent], Some(5 + 60)),
+            (
+                vec![Received, get, Answering, Blocked, Answered],
+                Some(5 + 100),
+            ),
+            (
+                vec![Received, get, Answering, Blocked, Answered, Sent],
+                Some(6 + 60),
+            ),
+            // A second request that arrived early is a head, not idle time.
+            (vec![Received, get, Received, Answering, Answered], Some(15)),
+            // The rest of a body is not a second request.
+            (
+                vec![Received, post, Received, Answering, Answered],
+                Some(65),
+            ),
+            (
+                vec![Received, post, BodyEnded, Received, Answering, Answered],
+                Some(6 + 10),
+            ),
+            (vec![Received, Closing, Received, Received], Some(2 + 5)),
+        ] {
+            let start = Instant::now();
+            let mut activity = Activity::new(start, &Server::default());
+            let mut now = start;
+            for &event in &events {
+                now += SECOND;
+                apply(&mut activity, event, now);
+            }
+            let deadline = activity.deadline().map(|at| (at - start).as_secs());
+            assert_eq!(deadline, expected, "{events:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_order_of_events_leaves_a_connection_without_a_limit() {
+        const EVENTS: [Event; 9] = [
+            Received,
+            Sent,
+            Blocked,
+            Asked { body: false },
+            Asked { body: true },
+            BodyEnded,
+            Answering,
+            Answered,
+            Closing,
+        ];
+        let start = Instant::now();
+        for number in 0..EVENTS.len().pow(5) {
+            let mut activity = Activity::new(start, &Server::default());
+            let mut rest = number;
+            for _ in 0..5 {
+                apply(&mut activity, EVENTS[rest % EVENTS.len()], start);
+                rest /= EVENTS.len();
+            }
+            let asked = activity.phase == Phase::Asked;
+            assert_eq!(activity.deadline().is_none(), asked);
+            assert!(activity.deadline() <= Some(start + STREAM));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_client_that_may_still_be_sending_gets_time_to_read() {
+        for (events, lingers) in [
+            (vec![], false),
+            (vec![Received], true),
+            (vec![Asked { body: false }, Answering, Answered], false),
+            (vec![Asked { body: true }, Answering, Answered], true),
+            (vec![Asked { body: true }, BodyEnded, Answering], false),
+        ] {
+            let now = Instant::now();
+            let mut activity = Activity::new(now, &Server::default());
+            for &event in &events {
+                apply(&mut activity, event, now);
+            }
+            assert_eq!(activity.closing(now), lingers, "{events:?}");
+        }
+    }
+}

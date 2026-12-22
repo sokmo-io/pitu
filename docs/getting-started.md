@@ -1,6 +1,6 @@
 # Getting started
 
-This guide serves an application through Pitu on your own machine. **Do not use Pitu in production yet:** it has no HTTPS and few limits.
+This guide serves an application through Pitu on your own machine. **Do not use Pitu in production yet:** it has no HTTPS.
 
 You need Rust 1.85 or newer, on Linux or macOS.
 
@@ -30,7 +30,7 @@ In another terminal, save this as `pitu.toml`:
 [[sites]]
 host = "example.com"
 aliases = ["example.org"]
-redirect_www = true
+redirect_from = ["www.example.com"]
 port = 8001
 ```
 
@@ -58,7 +58,7 @@ Pitu chooses the site by the host name, so send one with each request:
 | `curl -i -H 'Host: www.example.com' http://127.0.0.1:8080/` | 308 to `http://example.com/` |
 | `curl -i -H 'Host: other.test' http://127.0.0.1:8080/` | 421, because no site has this name |
 
-Stop the application and the first command answers 502.
+Stop the application and run the first command again. Pitu waits up to 10 seconds for it to come back, so a restart loses no request. If it does not come back, the answer is 502.
 
 ## 5. Change it while it runs
 
@@ -71,7 +71,7 @@ pkill -HUP pitu
 Open connections stay. If the file has a mistake, Pitu says where it is and keeps the previous version:
 
 ```text
-pitu.toml:5:8: invalid value: integer `80020`, expected u16
+pitu.toml:5:8: Site 1: choose a port between 1 and 65535.
 Keeping the previous configuration
 ```
 

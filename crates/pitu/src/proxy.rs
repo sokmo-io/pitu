@@ -9,7 +9,7 @@ use http::request::Parts;
 
 use crate::config::Site;
 use crate::forwarding::{self, Peer};
-use crate::request::{Refusal, validate};
+use crate::request::{Refusal, announced_length, validate};
 use crate::routing::{Route, Router};
 
 /// Resolve a validated site to its local application server.
@@ -41,6 +41,11 @@ pub fn decide<'a>(
         Route::Proxy(site) => {
             let host = authority.to_string();
             forwarding::prepare(&mut request.headers, &host, peer)?;
+            // The server counts the bytes too, because a chunked body has no
+            // announced length.
+            if announced_length(&request.headers) > Some(site.limits.body_bytes()) {
+                return Err(Refusal::BodyTooLarge);
+            }
             Ok(Action::Proxy(site))
         }
         Route::Redirect(primary) => {
@@ -138,6 +143,45 @@ mod tests {
             (www, "*", true, "https://example.com/"),
         ] {
             assert_eq!(decide_for(host, target, secure).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn a_body_may_be_as_large_as_the_limit_of_its_site() {
+        let input = "[[sites]]\nhost = 'small'\nport = 1\nlimits = { body_mib = 1 }\n\
+                     redirect_from = ['old']\n[[sites]]\nhost = 'large'\nport = 2\n";
+        let config = Config::parse(input).unwrap();
+        let router = Router::new(&config).unwrap();
+        let peer = Peer {
+            address: Ipv4Addr::LOCALHOST.into(),
+            port: 80,
+            secure: false,
+        };
+        let large = Err(Refusal::BodyTooLarge);
+        for (host, name, value, expected) in [
+            ("small", "content-length", "0", Ok(())),
+            ("small", "content-length", "1048576", Ok(())),
+            ("small", "content-length", "1048577", large),
+            ("small", "content-length", "18446744073709551615", large),
+            ("small", "transfer-encoding", "chunked", Ok(())),
+            ("small", "accept", "*/*", Ok(())),
+            ("large", "content-length", "1048577", Ok(())),
+            ("large", "content-length", "67108864", Ok(())),
+            ("large", "content-length", "67108865", large),
+            // A redirect does not read the body, so its size does not matter.
+            ("old", "content-length", "1048577", Ok(())),
+            // Checks on the whole request come first.
+            (
+                "other",
+                "content-length",
+                "1048577",
+                Err(Refusal::UnknownHost),
+            ),
+        ] {
+            let request = Request::post("/").header("host", host).header(name, value);
+            let mut request = request.body(()).unwrap().into_parts().0;
+            let decision = decide(&router, &mut request, &peer).map(drop);
+            assert_eq!(decision, expected, "{host} {name}: {value}");
         }
     }
 

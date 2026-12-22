@@ -2,14 +2,15 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use pitu::config::Config;
 use pitu::live::Live;
-use pitu::server;
+use pitu::load::Load;
+use pitu::server::Server;
 use tokio::sync::oneshot;
 
 /// Long enough for a busy machine. Only a failing test waits for it.
@@ -17,6 +18,12 @@ pub const PATIENCE: Duration = Duration::from_secs(20);
 
 /// One end of a connection.
 pub struct Wire(BufReader<TcpStream>);
+
+impl From<TcpStream> for Wire {
+    fn from(stream: TcpStream) -> Self {
+        Self::new(stream)
+    }
+}
 
 impl Wire {
     pub fn open(address: SocketAddr) -> Self {
@@ -55,6 +62,12 @@ impl Wire {
                 Err(error) => panic!("no head: {error}"),
             }
         }
+    }
+
+    /// Wait longer than usual, for a test of a long limit.
+    pub fn patient(self, time: Duration) -> Self {
+        self.stream().set_read_timeout(Some(time)).unwrap();
+        self
     }
 
     pub fn exactly(&mut self, length: usize) -> io::Result<Vec<u8>> {
@@ -133,6 +146,11 @@ pub fn get(path: &str) -> String {
     format!("GET {path} HTTP/1.1\r\nHost: example.com\r\n\r\n")
 }
 
+/// Whether a request comes from a [`Bystander`].
+pub fn is_bystander(head: &str) -> bool {
+    head.starts_with("GET /bystander ")
+}
+
 /// An application on a loopback port.
 pub struct App {
     pub port: u16,
@@ -144,7 +162,27 @@ impl App {
     /// Call `handler` for each request head. It returns whether to keep the
     /// connection.
     pub fn start(handler: impl Fn(&mut Wire, &str) -> bool + Send + Sync + 'static) -> Self {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        Self::start_on(0, handler)
+    }
+
+    /// Answer a bystander at once, and call `handler` for everyone else.
+    pub fn beside_bystanders(
+        handler: impl Fn(&mut Wire, &str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::start(move |wire, head| {
+            if is_bystander(head) {
+                wire.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                return true;
+            }
+            handler(wire, head)
+        })
+    }
+
+    pub fn start_on(
+        port: u16,
+        handler: impl Fn(&mut Wire, &str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let heads = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&heads);
@@ -182,7 +220,11 @@ impl App {
 
     /// Answer every complete request with its body, after `prefix`.
     pub fn echo(prefix: &'static str) -> Self {
-        Self::start(move |wire, head| {
+        Self::echo_on(0, prefix)
+    }
+
+    pub fn echo_on(port: u16, prefix: &'static str) -> Self {
+        Self::start_on(port, move |wire, head| {
             let Ok(body) = wire.body(head) else {
                 return false;
             };
@@ -204,9 +246,11 @@ impl App {
         }
     }
 
-    /// Every request head so far.
+    /// Every request head so far, without those of a [`Bystander`].
     pub fn heads(&self) -> Vec<String> {
-        self.heads.lock().unwrap().clone()
+        let mut heads = self.heads.lock().unwrap().clone();
+        heads.retain(|head| !is_bystander(head));
+        heads
     }
 
     /// The method and target of every request so far.
@@ -221,6 +265,8 @@ impl App {
 /// The server under test, in this process.
 pub struct Proxy {
     pub address: SocketAddr,
+    pub live: Arc<Live>,
+    pub load: Arc<Load>,
     stop: oneshot::Sender<()>,
     thread: thread::JoinHandle<usize>,
 }
@@ -232,8 +278,19 @@ impl Proxy {
     }
 
     pub fn with_drain(port: u16, drain: Duration) -> Self {
-        let config = format!("[[sites]]\nhost = 'example.com'\nredirect_www = true\nport = {port}");
-        let live = Arc::new(Live::new(Config::parse(&config).unwrap()).unwrap());
+        Self::serve(&site(port, ""), drain)
+    }
+
+    /// Serve `example.com` with some keys of its `limits`.
+    pub fn with_limits(port: u16, limits: &str) -> Self {
+        Self::serve(&site(port, limits), PATIENCE)
+    }
+
+    /// Serve a complete configuration, except for its addresses.
+    pub fn serve(config: &str, drain: Duration) -> Self {
+        let live = Arc::new(Live::new(Config::parse(config).unwrap()).unwrap());
+        let server = Server::new(Arc::clone(&live));
+        let load = server.load();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -243,13 +300,14 @@ impl Proxy {
             runtime.block_on(async {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 let shutdown = async { drop(stopped.await) };
-                server::serve(listener, live, shutdown, drain)
-                    .await
-                    .unwrap()
+                let serving = server.serve(vec![listener], shutdown, drain);
+                serving.await.unwrap()
             })
         });
         Self {
             address,
+            live,
+            load,
             stop,
             thread,
         }
@@ -263,5 +321,85 @@ impl Proxy {
     pub fn stop(self) -> thread::JoinHandle<usize> {
         self.stop.send(()).unwrap();
         self.thread
+    }
+
+    /// Wait until every connection, request and place in a queue is given
+    /// back. At most `unused` connections to applications may stay.
+    pub fn assert_settles(&self, unused: usize) {
+        let load = &self.load;
+        eventually("everything is given back", || {
+            let clients = load.connections.count() + load.requests.count();
+            clients + load.waiting.count() == 0 && load.upstreams.count() <= unused
+        });
+    }
+}
+
+/// The configuration of `example.com`.
+pub fn site(port: u16, limits: &str) -> String {
+    format!(
+        "[[sites]]\nhost = 'example.com'\nredirect_from = ['www.example.com']\n\
+         port = {port}\nlimits = {{ {limits} }}\n"
+    )
+}
+
+/// Wait for something that another thread does.
+pub fn eventually(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < PATIENCE, "never: {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A port on which nothing listens.
+pub fn free_port() -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// Another client that must be served all the time, whatever a test does.
+pub struct Bystander {
+    done: Arc<AtomicBool>,
+    served: Arc<AtomicUsize>,
+    thread: thread::JoinHandle<()>,
+}
+
+impl Bystander {
+    pub fn start(proxy: &Proxy) -> Self {
+        Self::asking(proxy, "example.com")
+    }
+
+    /// Ask for `/bystander` of a host, on a new connection each time.
+    pub fn asking(proxy: &Proxy, host: &str) -> Self {
+        let address = proxy.address;
+        let request = format!("GET /bystander HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let done = Arc::new(AtomicBool::new(false));
+        let served = Arc::new(AtomicUsize::new(0));
+        let (stop, count) = (Arc::clone(&done), Arc::clone(&served));
+        let thread = thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                assert_eq!(Wire::open(address).ask(&request).0, 200);
+                count.fetch_add(1, Ordering::Relaxed);
+                thread::sleep(Duration::from_millis(20));
+            }
+        });
+        // Before the test does its harm, and once more after it.
+        eventually("the bystander is served", || {
+            served.load(Ordering::Relaxed) > 0
+        });
+        Self {
+            done,
+            served,
+            thread,
+        }
+    }
+
+    pub fn assert_served(self) {
+        let before = self.served.load(Ordering::Relaxed);
+        eventually("the bystander is still served", || {
+            self.served.load(Ordering::Relaxed) > before || self.thread.is_finished()
+        });
+        self.done.store(true, Ordering::Relaxed);
+        self.thread.join().expect("a bystander was not served");
     }
 }
