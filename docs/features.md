@@ -106,11 +106,13 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | --- | --- | --- | --- | --- |
 | Compression | Compress text above a minimum size with gzip, zstd or Brotli. Skip compressed content and responses marked `no-transform`. | Must | 1 | Caddy's `encode` supports zstd and gzip [K]. |
 | Immutable assets | Send `Cache-Control: public, max-age=31536000, immutable` for fingerprinted Vite files, including proxied assets. | Must | 1 | Other servers need an explicit header rule. |
+| Files of earlier releases | Look up a hashed build file that the current release no longer has in the earlier releases on the server, so a page that was open during a deploy keeps working. | Should | 2 | Other servers answer 404 unless the files are copied along. |
 | Conditional and range requests | Honour `ETag`, `Last-Modified` and byte ranges for assets, including resumable downloads. | Must | 1 | nginx and Apache handle these for static files. |
 | Public directory | Optionally serve existing files from `public/` and the configured `storage` link. Proxy misses to the app. | Should | 2 | Caddy has `file_server` [K]. Pingap has a static file plugin. |
 | Precompressed files | Select a `.br`, `.zst` or `.gz` sibling when the client accepts it. | Should | 2 | Caddy selects precompressed variants [K]. nginx has `gzip_static`. |
-| Micro-caching | Cache explicitly public responses for 1–10 s. Exclude responses that set cookies. | Could | 4 | nginx has `proxy_cache` and LiteSpeed has LSCache. Pingora's cache API is experimental. |
-| Stale responses | Honour `stale-while-revalidate` and `stale-if-error` within the allowed window. | Could | 4 | nginx can update in the background. Envoy also supports stale responses [K]. |
+| Cached public responses | Keep explicitly public responses in memory, off by default. One request fills an entry while the others wait. Never store an answer that sets a cookie or belongs to a signed-in visitor. | Should | 3 | nginx has `proxy_cache` and LiteSpeed has LSCache. Pingora's cache API is experimental. |
+| Stale responses | Honour `stale-while-revalidate` and `stale-if-error` within the allowed window. | Should | 3 | nginx can update in the background. Envoy also supports stale responses [K]. |
+| Clearing by tag | Let the application clear entries by tag over the local socket. Tags of one site never touch another. | Should | 3 | The purge API of nginx is part of its paid edition. |
 | 103 Early Hints | Forward upstream hints and optionally generate preload hints for Vite assets. | Could | 4 | FrankenPHP and Caddy support hints [K], and nginx does since 1.29.0. LiteSpeed needs checking [U]. |
 
 ## Security
@@ -170,6 +172,6 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | --- | --- | --- | --- | --- |
 | Connection caps | Set global and per-IP ceilings within the process file descriptor limit. | Must | 1 | HAProxy has `maxconn`. nginx limits worker connections. |
 | Memory | Bound buffers and reject new work at a soft limit. Measure against the [memory target](benchmarks.md#targets). | Should | 3 | Envoy has an overload manager. |
-| Worker threads | Start with one Tokio worker per core and measure idle memory against a proposed 20 MB budget. | Should | 3 | Pingora lets operators choose the thread count. |
+| Worker threads | Run one runtime for each core, with limits and counters that hold for the whole process. Measure idle memory against a proposed 20 MB budget. | Must | 1 | Pingora lets operators choose the thread count. |
 | systemd hardening | Run as a dedicated user with `ProtectSystem=strict` and `NoNewPrivileges`. Use socket activation or drop `CAP_NET_BIND_SERVICE` after binding. | Should | 2 | systemd can apply the same restrictions to other servers. |
 | Site bandwidth | Limit the transfer rate for a site's responses. | Could | 4 | nginx uses `limit_rate`. OpenLiteSpeed has bandwidth throttling. |
