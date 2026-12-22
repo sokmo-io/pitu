@@ -413,11 +413,25 @@ impl Proxy {
     pub fn assert_settles(&self, unused: usize) {
         let load = &self.load;
         let unused = unused * load.cores.len();
-        eventually("everything is given back", || {
-            let clients = load.connections.count() + load.requests.count();
+        let start = Instant::now();
+        loop {
             let on_cores: usize = load.cores.iter().map(|core| core.count()).sum();
-            clients + on_cores + load.waiting.count() == 0 && load.upstreams.count() <= unused
-        });
+            let left = [
+                ("connections", load.connections.count()),
+                ("requests", load.requests.count()),
+                ("connections on cores", on_cores),
+                ("waiting", load.waiting.count()),
+                (
+                    "connections to applications",
+                    load.upstreams.count().saturating_sub(unused),
+                ),
+            ];
+            if left.iter().all(|(_, count)| *count == 0) {
+                return;
+            }
+            assert!(start.elapsed() < PATIENCE, "never given back: {left:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
