@@ -1,0 +1,277 @@
+//! One single-threaded runtime for each CPU core, and the choice of a core for
+//! each connection.
+//!
+//! One thread accepts connections and gives each to the core that has the
+//! fewest. The connection stays there, so its requests never wait for a lock or
+//! a thread of another core. This module does not know the engine.
+
+use std::future::Future;
+use std::num::NonZero;
+use std::sync::Arc;
+use std::time::Duration;
+use std::{io, thread};
+
+use tokio::runtime;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+use crate::load::{Gauge, Taken};
+
+/// Open files that must be allowed for each core. A server that may open so few
+/// files has no use for more cores, and its connections need the files.
+const FILES_FOR_A_CORE: u64 = 64;
+
+/// The number of cores to use: those that the system gives to this process,
+/// unless it may open very few files.
+pub fn count(open_files: u64) -> usize {
+    let available = thread::available_parallelism().map_or(1, NonZero::get);
+    let affordable = usize::try_from(open_files / FILES_FOR_A_CORE).unwrap_or(usize::MAX);
+    available.min(affordable).max(1)
+}
+
+/// The cores of a running server. Dropping this tells them to stop.
+#[derive(Debug)]
+pub struct Cores<T> {
+    cores: Vec<Core<T>>,
+    /// Each result is the number of connections that a core cut off.
+    results: JoinSet<Result<usize, oneshot::error::RecvError>>,
+}
+
+#[derive(Debug)]
+struct Core<T> {
+    /// Its length is bounded by the cap on connections.
+    queue: mpsc::UnboundedSender<(T, Taken)>,
+    open: Arc<Gauge>,
+}
+
+impl<T: Send + 'static> Cores<T> {
+    /// Start a thread for each gauge in `open`, which counts its connections.
+    ///
+    /// `prepare` makes the function that serves the connections of one core.
+    /// That function also gets a signal to finish. A core that stops has
+    /// `drain` to finish its connections.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the system refuses a runtime or a thread. No core
+    /// keeps running then.
+    pub fn start<Serve, Serving>(
+        open: &[Arc<Gauge>],
+        drain: Duration,
+        prepare: impl Fn(usize) -> Serve,
+    ) -> io::Result<Self>
+    where
+        Serve: Fn(T, watch::Receiver<bool>) -> Serving + Send + 'static,
+        Serving: Future<Output = ()> + Send + 'static,
+    {
+        let mut cores = Vec::with_capacity(open.len());
+        let mut results = JoinSet::new();
+        for (index, open) in open.iter().enumerate() {
+            let (queue, connections) = mpsc::unbounded_channel();
+            let (report, result) = oneshot::channel();
+            let (started, start) = std::sync::mpsc::channel();
+            let serve = prepare(index);
+            thread::Builder::new()
+                .name(format!("core-{index}"))
+                .spawn(move || {
+                    let runtime = runtime::Builder::new_current_thread()
+                        .enable_io()
+                        .enable_time()
+                        .build();
+                    match runtime {
+                        Ok(runtime) => {
+                            let _ = started.send(Ok(()));
+                            let cut_off = runtime.block_on(run(connections, serve, drain));
+                            // Ends every task that is left, before anyone hears of it.
+                            drop(runtime);
+                            let _ = report.send(cut_off);
+                        }
+                        Err(error) => drop(started.send(Err(error))),
+                    }
+                })?;
+            start.recv().map_err(|_| failure())??;
+            results.spawn(result);
+            let open = Arc::clone(open);
+            cores.push(Core { queue, open });
+        }
+        Ok(Self { cores, results })
+    }
+
+    /// Give a connection to the core that has the fewest.
+    pub fn assign(&self, connection: T) {
+        let Some(core) = self.cores.iter().min_by_key(|core| core.open.count()) else {
+            return;
+        };
+        if let Some(place) = core.open.take(usize::MAX) {
+            // It fails only after a core stopped, which `failed` reports.
+            let _ = core.queue.send((connection, place));
+        }
+    }
+
+    /// Wait until a core stops that was not asked to.
+    pub async fn failed(&mut self) -> io::Error {
+        self.results.join_next().await;
+        failure()
+    }
+
+    /// Let every core finish. Returns the number of connections that were
+    /// still busy after the time to drain and had to be cut off.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a core failed.
+    pub async fn stop(self) -> io::Result<usize> {
+        let Self { cores, mut results } = self;
+        drop(cores);
+        let mut cut_off = 0;
+        while let Some(result) = results.join_next().await {
+            cut_off += result.ok().and_then(Result::ok).ok_or_else(failure)?;
+        }
+        Ok(cut_off)
+    }
+}
+
+fn failure() -> io::Error {
+    io::Error::other("a core stopped unexpectedly")
+}
+
+/// Serve the connections of one core until its queue closes and is empty.
+async fn run<T, Serving>(
+    mut queue: mpsc::UnboundedReceiver<(T, Taken)>,
+    serve: impl Fn(T, watch::Receiver<bool>) -> Serving,
+    drain: Duration,
+) -> usize
+where
+    Serving: Future<Output = ()> + Send + 'static,
+{
+    // Every connection watches this signal, so each core has its own.
+    let (stop, stopping) = watch::channel(false);
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            next = queue.recv() => {
+                let Some((connection, place)) = next else { break };
+                let serving = serve(connection, stopping.clone());
+                connections.spawn(async move {
+                    serving.await;
+                    drop(place);
+                });
+            }
+            // A connection that panicked ends here too, alone.
+            Some(_) = connections.join_next() => {}
+        }
+    }
+    let _ = stop.send(true);
+    let finished = async { while connections.join_next().await.is_some() {} };
+    let _ = timeout(drain, finished).await;
+    connections.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::pending;
+
+    use super::*;
+
+    const DRAIN: Duration = Duration::from_millis(200);
+
+    fn gauges(count: usize) -> Vec<Arc<Gauge>> {
+        (0..count).map(|_| Arc::default()).collect()
+    }
+
+    fn counts(open: &[Arc<Gauge>]) -> Vec<usize> {
+        open.iter().map(|gauge| gauge.count()).collect()
+    }
+
+    #[test]
+    fn few_open_files_mean_few_cores() {
+        assert_eq!(count(0), 1);
+        assert_eq!(count(64), 1);
+        assert!(count(256) <= 4);
+        assert!(count(u64::MAX) >= count(256));
+    }
+
+    #[tokio::test]
+    async fn each_connection_goes_to_the_core_with_the_fewest() {
+        let open = gauges(3);
+        let (closed, _) = tokio::sync::broadcast::channel::<usize>(100);
+        let cores = Cores::start(&open, DRAIN, |core| {
+            let closed = closed.clone();
+            // Each connection ends when its core is named.
+            move |(), _| {
+                let mut closed = closed.subscribe();
+                async move { while closed.recv().await != Ok(core) {} }
+            }
+        })
+        .unwrap();
+        for number in 0..100 {
+            cores.assign(());
+            let counts = counts(&open);
+            let spread = counts.iter().max().unwrap() - counts.iter().min().unwrap();
+            assert!(spread <= 1, "{counts:?} after {number}");
+        }
+
+        // One core loses all of its connections, and gets the next ones.
+        while closed.receiver_count() < 100 {
+            tokio::task::yield_now().await;
+        }
+        closed.send(1).unwrap();
+        while open[1].count() > 0 {
+            tokio::task::yield_now().await;
+        }
+        let before = counts(&open);
+        for _ in 0..30 {
+            cores.assign(());
+        }
+        assert_eq!(counts(&open), [before[0], 30, before[2]]);
+        assert_eq!(cores.stop().await.unwrap(), before[0] + 30 + before[2]);
+        assert_eq!(counts(&open), [0, 0, 0]);
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_panics_ends_alone() {
+        let open = gauges(2);
+        let mut cores = Cores::start(&open, DRAIN, |_| {
+            |panics: bool, _| async move {
+                assert!(!panics, "expected in this test");
+                pending::<()>().await;
+            }
+        })
+        .unwrap();
+        for panics in [false, true, true, false] {
+            cores.assign(panics);
+        }
+        while counts(&open).iter().sum::<usize>() > 2 {
+            tokio::task::yield_now().await;
+        }
+        assert!(timeout(DRAIN, cores.failed()).await.is_err());
+        assert_eq!(cores.stop().await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_core_that_fails_is_reported() {
+        let open = gauges(2);
+        for stopping in [false, true] {
+            let mut cores = Cores::start(&open, DRAIN, |core| {
+                move |(), _| {
+                    assert_ne!(core, 1, "expected in this test");
+                    pending()
+                }
+            })
+            .unwrap();
+            cores.assign(());
+            assert!(timeout(DRAIN, cores.failed()).await.is_err());
+            cores.assign(());
+            if stopping {
+                assert!(cores.stop().await.is_err());
+            } else {
+                cores.failed().await;
+                drop(cores);
+            }
+            while counts(&open) != [0, 0] {
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+}

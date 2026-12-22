@@ -95,7 +95,16 @@ pub fn validate(request: &Parts) -> Result<Authority<'_>, Refusal> {
         header::CONTENT_LENGTH,
         header::TRANSFER_ENCODING,
     ];
-    if connection_options(&request.headers).any(|name| required.contains(&name)) {
+    let mut named = request
+        .headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .flat_map(connection_options);
+    let is_required = |name: &[u8]| {
+        let same = |known: &HeaderName| name.eq_ignore_ascii_case(known.as_str().as_bytes());
+        required.iter().any(same)
+    };
+    if named.any(is_required) {
         return Err(Refusal::InvalidConnection);
     }
     authority(request.version, &request.uri, &request.headers)
@@ -173,13 +182,13 @@ fn authority<'a>(
     }
 }
 
-/// Names of headers that the Connection header limits to this connection.
-pub(crate) fn connection_options(headers: &HeaderMap) -> impl Iterator<Item = HeaderName> {
-    headers
-        .get_all(header::CONNECTION)
-        .iter()
-        .flat_map(|value| value.as_bytes().split(|&b| b == b','))
-        .filter_map(|name| HeaderName::from_bytes(name.trim_ascii()).ok())
+/// Names of headers that a Connection header limits to this connection, in any
+/// case. Some may be no valid name.
+pub(crate) fn connection_options(value: &HeaderValue) -> impl Iterator<Item = &[u8]> {
+    value
+        .as_bytes()
+        .split(|&b| b == b',')
+        .map(<[u8]>::trim_ascii)
 }
 
 #[cfg(test)]

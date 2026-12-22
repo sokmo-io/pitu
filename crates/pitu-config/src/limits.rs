@@ -13,9 +13,13 @@ use crate::{Config, ConfigError, Invalid, Key};
 const MIB: u64 = 1024 * 1024;
 /// Client connections when the file sets no number.
 const DEFAULT_CONNECTIONS: u32 = 10_000;
-/// Open files for everything except clients and applications, such as
+/// Open files for everything except clients, applications and cores, such as
 /// listeners, logs and the configuration file.
-const OTHER_FILES: u64 = 64;
+const OTHER_FILES: u64 = 32;
+/// Open files that the runtime of one core needs.
+const CORE_FILES: u64 = 4;
+/// The files of this number of cores are set aside even if there are fewer.
+const LEAST_CORES: usize = 8;
 
 /// A key, its value and the values it may have.
 type Number = (&'static str, u32, RangeInclusive<u32>);
@@ -147,8 +151,8 @@ impl Limits {
 }
 
 impl Config {
-    /// Make sure that `open_files` is enough for every client connection and
-    /// one connection to an application for each.
+    /// Make sure that `open_files` is enough for every client connection, one
+    /// connection to an application for each, and a server on `cores` cores.
     ///
     /// Returns the lower number of connections if the default did not fit. A
     /// number that the file states is never changed.
@@ -157,9 +161,15 @@ impl Config {
     ///
     /// Returns an error if the stated number does not fit, or if there is no
     /// room for even one connection.
-    pub fn fit_open_files(&mut self, open_files: u64) -> Result<Option<u32>, ConfigError> {
+    pub fn fit_open_files(
+        &mut self,
+        open_files: u64,
+        cores: usize,
+    ) -> Result<Option<u32>, ConfigError> {
+        let cores = u64::try_from(cores.max(LEAST_CORES)).unwrap_or(u64::MAX);
+        let other = cores.saturating_mul(CORE_FILES).saturating_add(OTHER_FILES);
         let wanted = self.server.connections();
-        let room = open_files.saturating_sub(OTHER_FILES) / 2;
+        let room = open_files.saturating_sub(other) / 2;
         if u64::from(wanted) <= room {
             return Ok(None);
         }
@@ -167,7 +177,7 @@ impl Config {
             self.server.max_connections = u32::try_from(room).ok();
             return Ok(self.server.max_connections);
         }
-        let needed = u64::from(wanted) * 2 + OTHER_FILES;
+        let needed = (u64::from(wanted) * 2).saturating_add(other);
         let message = format!(
             "[server]: max_connections = {wanted} needs {needed} open files, and the system \
              allows {open_files}. Raise that limit (LimitNOFILE in systemd, ulimit -n in a \
@@ -327,21 +337,25 @@ mod tests {
     #[test]
     fn connections_must_fit_the_open_files() {
         let stated = document("server", "max_connections = 1000");
-        for (input, files, expected) in [
-            (SITE, 20_064, Ok(None)),
-            (SITE, 20_063, Ok(Some(9_999))),
-            (SITE, 256, Ok(Some(96))),
-            (SITE, 66, Ok(Some(1))),
-            (SITE, 65, Err("at most 0")),
-            (SITE, 0, Err("at most 0")),
-            (SITE, u64::MAX, Ok(None)),
-            (&stated, 2_064, Ok(None)),
-            (&stated, 2_063, Err("needs 2064 open files")),
-            (&stated, 256, Err("allows 256")),
+        for (input, files, cores, expected) in [
+            (SITE, 20_064, 1, Ok(None)),
+            (SITE, 20_063, 8, Ok(Some(9_999))),
+            (SITE, 256, 1, Ok(Some(96))),
+            (SITE, 66, 1, Ok(Some(1))),
+            (SITE, 65, 1, Err("at most 0")),
+            (SITE, 0, 1, Err("at most 0")),
+            (SITE, u64::MAX, usize::MAX, Err("at most 0")),
+            (SITE, u64::MAX, 1, Ok(None)),
+            (SITE, 20_288, 64, Ok(None)),
+            (SITE, 20_287, 64, Ok(Some(9_999))),
+            (&stated, 2_064, 8, Ok(None)),
+            (&stated, 2_063, 8, Err("needs 2064 open files")),
+            (&stated, 2_064, 9, Err("needs 2068 open files")),
+            (&stated, 256, 1, Err("allows 256")),
         ] {
             let mut config = Config::parse(input).unwrap();
             let before = config.server.connections();
-            match (config.fit_open_files(files), expected) {
+            match (config.fit_open_files(files, cores), expected) {
                 (Ok(lowered), Ok(expected)) => {
                     assert_eq!(lowered, expected, "{files}");
                     let now = config.server.connections();

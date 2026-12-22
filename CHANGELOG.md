@@ -19,12 +19,19 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Requests wait up to `restart_wait_seconds` while an application restarts, at most 1,000 for each site. A request that may have reached the application is never sent again.
 - An `id` for each site that stays the same when its domain changes.
 - Pitu raises its limit on open files at startup, and refuses a `max_connections` that does not fit.
+- One single-threaded runtime for each CPU core. Each new connection goes to the core with the fewest, and every limit still holds for the whole server.
 - Property tests and fuzz targets for requests and configurations, run in CI.
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).
 
+### Changed
+
+- Fewer memory allocations for the headers of each request.
+- Release builds optimize the whole program as one unit.
+
 ### Docs
 
+- How [cores share the work](docs/architecture.md#cores), and why Pitu does not use `SO_REUSEPORT`.
 - A [documentation index](docs/README.md), a [getting started guide](docs/getting-started.md), a [configuration reference](docs/configuration.md) and a [roadmap](docs/roadmap.md) with an issue for each piece of work.
 - The README says what works today and how to try it.
 - Rules for coding agents in [AGENTS.md](AGENTS.md).

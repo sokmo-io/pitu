@@ -13,6 +13,9 @@ use pitu::load::Load;
 use pitu::server::Server;
 use tokio::sync::oneshot;
 
+/// The server under test uses more than one core, whatever this machine has.
+const CORES: usize = 2;
+
 /// Long enough for a busy machine. Only a failing test waits for it.
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -288,19 +291,35 @@ impl Proxy {
 
     /// Serve a complete configuration, except for its addresses.
     pub fn serve(config: &str, drain: Duration) -> Self {
-        let live = Arc::new(Live::new(Config::parse(config).unwrap()).unwrap());
-        let server = Server::new(Arc::clone(&live));
-        let load = server.load();
+        Self::on_cores(CORES, config, drain)
+    }
+
+    pub fn on_cores(cores: usize, config: &str, drain: Duration) -> Self {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let address = listener.local_addr().unwrap();
+        Self::listening(vec![listener], cores, config, drain)
+    }
+
+    /// Serve on every one of `listeners`. The address is that of the first.
+    pub fn listening(
+        listeners: Vec<TcpListener>,
+        cores: usize,
+        config: &str,
+        drain: Duration,
+    ) -> Self {
+        let live = Arc::new(Live::new(Config::parse(config).unwrap()).unwrap());
+        let server = Server::new(Arc::clone(&live), cores);
+        let load = server.load();
+        let address = listeners[0].local_addr().unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = thread::spawn(move || {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             runtime.block_on(async {
-                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let listeners = listeners.into_iter().map(|listener| {
+                    listener.set_nonblocking(true).unwrap();
+                    tokio::net::TcpListener::from_std(listener).unwrap()
+                });
                 let shutdown = async { drop(stopped.await) };
-                let serving = server.serve(vec![listener], shutdown, drain);
+                let serving = server.serve(listeners.collect(), shutdown, drain);
                 serving.await.unwrap()
             })
         });
@@ -324,12 +343,14 @@ impl Proxy {
     }
 
     /// Wait until every connection, request and place in a queue is given
-    /// back. At most `unused` connections to applications may stay.
+    /// back. At most `unused` connections to applications may stay on each core.
     pub fn assert_settles(&self, unused: usize) {
         let load = &self.load;
+        let unused = unused * load.cores.len();
         eventually("everything is given back", || {
             let clients = load.connections.count() + load.requests.count();
-            clients + load.waiting.count() == 0 && load.upstreams.count() <= unused
+            let on_cores: usize = load.cores.iter().map(|core| core.count()).sum();
+            clients + on_cores + load.waiting.count() == 0 && load.upstreams.count() <= unused
         });
     }
 }
@@ -401,5 +422,14 @@ impl Bystander {
         });
         self.done.store(true, Ordering::Relaxed);
         self.thread.join().expect("a bystander was not served");
+    }
+}
+
+/// Sets a flag when a test ends or fails, so that its threads can stop.
+pub struct Stop<'a>(pub &'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
     }
 }

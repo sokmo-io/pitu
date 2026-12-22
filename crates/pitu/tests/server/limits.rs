@@ -279,7 +279,11 @@ fn a_client_that_does_not_read_is_cut_off() {
         sleep(SECOND / 10);
     }
     eventually("only the reader is left", || {
-        proxy.load.upstreams.count() <= 2 && app.requests().len() == 2
+        // The bystander leaves an unused connection on each core.
+        let upstreams = 1 + proxy.load.cores.len();
+        proxy.load.requests.count() <= 1
+            && proxy.load.upstreams.count() <= upstreams
+            && app.requests().len() == 2
     });
     reader.exactly(8 << 20).unwrap();
     drop(reader);

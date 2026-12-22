@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// Counts for one server.
-#[derive(Debug, Default)]
+/// Counts for one server. They hold for all its cores together.
+#[derive(Debug)]
 pub struct Load {
     /// Client connections, including those without a request.
     pub connections: Arc<Gauge>,
@@ -18,10 +18,29 @@ pub struct Load {
     pub upstreams: Arc<Gauge>,
     /// Requests that wait for an application to come back.
     pub waiting: Waiting,
+    /// The client connections of each core.
+    pub cores: Vec<Arc<Gauge>>,
+}
+
+impl Load {
+    /// Nothing is open yet on any of `cores`.
+    pub fn new(cores: usize) -> Self {
+        Self {
+            connections: Arc::default(),
+            requests: Arc::default(),
+            upstreams: Arc::default(),
+            waiting: Waiting::default(),
+            cores: (0..cores).map(|_| Arc::default()).collect(),
+        }
+    }
 }
 
 /// A number of things that are open now.
+///
+/// Every core changes these all the time. Each has a cache line of its own, or a
+/// pair on processors that fetch two, so that one does not slow down another.
 #[derive(Debug, Default)]
+#[repr(align(128))]
 pub struct Gauge(AtomicUsize);
 
 impl Gauge {

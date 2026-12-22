@@ -11,7 +11,7 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Instant;
 
-use crate::support::{App, PATIENCE, Wire, free_port, get, header, status};
+use crate::support::{App, PATIENCE, Stop, Wire, free_port, get, header, status};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_pitu");
 
@@ -96,15 +96,6 @@ impl Drop for Pitu {
     fn drop(&mut self) {
         // Already gone unless the test failed.
         let _ = self.process.kill();
-    }
-}
-
-/// Sets a flag when a test ends or fails, so that its threads can stop.
-struct Stop<'a>(&'a AtomicBool);
-
-impl Drop for Stop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
     }
 }
 

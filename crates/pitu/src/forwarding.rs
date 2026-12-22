@@ -70,35 +70,48 @@ impl Peer {
 /// Returns [`Refusal::TooManyHeaders`] if the map is full.
 pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer) -> Result<(), Refusal> {
     // First, so that a client cannot name Pitu's own headers in Connection.
-    strip_hop_by_hop(headers);
-    let claims: Vec<_> = headers
-        .keys()
-        .filter(|name| is_claim(name))
-        .cloned()
-        .collect();
-    for name in claims {
-        headers.remove(name);
-    }
+    strip_named(headers);
+    strip(headers, is_claim);
+    let cookies = joined_cookies(headers);
 
     let text = |text: &str| HeaderValue::from_str(text).map_err(|_| Refusal::InvalidHost);
+    // Most clients write the host as Pitu does. Then their header is as good as
+    // a copy of it.
+    let known = headers.get(header::HOST);
+    let host_value = match known.filter(|value| value.as_bytes() == host.as_bytes()) {
+        Some(value) => value.clone(),
+        None => text(host)?,
+    };
     let address = peer.address.to_canonical();
-    let node = match address {
-        IpAddr::V4(address) => address.to_string(),
-        IpAddr::V6(address) => format!("[{address}]"),
+    let plain = address.to_string();
+    let (open, close) = match address {
+        IpAddr::V4(_) => ("", ""),
+        IpAddr::V6(_) => ("[", "]"),
     };
     let scheme = peer.scheme();
+    let forwarded = [
+        "for=\"",
+        open,
+        &plain,
+        close,
+        "\";host=\"",
+        host,
+        "\";proto=",
+        scheme,
+    ]
+    .concat();
     let facts = [
-        (header::HOST, text(host)?),
         (
             header::FORWARDED,
-            text(&format!("for=\"{node}\";host=\"{host}\";proto={scheme}"))?,
+            HeaderValue::try_from(forwarded).map_err(|_| Refusal::InvalidHost)?,
         ),
-        (X_FORWARDED_FOR, text(&address.to_string())?),
-        (X_FORWARDED_HOST, text(host)?),
+        (X_FORWARDED_FOR, text(&plain)?),
+        (X_FORWARDED_HOST, host_value.clone()),
+        (header::HOST, host_value),
         (X_FORWARDED_PORT, HeaderValue::from(peer.port)),
         (X_FORWARDED_PROTO, HeaderValue::from_static(scheme)),
     ];
-    for (name, value) in facts.into_iter().chain(joined_cookies(headers)) {
+    for (name, value) in facts.into_iter().chain(cookies) {
         headers
             .try_insert(name, value)
             .map_err(|_| Refusal::TooManyHeaders)?;
@@ -109,11 +122,35 @@ pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer) -> Result<(), R
 /// Remove the headers that apply to one connection, including those that the
 /// Connection header names. Use it for requests and responses.
 pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
-    let named: Vec<_> = connection_options(headers).collect();
-    for name in named {
-        headers.remove(name);
+    strip_named(headers);
+    strip(headers, |name| HOP_BY_HOP.contains(&name.as_str()));
+}
+
+/// Remove the Connection header and every header that it names.
+fn strip_named(headers: &mut HeaderMap) {
+    let mut values = headers.get_all(header::CONNECTION).iter().cloned();
+    let Some(first) = values.next() else { return };
+    let more: Vec<_> = values.collect();
+    headers.remove(header::CONNECTION);
+    for value in [first].iter().chain(&more) {
+        for name in connection_options(value) {
+            // Text that is not a name matches no header.
+            if let Ok(name) = std::str::from_utf8(name) {
+                headers.remove(name);
+            }
+        }
     }
-    for name in HOP_BY_HOP {
+}
+
+/// Remove every header that `unwanted` picks. One look at each name is cheaper
+/// than a search for each unwanted name, because most requests have none.
+fn strip(headers: &mut HeaderMap, unwanted: impl Fn(&HeaderName) -> bool) {
+    let names: Vec<_> = headers
+        .keys()
+        .filter(|name| unwanted(name))
+        .cloned()
+        .collect();
+    for name in names {
         headers.remove(name);
     }
 }
@@ -142,14 +179,9 @@ fn is_claim(name: &HeaderName) -> bool {
 /// Join the separate cookie fields HTTP/2 allows into the one HTTP/1.1
 /// requires. See RFC 9113, section 8.2.3.
 fn joined_cookies(headers: &HeaderMap) -> Option<(HeaderName, HeaderValue)> {
-    let cookies: Vec<_> = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .map(HeaderValue::as_bytes)
-        .collect();
-    if cookies.len() < 2 {
-        return None;
-    }
+    let cookies = headers.get_all(header::COOKIE);
+    cookies.iter().nth(1)?;
+    let cookies: Vec<_> = cookies.iter().map(HeaderValue::as_bytes).collect();
     let joined = HeaderValue::from_bytes(&cookies.join(&b"; "[..])).ok()?;
     Some((header::COOKIE, joined))
 }

@@ -6,6 +6,7 @@
 
 pub mod authority;
 pub mod config;
+pub mod cores;
 pub mod forwarding;
 pub mod limits;
 pub mod live;
