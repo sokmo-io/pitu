@@ -16,7 +16,7 @@ This page gives the order. The issues hold the details and their current state, 
 
 - [x] [Survey](research/existing-servers.md) of twelve servers and the [feature inventory](features.md)
 - [x] Prototypes on two engines, and the [choice of hyper](rfcs/0002-engine.md)
-- [ ] The first Linux benchmark ([#8](https://github.com/sokmo-io/pitu/issues/8))
+- [x] The first Linux benchmark ([#8](https://github.com/sokmo-io/pitu/issues/8))
 
 ## Phase 1: Parity
 
