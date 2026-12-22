@@ -1,0 +1,184 @@
+//! What must hold for any input, however hostile.
+//!
+//! The seeded tests in `hostile.rs` and the fuzz targets in `fuzz/` share
+//! these checks. Each function panics when an invariant is broken.
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::LazyLock;
+
+use http::{HeaderMap, HeaderValue, Request, Uri, Version};
+use pitu::config::Config;
+use pitu::forwarding::Peer;
+use pitu::proxy::{Action, decide};
+use pitu::routing::{Route, Router};
+
+const PEER: Peer = Peer {
+    address: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+    port: 443,
+    secure: true,
+};
+
+static ROUTER: LazyLock<Router<'static>> = LazyLock::new(|| {
+    let input = include_str!("../../../../examples/pitu.toml");
+    Router::owned(Config::parse(input).unwrap()).unwrap()
+});
+
+/// Read bytes as a request line and headers, split on newlines.
+///
+/// Looser than a real parser, so that the checks under test see more.
+fn read(input: &[u8]) -> Option<Request<()>> {
+    let mut lines = input.split(|&b| b == b'\n');
+    let mut start = lines.next()?.splitn(3, |&b| b == b' ');
+    let mut request = Request::builder()
+        .method(start.next()?)
+        .uri(start.next()?)
+        .version(match start.next()? {
+            b"HTTP/1.0" => Version::HTTP_10,
+            b"HTTP/2" => Version::HTTP_2,
+            b"HTTP/3" => Version::HTTP_3,
+            _ => Version::HTTP_11,
+        });
+    for line in lines {
+        let colon = line.iter().position(|&b| b == b':')?;
+        let (name, value) = (&line[..colon], &line[colon + 1..]);
+        request = request.header(name, value);
+    }
+    request.body(()).ok()
+}
+
+fn count(headers: &HeaderMap, name: &str) -> usize {
+    headers.get_all(name).iter().count()
+}
+
+/// The host in a claim, read in a deliberately simple way.
+fn simple_host(claim: &[u8]) -> String {
+    let text = String::from_utf8(claim.to_vec()).unwrap().to_lowercase();
+    let host = text.split(':').next().unwrap();
+    host.strip_suffix('.').unwrap_or(host).to_owned()
+}
+
+/// Check the decision for one request.
+///
+/// Returns whether the request was accepted, so tests can tell that they
+/// exercise both outcomes. `None` means the input was not a request.
+pub fn check_request(input: &[u8]) -> Option<bool> {
+    let (mut request, ()) = read(input)?.into_parts();
+    let before = request.clone();
+    let action = match decide(&ROUTER, &mut request, &PEER) {
+        Ok(action) => action,
+        Err(refusal) => {
+            let status = refusal.status();
+            assert!(status.is_client_error() || status.is_server_error());
+            return Some(false);
+        }
+    };
+
+    // Whichever claim another server believes, it finds the same site.
+    let target = before.uri.authority().map(|a| a.as_str().as_bytes());
+    let hosts = before.headers.get_all("host").iter();
+    let claims: Vec<_> = hosts
+        .map(HeaderValue::as_bytes)
+        .chain(target)
+        .map(simple_host)
+        .collect();
+    assert_ne!(claims.len(), 0);
+    assert!(count(&before.headers, "host") <= 1);
+
+    // The body has one possible length.
+    let lengths = count(&before.headers, "content-length");
+    let codings = count(&before.headers, "transfer-encoding");
+    assert!(lengths + codings <= 1);
+
+    match action {
+        Action::Redirect(location) => {
+            assert!(claims.iter().all(|host| host == "www.example.com"));
+            let location = location.as_bytes();
+            assert!(location.starts_with(b"https://example.com"));
+            assert!(matches!(location["https://example.com".len()], b'/' | b':'));
+            if let Ok(uri) = Uri::try_from(location) {
+                assert_eq!(uri.host(), Some("example.com"));
+            }
+        }
+        Action::Proxy(site) => {
+            for claim in &claims {
+                assert!(site.hosts().any(|host| host == claim));
+            }
+            check_forwarded(&before.headers, &request.headers, &claims[0]);
+            let once = request.headers.clone();
+            assert_eq!(decide(&ROUTER, &mut request, &PEER), Ok(action));
+            assert_eq!(request.headers, once, "a second pass changes nothing");
+        }
+    }
+    Some(true)
+}
+
+fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str) {
+    let named: Vec<_> = before
+        .get_all("connection")
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|&b| b == b','))
+        .map(|name| name.trim_ascii().to_ascii_lowercase())
+        .collect();
+    assert!(count(after, "cookie") <= 1);
+    for (name, value) in after {
+        let known = name.as_str().replace('_', "-");
+        match known.as_str() {
+            "host" | "x-forwarded-host" => assert_eq!(simple_host(value.as_bytes()), host),
+            "x-forwarded-for" => assert_eq!(value, "192.0.2.1"),
+            "x-forwarded-proto" => assert_eq!(value, "https"),
+            "x-forwarded-port" => assert_eq!(value, "443"),
+            "forwarded" => {
+                let value = value.to_str().unwrap();
+                assert!(value.starts_with(&format!("for=\"192.0.2.1\";host=\"{host}")));
+                assert!(value.ends_with("\";proto=https"));
+                assert_eq!(value.matches(['"', ';', ',']).count(), 6);
+            }
+            "connection" | "upgrade" | "te" | "transfer-encoding" | "x-real-ip"
+            | "cf-connecting-ip" => panic!("{name} was forwarded"),
+            "content-length" => assert_eq!(name.as_str(), "content-length"),
+            other => {
+                assert!(!other.starts_with("x-forwarded-"), "{name} was forwarded");
+                assert!(!named.contains(&name.as_str().as_bytes().to_vec()));
+            }
+        }
+    }
+    for name in [
+        "host",
+        "forwarded",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-forwarded-port",
+        "x-forwarded-proto",
+    ] {
+        assert_eq!(count(after, name), 1, "{name}");
+    }
+}
+
+/// Check the outcome of reading one configuration.
+///
+/// Returns whether the configuration was accepted.
+pub fn check_config(input: &str) -> bool {
+    let config = match Config::parse(input) {
+        Ok(config) => config,
+        Err(error) => {
+            assert_ne!(error.message(), "");
+            if let Some(location) = error.location() {
+                let lines = input.split('\n').count();
+                assert!((1..=lines).contains(&location.line));
+                let line = input.split('\n').nth(location.line - 1).unwrap();
+                assert!((1..=line.chars().count() + 1).contains(&location.column));
+            }
+            return false;
+        }
+    };
+    let router = Router::new(&config).unwrap();
+    for site in &config.sites {
+        for host in site.hosts() {
+            assert_eq!(router.resolve(host), Some(Route::Proxy(site)));
+        }
+        if let Some(www) = site.www_host() {
+            assert_eq!(router.resolve(&www), Some(Route::Redirect(&site.host)));
+        }
+    }
+    true
+}

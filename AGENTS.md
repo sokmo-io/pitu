@@ -1,0 +1,42 @@
+# Working on Pitu
+
+Pitu is a web server and reverse proxy for Laravel sites on Sokmo servers. It will face the internet, so correct and predictable comes before fast, and fast comes before many features.
+
+## Layout
+
+- `crates/pitu-config/`: the TOML schema, validation and errors with a location. The Sokmo agent uses it too.
+- `crates/pitu/`: the server. `proxy.rs` decides about one request without any input or output. `server.rs` is the only module that uses hyper.
+- `crates/pitu/tests/invariants/`: rules that must hold for any input. Property tests and fuzz targets share them.
+- `fuzz/`: fuzz targets, in their own workspace.
+- `bench/`: unpublished prototypes and the benchmark runner. Not the server.
+- `docs/`: start at `docs/README.md`.
+
+## Commands
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo +1.85 check --locked --workspace --all-targets
+cargo run --locked -p pitu -- --check examples/pitu.toml
+```
+
+`--workspace` includes `bench`, which needs CMake. Use `-p pitu -p pitu-config` for the server alone.
+
+## Rules
+
+- No `unsafe`. No input from outside may cause a panic, an unbounded allocation or an unbounded wait.
+- Decide in pure functions such as `proxy::decide`, and keep the engine out of them.
+- A new decision about untrusted input needs a table test with hostile cases and an invariant.
+- When a request can be read in two ways, refuse it. Do not repair it.
+- A setting exists only when it works. Unknown keys stay errors.
+- A new dependency needs a reason in the pull request. It must pass `cargo deny`.
+- Do not state a speed or memory figure without a published run in `bench/results/`. Call it a target until then.
+- Do not claim that another server lacks a feature without a source and a date.
+- Comments explain why, not what.
+
+## Changes
+
+- Every change belongs to an issue. A change to the schema, the release protocol or the scope starts with an RFC.
+- Update `docs/configuration.md`, `examples/pitu.toml` and `CHANGELOG.md` together with the code.
+- Tick the item in `docs/roadmap.md`, and in the plan of its phase, when an issue is done.

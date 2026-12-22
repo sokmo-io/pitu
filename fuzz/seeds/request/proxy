@@ -1,0 +1,6 @@
+POST https://EXAMPLE.org.:443/ HTTP/2
+Host:example.org:443
+Content-Length:5
+Cookie:a=1
+Cookie:b=2
+X_Forwarded-For:203.0.113.9

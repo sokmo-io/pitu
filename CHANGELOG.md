@@ -9,12 +9,24 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A Rust 2024 workspace with the `pitu` library and binary and the `pitu-config` crate.
 - A typed TOML schema shared with the Sokmo agent and a `pitu --check` command to validate files.
 - Host and alias routing, optional `www` redirects and loopback upstream selection.
+- Configuration errors with the line and column to fix, and the other site when a name is used twice.
+- Library code that replaces the configuration in one step and keeps the old one when a reload fails.
+- Request checks that refuse malformed or conflicting hosts, body lengths with more than one reading, unsupported transfer codings and tunnels.
+- Forwarding headers set from the connection. Values sent by the client are removed in every spelling.
+- An experimental HTTP/1.1 server and streaming proxy, started with `pitu --serve <config> --listen <address>`. It reloads on `SIGHUP`, finishes open requests on `SIGTERM` and is not for production.
+- Property tests and fuzz targets for requests and configurations, run in CI.
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).
 - nginx, TLS handshakes, 1,000 connections and 20 sites in the benchmark runner, and [scripts](bench/README.md#two-machines) to run it on two Linux machines. The first [Linux results](docs/research/engine-prototypes.md#linux-results) put hyper ahead of Pingora and Caddy but behind nginx, and show a memory problem with busy HTTP/2 connections.
 
 ### Docs
 
+- A [documentation index](docs/README.md), a [getting started guide](docs/getting-started.md), a [configuration reference](docs/configuration.md) and a [roadmap](docs/roadmap.md) with an issue for each piece of work.
+- The README says what works today and how to try it.
+- Rules for coding agents in [AGENTS.md](AGENTS.md).
+- The comparison with nginx matches its releases up to 1.31.11.
+- A [plan for phase 1](docs/plans/phase-1.md) in 17 slices.
+- [RFC 0004](docs/rfcs/0004-site-settings.md) defines the settings for limits, trusted proxies, paths, access rules, rate limits, responses and maintenance.
 - [RFC 0002](docs/rfcs/0002-engine.md) chooses hyper with rustls as the engine, with a [comparison of the two prototypes](docs/research/engine-prototypes.md) as evidence, including a preliminary benchmark on one Mac.
 - A [survey of existing servers](docs/research/existing-servers.md) and a [feature inventory](docs/features.md) for Pitu.
 
