@@ -1,0 +1,73 @@
+# Roadmap
+
+Pitu replaces Caddy on Sokmo servers only when it meets every [target](../README.md#targets). The phases have no dates. Each one ends when its checks pass.
+
+| Phase | Goal | Status |
+| --- | --- | --- |
+| [0. Research](#phase-0-research) | Prove the idea | Nearly done |
+| [1. Parity](#phase-1-parity) | Do what Sokmo needs from Caddy | In progress |
+| [2. Sokmo integration](#phase-2-sokmo-integration) | Run behind the panel, with a way back | Planned |
+| [3. Beyond Caddy](#phase-3-beyond-caddy) | Faster than nginx, with numbers and controls for each site | Speed work has started |
+| [4. Default](#phase-4-default) | New Sokmo servers use Pitu | Planned |
+
+This page gives the order. The issues hold the details and their current state, grouped by [milestone](https://github.com/sokmo-io/pitu/milestones?state=all).
+
+## Phase 0: Research
+
+- [x] [Survey](research/existing-servers.md) of twelve servers and the [feature inventory](features.md)
+- [x] Prototypes on two engines, and the [choice of hyper](rfcs/0002-engine.md)
+- [ ] The first Linux benchmark ([#8](https://github.com/sokmo-io/pitu/issues/8))
+
+## Phase 1: Parity
+
+The [phase 1 plan](plans/phase-1.md) describes each slice.
+
+- [x] Configuration, routing and request checks
+- [x] HTTP/1.1 server with a streaming proxy and reload
+- [x] [Settings of a site](rfcs/0004-site-settings.md)
+- [ ] Limits ([#11](https://github.com/sokmo-io/pitu/issues/11))
+- [ ] TLS and HTTP/2 ([#12](https://github.com/sokmo-io/pitu/issues/12))
+- [ ] Automatic certificates ([#13](https://github.com/sokmo-io/pitu/issues/13), [#14](https://github.com/sokmo-io/pitu/issues/14))
+- [ ] Release switches ([#15](https://github.com/sokmo-io/pitu/issues/15))
+- [ ] Trusted proxies ([#16](https://github.com/sokmo-io/pitu/issues/16))
+- [ ] Path routing and WebSockets ([#17](https://github.com/sokmo-io/pitu/issues/17))
+- [ ] Access logs and metrics ([#18](https://github.com/sokmo-io/pitu/issues/18), [#19](https://github.com/sokmo-io/pitu/issues/19))
+- [ ] Access rules and rate limits ([#20](https://github.com/sokmo-io/pitu/issues/20), [#21](https://github.com/sokmo-io/pitu/issues/21))
+- [ ] Response rules ([#22](https://github.com/sokmo-io/pitu/issues/22))
+- [ ] Maintenance mode ([#23](https://github.com/sokmo-io/pitu/issues/23))
+- [ ] HTTP/3 ([#24](https://github.com/sokmo-io/pitu/issues/24))
+- [ ] Every parity check on a test server ([#25](https://github.com/sokmo-io/pitu/issues/25))
+
+## Phase 2: Sokmo integration
+
+- [ ] A package and a hardened service ([#28](https://github.com/sokmo-io/pitu/issues/28))
+- [ ] The agent writes the configuration ([#29](https://github.com/sokmo-io/pitu/issues/29))
+- [ ] Moving a server from Caddy to Pitu and back ([#30](https://github.com/sokmo-io/pitu/issues/30))
+- [ ] Wildcard hosts, DNS-01 and uploaded certificates ([#31](https://github.com/sokmo-io/pitu/issues/31))
+- [ ] Files from the public directory ([#32](https://github.com/sokmo-io/pitu/issues/32))
+- [ ] Active health checks and a status page ([#33](https://github.com/sokmo-io/pitu/issues/33))
+- [ ] Custom redirects ([#34](https://github.com/sokmo-io/pitu/issues/34))
+- [ ] Load balancers and Unix sockets ([#35](https://github.com/sokmo-io/pitu/issues/35))
+- [ ] Protected dashboards and a server behind its CDN ([#36](https://github.com/sokmo-io/pitu/issues/36))
+- [ ] Request IDs ([#37](https://github.com/sokmo-io/pitu/issues/37))
+
+## Phase 3: Beyond Caddy
+
+- [ ] Faster than nginx at proxying ([#9](https://github.com/sokmo-io/pitu/issues/9))
+- [ ] What nginx cannot do, or charges for ([#27](https://github.com/sokmo-io/pitu/issues/27))
+- [ ] Numbers and controls for each site ([#38](https://github.com/sokmo-io/pitu/issues/38))
+- [ ] PHP sites through PHP-FPM ([#39](https://github.com/sokmo-io/pitu/issues/39))
+- [ ] Retries and buffering ([#40](https://github.com/sokmo-io/pitu/issues/40))
+- [ ] A second certificate issuer ([#41](https://github.com/sokmo-io/pitu/issues/41))
+- [ ] Memory limits under any load ([#42](https://github.com/sokmo-io/pitu/issues/42))
+- [ ] The reload benchmark with open WebSockets ([#43](https://github.com/sokmo-io/pitu/issues/43))
+- [ ] An outside review ([#44](https://github.com/sokmo-io/pitu/issues/44))
+
+## Phase 4: Default
+
+- [ ] New Sokmo servers use Pitu ([#45](https://github.com/sokmo-io/pitu/issues/45)). Caddy remains available.
+- [ ] Options that can come later ([#46](https://github.com/sokmo-io/pitu/issues/46))
+
+## Suggest something
+
+[Open an issue](https://github.com/sokmo-io/pitu/issues/new/choose) and describe the problem you have. A feature is easier to judge when we know what you need it for.

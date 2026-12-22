@@ -23,27 +23,27 @@ A slice that serves traffic also needs an integration test over real sockets.
 Slice 1 does not depend on the engine. The others build on hyper, which the
 Linux benchmarks still have to [confirm](../rfcs/0002-engine.md#how-to-verify).
 
-| # | Slice | Features it completes | Done when |
-| --- | --- | --- | --- |
-| 1 | **Configuration, routing and request checks**, as a library | Host names, Configuration validation (both phase 0) | Errors give line and column. A failed reload keeps the old revision. Ambiguous requests are refused, and forged forwarding headers never reach the application. |
-| 2 | **HTTP/1.1 server** on a plain listener, with a streaming proxy and reload on `SIGHUP` | HTTP/1.1, Loopback TCP, Server-sent events (SSE), Aliases, Canonical host, Unknown hosts, Forwarded headers, Live reload | The [raw socket cases](#raw-socket-cases) pass. A reload under load drops no connection. Events arrive without buffering. |
-| 3 | **[RFC for site settings](../rfcs/0004-site-settings.md)**: limits, trusted proxies, path rules and access rules in the schema | None | The RFC is accepted. Slices 4, 9, 10 and 13 to 16 depend on it. |
-| 4 | **Limits** | Timeouts, Request size, Slow requests, Connection caps | Slow, oversized and excess clients are cut off while other clients are served. |
-| 5 | **TLS and HTTP/2** with certificates from disk | TLS defaults, HTTP/2, Certificate storage | Certificates change without closing connections. The request checks pass over HTTP/2. A TLS name and authority for different sites have a tested rule. |
-| 6 | **ACME HTTP-01** and renewal | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
-| 7 | **ACME TLS-ALPN-01** | ACME TLS-ALPN-01 | Issuance works with port 80 closed. |
-| 8 | **Releases** over a local socket, after an RFC for the protocol | Release switch and rollback, Release health check, Local admin API, Configuration on disk, Passive health checks | A switch at 500 requests per second loses none. An unhealthy candidate leaves the old release active. A restart keeps the active port. |
-| 9 | **Trusted proxies** | Trusted proxies, Laravel trusted proxies | Only a configured peer can state the client address. A Laravel app reports the right address and scheme. |
-| 10 | **Paths and WebSockets** | Path routing, WebSocket passthrough, Reverb | A Reverb client stays connected through a reload. No spelling of a path avoids its rule. |
-| 11 | **Access logs** | Access logs, Log rotation | The panel reads the logs unchanged. A header value cannot forge a log entry. |
-| 12 | **Metrics endpoint** | Prometheus metrics | Unknown hosts create no series. The endpoint is not public. |
-| 13 | **Access rules** | IP rules, Staging authentication, Sensitive paths | Rules hold for encoded and unusual paths. ACME challenges and health probes still work. |
-| 14 | **Rate limits** | Rate limits | Memory stays bounded with many client addresses. |
-| 15 | **Response rules** | Security headers, HSTS, Immutable assets, Vite, Compression, Conditional and range requests | Headers from the application win where the inventory says so. Event streams are never compressed into a buffer. |
-| 16 | **Maintenance mode** | Maintenance mode | The page is served with the application stopped, and the bypass cookie works. |
-| 17 | **HTTP/3** | HTTP/3 over QUIC | The same tests pass over HTTP/3, with shared certificates, routes and counters. |
+| # | Slice | Status | Features it completes | Done when |
+| --- | --- | --- | --- | --- |
+| 1 | **Configuration, routing and request checks**, as a library | [Done](https://github.com/sokmo-io/pitu/pull/6) | Host names, Configuration validation (both phase 0) | Errors give line and column. A failed reload keeps the old revision. Ambiguous requests are refused, and forged forwarding headers never reach the application. |
+| 2 | **HTTP/1.1 server** on a plain listener, with a streaming proxy and reload on `SIGHUP` | [Done](https://github.com/sokmo-io/pitu/pull/7) | HTTP/1.1, Loopback TCP, Server-sent events (SSE), Aliases, Canonical host, Unknown hosts, Forwarded headers, Live reload | The [raw socket cases](#raw-socket-cases) pass. A reload under load drops no connection. Events arrive without buffering. |
+| 3 | **[RFC for site settings](../rfcs/0004-site-settings.md)**: limits, trusted proxies, path rules and access rules in the schema | [Done](https://github.com/sokmo-io/pitu/pull/26) | None | The RFC is accepted. Slices 4, 9, 10 and 13 to 16 depend on it. |
+| 4 | **Limits** | [#11](https://github.com/sokmo-io/pitu/issues/11) | Timeouts, Request size, Slow requests, Connection caps, Waiting for a restart | Slow, oversized and excess clients are cut off while other clients are served. |
+| 5 | **TLS and HTTP/2** with certificates from disk | [#12](https://github.com/sokmo-io/pitu/issues/12) | TLS defaults, HTTP/2, Certificate storage | Certificates change without closing connections. The request checks pass over HTTP/2. A TLS name and authority for different sites have a tested rule. |
+| 6 | **ACME HTTP-01** and renewal | [#13](https://github.com/sokmo-io/pitu/issues/13) | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
+| 7 | **ACME TLS-ALPN-01** | [#14](https://github.com/sokmo-io/pitu/issues/14) | ACME TLS-ALPN-01 | Issuance works with port 80 closed. |
+| 8 | **Releases** over a local socket, after an RFC for the protocol | [#15](https://github.com/sokmo-io/pitu/issues/15) | Release switch and rollback, Release health check, Local admin API, Configuration on disk, Passive health checks | A switch at 500 requests per second loses none. An unhealthy candidate leaves the old release active. A restart keeps the active port. |
+| 9 | **Trusted proxies** | [#16](https://github.com/sokmo-io/pitu/issues/16) | Trusted proxies, Laravel trusted proxies | Only a configured peer can state the client address. A Laravel app reports the right address and scheme. |
+| 10 | **Paths and WebSockets** | [#17](https://github.com/sokmo-io/pitu/issues/17) | Path routing, WebSocket passthrough, Reverb | A Reverb client stays connected through a reload. No spelling of a path avoids its rule. |
+| 11 | **Access logs** | [#18](https://github.com/sokmo-io/pitu/issues/18) | Access logs, Log rotation | The panel reads the logs unchanged. A header value cannot forge a log entry. |
+| 12 | **Metrics endpoint** | [#19](https://github.com/sokmo-io/pitu/issues/19) | Prometheus metrics | Unknown hosts create no series. The endpoint is not public. |
+| 13 | **Access rules** | [#20](https://github.com/sokmo-io/pitu/issues/20) | IP rules, Staging authentication, Sensitive paths | Rules hold for encoded and unusual paths. ACME challenges and health probes still work. |
+| 14 | **Rate limits** | [#21](https://github.com/sokmo-io/pitu/issues/21) | Rate limits | Memory stays bounded with many client addresses. |
+| 15 | **Response rules** | [#22](https://github.com/sokmo-io/pitu/issues/22) | Security headers, HSTS, Immutable assets, Vite, Compression, Conditional and range requests | Headers from the application win where the inventory says so. Event streams are never compressed into a buffer. |
+| 16 | **Maintenance mode** | [#23](https://github.com/sokmo-io/pitu/issues/23) | Maintenance mode | The page is served with the application stopped, and the bypass cookie works. |
+| 17 | **HTTP/3** | [#24](https://github.com/sokmo-io/pitu/issues/24) | HTTP/3 over QUIC | The same tests pass over HTTP/3, with shared certificates, routes and counters. |
 
-Phase 1 then ends with the parity checks on a test server.
+Phase 1 then ends with the parity checks on a test server ([#25](https://github.com/sokmo-io/pitu/issues/25)).
 
 ## Slice 1 in detail
 
