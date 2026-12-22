@@ -10,7 +10,7 @@ mod limits;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -115,17 +115,25 @@ impl Config {
     /// Returns an error if the addresses differ. Opening and closing listeners
     /// can fail halfway, so that needs a restart.
     pub fn check_reload(&self, next: &Self) -> Result<(), ConfigError> {
-        let sorted = |config: &Self| {
-            let mut addresses = config.server.http.clone();
+        let sorted = |addresses: &[SocketAddr]| {
+            let mut addresses = addresses.to_vec();
             addresses.sort_unstable();
             addresses
         };
-        if sorted(self) == sorted(next) {
-            return Ok(());
+        let (old, new) = (&self.server, &next.server);
+        for (key, old, new) in [
+            ("http", &old.http, &new.http),
+            ("https", &old.https, &new.https),
+        ] {
+            if sorted(old) != sorted(new) {
+                let message = format!(
+                    "[server]: a reload cannot change the {key} addresses. Restart Pitu to use \
+                     the new ones."
+                );
+                return Err(ConfigError::new(message, None));
+            }
         }
-        let message = "[server]: a reload cannot change the http addresses. Restart Pitu to \
-                       use the new ones.";
-        Err(ConfigError::new(message.into(), None))
+        Ok(())
     }
 
     fn check(&self) -> Result<(), Invalid> {
@@ -197,7 +205,8 @@ struct Invalid {
 
 enum Key {
     Server(&'static str),
-    Http(usize),
+    /// An address in one of the two lists.
+    Address(&'static str, usize),
     Sites,
     Site(usize, Field),
 }
@@ -220,9 +229,9 @@ impl Key {
         let site = |index: usize| Some(document.get("sites")?.get_ref().get(index)?.get_ref());
         let value = match *self {
             Self::Server(key) => document.get("server")?.get_ref().get(key)?,
-            Self::Http(index) => {
-                let http = document.get("server")?.get_ref().get("http")?;
-                http.get_ref().get(index)?
+            Self::Address(key, index) => {
+                let addresses = document.get("server")?.get_ref().get(key)?;
+                addresses.get_ref().get(index)?
             }
             Self::Sites => document.get("sites")?,
             Self::Site(index, field) => {
@@ -402,16 +411,19 @@ mod tests {
 
     #[test]
     fn only_a_restart_changes_the_addresses() {
-        let with = |list: &str| {
-            let site = "[[sites]]\nhost = 'example.com'\nport = 8001";
-            Config::parse(&format!("[server]\nhttp = [{list}]\n{site}")).unwrap()
-        };
-        let current = with("'[::]:80', '127.0.0.1:8080'");
-        let reordered = with("'127.0.0.1:8080', '[::]:80'");
-        assert!(current.check_reload(&reordered).is_ok());
-        for other in ["'[::]:80'", "'[::]:80', '127.0.0.1:8081'"] {
-            let error = current.check_reload(&with(other)).unwrap_err();
-            assert!(error.message().contains("Restart Pitu"), "{error}");
+        for key in ["http", "https"] {
+            let with = |list: &str| {
+                let site = "[[sites]]\nhost = 'example.com'\nport = 8001";
+                Config::parse(&format!("[server]\n{key} = [{list}]\n{site}")).unwrap()
+            };
+            let current = with("'[::]:81', '127.0.0.1:8080'");
+            let reordered = with("'127.0.0.1:8080', '[::]:81'");
+            assert!(current.check_reload(&reordered).is_ok());
+            for other in ["'[::]:81'", "'[::]:81', '127.0.0.1:8081'"] {
+                let error = current.check_reload(&with(other)).unwrap_err();
+                assert!(error.message().contains("Restart Pitu"), "{error}");
+                assert!(error.message().contains(&format!("the {key} ")), "{error}");
+            }
         }
     }
 

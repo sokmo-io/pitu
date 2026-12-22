@@ -13,9 +13,9 @@ use crate::{Config, ConfigError, Invalid, Key};
 const MIB: u64 = 1024 * 1024;
 /// Client connections when the file sets no number.
 const DEFAULT_CONNECTIONS: u32 = 10_000;
-/// Open files for everything except clients, applications and cores, such as
-/// listeners, logs and the configuration file.
-const OTHER_FILES: u64 = 32;
+/// Open files for everything except clients, applications, cores and listeners,
+/// such as logs and the configuration file.
+const OTHER_FILES: u64 = 30;
 /// Open files that the runtime of one core needs.
 const CORE_FILES: u64 = 4;
 /// The files of this number of cores are set aside even if there are fewer.
@@ -30,13 +30,16 @@ type Number = (&'static str, u32, RangeInclusive<u32>);
 pub struct Server {
     /// Addresses for plain HTTP. `[::]` also accepts IPv4.
     pub http: Vec<SocketAddr>,
+    /// Addresses for HTTPS. `[::]` also accepts IPv4.
+    pub https: Vec<SocketAddr>,
     /// Client connections in total. Read it with [`Server::connections`].
     #[serde(
         deserialize_with = "optional_number",
         skip_serializing_if = "Option::is_none"
     )]
     pub max_connections: Option<u32>,
-    /// Time to send the request line and headers, from the first byte.
+    /// Time for the TLS handshake, and for the request line and headers. Each
+    /// counts from its first byte.
     #[serde(deserialize_with = "number")]
     pub header_seconds: u32,
     /// Size of the request line and headers together.
@@ -51,6 +54,7 @@ impl Default for Server {
     fn default() -> Self {
         Self {
             http: vec![(Ipv6Addr::UNSPECIFIED, 80).into()],
+            https: vec![(Ipv6Addr::UNSPECIFIED, 443).into()],
             max_connections: None,
             header_seconds: 10,
             header_kib: 32,
@@ -79,19 +83,23 @@ impl Server {
             key,
             message: format!("[server]: {problem}"),
         };
-        if !(1..=16).contains(&self.http.len()) {
-            let problem = "http must list from 1 to 16 addresses.".into();
-            return Err(invalid(Key::Server("http"), problem));
-        }
-        for (index, address) in self.http.iter().enumerate() {
-            let problem = if address.port() == 0 {
-                "choose a port between 1 and 65535.".into()
-            } else if self.http[..index].contains(address) {
-                format!("the address {address} is repeated.")
-            } else {
-                continue;
-            };
-            return Err(invalid(Key::Http(index), problem));
+        for (key, addresses) in [("http", &self.http), ("https", &self.https)] {
+            if !(1..=16).contains(&addresses.len()) {
+                let problem = format!("{key} must list from 1 to 16 addresses.");
+                return Err(invalid(Key::Server(key), problem));
+            }
+            for (index, address) in addresses.iter().enumerate() {
+                let problem = if address.port() == 0 {
+                    "choose a port between 1 and 65535.".into()
+                } else if addresses[..index].contains(address) {
+                    format!("the address {address} is repeated.")
+                } else if key == "https" && self.http.contains(address) {
+                    format!("the address {address} is also in http.")
+                } else {
+                    continue;
+                };
+                return Err(invalid(Key::Address(key, index), problem));
+            }
         }
         match out_of_range(&self.numbers()) {
             Some((key, problem)) => Err(invalid(Key::Server(key), problem)),
@@ -167,7 +175,11 @@ impl Config {
         cores: usize,
     ) -> Result<Option<u32>, ConfigError> {
         let cores = u64::try_from(cores.max(LEAST_CORES)).unwrap_or(u64::MAX);
-        let other = cores.saturating_mul(CORE_FILES).saturating_add(OTHER_FILES);
+        let listeners = self.server.http.len() + self.server.https.len();
+        let other = cores
+            .saturating_mul(CORE_FILES)
+            .saturating_add(OTHER_FILES)
+            .saturating_add(u64::try_from(listeners).unwrap_or(u64::MAX));
         let wanted = self.server.connections();
         let room = open_files.saturating_sub(other) / 2;
         if u64::from(wanted) <= room {
@@ -301,7 +313,6 @@ mod tests {
     #[test]
     fn keys_of_later_slices_are_errors() {
         for (table, line) in [
-            ("server", "https = ['[::]:443']"),
             ("server", "max_connections_per_ip = 200"),
             ("limits", "minimum_rate = 1"),
         ] {
@@ -314,32 +325,50 @@ mod tests {
     fn addresses_are_checked_one_by_one() {
         let config = Config::parse(SITE).unwrap();
         assert_eq!(config.server.http, ["[::]:80".parse().unwrap()]);
+        assert_eq!(config.server.https, ["[::]:443".parse().unwrap()]);
         let many = |count: u16| {
             let list: Vec<_> = (1..=count).map(|port| format!("'[::]:{port}'")).collect();
             list.join(", ")
         };
-        assert!(Config::parse(&document("server", &format!("http = [{}]", many(16)))).is_ok());
-        for (list, column, message) in [
-            (String::new(), 8, "from 1 to 16"),
-            (many(17), 8, "from 1 to 16"),
-            ("'0.0.0.0:80', '[::]:0'".into(), 23, "1 and 65535"),
-            ("'[::]:80', '[0:0::0]:80'".into(), 20, "repeated"),
-            ("'example.com:80'".into(), 9, "address"),
-            ("'[::]'".into(), 9, "address"),
-        ] {
-            let input = document("server", &format!("http = [{list}]"));
-            let error = Config::parse(&input).unwrap_err();
-            assert!(error.message().contains(message), "{error}");
-            assert_eq!(error.location(), Some(Location { line: 2, column }));
+        for key in ["http", "https"] {
+            let indent = key.len();
+            let list = |list: &str| document("server", &format!("{key} = [{list}]"));
+            assert!(Config::parse(&list(&many(16))).is_ok());
+            for (addresses, column, message) in [
+                (String::new(), 4, "from 1 to 16"),
+                (many(17), 4, "from 1 to 16"),
+                ("'0.0.0.0:80', '[::]:0'".into(), 19, "1 and 65535"),
+                ("'[::]:81', '[0:0::0]:81'".into(), 16, "repeated"),
+                ("'example.com:80'".into(), 5, "address"),
+                ("'[::]'".into(), 5, "address"),
+            ] {
+                let error = Config::parse(&list(&addresses)).unwrap_err();
+                assert!(error.message().contains(message), "{error}");
+                let column = column + indent;
+                assert_eq!(error.location(), Some(Location { line: 2, column }));
+            }
         }
+    }
+
+    #[test]
+    fn an_address_serves_one_protocol() {
+        let input = document("server", "https = ['[::]:443', '[::]:80']");
+        let error = Config::parse(&input).unwrap_err();
+        let expected = "line 2, column 22: [server]: the address [::]:80 is also in http.";
+        assert_eq!(error.to_string(), expected);
+        let other = document("server", "https = ['[::]:443', '127.0.0.1:80']");
+        assert!(Config::parse(&other).is_ok());
     }
 
     #[test]
     fn connections_must_fit_the_open_files() {
         let stated = document("server", "max_connections = 1000");
+        let many = document("server", "https = ['[::]:1', '[::]:2', '[::]:3']");
         for (input, files, cores, expected) in [
             (SITE, 20_064, 1, Ok(None)),
             (SITE, 20_063, 8, Ok(Some(9_999))),
+            (&many, 20_066, 1, Ok(None)),
+            (&many, 20_065, 1, Ok(Some(9_999))),
             (SITE, 256, 1, Ok(Some(96))),
             (SITE, 66, 1, Ok(Some(1))),
             (SITE, 65, 1, Err("at most 0")),

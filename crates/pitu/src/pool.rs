@@ -4,68 +4,70 @@
 //! it. The pool does not know the engine. It holds any type of connection.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::time::Instant;
 
-/// Unused connections, by the port of their application.
+/// Unused connections, by what a request needs, such as the port of its
+/// application.
 ///
 /// The pools of all cores are neighbours in memory. As with a gauge in
 /// [`load`](crate::load), each keeps its own cache lines.
 #[derive(Debug)]
 #[repr(align(128))]
-pub struct Pool<T> {
-    /// The oldest connection of each port comes first.
-    ports: Mutex<HashMap<u16, VecDeque<(Instant, T)>>>,
+pub struct Pool<K, T> {
+    /// The oldest connection of each kind comes first.
+    kinds: Mutex<HashMap<K, VecDeque<(Instant, T)>>>,
 }
 
-impl<T> Default for Pool<T> {
+impl<K, T> Default for Pool<K, T> {
     fn default() -> Self {
         Self {
-            ports: Mutex::default(),
+            kinds: Mutex::default(),
         }
     }
 }
 
-impl<T> Pool<T> {
-    fn ports(&self) -> MutexGuard<'_, HashMap<u16, VecDeque<(Instant, T)>>> {
-        self.ports.lock().unwrap_or_else(PoisonError::into_inner)
+impl<K: Copy + Eq + Hash + Ord, T> Pool<K, T> {
+    fn kinds(&self) -> MutexGuard<'_, HashMap<K, VecDeque<(Instant, T)>>> {
+        self.kinds.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Keep a connection that finished its request at `now`.
-    pub fn put(&self, port: u16, now: Instant, connection: T) {
-        let mut ports = self.ports();
-        ports.entry(port).or_default().push_back((now, connection));
+    pub fn put(&self, kind: K, now: Instant, connection: T) {
+        let mut kinds = self.kinds();
+        kinds.entry(kind).or_default().push_back((now, connection));
     }
 
     /// The connection used last, because it is the least likely to be closed.
-    pub fn take(&self, port: u16) -> Option<T> {
-        let mut ports = self.ports();
-        let unused = ports.get_mut(&port)?;
+    pub fn take(&self, kind: K) -> Option<T> {
+        let mut kinds = self.kinds();
+        let unused = kinds.get_mut(&kind)?;
         let connection = unused.pop_back();
         if unused.is_empty() {
-            ports.remove(&port);
+            kinds.remove(&kind);
         }
         connection.map(|(_, connection)| connection)
     }
 
     /// Close every connection that was not used since `limit`.
     pub fn expire(&self, limit: Instant) {
-        self.ports().retain(|_, unused| {
+        self.kinds().retain(|_, unused| {
             let old = unused.partition_point(|(since, _)| *since < limit);
             unused.drain(..old);
             !unused.is_empty()
         });
     }
 
-    /// The port of the connection that was not used for the longest time.
-    fn oldest(&self) -> Option<(Instant, u16)> {
-        let ports = self.ports();
-        let first = |(port, unused): (&u16, &VecDeque<(Instant, T)>)| {
+    /// The kind of the connection that was not used for the longest time.
+    fn oldest(&self) -> Option<(Instant, K)> {
+        let kinds = self.kinds();
+        let first = |(kind, unused): (&K, &VecDeque<(Instant, T)>)| {
             let (since, _) = unused.front()?;
-            Some((*since, *port))
+            Some((*since, *kind))
         };
-        ports.iter().filter_map(first).min()
+        kinds.iter().filter_map(first).min()
     }
 
     /// Close the connection in `pools` that was not used for the longest time.
@@ -74,14 +76,14 @@ impl<T> Pool<T> {
             .iter()
             .filter_map(|pool| Some((pool.oldest()?, pool)))
             .min_by_key(|(oldest, _)| *oldest);
-        let Some(((_, port), pool)) = oldest else {
+        let Some(((_, kind), pool)) = oldest else {
             return;
         };
-        let mut ports = pool.ports();
-        if let Some(unused) = ports.get_mut(&port) {
+        let mut kinds = pool.kinds();
+        if let Some(unused) = kinds.get_mut(&kind) {
             unused.pop_front();
             if unused.is_empty() {
-                ports.remove(&port);
+                kinds.remove(&kind);
             }
         }
     }
@@ -115,7 +117,7 @@ mod tests {
         assert_eq!(pool.take(1), None);
         assert_eq!(pool.take(2), Some(4));
         assert_eq!(pool.take(2), None);
-        assert!(pool.ports().is_empty());
+        assert!(pool.kinds().is_empty());
         Pool::evict(&pools);
     }
 }

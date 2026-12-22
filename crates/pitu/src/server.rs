@@ -1,21 +1,23 @@
-//! The HTTP/1.1 server and streaming proxy, built on hyper.
+//! The HTTP server and streaming proxy, built on hyper and rustls.
 //!
-//! This is the only module that knows the engine. It asks [`proxy::decide`]
-//! what to do with a request, moves the bytes and applies the [`limits`].
-//! It is not ready for production: it has no TLS. One thread accepts all
-//! connections and applies the cap. [`Cores`] serve them.
+//! Only this module and the one below it know the engine. They ask
+//! [`proxy::decide`] what to do with a request, move the bytes and apply the
+//! [`limits`]. One thread accepts all connections and applies the cap.
+//! [`Cores`] serve them. `secured` adds TLS and HTTP/2.
+
+mod secured;
 
 use std::convert::Infallible;
 use std::error::Error;
 use std::future::poll_fn;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{self, Shutdown, SocketAddr};
+use std::net::{self, IpAddr, Shutdown, SocketAddr};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
-use http::header::{self, HeaderValue};
+use http::header::{self, HeaderMap, HeaderValue};
 use http::{Request, Response, StatusCode, Uri, Version};
 use http_body_util::{Either, Full};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
@@ -23,6 +25,7 @@ use hyper::client::conn::http1 as client;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
@@ -35,6 +38,8 @@ use crate::live::{Live, View};
 use crate::load::{Load, Taken};
 use crate::pool::Pool;
 use crate::proxy::{self, Action, upstream};
+use crate::streams;
+use crate::tls::Certificate;
 use crate::watch::{Alarm, Watch, Watched};
 
 /// How long an unused connection to an application stays open.
@@ -43,12 +48,25 @@ const IDLE_LIMIT: Duration = Duration::from_secs(30);
 const IDLE_CHECK: Duration = Duration::from_secs(5);
 /// Pause after a failed accept, which usually means too many open files.
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+/// The most that Pitu reads from an application at once for a request over
+/// HTTP/2, and so also the most for the headers of that response. One client can
+/// have many of them. HTTP/1.1 has one, and larger parts make downloads faster.
+const ANSWER_BUFFER: usize = streams::BUFFER as usize;
 /// The answer to a connection above the cap. Pitu does not read its request.
 const FULL: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\
     content-type: text/plain; charset=utf-8\r\ncontent-length: 24\r\n\r\n\
     503 Service Unavailable\n";
 
 type BoxError = Box<dyn Error + Send + Sync>;
+
+/// The sockets of a server.
+#[derive(Debug, Default)]
+pub struct Listeners {
+    /// For plain HTTP/1.1.
+    pub http: Vec<TcpListener>,
+    /// For TLS, with HTTP/2 or HTTP/1.1.
+    pub https: Vec<TcpListener>,
+}
 
 /// A server that is ready to accept connections.
 pub struct Server {
@@ -69,8 +87,7 @@ impl Server {
         Arc::clone(&self.load)
     }
 
-    /// Serve plain HTTP/1.1 until `shutdown` completes, then finish open
-    /// requests.
+    /// Serve until `shutdown` completes, then finish open requests.
     ///
     /// Returns the number of connections that were still busy after `drain`
     /// and had to be cut off.
@@ -82,11 +99,14 @@ impl Server {
     /// other cores still finish their requests.
     pub async fn serve(
         self,
-        listeners: Vec<TcpListener>,
+        listeners: Listeners,
         shutdown: impl Future<Output = ()>,
         drain: Duration,
     ) -> io::Result<usize> {
         let Self { live, load } = self;
+        let Listeners { http, https } = listeners;
+        let plain = http.len();
+        let listeners: Vec<_> = http.into_iter().chain(https).collect();
         let mut ports = Vec::with_capacity(listeners.len());
         for listener in &listeners {
             ports.push(listener.local_addr()?.port());
@@ -126,17 +146,19 @@ impl Server {
                 continue;
             };
             let limit = live.current().server().connections();
+            let secure = index >= plain;
             let Some(place) = load.connections.take(amount(limit)) else {
-                let _ = turn_away(stream);
+                // Without a handshake there is no way to say why.
+                if !secure {
+                    let _ = turn_away(stream);
+                }
                 continue;
             };
             cores.assign(Client {
                 stream,
-                peer: Peer {
-                    address: client.ip(),
-                    port: ports[index],
-                    secure: false,
-                },
+                address: client.ip(),
+                port: ports[index],
+                secure,
                 _place: place,
             });
         }
@@ -148,8 +170,29 @@ impl Server {
 /// A connection that counts towards the cap.
 struct Client {
     stream: net::TcpStream,
-    peer: Peer,
+    address: IpAddr,
+    port: u16,
+    secure: bool,
     _place: Taken,
+}
+
+/// The parts of a [`Peer`], for the lifetime of a connection.
+#[derive(Clone)]
+struct Origin {
+    address: IpAddr,
+    port: u16,
+    /// The certificate that Pitu showed to the client.
+    certificate: Option<Arc<Certificate>>,
+}
+
+impl Origin {
+    fn peer(&self) -> Peer<'_> {
+        Peer {
+            address: self.address,
+            port: self.port,
+            names: self.certificate.as_deref().map(Certificate::names),
+        }
+    }
 }
 
 /// Wait for a connection on any listener. `next` moves on with every
@@ -184,28 +227,58 @@ fn amount(number: u32) -> usize {
     usize::try_from(number).unwrap_or(usize::MAX)
 }
 
+/// Which connections to an application can serve a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Route {
+    port: u16,
+    /// They read small parts, because the client can have many open requests.
+    many: bool,
+}
+
 /// What the connections of one core share.
 struct Gateway {
     view: View,
     load: Arc<Load>,
     /// The unused connections of every core. A core uses only its own, but can
     /// close any of them to stay below the cap.
-    pools: Arc<[Pool<client::SendRequest<Upload<Incoming>>>]>,
+    pools: Arc<[Pool<Route, client::SendRequest<Upload<Incoming>>>]>,
     core: usize,
 }
 
 impl Gateway {
     /// Serve one client. An error here belongs to a client that is gone.
-    async fn connection(self: Arc<Self>, client: Client, mut stopping: watch::Receiver<bool>) {
+    async fn connection(self: Arc<Self>, client: Client, stopping: watch::Receiver<bool>) {
         let Client {
             stream,
-            peer,
+            address,
+            port,
+            secure,
             _place,
         } = client;
         let Ok(stream) = TcpStream::from_std(stream) else {
             return;
         };
         let _ = stream.set_nodelay(true);
+        let origin = Origin {
+            address,
+            port,
+            certificate: None,
+        };
+        if secure {
+            // On the heap, so that plain connections do not need that memory.
+            Box::pin(self.secured(stream, origin, stopping)).await;
+        } else {
+            self.http1(stream, &origin, stopping).await;
+        }
+    }
+
+    /// Serve HTTP/1.1, with or without TLS.
+    async fn http1<S: AsyncRead + AsyncWrite + Unpin>(
+        self: Arc<Self>,
+        stream: S,
+        origin: &Origin,
+        mut stopping: watch::Receiver<bool>,
+    ) {
         let (watch, header_bytes) = {
             let current = self.view.current();
             let server = current.server();
@@ -217,7 +290,7 @@ impl Gateway {
         let service = service_fn(|request| {
             let gateway = Arc::clone(&self);
             let watch = Arc::clone(&watch);
-            async move { Ok::<_, Infallible>(gateway.answer(request, &peer, watch).await) }
+            async move { Ok::<_, Infallible>(gateway.answer(request, &origin.peer(), watch).await) }
         });
         let socket = TokioIo::new(Watched::new(stream, Arc::clone(&watch)));
         // hyper's own timer does not tell an unused connection from a slow
@@ -252,7 +325,7 @@ impl Gateway {
     async fn answer(
         self: &Arc<Self>,
         request: Request<Incoming>,
-        peer: &Peer,
+        peer: &Peer<'_>,
         watch: Arc<Watch>,
     ) -> Response<Reply> {
         let revision = self.view.current();
@@ -263,8 +336,9 @@ impl Gateway {
         let mut stream_idle = seconds(server.idle_seconds);
         let mut lease = None;
 
+        let many = request.version() == Version::HTTP_2;
         let (mut parts, body) = request.into_parts();
-        let response = if place.is_none() {
+        let mut response = if place.is_none() {
             refuse(StatusCode::SERVICE_UNAVAILABLE)
         } else {
             match proxy::decide(&revision, &mut parts, peer) {
@@ -287,10 +361,16 @@ impl Gateway {
                 Err(refusal) => refuse(refusal.status()),
             }
         };
+        if many {
+            // Only this request was refused, and not the connection.
+            response.headers_mut().remove(header::CONNECTION);
+            own(response.headers_mut());
+        }
         watch.answering(stream_idle);
         response.map(|body| Reply {
             body,
             complete: false,
+            under_way: false,
             lease,
             watch,
             _place: place,
@@ -310,6 +390,10 @@ impl Gateway {
             let path = request.uri().path_and_query().cloned();
             *request.uri_mut() = path.map_or_else(|| Uri::from_static("/"), Uri::from);
         }
+        let route = Route {
+            port: site.port,
+            many: request.version() == Version::HTTP_2,
+        };
         *request.version_mut() = Version::HTTP_11;
         let transfer = Arc::new(Transfer::new());
         let mut request = request.map(|body| Upload {
@@ -322,9 +406,9 @@ impl Gateway {
             watch: Arc::clone(watch),
         });
         loop {
-            let (mut connection, reused) = match self.reuse(site).await {
+            let (mut connection, reused) = match self.reuse(site, route).await {
                 Some(connection) => (connection, true),
-                None => (self.connect(site).await?, false),
+                None => (self.connect(site, route).await?, false),
             };
             transfer.moved();
             let sent = connection.try_send_request(request);
@@ -342,7 +426,7 @@ impl Gateway {
                     *response.version_mut() = Version::HTTP_11;
                     let lease = Lease {
                         connection,
-                        port: site.port,
+                        route,
                         transfer,
                         gateway: Arc::clone(self),
                     };
@@ -359,8 +443,12 @@ impl Gateway {
     }
 
     /// A connection that an earlier request left behind, if it still works.
-    async fn reuse(&self, site: &Site) -> Option<client::SendRequest<Upload<Incoming>>> {
-        while let Some(mut connection) = self.pools[self.core].take(site.port) {
+    async fn reuse(
+        &self,
+        site: &Site,
+        route: Route,
+    ) -> Option<client::SendRequest<Upload<Incoming>>> {
+        while let Some(mut connection) = self.pools[self.core].take(route) {
             if connection.is_ready() {
                 return Some(connection);
             }
@@ -376,7 +464,11 @@ impl Gateway {
     /// Open a connection to the application, and wait for a while if nothing
     /// listens on its port. The request was not sent yet, so waiting is safe
     /// for every method.
-    async fn connect(&self, site: &Site) -> Result<client::SendRequest<Upload<Incoming>>, Failure> {
+    async fn connect(
+        &self,
+        site: &Site,
+        route: Route,
+    ) -> Result<client::SendRequest<Upload<Incoming>>, Failure> {
         let limit = seconds(site.limits.restart_wait_seconds);
         let mut wait = None;
         let stream = loop {
@@ -403,7 +495,12 @@ impl Gateway {
             Pool::evict(&self.pools);
         }
         let place = self.load.upstreams.take(usize::MAX);
-        let (sender, connection) = client::handshake(TokioIo::new(stream))
+        let mut builder = client::Builder::new();
+        if route.many {
+            builder.max_buf_size(ANSWER_BUFFER);
+        }
+        let (sender, connection) = builder
+            .handshake(TokioIo::new(stream))
             .await
             .map_err(|_| Failure::Broken)?;
         tokio::spawn(async move {
@@ -585,7 +682,7 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let this = self.get_mut();
-        let Poll::Ready(frame) = Pin::new(&mut this.body).poll_frame(cx) else {
+        let Poll::Ready(frame) = poll_data(&mut this.body, cx) else {
             let since = *this.waiting_since.get_or_insert_with(|| {
                 this.transfer.starved();
                 Instant::now()
@@ -610,6 +707,7 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
         };
         this.left = left;
         this.transfer.moved();
+        this.watch.body_received();
         if this.body.is_end_stream() {
             this.watch.body_ended();
         }
@@ -634,7 +732,7 @@ impl<B> Drop for Upload<B> {
 /// A connection to an application that is in use.
 struct Lease {
     connection: client::SendRequest<Upload<Incoming>>,
-    port: u16,
+    route: Route,
     transfer: Arc<Transfer>,
     gateway: Arc<Gateway>,
 }
@@ -646,7 +744,7 @@ impl Lease {
         if self.transfer.progress().stage == Stage::Sent && self.transfer.cut().is_none() {
             let now = Instant::now();
             let pool = &self.gateway.pools[self.gateway.core];
-            pool.put(self.port, now, self.connection);
+            pool.put(self.route, now, self.connection);
         }
     }
 }
@@ -656,6 +754,8 @@ impl Lease {
 struct Reply {
     body: Either<Incoming, Full<Bytes>>,
     complete: bool,
+    /// A part is with the engine. It asks for the next one when that is gone.
+    under_way: bool,
     lease: Option<Lease>,
     watch: Arc<Watch>,
     _place: Option<Taken>,
@@ -670,8 +770,13 @@ impl Body for Reply {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let this = self.get_mut();
-        let frame = ready!(Pin::new(&mut this.body).poll_frame(cx));
+        if this.under_way {
+            this.under_way = false;
+            this.watch.body_sent();
+        }
+        let frame = ready!(poll_data(&mut this.body, cx));
         this.complete = frame.is_none();
+        this.under_way = !this.complete;
         Poll::Ready(frame)
     }
 
@@ -686,12 +791,41 @@ impl Body for Reply {
 
 impl Drop for Reply {
     fn drop(&mut self) {
-        self.watch.answered();
+        let complete = self.complete || self.body.is_end_stream();
+        self.watch.answered(complete);
         // A connection with half a response on it is of no use.
-        if self.complete || self.body.is_end_stream() {
+        if complete {
             if let Some(lease) = self.lease.take() {
                 lease.give_back();
             }
+        }
+    }
+}
+
+/// The next part of a body, or its end.
+type Part<B> = Option<Result<Frame<<B as Body>::Data>, <B as Body>::Error>>;
+
+/// The next part of a body, without its trailers.
+///
+/// Fields after the body arrive when the decisions are made already, so nothing
+/// in them may count. HTTP/1.1 and HTTP/2 lose them alike.
+fn poll_data<B: Body + Unpin>(body: &mut B, cx: &mut Context<'_>) -> Poll<Part<B>> {
+    loop {
+        let frame = ready!(Pin::new(&mut *body).poll_frame(cx));
+        if !matches!(&frame, Some(Ok(frame)) if frame.is_trailers()) {
+            return Poll::Ready(frame);
+        }
+    }
+}
+
+/// Give every value memory of its own.
+///
+/// hyper hands them out as parts of its read buffer. HTTP/2 keeps recent values
+/// for as long as the connection is open, and each one would keep a whole buffer.
+fn own(headers: &mut HeaderMap) {
+    for value in headers.values_mut() {
+        if let Ok(copy) = HeaderValue::from_bytes(value.as_bytes()) {
+            *value = copy;
         }
     }
 }

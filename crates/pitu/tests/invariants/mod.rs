@@ -4,20 +4,36 @@
 //! these checks. Each function panics when an invariant is broken.
 
 use std::collections::HashSet;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::sync::LazyLock;
 
+use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Request, Uri, Version};
 use pitu::config::{Config, Site};
 use pitu::forwarding::Peer;
 use pitu::proxy::{Action, decide};
+use pitu::request::MOST_HEADERS;
 use pitu::routing::{Route, Router};
+use pitu::tls::Names;
 
-const PEER: Peer = Peer {
-    address: IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
-    port: 443,
-    secure: true,
-};
+/// The names of both example sites. One certificate may cover them all.
+static NAMES: LazyLock<Names> = LazyLock::new(|| {
+    let sites = &ROUTER.config().sites;
+    let redirects = sites.iter().flat_map(|site| &site.redirect_from);
+    let names = sites.iter().flat_map(Site::hosts);
+    names.chain(redirects.map(String::as_str)).collect()
+});
+/// The names of a certificate for the first site only.
+static FIRST: LazyLock<Names> =
+    LazyLock::new(|| Names::from_iter(["example.com", "www.example.com"]));
+
+fn peer(names: Option<&Names>) -> Peer<'_> {
+    Peer {
+        address: Ipv4Addr::new(192, 0, 2, 1).into(),
+        port: 443,
+        names,
+    }
+}
 
 static ROUTER: LazyLock<Router<'static>> = LazyLock::new(|| {
     let input = include_str!("../../../../examples/pitu.toml");
@@ -65,7 +81,9 @@ fn simple_host(claim: &[u8]) -> String {
 pub fn check_request(input: &[u8]) -> Option<bool> {
     let (mut request, ()) = read(input)?.into_parts();
     let before = request.clone();
-    let action = match decide(&ROUTER, &mut request, &PEER) {
+    let peer = peer(Some(&NAMES));
+    check_names(&before);
+    let action = match decide(&ROUTER, &mut request, &peer) {
         Ok(action) => action,
         Err(refusal) => {
             let status = refusal.status();
@@ -110,11 +128,35 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
             }
             check_forwarded(&before.headers, &request.headers, &claims[0]);
             let once = request.headers.clone();
-            assert_eq!(decide(&ROUTER, &mut request, &PEER), Ok(action));
-            assert_eq!(request.headers, once, "a second pass changes nothing");
+            // The limit is for the client's headers, before Pitu adds its own.
+            if once.len() <= MOST_HEADERS {
+                assert_eq!(decide(&ROUTER, &mut request, &peer), Ok(action));
+                assert_eq!(request.headers, once, "a second pass changes nothing");
+            }
         }
     }
     Some(true)
+}
+
+/// A certificate for one site never opens another, whatever the request says,
+/// and a target with `https` is never served without TLS.
+fn check_names(request: &Parts) {
+    let first = &ROUTER.config().sites[0];
+    match decide(&ROUTER, &mut request.clone(), &peer(Some(&FIRST))) {
+        Ok(Action::Proxy(site)) => {
+            assert_eq!(site, first);
+            let claim = request.uri.authority().map(|a| a.as_str().as_bytes());
+            let host = request.headers.get("host").map(HeaderValue::as_bytes);
+            assert_eq!(simple_host(claim.or(host).unwrap()), "example.com");
+        }
+        Ok(Action::Redirect(location)) => {
+            assert!(location.as_bytes().starts_with(b"https://example.com"));
+        }
+        Err(_) => {}
+    }
+    if request.uri.scheme_str() == Some("https") {
+        assert!(decide(&ROUTER, &mut request.clone(), &peer(None)).is_err());
+    }
 }
 
 fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str) {
@@ -203,5 +245,12 @@ pub fn check_config(input: &str) -> bool {
     assert!((1..=600).contains(&server.idle_seconds));
     assert!((1..=1_000_000).contains(&server.connections()));
     assert!((1..=16).contains(&server.http.len()));
+    assert!((1..=16).contains(&server.https.len()));
+    assert!(
+        server
+            .https
+            .iter()
+            .all(|https| !server.http.contains(https))
+    );
     true
 }

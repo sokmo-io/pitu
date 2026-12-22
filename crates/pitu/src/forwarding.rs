@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 
 use crate::request::{Refusal, connection_options};
+use crate::tls::Names;
 
 const X_FORWARDED: &str = "x-forwarded-";
 const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
@@ -44,19 +45,24 @@ const HOP_BY_HOP: [&str; 11] = [
 
 /// What the listener knows about a connection without asking the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Peer {
+pub struct Peer<'a> {
     /// Address of the other end of the socket.
     pub address: IpAddr,
     /// Port of the listener that accepted the connection.
     pub port: u16,
-    /// Whether the connection uses TLS.
-    pub secure: bool,
+    /// The names that the certificate of the connection allows. `None` without
+    /// TLS.
+    pub names: Option<&'a Names>,
 }
 
-impl Peer {
+impl Peer<'_> {
     /// The URL scheme the client used.
     pub fn scheme(&self) -> &'static str {
-        if self.secure { "https" } else { "http" }
+        if self.names.is_some() {
+            "https"
+        } else {
+            "http"
+        }
     }
 }
 
@@ -68,7 +74,7 @@ impl Peer {
 /// # Errors
 ///
 /// Returns [`Refusal::TooManyHeaders`] if the map is full.
-pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer) -> Result<(), Refusal> {
+pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer<'_>) -> Result<(), Refusal> {
     // First, so that a client cannot name Pitu's own headers in Connection.
     strip_named(headers);
     strip(headers, is_claim);
@@ -188,13 +194,17 @@ fn joined_cookies(headers: &HeaderMap) -> Option<(HeaderName, HeaderValue)> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+    use std::sync::LazyLock;
+
     use super::*;
 
-    const PEER: Peer = Peer {
-        address: IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1)),
+    static NAMES: LazyLock<Names> = LazyLock::new(|| Names::from_iter(["example.com"]));
+    static PEER: LazyLock<Peer<'static>> = LazyLock::new(|| Peer {
+        address: Ipv4Addr::new(192, 0, 2, 1).into(),
         port: 443,
-        secure: true,
-    };
+        names: Some(&NAMES),
+    });
 
     fn headers(entries: &[(&'static str, &'static str)]) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -204,7 +214,10 @@ mod tests {
         headers
     }
 
-    fn prepared(entries: &[(&'static str, &'static str)], peer: &Peer) -> Vec<(String, String)> {
+    fn prepared(
+        entries: &[(&'static str, &'static str)],
+        peer: &Peer<'_>,
+    ) -> Vec<(String, String)> {
         let mut headers = headers(entries);
         prepare(&mut headers, "example.com", peer).unwrap();
         let mut entries: Vec<_> = headers
@@ -275,7 +288,7 @@ mod tests {
             let peer = Peer {
                 address: address.parse().unwrap(),
                 port: 80,
-                secure: false,
+                names: None,
             };
             let mut headers = HeaderMap::new();
             prepare(&mut headers, "example.com:80", &peer).unwrap();

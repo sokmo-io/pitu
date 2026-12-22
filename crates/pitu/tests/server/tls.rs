@@ -1,0 +1,347 @@
+//! Handshakes: certificates, names, protocols, key exchange and tickets.
+
+use std::fs;
+use std::io::Write;
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+use rustls::NamedGroup;
+use rustls::version::{TLS12, TLS13};
+
+use crate::secure::{Certificates, Client, connect};
+use crate::support::{App, PATIENCE, Proxy, Wire, eventually, free_port, get, header, site};
+
+const NAMES: &[&str] = &["example.com", "www.example.com"];
+
+/// `example.com` with HTTPS, and a client that trusts its certificate.
+fn secured(test: &str, port: u16) -> (Proxy, Client, Certificates) {
+    let certificates = Certificates::new(test);
+    let client = certificates.issue("example.com", NAMES);
+    let proxy = Proxy::secured(&site(port, ""), certificates.path(), PATIENCE);
+    (proxy, client, certificates)
+}
+
+fn ask(host: &str) -> String {
+    format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n")
+}
+
+#[test]
+fn both_versions_of_tls_serve_http1_and_offer_http2() {
+    let app = App::echo("hello");
+    let (proxy, client, _certificates) = secured("versions", app.port);
+    for version in [&TLS12, &TLS13] {
+        for (protocols, chosen) in [
+            (&[][..], None),
+            (&["http/1.1"][..], Some("http/1.1")),
+            (&["h2", "http/1.1"][..], Some("h2")),
+            // Pitu's own order counts.
+            (&["http/1.1", "h2"][..], Some("h2")),
+        ] {
+            let client = Client {
+                versions: vec![version],
+                protocols,
+                ..client.clone()
+            };
+            let mut wire = client.connect(&proxy, "example.com").unwrap();
+            assert_eq!(wire.session().protocol_version(), Some(version.version));
+            let found = wire.session().alpn_protocol();
+            assert_eq!(found, chosen.map(str::as_bytes));
+            if chosen != Some("h2") {
+                // The connection stays open for another request.
+                for _ in 0..2 {
+                    assert_eq!(wire.ask(ask("example.com")), (200, "hello".into()));
+                }
+            }
+        }
+        let head = app.heads().pop().unwrap();
+        assert_eq!(header(&head, "x-forwarded-proto"), Some("https"));
+        let port = proxy.https.unwrap().port().to_string();
+        assert_eq!(header(&head, "x-forwarded-port"), Some(&*port));
+    }
+    // A client that only speaks something else hears so in the handshake.
+    let client = Client {
+        protocols: &["http/0.9"],
+        ..client
+    };
+    assert!(client.connect(&proxy, "example.com").is_err());
+}
+
+#[test]
+fn a_name_without_a_certificate_gets_none() {
+    let app = App::echo("");
+    let certificates = Certificates::new("names");
+    let first = certificates.issue("example.com", NAMES);
+    let config = site(app.port, "")
+        + &format!(
+            "[[sites]]\nhost = 'shop.example.com'\nport = {}\n",
+            app.port
+        );
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    for name in ["shop.example.com", "example.net", "127.0.0.1"] {
+        let error = first.connect(&proxy, name).err().expect(name);
+        assert!(error.contains("AccessDenied"), "{name}: {error}");
+    }
+    // The site without a certificate still has HTTP, and the other has both.
+    let request = ask("shop.example.com");
+    assert_eq!(proxy.connect().ask(&request).0, 200);
+    let mut wire = first.connect(&proxy, "example.com").unwrap();
+    assert_eq!(wire.ask(ask("example.com")).0, 200);
+}
+
+#[test]
+fn a_request_for_another_name_than_the_certificate_is_misdirected() {
+    let app = App::echo("");
+    let certificates = Certificates::new("misdirected");
+    // One certificate for both sites, as an operator may have it.
+    let all = ["example.com", "www.example.com", "shop.example.com"];
+    let client = certificates.issue("example.com", &all);
+    for ending in ["crt", "key"] {
+        let file = |site| certificates.path().join(format!("{site}.{ending}"));
+        fs::copy(file("example.com"), file("shop.example.com")).unwrap();
+    }
+    let config = format!(
+        "[[sites]]\nhost = 'example.com'\naliases = ['blog.example.com']\n\
+         redirect_from = ['www.example.com']\nport = {0}\n\
+         [[sites]]\nhost = 'shop.example.com'\nport = {0}\n",
+        app.port
+    );
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    for (name, host, status) in [
+        ("example.com", "example.com", 200),
+        ("example.com", "EXAMPLE.com.:443", 200),
+        // The same site, so one connection is enough.
+        ("example.com", "www.example.com", 308),
+        ("www.example.com", "example.com", 200),
+        ("shop.example.com", "shop.example.com", 200),
+        // Another site, also with a certificate that covers both.
+        ("example.com", "shop.example.com", 421),
+        ("shop.example.com", "example.com", 421),
+        // A name of the same site that the certificate does not cover.
+        ("example.com", "blog.example.com", 421),
+        ("example.com", "example.net", 421),
+    ] {
+        let mut wire = client.connect(&proxy, name).unwrap();
+        assert_eq!(wire.ask(ask(host)).0, status, "{name} asks for {host}");
+        if status == 421 {
+            wire.assert_closed();
+        }
+    }
+    // Without TLS there is no such name to compare with.
+    assert_eq!(proxy.connect().ask(ask("blog.example.com")).0, 200);
+    let secured = "GET https://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n";
+    assert_eq!(proxy.connect().ask(secured).0, 421);
+}
+
+#[test]
+fn the_key_exchange_follows_our_own_order_without_p_384() {
+    use NamedGroup::{X25519, X25519MLKEM768, secp256r1, secp384r1};
+    let app = App::echo("");
+    let (proxy, client, _certificates) = secured("groups", app.port);
+    for (groups, chosen) in [
+        (vec![X25519, secp256r1], Some(X25519)),
+        // rustls alone would take P-384, or the first that the client lists.
+        (vec![secp384r1, secp256r1, X25519], Some(X25519)),
+        (vec![X25519MLKEM768, X25519, secp256r1], Some(X25519)),
+        (vec![secp256r1, X25519MLKEM768], Some(X25519MLKEM768)),
+        (vec![X25519MLKEM768], Some(X25519MLKEM768)),
+        (vec![secp384r1, secp256r1], Some(secp256r1)),
+        (vec![secp384r1], None),
+    ] {
+        let client = Client {
+            groups: Some(groups.clone()),
+            ..client.clone()
+        };
+        let wire = client.connect(&proxy, "example.com").ok();
+        let found = wire.map(|wire| wire.group());
+        assert_eq!(found, chosen, "{groups:?}");
+    }
+    // TLS 1.2 has no group that is safe against quantum computers.
+    let old = Client {
+        groups: Some(vec![X25519MLKEM768, secp256r1]),
+        versions: vec![&TLS12],
+        ..client
+    };
+    let wire = old.connect(&proxy, "example.com").unwrap();
+    assert_eq!(wire.group(), secp256r1);
+}
+
+#[test]
+fn a_ticket_is_good_on_every_core_and_after_a_reload() {
+    let app = App::echo("");
+    for (test, version) in [("tickets-12", &TLS12), ("tickets-13", &TLS13)] {
+        let (proxy, client, certificates) = secured(test, app.port);
+        let client = Client {
+            versions: vec![version],
+            ..client
+        };
+        // Its connections share one memory for tickets.
+        let config = client.config();
+        let address = proxy.https.unwrap();
+        let open = || {
+            let mut wire = connect(&config, address, "example.com").unwrap();
+            // Tickets arrive with the first answer.
+            assert_eq!(wire.ask(ask("example.com")).0, 200);
+            wire
+        };
+        let first = open();
+        assert!(!first.is_resumed());
+        // Each connection stays open, so the next one goes to the other core.
+        let second = open();
+        assert!(second.is_resumed());
+        let cores: Vec<_> = proxy.load.cores.iter().map(|core| core.count()).collect();
+        assert_eq!(cores, [1, 1]);
+
+        let file = certificates.path().join("next.toml");
+        let ports = site(app.port, "");
+        fs::write(&file, ports).unwrap();
+        proxy.live.reload(&file).unwrap();
+        assert!(open().is_resumed());
+
+        // A ticket does not open another name.
+        let other = connect(&config, address, "www.example.com").unwrap();
+        assert!(!other.is_resumed());
+    }
+}
+
+#[test]
+fn a_new_certificate_is_for_new_connections_only() {
+    let app = App::echo("");
+    let (proxy, old, certificates) = secured("renewal", app.port);
+    let mut open = old.connect(&proxy, "example.com").unwrap();
+    assert_eq!(open.ask(ask("example.com")).0, 200);
+
+    let new = certificates.issue("example.com", NAMES);
+    // Nothing changes before the reload.
+    assert!(new.connect(&proxy, "example.com").is_err());
+    let file = certificates.path().join("next.toml");
+    fs::write(&file, site(app.port, "")).unwrap();
+    let problems = proxy.live.reload(&file).unwrap().problems;
+    assert_eq!(problems.len(), 0, "{problems:?}");
+
+    assert!(old.connect(&proxy, "example.com").is_err());
+    let mut fresh = new.connect(&proxy, "example.com").unwrap();
+    for wire in [&mut open, &mut fresh] {
+        assert_eq!(wire.ask(ask("example.com")).0, 200);
+    }
+
+    // A mistake with the next one keeps the last one.
+    certificates.write("example.com", "nonsense", "nonsense");
+    let problems = proxy.live.reload(&file).unwrap().problems;
+    let message = problems[0].to_string();
+    assert!(message.contains("keeps its last certificate"), "{message}");
+    assert!(new.connect(&proxy, "example.com").is_ok());
+    assert_eq!(open.ask(ask("example.com")).0, 200);
+
+    // Also when the site moves to other names.
+    let moved = format!(
+        "[[sites]]\nid = 'example.com'\nhost = 'www.example.com'\nport = {}\n",
+        app.port
+    );
+    fs::write(&file, moved).unwrap();
+    proxy.live.reload(&file).unwrap();
+    let mut wire = new.connect(&proxy, "www.example.com").unwrap();
+    assert_eq!(wire.ask(ask("www.example.com")).0, 200);
+    assert!(new.connect(&proxy, "example.com").is_err());
+    // The old connection cannot reach a name that nobody has any more.
+    assert_eq!(open.ask(ask("example.com")).0, 421);
+}
+
+#[test]
+fn a_silent_or_slow_handshake_ends_in_time() {
+    let certificates = Certificates::new("slow-handshake");
+    certificates.issue("example.com", NAMES);
+    let config = format!(
+        "[server]\nheader_seconds = 1\nidle_seconds = 3\n{}",
+        site(free_port(), "")
+    );
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let open = || TcpStream::connect(proxy.https.unwrap()).unwrap();
+    for (first, limit) in [(&b""[..], 3), (&b"\x16\x03\x01\x02"[..], 1)] {
+        let start = Instant::now();
+        let mut stream = open();
+        stream.write_all(first).unwrap();
+        Wire::from(stream).assert_closed();
+        let elapsed = start.elapsed();
+        let expected = Duration::from_secs(limit);
+        assert!(
+            elapsed + Duration::from_millis(50) >= expected,
+            "{elapsed:?}"
+        );
+        assert!(elapsed < expected + Duration::from_secs(2), "{elapsed:?}");
+    }
+    // More bytes buy no time.
+    let start = Instant::now();
+    let mut stream = open();
+    let hello = [
+        &b"\x16\x03\x01\x02\x00\x01\x00\x01\xfc\x03\x03"[..],
+        &[0; 500],
+    ]
+    .concat();
+    for byte in hello.chunks(1) {
+        if stream.write_all(byte).is_err() || start.elapsed() > Duration::from_secs(5) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(start.elapsed() < Duration::from_secs(4));
+    proxy.assert_settles(0);
+}
+
+#[test]
+fn plain_http_on_the_tls_port_is_refused_and_costs_nothing() {
+    let app = App::echo("");
+    let (proxy, client, _certificates) = secured("plain", app.port);
+    let mut wire = Wire::from(TcpStream::connect(proxy.https.unwrap()).unwrap());
+    wire.send(get("/"));
+    // An alert in the words of TLS, and nothing else.
+    let mut answer = Vec::new();
+    while let Ok(byte) = wire.exactly(1) {
+        answer.extend(byte);
+    }
+    assert!(answer.is_empty() || answer[0] == 0x15, "{answer:?}");
+    assert_eq!(app.requests(), [""; 0]);
+    let mut wire = client.connect(&proxy, "example.com").unwrap();
+    assert_eq!(wire.ask(ask("example.com")).0, 200);
+}
+
+#[test]
+fn the_cap_on_connections_counts_both_kinds() {
+    let certificates = Certificates::new("cap");
+    let client = certificates.issue("example.com", NAMES);
+    let app = App::echo("");
+    let config = format!("[server]\nmax_connections = 2\n{}", site(app.port, ""));
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let plain = proxy.connect();
+    let mut secure = client.connect(&proxy, "example.com").unwrap();
+    eventually("both are counted", || proxy.load.connections.count() == 2);
+    assert!(client.connect(&proxy, "example.com").is_err());
+    assert_eq!(proxy.connect().response().unwrap().0, 503);
+    assert_eq!(secure.ask(ask("example.com")).0, 200);
+    drop(plain);
+    eventually("one is given back", || proxy.load.connections.count() == 1);
+    assert!(client.connect(&proxy, "example.com").is_ok());
+}
+
+#[test]
+fn stopping_finishes_a_secured_request_and_closes_unused_connections() {
+    let app = App::start(|wire, _| {
+        std::thread::sleep(Duration::from_millis(500));
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone");
+        true
+    });
+    let (proxy, client, _certificates) = secured("stop", app.port);
+    let mut busy = client.connect(&proxy, "example.com").unwrap();
+    let mut unused = client.connect(&proxy, "example.com").unwrap();
+    let mut silent = Wire::from(TcpStream::connect(proxy.https.unwrap()).unwrap());
+    eventually("all are counted", || proxy.load.connections.count() == 3);
+    busy.send(ask("example.com"));
+    app.wait_for_request();
+    let start = Instant::now();
+    let stopped = proxy.stop();
+    unused.assert_closed();
+    silent.assert_closed();
+    assert_eq!(busy.response(), Some((200, "done".into())));
+    busy.assert_closed();
+    assert_eq!(stopped.join().unwrap(), 0);
+    assert!(start.elapsed() < Duration::from_secs(5));
+}

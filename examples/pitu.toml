@@ -1,5 +1,6 @@
 [server]
 http = ["[::]:80"]
+https = ["[::]:443"]
 max_connections = 10000
 header_seconds = 10
 header_kib = 32

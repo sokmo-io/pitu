@@ -14,9 +14,10 @@ flowchart LR
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
 request checks, a router, header rules for the proxy, limits on time and size,
-atomic reload, in-memory metrics and an experimental [HTTP/1.1 server](../crates/pitu/src/server.rs) for
-development, with [one runtime for each core](#cores). The rest of this document describes the intended server. It uses
-hyper and will add rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
+atomic reload, in-memory metrics and an experimental [server](../crates/pitu/src/server.rs) for
+development. It speaks HTTP/1.1 and HTTP/2, has [TLS](#tls-and-http2) with certificates from disk and
+runs [one runtime for each core](#cores). The rest of this document describes the intended server. It uses
+hyper and rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
 [phase 1 plan](plans/phase-1.md) lists what works and what comes next.
 
 ## Request lifecycle
@@ -59,12 +60,17 @@ does no input or output and does not depend on the engine.
 | A `Connection` header that names `Host`, `Content-Length` or `Transfer-Encoding` | 400 |
 | A target that is not a path or a full URL | 400 |
 | `CONNECT` | 501 |
+| A scheme other than `http` or `https`, or `https` on a connection without TLS | 400, 421 |
 | A well-formed host that no site uses | 421 |
+| A host that does not belong on [this TLS connection](#names-on-a-tls-connection) | 421 |
+| More than 100 headers. The parts of a split `Cookie` header count as one. | 431 |
 | A `Content-Length` above the limit of the site | 413 |
 
-The connection closes after a refused request. An engine may settle some of
-these cases before Pitu sees them. The plan records
-[what hyper does](plans/phase-1.md#raw-socket-cases).
+Over HTTP/1.1 the connection closes after a refused request. Over HTTP/2 it stays
+open, because the frames show where a request ends. An engine may settle some of
+these cases before Pitu sees them. The plan records what hyper does over
+[HTTP/1.1](plans/phase-1.md#raw-socket-cases) and
+[HTTP/2](plans/phase-1.md#http2-cases).
 
 For an accepted request, Pitu removes hop-by-hop headers and everything the
 client said about its own address, scheme or host. It then sets `Host`,
@@ -93,6 +99,88 @@ again every 250 ms, spread so that waiting requests do not all return at once. P
 The decisions are [pure functions](../crates/pitu/src/limits.rs) that get the time
 as an argument. Every slot belongs to a [guard](../crates/pitu/src/load.rs) that
 gives it back when the request ends, in whichever way.
+
+## TLS and HTTP/2
+
+[`certificates`](../crates/pitu/src/certificates.rs) reads the files and
+[`tls`](../crates/pitu/src/tls.rs) turns them into settings for rustls, once for each
+revision. A handshake only looks up the name. The certificates belong to the
+revision with the routes, so a reload replaces both in one step. An open connection
+keeps the certificate that it started with.
+
+- **Files.** A key that other users can use is refused. So is a pipe, a file above
+  256 KiB, a key that does not belong to its certificate, and a key in the file with
+  the certificate. The site then keeps the certificate that worked, or has no HTTPS.
+  The other sites do not notice. Messages name the file and the reason, and never
+  repeat text from a file.
+- **Versions.** TLS 1.3 and 1.2, with the cipher suites of rustls. ALPN offers `h2`
+  and then `http/1.1`.
+- **Key exchange.** X25519 for every client that knows it, then the post-quantum
+  X25519MLKEM768, then P-256. P-384 is not offered, because it made handshakes
+  [much slower](research/engine-prototypes.md#p-384-makes-rustls-handshakes-slow).
+  rustls ranks the groups by itself, so Pitu holds two settings for each
+  certificate and picks one when it has seen the client's list.
+- **Session tickets.** A returning visitor skips a part of the handshake. All cores
+  share one set of keys, which changes every six hours. A ticket works for twelve
+  hours at most, and also after a reload. The keys are only in memory, so a restart
+  of Pitu ends them. Early data (0-RTT) is off.
+
+### Names on a TLS connection
+
+The client checked the certificate for one name, but a request can state another.
+[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#section-7.4) wants a server to
+refuse a host that it does not serve on that connection, and
+[RFC 9113](https://www.rfc-editor.org/rfc/rfc9113#section-9.1.1) lets browsers use one
+connection for every name in a certificate. Pitu's rule:
+
+| Host of the request | Answer |
+| --- | --- |
+| The name of the handshake | Served |
+| Another name of the same site that the certificate covers | Served, also for a redirect |
+| A name of the same site that the certificate does not cover | 421 |
+| A name of another site, even if the certificate covers it | 421 |
+| A name that no site uses | 421 |
+
+After 421 a browser opens a new connection and asks again. So one connection never
+reaches two sites, and rules for one site cannot be avoided with the certificate of
+another. A handshake without a name, or with an unknown one, is refused with a TLS
+error. There is no default site.
+
+### Limits over HTTP/2
+
+One connection carries many requests, so [each request](../crates/pitu/src/server/secured.rs)
+has the limits that a connection has over HTTP/1.1. When a limit of one request
+passes, only that request is reset. These limits are for the
+[whole connection](../crates/pitu/src/streams.rs):
+
+| What | Limit |
+| --- | --- |
+| Open requests | 100. More are refused, and the client can send them again. |
+| Data held for one request | 64 KiB of its body, and 64 KiB of its response |
+| Request bodies held for the connection | 1 MiB |
+| Headers of a request | `header_kib` |
+| A head or another frame that is not complete, with no request open | `header_seconds` |
+| Time without an open request | `idle_seconds`. A `PING` does not count as use. |
+| Requests that the client drops in a row | 200. Each complete one earns one back. |
+| Requests that the client drops before Pitu has seen them | 20 |
+| Requests that break the rules of HTTP/2 | 100 |
+
+Before Pitu closes a connection it says so (`GOAWAY`) and waits 5 seconds, so that a
+request on its way is not lost.
+
+Connections to applications are separate for HTTP/1.1 and HTTP/2 clients. For HTTP/2
+they read at most 64 KiB at once, because one client can have 100 responses open. This
+is also the largest size for the headers of such a response.
+
+HTTP/2 remembers recent header values for as long as the connection is open. hyper
+hands these out as parts of its read buffer, so every value kept a whole buffer in
+memory. That was the [memory problem](research/engine-prototypes.md#memory-grows-with-busy-http2-connections)
+of the prototype. Pitu copies the values of a response before it hands them to HTTP/2.
+HTTP/1.1 remembers nothing, so it needs no copy. A
+[test](../crates/pitu/tests/server/command.rs) watches the memory of the process.
+
+Trailers, the fields after a body, are dropped in both directions and over both
+protocols. They arrive when every decision has been made.
 
 ## Cores
 
@@ -149,7 +237,8 @@ can differ after many connections of one core close. New ones fill that gap firs
 | --- | --- |
 | Slots for connections, requests and connections to applications | Client connections |
 | Places in the queue of a restarting application | Unused connections to applications |
-| The revision in use and its version | A reference to that revision |
+| The revision in use and its version, with the certificates | A reference to that revision |
+| The keys for session tickets | |
 
 Slots are atomic numbers, so every limit is exact for the whole process. Each
 number has its own cache line, so two cores do not slow each other down by
@@ -235,7 +324,8 @@ complete file. The checker rejects unknown fields, empty site lists,
 numbers outside their range, invalid DNS names and name collisions, including
 names that redirect.
 An error gives the file, line and column.
-It does not contact upstreams, check DNS or request certificates.
+It looks at the certificates on disk and prints every problem with them. It does not
+contact upstreams, check DNS or request certificates.
 
 For a reload, the agent will write a complete TOML revision to a temporary
 file, validate it and rename it into place. Pitu will then call
@@ -277,8 +367,9 @@ weight as busy ones.
   permissions. Public listeners expose neither release controls nor metrics.
 - **Site boundaries.** Only the agent assigns application ports. Loopback
   alone cannot distinguish a site from another local service. The agent
-  must verify port ownership before requesting a switch. Keep certificate
-  keys out of site directories and logs.
+  must verify port ownership before requesting a switch. Certificate keys are
+  in `/var/lib/pitu/certs`, outside site directories. Pitu refuses a key that other
+  users can use, and no message contains any part of one.
 - **Rust code.** Both crates inherit `unsafe_code = "forbid"`. This covers
   Pitu's own code. Dependencies need separate review and advisory checks.
 
