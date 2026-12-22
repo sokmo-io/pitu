@@ -1,6 +1,6 @@
 # Getting started
 
-This guide serves an application through Pitu on your own machine. **Do not use Pitu in production yet:** it has no HTTPS.
+This guide serves an application through Pitu on your own machine. **Do not use Pitu in production yet:** it does not get certificates by itself and writes no access logs.
 
 You need Rust 1.85 or newer, on Linux or macOS.
 
@@ -39,7 +39,10 @@ Check it before you use it:
 ```console
 $ target/debug/pitu --check pitu.toml
 pitu.toml: configuration is valid
+No certificate was read: /var/lib/pitu/certs: it does not exist
 ```
+
+The second line is fine for now. [Step 6](#6-try-https) adds a certificate.
 
 ## 4. Serve it
 
@@ -76,6 +79,37 @@ Keeping the previous configuration
 ```
 
 Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop. Open requests get 30 seconds to finish.
+
+## 6. Try HTTPS
+
+Make a certificate for your own machine. The names of the files start with the name of the site:
+
+```sh
+mkdir certs
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=example.com \
+  -addext 'subjectAltName=DNS:example.com,DNS:example.org,DNS:www.example.com' \
+  -keyout certs/example.com.key -out certs/example.com.crt
+chmod 600 certs/example.com.key
+```
+
+Start Pitu with both kinds of address:
+
+```console
+$ target/debug/pitu --serve pitu.toml --certificates certs --listen 127.0.0.1:8080 --listen-https 127.0.0.1:8443
+Experimental server, not for production.
+Listening on http://127.0.0.1:8080
+Listening on https://127.0.0.1:8443
+```
+
+`curl` needs to know where the name is, and that it can trust your certificate:
+
+```sh
+curl -i --cacert certs/example.com.crt --resolve example.com:8443:127.0.0.1 https://example.com:8443/
+```
+
+The answer starts with `HTTP/2 200`. Add `--http1.1` to use HTTP/1.1. After you replace the files, `pkill -HUP pitu` loads them for new connections.
+
+[HTTPS](configuration.md#https) in the configuration reference explains the files and every message.
 
 ## Next
 

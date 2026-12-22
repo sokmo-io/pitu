@@ -15,18 +15,54 @@ use tokio::time::{Instant, Sleep, sleep_until};
 use crate::config::Server;
 use crate::limits::Activity;
 
-/// The activity of one client connection, shared by its socket and its bodies.
+/// The activity of an HTTP/1.1 connection, shared by its socket and its bodies.
+/// Over HTTP/2, the activity of one request.
 #[derive(Debug)]
-pub struct Watch(Mutex<Activity>);
+pub struct Watch {
+    activity: Mutex<Activity>,
+    /// The socket belongs to other requests too, so the bodies report bytes.
+    shares_socket: bool,
+}
 
 impl Watch {
     /// Watch a connection that was just accepted.
     pub fn new(server: &Server) -> Self {
-        Self(Mutex::new(Activity::new(Instant::now(), server)))
+        Self {
+            activity: Mutex::new(Activity::new(Instant::now(), server)),
+            shares_socket: false,
+        }
+    }
+
+    /// Watch one request of a connection that has several.
+    pub fn of_request(server: &Server) -> Self {
+        Self {
+            shares_socket: true,
+            ..Self::new(server)
+        }
     }
 
     fn activity(&self) -> MutexGuard<'_, Activity> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.activity.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A part of the request body arrived.
+    pub fn body_received(&self) {
+        if self.shares_socket {
+            self.activity().received(Instant::now());
+        }
+    }
+
+    /// The client took a part of the response body.
+    pub fn body_sent(&self) {
+        if self.shares_socket {
+            self.activity().sent(Instant::now());
+        }
+    }
+
+    /// Whether the last response was complete, and its limit on time without a
+    /// byte.
+    pub fn result(&self) -> (bool, Duration) {
+        self.activity().result()
     }
 
     /// See [`Activity::deadline`].
@@ -50,8 +86,39 @@ impl Watch {
     }
 
     /// See [`Activity::answered`].
-    pub fn answered(&self) {
-        self.activity().answered(Instant::now());
+    pub fn answered(&self, complete: bool) {
+        self.activity().answered(Instant::now(), complete);
+    }
+}
+
+/// Whoever wants to know what happens on a socket.
+pub trait Observe {
+    /// Bytes from the client arrived.
+    fn received(&self, bytes: &[u8]);
+    /// The client took some bytes.
+    fn sent(&self);
+    /// The client did not take bytes that are ready.
+    fn blocked(&self);
+    /// The connection is about to close. Returns whether the client may still
+    /// be sending.
+    fn closing(&self) -> bool;
+}
+
+impl Observe for Watch {
+    fn received(&self, _bytes: &[u8]) {
+        self.activity().received(Instant::now());
+    }
+
+    fn sent(&self) {
+        self.activity().sent(Instant::now());
+    }
+
+    fn blocked(&self) {
+        self.activity().blocked();
+    }
+
+    fn closing(&self) -> bool {
+        self.activity().closing(Instant::now())
     }
 }
 
@@ -83,34 +150,37 @@ impl Alarm {
 
 /// A client's socket that reports what happens on it.
 #[derive(Debug)]
-pub struct Watched<S> {
+pub struct Watched<S, W> {
     socket: S,
-    watch: Arc<Watch>,
+    watch: Arc<W>,
+    /// TLS took bytes that the client has not.
+    flushing: bool,
     /// Pitu has sent everything and only reads to let the client finish.
     lingering: bool,
 }
 
-impl<S> Watched<S> {
+impl<S, W: Observe> Watched<S, W> {
     /// Report what happens on `socket` to `watch`.
-    pub fn new(socket: S, watch: Arc<Watch>) -> Self {
+    pub fn new(socket: S, watch: Arc<W>) -> Self {
         Self {
             socket,
             watch,
+            flushing: false,
             lingering: false,
         }
     }
 
     fn report(&self, written: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
         match &written {
-            Poll::Ready(Ok(bytes)) if *bytes > 0 => self.watch.activity().sent(Instant::now()),
+            Poll::Ready(Ok(bytes)) if *bytes > 0 => self.watch.sent(),
             Poll::Ready(_) => {}
-            Poll::Pending => self.watch.activity().blocked(),
+            Poll::Pending => self.watch.blocked(),
         }
         written
     }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
+impl<S: AsyncRead + Unpin, W: Observe> AsyncRead for Watched<S, W> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -118,14 +188,15 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
     ) -> Poll<io::Result<()>> {
         let before = buffer.filled().len();
         ready!(Pin::new(&mut self.socket).poll_read(cx, buffer))?;
-        if buffer.filled().len() > before {
-            self.watch.activity().received(Instant::now());
+        let received = &buffer.filled()[before..];
+        if !received.is_empty() {
+            self.watch.received(received);
         }
         Poll::Ready(Ok(()))
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Watched<S> {
+impl<S: AsyncRead + AsyncWrite + Unpin, W: Observe> AsyncWrite for Watched<S, W> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -149,7 +220,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Watched<S> {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.socket).poll_flush(cx)
+        let flushed = Pin::new(&mut self.socket).poll_flush(cx);
+        // A plain socket keeps nothing back, so this is about TLS only.
+        if flushed.is_pending() {
+            self.flushing = true;
+            self.watch.blocked();
+        } else if self.flushing {
+            self.flushing = false;
+            self.watch.sent();
+        }
+        flushed
     }
 
     /// Tell the client that nothing follows. If it may still be sending, read
@@ -157,7 +237,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Watched<S> {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         if !self.lingering {
             ready!(Pin::new(&mut self.socket).poll_shutdown(cx))?;
-            if !self.watch.activity().closing(Instant::now()) {
+            if !self.watch.closing() {
                 return Poll::Ready(Ok(()));
             }
             self.lingering = true;
@@ -221,7 +301,7 @@ mod tests {
         sleep(SECOND).await;
         socket.write_all(b"12345678").await.unwrap();
         assert_eq!(left(), SECOND * 100);
-        watch.answered();
+        watch.answered(true);
         assert_eq!(left(), SECOND * 60);
         let more = tokio::time::timeout(SECOND, socket.write_all(b"9")).await;
         assert!(more.is_err());

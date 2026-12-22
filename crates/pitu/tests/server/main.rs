@@ -6,9 +6,15 @@
 mod command;
 mod cores;
 mod failures;
+mod frames;
+mod http2;
+#[path = "../issue/mod.rs"]
+mod issue;
 mod limits;
 mod raw;
+mod secure;
 mod shutdown;
 mod streaming;
 mod support;
+mod tls;
 mod waiting;

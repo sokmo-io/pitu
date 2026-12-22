@@ -1,16 +1,20 @@
 //! A small HTTP/1.1 client, application and proxy for the tests.
+//!
+//! [`secure`](crate::secure) adds TLS to the client.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use pitu::certificates::Folder;
 use pitu::config::Config;
 use pitu::live::Live;
 use pitu::load::Load;
-use pitu::server::Server;
+use pitu::server::{Listeners, Server};
 use tokio::sync::oneshot;
 
 /// The server under test uses more than one core, whatever this machine has.
@@ -19,8 +23,19 @@ const CORES: usize = 2;
 /// Long enough for a busy machine. Only a failing test waits for it.
 pub const PATIENCE: Duration = Duration::from_secs(20);
 
+/// Something that ends in a socket.
+pub trait Socket: Read + Write {
+    fn tcp(&self) -> &TcpStream;
+}
+
+impl Socket for TcpStream {
+    fn tcp(&self) -> &TcpStream {
+        self
+    }
+}
+
 /// One end of a connection.
-pub struct Wire(BufReader<TcpStream>);
+pub struct Wire<S = TcpStream>(BufReader<S>);
 
 impl From<TcpStream> for Wire {
     fn from(stream: TcpStream) -> Self {
@@ -36,19 +51,30 @@ impl Wire {
     pub fn accept(listener: &TcpListener) -> Self {
         Self::new(listener.accept().unwrap().0)
     }
+}
 
-    fn new(stream: TcpStream) -> Self {
-        stream.set_nodelay(true).unwrap();
-        stream.set_read_timeout(Some(PATIENCE)).unwrap();
+impl<S: Socket> Wire<S> {
+    pub fn new(stream: S) -> Self {
+        stream.tcp().set_nodelay(true).unwrap();
+        stream.tcp().set_read_timeout(Some(PATIENCE)).unwrap();
         Self(BufReader::new(stream))
     }
 
-    pub fn stream(&self) -> &TcpStream {
+    pub fn socket(&self) -> &S {
         self.0.get_ref()
     }
 
+    pub fn stream(&self) -> &TcpStream {
+        self.socket().tcp()
+    }
+
     pub fn send(&mut self, bytes: impl AsRef<[u8]>) {
-        self.stream().write_all(bytes.as_ref()).unwrap();
+        self.try_send(bytes).unwrap();
+    }
+
+    pub fn try_send(&mut self, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+        self.0.get_mut().write_all(bytes.as_ref())?;
+        self.0.get_mut().flush()
     }
 
     /// The next request or response head, or `None` when the other end closed.
@@ -61,7 +87,7 @@ impl Wire {
                 Ok(0) => panic!("closed inside a head: {head:?}"),
                 Ok(_) if &head[start..] == "\r\n" => return Some(head),
                 Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => return None,
+                Err(error) if is_closed(&error) => return None,
                 Err(error) => panic!("no head: {error}"),
             }
         }
@@ -122,10 +148,22 @@ impl Wire {
     pub fn assert_closed(&mut self) {
         match self.0.read(&mut [0]) {
             Ok(0) => {}
-            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {}
+            Err(error) if is_closed(&error) => {}
             other => panic!("expected the connection to close, got {other:?}"),
         }
     }
+}
+
+/// Whether the other end is gone. TLS tells a cut connection from a closed one.
+pub fn is_closed(error: &io::Error) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionAborted, ConnectionReset, UnexpectedEof};
+    [
+        BrokenPipe,
+        ConnectionAborted,
+        ConnectionReset,
+        UnexpectedEof,
+    ]
+    .contains(&error.kind())
 }
 
 pub fn status(head: &str) -> u16 {
@@ -268,6 +306,8 @@ impl App {
 /// The server under test, in this process.
 pub struct Proxy {
     pub address: SocketAddr,
+    /// The address for TLS, if the test gave a folder with certificates.
+    pub https: Option<SocketAddr>,
     pub live: Arc<Live>,
     pub load: Arc<Load>,
     stop: oneshot::Sender<()>,
@@ -306,25 +346,51 @@ impl Proxy {
         config: &str,
         drain: Duration,
     ) -> Self {
-        let live = Arc::new(Live::new(Config::parse(config).unwrap()).unwrap());
+        let live = Live::new(Config::parse(config).unwrap()).unwrap();
+        Self::run(live, listeners, Vec::new(), cores, drain)
+    }
+
+    /// Serve with and without TLS, with the certificates in `folder`.
+    pub fn secured(config: &str, folder: &Path, drain: Duration) -> Self {
+        let config = Config::parse(config).unwrap();
+        let folder = Folder::new(folder.to_owned()).unwrap();
+        let (live, _) = Live::with_certificates(config, folder).unwrap();
+        let [http, https] = [(); 2].map(|()| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
+        Self::run(live, vec![http], vec![https], CORES, drain)
+    }
+
+    fn run(
+        live: Live,
+        listeners: Vec<TcpListener>,
+        secured: Vec<TcpListener>,
+        cores: usize,
+        drain: Duration,
+    ) -> Self {
+        let live = Arc::new(live);
         let server = Server::new(Arc::clone(&live), cores);
         let load = server.load();
         let address = listeners[0].local_addr().unwrap();
+        let https = secured.first().map(|first| first.local_addr().unwrap());
         let (stop, stopped) = oneshot::channel::<()>();
         let thread = thread::spawn(move || {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             runtime.block_on(async {
-                let listeners = listeners.into_iter().map(|listener| {
-                    listener.set_nonblocking(true).unwrap();
-                    tokio::net::TcpListener::from_std(listener).unwrap()
+                let [http, https] = [listeners, secured].map(|listeners| {
+                    let listeners = listeners.into_iter().map(|listener| {
+                        listener.set_nonblocking(true).unwrap();
+                        tokio::net::TcpListener::from_std(listener).unwrap()
+                    });
+                    listeners.collect()
                 });
+                let listeners = Listeners { http, https };
                 let shutdown = async { drop(stopped.await) };
-                let serving = server.serve(listeners.collect(), shutdown, drain);
+                let serving = server.serve(listeners, shutdown, drain);
                 serving.await.unwrap()
             })
         });
         Self {
             address,
+            https,
             live,
             load,
             stop,

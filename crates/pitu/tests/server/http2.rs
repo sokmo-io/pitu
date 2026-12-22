@@ -1,0 +1,778 @@
+//! HTTP/2: the same requests are refused as over HTTP/1.1, and the same limits
+//! hold.
+
+use std::fs;
+use std::io::Write;
+use std::sync::Mutex;
+use std::sync::mpsc::channel;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use pitu::streams::{BUFFER, MOST_CANCELLED, MOST_OPEN};
+
+use crate::frames::{
+    CANCEL, CONTINUATION, DATA, END, END_HEADERS, HEADERS, Http2, PING, PROTOCOL_ERROR,
+    REFUSED_STREAM, RESET, block, fields, frame,
+};
+use crate::secure::{Certificates, Client};
+use crate::support::{App, Bystander, PATIENCE, Proxy, Wire, eventually, header, site};
+
+const SECOND: Duration = Duration::from_secs(1);
+
+fn serve(test: &str, config: &str) -> (Proxy, Client, Certificates) {
+    let certificates = Certificates::new(test);
+    let client = certificates.issue("example.com", &["example.com", "www.example.com"]);
+    let proxy = Proxy::secured(config, certificates.path(), PATIENCE);
+    (proxy, client, certificates)
+}
+
+fn ok(wire: &mut Wire) {
+    wire.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+}
+
+#[test]
+fn requests_on_one_connection_are_answered_apart() {
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, head| {
+        let Ok(body) = wire.body(head) else {
+            return false;
+        };
+        if head.starts_with("GET /slow") {
+            released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        }
+        let length = body.len();
+        wire.send(format!(
+            "HTTP/1.1 200 OK\r\nConnection: keep-alive, x-private\r\nX-Private: 1\r\n\
+             Content-Length: {length}\r\n\r\n"
+        ));
+        wire.send(body);
+        true
+    });
+    let (proxy, client, _certificates) = serve("apart", &site(app.port, ""));
+    let mut http2 = Http2::open(&client, &proxy);
+    let slow = http2.get(&fields("GET", "/slow"));
+    let post = http2.start(&fields("POST", "/a%20b?c=d"));
+    http2.send(DATA, 0, post, "one, ");
+    http2.send(DATA, END, post, "two");
+    let answer = http2.answer(post);
+    assert_eq!((answer.status, answer.ended), (Some(200), true));
+    assert_eq!(answer.body, b"one, two");
+    assert_eq!(http2.answers.get(&slow), None);
+    release.send(()).unwrap();
+    assert_eq!(http2.answer(slow).status, Some(200));
+
+    let heads = app.heads();
+    let head = heads.iter().find(|head| head.starts_with("POST")).unwrap();
+    assert!(head.starts_with("POST /a%20b?c=d HTTP/1.1\r\n"), "{head}");
+    let own = proxy.https.unwrap().port().to_string();
+    for (name, value) in [
+        ("host", Some("example.com")),
+        ("x-forwarded-for", Some("127.0.0.1")),
+        ("x-forwarded-host", Some("example.com")),
+        ("x-forwarded-port", Some(&*own)),
+        ("x-forwarded-proto", Some("https")),
+        ("connection", None),
+    ] {
+        assert_eq!(header(head, name), value, "{name} in {head}");
+    }
+    // What the server promises to accept.
+    assert_eq!(http2.settings[&3], MOST_OPEN);
+    assert_eq!(http2.settings[&4], BUFFER);
+    assert_eq!(http2.settings[&6], 32 << 10);
+    drop(http2);
+    proxy.assert_settles(2);
+}
+
+/// How a request ends: with a status, or with a reset or the end of the
+/// connection before Pitu sees it.
+#[derive(Debug, PartialEq, Eq)]
+enum End {
+    Status(u16),
+    Broken,
+}
+use End::{Broken, Status};
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one table")]
+fn hostile_requests_end_as_they_do_over_http1() {
+    let app = App::echo("");
+    let (proxy, client, _certificates) = serve("hostile", &site(app.port, "body_mib = 1"));
+    let method = (":method", "GET");
+    let scheme = (":scheme", "https");
+    let name = (":authority", "example.com");
+    let path = (":path", "/");
+    let whole = [method, scheme, name, path];
+    let with = |more: &[(&'static str, &'static str)]| [&whole[..], more].concat();
+    let many = |count: usize| [whole.to_vec(), vec![("a", "1"); count]].concat();
+    for (what, fields, end) in [
+        ("a plain request", whole.to_vec(), Status(200)),
+        // The host.
+        ("no host", vec![method, scheme, path], Status(400)),
+        (
+            "only a Host header",
+            vec![method, scheme, path, ("host", "example.com")],
+            Status(200),
+        ),
+        (
+            "the same host twice",
+            with(&[("host", "EXAMPLE.com.")]),
+            Status(200),
+        ),
+        (
+            "two different hosts",
+            with(&[("host", "www.example.com")]),
+            Status(400),
+        ),
+        (
+            "two Host headers",
+            with(&[("host", "example.com"), ("host", "example.com")]),
+            Status(400),
+        ),
+        (
+            "a host that is not ours",
+            vec![method, scheme, (":authority", "example.net"), path],
+            Status(421),
+        ),
+        (
+            "a host with a user",
+            vec![method, scheme, (":authority", "a@example.com"), path],
+            Status(400),
+        ),
+        (
+            "a host with a path",
+            vec![method, scheme, path, ("host", "example.com/a")],
+            Status(400),
+        ),
+        (
+            "a redirect",
+            vec![method, scheme, (":authority", "www.example.com"), path],
+            Status(308),
+        ),
+        // The other pseudo-headers.
+        (
+            "another scheme",
+            vec![method, (":scheme", "ftp"), name, path],
+            Status(400),
+        ),
+        (
+            "a scheme without TLS",
+            vec![method, (":scheme", "http"), name, path],
+            Status(200),
+        ),
+        (
+            "the whole server",
+            vec![(":method", "OPTIONS"), scheme, name, (":path", "*")],
+            Status(200),
+        ),
+        (
+            "the whole server for GET",
+            vec![method, scheme, name, (":path", "*")],
+            Status(400),
+        ),
+        (
+            "a tunnel",
+            vec![(":method", "CONNECT"), (":authority", "example.com:443")],
+            Status(501),
+        ),
+        (
+            "a WebSocket",
+            vec![
+                (":method", "CONNECT"),
+                (":protocol", "websocket"),
+                scheme,
+                name,
+                path,
+            ],
+            Broken,
+        ),
+        ("no method", vec![scheme, name, path], Broken),
+        ("no scheme", vec![method, name, path], Broken),
+        ("no path", vec![method, scheme, name], Broken),
+        (
+            "an empty path",
+            vec![method, scheme, name, (":path", "")],
+            Broken,
+        ),
+        ("two paths", with(&[(":path", "/a")]), Broken),
+        ("two hosts", with(&[(":authority", "example.com")]), Broken),
+        ("a status", with(&[(":status", "200")]), Broken),
+        ("an unknown pseudo-header", with(&[(":a", "1")]), Broken),
+        (
+            "a pseudo-header after a header",
+            vec![method, scheme, name, ("a", "1"), path],
+            Broken,
+        ),
+        // Headers of a single connection.
+        ("connection", with(&[("connection", "close")]), Broken),
+        ("connection: host", with(&[("connection", "host")]), Broken),
+        ("keep-alive", with(&[("keep-alive", "timeout=5")]), Broken),
+        (
+            "proxy-connection",
+            with(&[("proxy-connection", "close")]),
+            Broken,
+        ),
+        ("upgrade", with(&[("upgrade", "websocket")]), Broken),
+        (
+            "transfer-encoding",
+            with(&[("transfer-encoding", "chunked")]),
+            Broken,
+        ),
+        ("te: gzip", with(&[("te", "gzip")]), Broken),
+        ("te: trailers", with(&[("te", "trailers")]), Status(200)),
+        // Lengths. The request ends with its headers.
+        (
+            "a length without a body",
+            with(&[("content-length", "5")]),
+            Broken,
+        ),
+        (
+            "two lengths",
+            with(&[("content-length", "0"), ("content-length", "5")]),
+            Broken,
+        ),
+        (
+            "a length with a sign",
+            with(&[("content-length", "+0")]),
+            Broken,
+        ),
+        // Text that would mean something else in HTTP/1.1.
+        ("an upper-case name", with(&[("A", "1")]), Broken),
+        ("a name with a space", with(&[("a b", "1")]), Broken),
+        ("a name with a colon", with(&[("a:b", "1")]), Broken),
+        (
+            "a line break in a value",
+            with(&[("a", "1\r\nhost: example.net")]),
+            Broken,
+        ),
+        ("a zero in a value", with(&[("a", "1\0")]), Broken),
+        (
+            "a line break in the path",
+            vec![
+                method,
+                scheme,
+                name,
+                (":path", "/ HTTP/1.1\r\nhost: example.net\r\n\r\n"),
+            ],
+            Broken,
+        ),
+        // Size. Pitu counts the host, which HTTP/1.1 sends as a header.
+        ("100 headers", many(100), Status(200)),
+        ("101 headers", many(101), Status(431)),
+    ] {
+        let before = app.requests().len();
+        let mut http2 = Http2::open(&client, &proxy);
+        let stream = http2.get(&fields);
+        let answer = http2.answer(stream);
+        match end {
+            Status(status) => assert_eq!(answer.status, Some(status), "{what}"),
+            Broken => {
+                assert_eq!(answer.status, None, "{what}");
+                let lost = answer.reset.is_none() && http2.leaving.is_some();
+                let reset = answer.reset == Some(PROTOCOL_ERROR);
+                assert!(reset || lost, "{what}: {answer:?}");
+            }
+        }
+        // Only what was accepted reaches the application.
+        let forwarded = app.requests().len() - before;
+        assert_eq!(forwarded, usize::from(end == Status(200)), "{what}");
+        if http2.leaving.is_none() {
+            // A refusal is about one request. The connection goes on.
+            assert_eq!(http2.answer(stream), answer);
+            let next = http2.get(&whole);
+            assert_eq!(http2.answer(next).status, Some(200), "after {what}");
+        }
+    }
+    for head in app.heads() {
+        for name in ["te", "a b", "connection", "transfer-encoding"] {
+            assert_eq!(header(&head, name), None, "{head}");
+        }
+    }
+    proxy.assert_settles(2);
+}
+
+#[test]
+fn a_connection_serves_the_names_of_its_certificate_only() {
+    let app = App::echo("");
+    let certificates = Certificates::new("coalesced");
+    // Browsers use one connection for every name in the certificate.
+    let all = ["example.com", "www.example.com", "shop.example.com"];
+    let client = certificates.issue("example.com", &all);
+    let config = site(app.port, "")
+        + &format!(
+            "[[sites]]\nhost = 'shop.example.com'\nport = {}\n",
+            app.port
+        );
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let ask = |name| {
+        let mut http2 = Http2::open(&client, &proxy);
+        let mut fields = fields("GET", "/");
+        fields[2].1 = name;
+        let status = http2.status(&fields);
+        // The connection is still good for its own names.
+        assert_eq!(http2.status(&self::fields("GET", "/")), Some(200));
+        status
+    };
+    assert_eq!(ask("example.com"), Some(200));
+    assert_eq!(ask("www.example.com"), Some(308));
+    // 421 tells a browser to open another connection.
+    assert_eq!(ask("shop.example.com"), Some(421));
+}
+
+#[test]
+fn trailers_and_split_cookies_arrive_as_over_http1() {
+    let app = App::start(|wire, head| {
+        let _ = wire.body(head);
+        wire.send(
+            "HTTP/1.1 200 OK\r\nTrailer: x-late\r\nTransfer-Encoding: chunked\r\n\r\n\
+             2\r\nok\r\n0\r\nX-Late: 1\r\n\r\n",
+        );
+        // The next request must not find the end of this one.
+        true
+    });
+    let (proxy, client, _certificates) = serve("trailers", &site(app.port, ""));
+    let mut request = fields("POST", "/");
+    request.extend([("cookie", "a=1"), ("cookie", "b=2"), ("te", "trailers")]);
+    for trailers in [
+        &[("x-late", "1")][..],
+        &[("host", "example.net"), ("content-length", "0")],
+        &[("x-forwarded-for", "203.0.113.9"), ("cookie", "c=3")],
+    ] {
+        let mut http2 = Http2::open(&client, &proxy);
+        let stream = http2.start(&request);
+        http2.send(DATA, 0, stream, "abc");
+        http2.send(HEADERS, END_HEADERS | END, stream, block(trailers));
+        let answer = http2.answer(stream);
+        assert_eq!(answer.status, Some(200), "{trailers:?}");
+        assert_eq!(answer.body, b"ok");
+        assert_eq!(answer.heads, 1, "trailers reached the client");
+        let head = app.heads().pop().unwrap();
+        assert_eq!(header(&head, "host"), Some("example.com"));
+        assert_eq!(header(&head, "cookie"), Some("a=1; b=2"));
+        assert_eq!(header(&head, "x-forwarded-for"), Some("127.0.0.1"));
+        assert_eq!(header(&head, "x-late"), None);
+        assert_eq!(header(&head, "te"), None);
+    }
+    // Pseudo-headers have no place there.
+    let mut http2 = Http2::open(&client, &proxy);
+    let stream = http2.start(&request);
+    let late = block(&[(":path", "/other")]);
+    http2.send(HEADERS, END_HEADERS | END, stream, late);
+    let answer = http2.answer(stream);
+    assert!(answer.status.is_none() || !app.requests().contains(&"POST /other".into()));
+}
+
+#[test]
+fn lengths_and_sizes_of_bodies_hold() {
+    let app = App::echo("");
+    let (proxy, client, _certificates) = serve("bodies", &site(app.port, "body_mib = 1"));
+    let post = |length: Option<&str>, parts: usize| {
+        let mut http2 = Http2::open(&client, &proxy);
+        let mut request = fields("POST", "/");
+        request.extend(length.map(|length| ("content-length", length)));
+        let stream = http2.start(&request);
+        http2.upload(stream, &vec![b'a'; parts << 14]);
+        if parts > 0 && !http2.answers.contains_key(&stream) {
+            let _ = http2.try_send(DATA, END, stream, "");
+        }
+        http2.answer(stream)
+    };
+    let answer = post(Some("32768"), 2);
+    assert_eq!((answer.status, answer.body.len()), (Some(200), 32768));
+    // Refused at once, without the body.
+    assert_eq!(post(Some("1048577"), 0).status, Some(413));
+    assert_eq!(app.requests().len(), 1);
+    // Without a length, the bytes count.
+    assert_eq!(post(None, 65).status, Some(413));
+    // A length that is not true.
+    for (length, parts) in [("5", 1), ("100000", 1)] {
+        let answer = post(Some(length), parts);
+        assert_ne!(answer.status, Some(200), "{length}: {answer:?}");
+    }
+    proxy.assert_settles(2);
+}
+
+#[test]
+fn a_connection_has_a_limited_number_of_open_requests() {
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, _| {
+        let _ = released.lock().unwrap().recv_timeout(PATIENCE);
+        ok(wire);
+        true
+    });
+    let (proxy, client, _certificates) = serve("open", &site(app.port, ""));
+    let mut http2 = Http2::open(&client, &proxy);
+    let most = usize::try_from(MOST_OPEN).unwrap();
+    let streams: Vec<_> = (0..=most).map(|_| http2.get(&fields("GET", "/"))).collect();
+    let extra = http2.answer(streams[most]);
+    assert_eq!(extra.reset, Some(REFUSED_STREAM));
+    eventually("the others are open", || {
+        proxy.load.requests.count() == most
+    });
+    (0..most).for_each(|_| release.send(()).unwrap());
+    for &stream in &streams[..most] {
+        assert_eq!(http2.answer(stream).status, Some(200));
+    }
+    drop(http2);
+    proxy.assert_settles(most);
+}
+
+#[test]
+fn requests_of_all_connections_share_one_cap() {
+    let app = App::start(|wire, _| {
+        wire.assert_closed();
+        false
+    });
+    let config = format!("[server]\nmax_connections = 3\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("shared-cap", &config);
+    let mut first = Http2::open(&client, &proxy);
+    let mut second = Http2::open(&client, &proxy);
+    let open: Vec<_> = (0..3).map(|_| first.get(&fields("GET", "/"))).collect();
+    eventually("three are open", || proxy.load.requests.count() == 3);
+    assert_eq!(second.status(&fields("GET", "/")), Some(503));
+    // One that the client gives up makes room, and ends for the application.
+    first.send(RESET, 0, open[0], CANCEL.to_be_bytes());
+    eventually("one is given back", || {
+        proxy.load.requests.count() == 2 && proxy.load.upstreams.count() == 2
+    });
+    drop((first, second));
+    proxy.assert_settles(0);
+}
+
+#[test]
+fn heads_that_are_too_large_or_too_slow_are_refused() {
+    let app = App::echo("");
+    let config = format!(
+        "[server]\nheader_kib = 8\nheader_seconds = 1\n{}",
+        site(app.port, "")
+    );
+    let (proxy, client, _certificates) = serve("heads", &config);
+    let ask = |size: usize| {
+        let filler = "a".repeat(size);
+        let mut request = fields("GET", "/");
+        request.push(("x-large", &filler));
+        let mut http2 = Http2::open(&client, &proxy);
+        let stream = http2.get(&request);
+        http2.answer(stream).status
+    };
+    assert_eq!(ask(7_800), Some(200));
+    assert_eq!(ask(8_300), Some(431));
+    assert_eq!(app.requests().len(), 1);
+
+    // A head without an end costs neither memory nor time. For a moment, Pitu
+    // reads and ignores the rest, so that the client can see why.
+    let start = Instant::now();
+    let mut http2 = Http2::open(&client, &proxy);
+    http2.settle();
+    http2.send(HEADERS, 0, 1, block(&fields("GET", "/")));
+    let more = block(&[("x-more", &"a".repeat(1_000))]);
+    while http2.try_send(CONTINUATION, 0, 1, &more).is_ok() {
+        assert!(start.elapsed() < SECOND * 15, "still reading");
+        sleep(Duration::from_millis(1));
+    }
+    assert_eq!(app.requests().len(), 1);
+
+    for used in [false, true] {
+        let mut http2 = Http2::open(&client, &proxy);
+        http2.settle();
+        if used {
+            assert_eq!(http2.status(&fields("GET", "/")), Some(200));
+        }
+        let start = Instant::now();
+        let stream = if used { 3 } else { 1 };
+        http2.send(HEADERS, 0, stream, block(&fields("GET", "/slow")));
+        http2.read_to_end();
+        let elapsed = start.elapsed();
+        assert!((SECOND / 2..SECOND * 10).contains(&elapsed), "{elapsed:?}");
+        assert!(http2.leaving.is_some());
+    }
+    assert!(!app.requests().contains(&"GET /slow".into()));
+    proxy.assert_settles(2);
+}
+
+#[test]
+fn a_connection_without_an_open_request_is_closed() {
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, _| {
+        released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        ok(wire);
+        true
+    });
+    let config = format!("[server]\nidle_seconds = 1\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("unused", &config);
+    let mut unused = Http2::open(&client, &proxy);
+    let mut busy = Http2::open(&client, &proxy);
+    let stream = busy.get(&fields("GET", "/"));
+    // Frames without a request do not count as use.
+    let start = Instant::now();
+    while unused.leaving.is_none() {
+        assert!(start.elapsed() < SECOND * 15, "still open");
+        unused.send(PING, 0, 0, [0; 8]);
+        assert!(unused.is_answered());
+        sleep(SECOND / 10);
+    }
+    unused.read_to_end();
+    let elapsed = start.elapsed();
+    assert!(elapsed > SECOND / 2, "{elapsed:?}");
+    assert_eq!(unused.leaving, Some(0));
+    // An open request keeps its connection, however long it takes.
+    assert_eq!(proxy.load.connections.count(), 1);
+    release.send(()).unwrap();
+    assert_eq!(busy.answer(stream).status, Some(200));
+    let start = Instant::now();
+    busy.read_to_end();
+    assert!((SECOND / 2..SECOND * 10).contains(&start.elapsed()));
+    proxy.assert_settles(2);
+}
+
+#[test]
+fn a_silent_response_is_cut_off_and_the_others_go_on() {
+    let app = App::start(|wire, head| {
+        if head.starts_with("GET /silent") {
+            wire.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n");
+            wire.assert_closed();
+            return false;
+        }
+        if head.starts_with("GET /broken") {
+            wire.send("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc");
+            return false;
+        }
+        wire.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+        for _ in 0..8 {
+            sleep(SECOND / 2);
+            wire.send("3\r\nabc\r\n");
+        }
+        wire.send("0\r\n\r\n");
+        true
+    });
+    let (proxy, client, _certificates) =
+        serve("silent", &site(app.port, "stream_idle_seconds = 2"));
+    let mut http2 = Http2::open(&client, &proxy);
+    let events = http2.get(&fields("GET", "/events"));
+    let silent = http2.get(&fields("GET", "/silent"));
+    let broken = http2.get(&fields("GET", "/broken"));
+    // The parts of a response arrive, and it never looks complete.
+    for stream in [broken, silent] {
+        let answer = http2.answer(stream);
+        assert_eq!((answer.status, answer.ended), (Some(200), false));
+        assert_eq!(answer.body, b"abc");
+        assert!(answer.reset.is_some());
+    }
+    let answer = http2.answer(events);
+    assert_eq!((answer.body.len(), answer.ended), (24, true));
+    drop(http2);
+    proxy.assert_settles(1);
+}
+
+#[test]
+fn a_silent_upload_is_cut_off_and_the_others_go_on() {
+    // The rate is not a setting, so this test takes as long as the grace.
+    let app = App::echo("");
+    let config = format!("[server]\nidle_seconds = 1\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("upload", &config);
+    let mut http2 = Http2::open(&client, &proxy);
+    http2.wire = http2.wire.patient(SECOND * 60);
+    let start = Instant::now();
+    let silent = http2.start(&fields("POST", "/"));
+    http2.send(DATA, 0, silent, "abc");
+    assert_eq!(http2.status(&fields("GET", "/")), Some(200));
+    let answer = http2.answer(silent);
+    assert_eq!(answer.status, Some(408));
+    let elapsed = start.elapsed();
+    assert!((SECOND * 19..SECOND * 40).contains(&elapsed), "{elapsed:?}");
+    assert_eq!(http2.status(&fields("GET", "/")), Some(200));
+    drop(http2);
+    proxy.assert_settles(2);
+}
+
+#[test]
+fn a_client_that_does_not_read_stops_the_application() {
+    const LARGE: usize = 256 << 20;
+    let app = App::start(|wire, head| {
+        if head.starts_with("GET /small") {
+            ok(wire);
+            return true;
+        }
+        wire.send(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {LARGE}\r\n\r\n"
+        ));
+        wire.stream().set_write_timeout(Some(SECOND)).unwrap();
+        let block = vec![b'a'; 1 << 20];
+        let sent = (0..LARGE >> 20).take_while(|_| wire.stream().write_all(&block).is_ok());
+        // Socket buffers take some megabytes. Pitu must not take the rest.
+        assert!(sent.count() < 64, "a response went into memory");
+        false
+    });
+    let (proxy, client, _certificates) = serve("unread", &site(app.port, ""));
+    let mut http2 = Http2::open(&client, &proxy);
+    let large = http2.get(&fields("GET", "/large"));
+    while http2.answers.entry(large).or_default().body.len() < 65_535 {
+        http2.frame().unwrap();
+    }
+    // Its window is empty. A request with another window still works.
+    http2.allow(0, 1 << 20);
+    assert_eq!(http2.status(&fields("GET", "/small")), Some(200));
+    let answer = http2.answer(large);
+    assert_eq!((answer.body.len(), answer.ended), (65_535, false));
+}
+
+#[test]
+fn large_bodies_arrive_unchanged_in_both_directions() {
+    // 251 is prime, so a lost or repeated block changes what follows.
+    let body: Vec<u8> = (0..=250).cycle().take(8 << 20).collect();
+    let app = App::echo("");
+    let (proxy, client, _certificates) = serve("large", &site(app.port, ""));
+    // The client gives a large window at once.
+    let mut http2 = Http2::with_settings(&client, &proxy, &[(4, 1 << 30)]);
+    http2.allow(0, 1 << 30);
+    let stream = http2.start(&fields("POST", "/"));
+    http2.upload(stream, &body);
+    http2.send(DATA, END, stream, "");
+    let answer = http2.answer(stream);
+    assert!(answer.ended);
+    assert!(answer.body == body);
+}
+
+#[test]
+fn a_client_that_opens_and_drops_requests_is_sent_away() {
+    let app = App::echo("");
+    let (proxy, client, _certificates) = serve("dropped", &site(app.port, ""));
+    let mut http2 = Http2::open(&client, &proxy);
+    let mut other = Http2::open(&client, &proxy);
+    let mut dropped = 0;
+    while dropped < MOST_CANCELLED * 20 {
+        // Even numbers of streams belong to the server.
+        let stream = dropped * 2 + if dropped < MOST_CANCELLED / 2 { 1 } else { 3 };
+        let head = block(&fields("POST", "/"));
+        let opened = http2.try_send(HEADERS, END_HEADERS, stream, head);
+        let dropping = http2.try_send(RESET, 0, stream, CANCEL.to_be_bytes());
+        // The answer means that Pitu has seen this one. A lower limit is for
+        // those that wait together.
+        let asked = http2.try_send(PING, 0, 0, [0; 8]);
+        if opened.and(dropping).and(asked).is_err() || !http2.is_answered() {
+            break;
+        }
+        dropped += 1;
+        if dropped == MOST_CANCELLED / 2 {
+            // As many as when someone leaves a page do no harm.
+            let head = block(&fields("GET", "/"));
+            http2.send(HEADERS, END_HEADERS | END, stream + 2, head);
+            assert_eq!(http2.answer(stream + 2).status, Some(200));
+        }
+    }
+    assert!(dropped >= MOST_CANCELLED, "{dropped}");
+    assert!(dropped < MOST_CANCELLED * 20, "still open");
+    assert_eq!(other.status(&fields("GET", "/")), Some(200));
+    drop((http2, other));
+    proxy.assert_settles(MOST_OPEN as usize);
+}
+
+#[test]
+fn a_reload_changes_open_connections_without_closing_them() {
+    let (old, new) = (App::echo(""), App::echo(""));
+    let (proxy, client, certificates) = serve("h2-reload", &site(old.port, ""));
+    let mut http2 = Http2::open(&client, &proxy);
+    assert_eq!(http2.status(&fields("GET", "/old")), Some(200));
+    let file = certificates.path().join("next.toml");
+    fs::write(&file, site(new.port, "")).unwrap();
+    certificates.issue("example.com", &["example.com"]);
+    proxy.live.reload(&file).unwrap();
+    assert_eq!(http2.status(&fields("GET", "/new")), Some(200));
+    assert_eq!(old.requests(), ["GET /old"]);
+    assert_eq!(new.requests(), ["GET /new"]);
+}
+
+#[test]
+fn stopping_finishes_open_requests_and_closes_unused_connections() {
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, _| {
+        released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        ok(wire);
+        true
+    });
+    let (proxy, client, _certificates) = serve("h2-stop", &site(app.port, ""));
+    let mut busy = Http2::open(&client, &proxy);
+    let mut unused = Http2::open(&client, &proxy);
+    let stream = busy.get(&fields("GET", "/"));
+    app.wait_for_request();
+    let start = Instant::now();
+    let stopped = proxy.stop();
+    unused.read_to_end();
+    assert_eq!(unused.leaving, Some(0));
+    release.send(()).unwrap();
+    assert_eq!(busy.answer(stream).status, Some(200));
+    busy.read_to_end();
+    assert_eq!(stopped.join().unwrap(), 0);
+    assert!(start.elapsed() < SECOND * 4, "{:?}", start.elapsed());
+}
+
+#[test]
+fn damaged_frames_reach_no_other_site_and_leave_nothing_behind() {
+    let app = App::echo("");
+    let (proxy, client, _certificates) = serve("damaged", &site(app.port, ""));
+    let bystander = Bystander::start(&proxy);
+    // Marsaglia's xorshift64. A failure repeats on every machine.
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut below = |limit: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state >> 33).unwrap() % limit
+    };
+    let mut request = fields("POST", "/");
+    request.extend([("content-length", "3"), ("x-a", "1"), ("cookie", "a=1")]);
+    let [mut answered, mut refused] = [0, 0];
+    for _ in 0..200 {
+        let mut http2 = Http2::open(&client, &proxy);
+        let mut bytes: Vec<u8> = [1, 3]
+            .into_iter()
+            .flat_map(|stream| {
+                let head = frame(HEADERS, END_HEADERS, stream, &block(&request));
+                [head, frame(DATA, END, stream, b"abc")].concat()
+            })
+            .collect();
+        for _ in 0..=below(3) {
+            let at = below(bytes.len());
+            match below(4) {
+                0 => bytes.insert(at, u8::try_from(below(256)).unwrap()),
+                1 => drop(bytes.remove(at)),
+                2 => bytes[at] ^= 1 << below(8),
+                _ => bytes.truncate(at.max(1)),
+            }
+        }
+        http2.wire.send(bytes);
+        // Some damage only means that more should follow. Nothing does.
+        let pause = Some(SECOND / 10);
+        http2.wire.stream().set_read_timeout(pause).unwrap();
+        let done = |http2: &Http2| {
+            let answers = [1, 3].map(|stream| http2.answers.get(&stream));
+            answers.iter().all(|answer| answer.is_some_and(|a| a.ended))
+        };
+        while !done(&http2) && http2.frame().is_ok() {}
+        for stream in [1, 3] {
+            let answer = http2.answers.get(&stream);
+            match answer.and_then(|answer| answer.status) {
+                Some(200) => answered += 1,
+                _ => refused += 1,
+            }
+        }
+    }
+    // Both happen a lot, or the damage is of the wrong size.
+    assert!(answered > 20 && refused > 20, "{answered} and {refused}");
+    for head in app.heads() {
+        assert_eq!(header(&head, "host"), Some("example.com"));
+        assert_eq!(header(&head, "x-forwarded-for"), Some("127.0.0.1"));
+        // Damage to the name of the length leaves a body of unknown length. It
+        // never has two lengths.
+        let length = header(&head, "content-length");
+        match header(&head, "transfer-encoding") {
+            Some(coding) => assert_eq!((coding, length), ("chunked", None)),
+            None => assert_eq!(length, Some("3"), "{head}"),
+        }
+    }
+    bystander.assert_served();
+    proxy.assert_settles(3);
+}

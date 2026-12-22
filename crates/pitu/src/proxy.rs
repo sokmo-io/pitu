@@ -6,6 +6,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 
 use http::header::HeaderValue;
 use http::request::Parts;
+use http::uri::Scheme;
 
 use crate::config::Site;
 use crate::forwarding::{self, Peer};
@@ -34,9 +35,15 @@ pub enum Action<'a> {
 pub fn decide<'a>(
     router: &'a Router<'_>,
     request: &mut Parts,
-    peer: &Peer,
+    peer: &Peer<'_>,
 ) -> Result<Action<'a>, Refusal> {
     let authority = validate(request)?;
+    match peer.names {
+        Some(names) if !names.allow(authority.host()) => return Err(Refusal::OtherCertificate),
+        // RFC 9110, section 7.4. Someone else ended the TLS, or nobody did.
+        None if request.uri.scheme() == Some(&Scheme::HTTPS) => return Err(Refusal::NotSecured),
+        _ => {}
+    }
     match router.route(&authority).ok_or(Refusal::UnknownHost)? {
         Route::Proxy(site) => {
             let host = authority.to_string();
@@ -66,10 +73,11 @@ pub fn decide<'a>(
 
 #[cfg(test)]
 mod tests {
-    use http::{Method, Request};
+    use http::{Method, Request, Version};
 
     use super::*;
     use crate::config::Config;
+    use crate::tls::Names;
 
     fn decide_for(host: &str, target: &str, secure: bool) -> Result<String, Refusal> {
         let config = Config::parse(include_str!("../../../examples/pitu.toml")).unwrap();
@@ -86,10 +94,18 @@ mod tests {
             .unwrap()
             .into_parts()
             .0;
+        // A certificate for some name of each site, and one of nobody.
+        let names = Names::from_iter([
+            "example.com",
+            "example.org",
+            "www.example.com",
+            "shop.example.com",
+            "example.net",
+        ]);
         let peer = Peer {
             address: Ipv4Addr::new(192, 0, 2, 1).into(),
             port: if secure { 443 } else { 80 },
-            secure,
+            names: secure.then_some(&names),
         };
         Ok(match decide(&router, &mut request, &peer)? {
             Action::Redirect(location) => location.to_str().unwrap().to_owned(),
@@ -155,7 +171,7 @@ mod tests {
         let peer = Peer {
             address: Ipv4Addr::LOCALHOST.into(),
             port: 80,
-            secure: false,
+            names: None,
         };
         let large = Err(Refusal::BodyTooLarge);
         for (host, name, value, expected) in [
@@ -188,7 +204,86 @@ mod tests {
     #[test]
     fn unknown_hosts_never_reach_a_site() {
         for host in ["example.net", "192.0.2.1", "[::1]", "www.example.org"] {
-            assert_eq!(decide_for(host, "/", true), Err(Refusal::UnknownHost));
+            assert_eq!(decide_for(host, "/", false), Err(Refusal::UnknownHost));
+        }
+        // Not even with a certificate.
+        let decision = decide_for("example.net", "/", true);
+        assert_eq!(decision, Err(Refusal::UnknownHost));
+    }
+
+    #[test]
+    fn a_secured_connection_serves_only_the_names_of_its_certificate() {
+        let config = Config::parse(include_str!("../../../examples/pitu.toml")).unwrap();
+        let router = Router::new(&config).unwrap();
+        // The certificate of the first site lacks one of its aliases.
+        let names = Names::from_iter(["example.com", "www.example.com"]);
+        let other = Err(Refusal::OtherCertificate);
+        for (version, target, host, secure, expected) in [
+            (Version::HTTP_11, "/", Some("example.com"), true, Ok(())),
+            (
+                Version::HTTP_11,
+                "/",
+                Some("EXAMPLE.com.:8443"),
+                true,
+                Ok(()),
+            ),
+            (Version::HTTP_11, "/", Some("www.example.com"), true, Ok(())),
+            (Version::HTTP_11, "/", Some("example.org"), true, other),
+            (Version::HTTP_11, "/", Some("shop.example.com"), true, other),
+            (Version::HTTP_11, "/", Some("example.net"), true, other),
+            (Version::HTTP_2, "https://example.com/", None, true, Ok(())),
+            (Version::HTTP_2, "https://example.org/", None, true, other),
+            (
+                Version::HTTP_2,
+                "https://shop.example.com/",
+                None,
+                true,
+                other,
+            ),
+            // The scheme does not change which site it is.
+            (Version::HTTP_2, "http://example.com/", None, true, Ok(())),
+            (
+                Version::HTTP_2,
+                "http://shop.example.com/",
+                None,
+                true,
+                other,
+            ),
+            // Two names are refused before anyone asks which one counts.
+            (
+                Version::HTTP_2,
+                "https://example.com/",
+                Some("shop.example.com"),
+                true,
+                Err(Refusal::ConflictingHost),
+            ),
+            (
+                Version::HTTP_11,
+                "https://example.com/",
+                Some("example.com"),
+                false,
+                Err(Refusal::NotSecured),
+            ),
+            (
+                Version::HTTP_11,
+                "/",
+                Some("shop.example.com"),
+                false,
+                Ok(()),
+            ),
+        ] {
+            let mut request = Request::builder().version(version).uri(target);
+            if let Some(host) = host {
+                request = request.header("host", host);
+            }
+            let mut request = request.body(()).unwrap().into_parts().0;
+            let peer = Peer {
+                address: Ipv4Addr::LOCALHOST.into(),
+                port: 443,
+                names: secure.then_some(&names),
+            };
+            let decision = decide(&router, &mut request, &peer).map(drop);
+            assert_eq!(decision, expected, "{target} for {host:?}");
         }
     }
 }

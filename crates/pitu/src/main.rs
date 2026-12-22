@@ -8,26 +8,35 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use pitu::certificates::{self, Folder, Problem};
 use pitu::config::{Config, LoadError};
 use pitu::cores;
-use pitu::live::Live;
+use pitu::live::{Live, Reloaded};
 use pitu::open_files;
-use pitu::server::Server;
+use pitu::server::{Listeners, Server};
+use pitu::tls::Certificates;
 use tokio::net::TcpListener;
 use tokio::runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::task::spawn_blocking;
 
 const VERSION: &str = concat!("pitu ", env!("CARGO_PKG_VERSION"));
-const HELP: &str = "Check a Pitu site configuration, or serve it over plain HTTP for development.
+const HELP: &str = "Check a Pitu site configuration, or serve it for development.
 
-Usage: pitu [OPTIONS]
+Usage: pitu --check <config> [--certificates <folder>]
+       pitu --serve <config> [OPTIONS]
 
-      --check <config>  Validate a TOML file and exit
-      --serve <config> [--listen <address>]
-                        Serve the sites over HTTP/1.1. Experimental: it has no
-                        TLS, so do not use it in production. --listen replaces
-                        the addresses in the file
+      --check <config>  Validate a TOML file, look at the certificates and exit
+      --serve <config>  Serve the sites. Experimental: do not use it in
+                        production
+      --certificates <folder>
+                        Folder with <site id>.crt and <site id>.key for each
+                        site. The default is /var/lib/pitu/certs
+      --listen <address>
+                        Serve plain HTTP on this address only
+      --listen-https <address>
+                        Serve HTTPS on this address only. With --listen or
+                        --listen-https, no address in the file is used
   -V, --version         Print the version (default)
   -h, --help            Show this help
 
@@ -35,8 +44,8 @@ Examples:
   pitu --check examples/pitu.toml
   pitu --serve examples/pitu.toml --listen 127.0.0.1:8080
 
-While serving, SIGHUP reloads the configuration. SIGTERM and SIGINT stop the
-server after open requests finish, or after 30 seconds.
+While serving, SIGHUP reloads the configuration and the certificates. SIGTERM
+and SIGINT stop the server after open requests finish, or after 30 seconds.
 
 Exit codes: 0 for success, 1 for a file, configuration or network error, 2 for invalid arguments.";
 
@@ -52,15 +61,14 @@ fn main() -> ExitCode {
         [] => print(VERSION),
         [flag] if *flag == "--version" || *flag == "-V" => print(VERSION),
         [flag] if *flag == "--help" || *flag == "-h" => print(&format!("{VERSION}\n{HELP}")),
-        [flag, path] if *flag == "--check" => check(Path::new(path)),
-        [flag, path] if *flag == "--serve" => serve(Path::new(path), None),
-        [flag, path, listen, address] if *flag == "--serve" && *listen == "--listen" => {
-            let Some(address) = address.to_str().and_then(|text| text.parse().ok()) else {
-                return invalid_arguments();
-            };
-            serve(Path::new(path), Some(address))
-        }
-        _ => return invalid_arguments(),
+        [flag, path, options @ ..] => match (flag.to_str(), Options::read(options)) {
+            (Some("--check"), Some(options)) if !options.listens() => {
+                check(Path::new(path), &options)
+            }
+            (Some("--serve"), Some(options)) => serve(Path::new(path), &options),
+            _ => return invalid_arguments(),
+        },
+        [_] => return invalid_arguments(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -68,6 +76,44 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// What follows the configuration file. Each option may appear once.
+#[derive(Debug, Default)]
+struct Options {
+    certificates: Option<PathBuf>,
+    http: Option<SocketAddr>,
+    https: Option<SocketAddr>,
+}
+
+impl Options {
+    fn read(arguments: &[&OsStr]) -> Option<Self> {
+        let mut options = Self::default();
+        for pair in arguments.chunks(2) {
+            let &[name, value] = pair else { return None };
+            let address = || value.to_str()?.parse().ok();
+            let repeated = match name.to_str()? {
+                "--certificates" => options.certificates.replace(value.into()).is_some(),
+                "--listen" => options.http.replace(address()?).is_some(),
+                "--listen-https" => options.https.replace(address()?).is_some(),
+                _ => return None,
+            };
+            if repeated {
+                return None;
+            }
+        }
+        Some(options)
+    }
+
+    fn listens(&self) -> bool {
+        self.http.is_some() || self.https.is_some()
+    }
+
+    fn folder(&self) -> Result<Folder, Error> {
+        let path = self.certificates.as_deref();
+        let path = path.unwrap_or(Path::new(certificates::FOLDER));
+        Ok(Folder::new(path.to_owned())?)
     }
 }
 
@@ -82,10 +128,19 @@ fn print(text: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn check(path: &Path) -> Result<(), Error> {
-    Config::load(path)?;
+/// A certificate that cannot be used is no error, because the other sites work.
+fn check(path: &Path, options: &Options) -> Result<(), Error> {
+    let config = Config::load(path)?;
     println!("{}: configuration is valid", path.display());
+    let (_, problems) = options.folder()?.load(&config, &Certificates::default());
+    report_problems(&problems);
     Ok(())
+}
+
+fn report_problems(problems: &[Problem]) {
+    for problem in problems {
+        eprintln!("{problem}");
+    }
 }
 
 /// Tell the operator that the default number of connections did not fit.
@@ -95,7 +150,7 @@ fn report_lowered(lowered: Option<u32>, open_files: u64) {
     }
 }
 
-fn serve(path: &Path, address: Option<SocketAddr>) -> Result<(), Error> {
+fn serve(path: &Path, options: &Options) -> Result<(), Error> {
     let open_files = open_files::raise()?;
     let cores = cores::count(open_files);
     let mut config = Config::load(path)?;
@@ -103,8 +158,19 @@ fn serve(path: &Path, address: Option<SocketAddr>) -> Result<(), Error> {
         .fit_open_files(open_files, cores)
         .map_err(|error| LoadError::config(path, error))?;
     report_lowered(lowered, open_files);
-    let addresses = address.map_or_else(|| config.server.http.clone(), |address| vec![address]);
-    let live = Arc::new(Live::new(config)?.with_open_files(open_files, cores));
+    let (http, https) = if options.listens() {
+        (Vec::from_iter(options.http), Vec::from_iter(options.https))
+    } else {
+        (config.server.http.clone(), config.server.https.clone())
+    };
+    let live = if https.is_empty() {
+        Live::new(config)?
+    } else {
+        let (live, problems) = Live::with_certificates(config, options.folder()?)?;
+        report_problems(&problems);
+        live
+    };
+    let live = Arc::new(live.with_open_files(open_files, cores));
     // Only for signals, reloads and new connections. Requests run on the cores.
     let runtime = runtime::Builder::new_current_thread()
         .enable_all()
@@ -114,14 +180,15 @@ fn serve(path: &Path, address: Option<SocketAddr>) -> Result<(), Error> {
         let hangup = signal(SignalKind::hangup())?;
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
-        let mut listeners = Vec::with_capacity(addresses.len());
-        for address in addresses {
-            let listener = TcpListener::bind(address).await;
-            listeners.push(listener.map_err(|error| format!("{address}: {error}"))?);
-        }
+        let listeners = Listeners {
+            http: bind(http).await?,
+            https: bind(https).await?,
+        };
         eprintln!("Experimental server, not for production.");
-        for listener in &listeners {
-            eprintln!("Listening on http://{}", listener.local_addr()?);
+        for (scheme, listeners) in [("http", &listeners.http), ("https", &listeners.https)] {
+            for listener in listeners {
+                eprintln!("Listening on {scheme}://{}", listener.local_addr()?);
+            }
         }
 
         let reloads = reload(hangup, Arc::clone(&live), path.to_owned(), open_files);
@@ -144,14 +211,24 @@ fn serve(path: &Path, address: Option<SocketAddr>) -> Result<(), Error> {
     Ok(())
 }
 
+async fn bind(addresses: Vec<SocketAddr>) -> Result<Vec<TcpListener>, Error> {
+    let mut listeners = Vec::with_capacity(addresses.len());
+    for address in addresses {
+        let listener = TcpListener::bind(address).await;
+        listeners.push(listener.map_err(|error| format!("{address}: {error}"))?);
+    }
+    Ok(listeners)
+}
+
 /// Load the file again on every signal. A mistake in it changes nothing.
 async fn reload(mut hangup: Signal, live: Arc<Live>, path: PathBuf, open_files: u64) {
     while hangup.recv().await.is_some() {
         let live = Arc::clone(&live);
         let file = path.clone();
         match spawn_blocking(move || live.reload(&file)).await {
-            Ok(Ok(lowered)) => {
+            Ok(Ok(Reloaded { lowered, problems })) => {
                 report_lowered(lowered, open_files);
+                report_problems(&problems);
                 eprintln!("{}: reloaded", path.display());
             }
             Ok(Err(error)) => eprintln!("{error}\nKeeping the previous configuration"),

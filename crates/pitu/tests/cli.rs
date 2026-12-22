@@ -38,6 +38,50 @@ fn checks_the_example() {
 }
 
 #[test]
+fn the_check_reports_certificates_and_still_succeeds() {
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-certs");
+    let _ = std::fs::create_dir(folder);
+    std::fs::write(format!("{folder}/shop.crt"), "nonsense").unwrap();
+    let output = run(&[
+        "--check",
+        "../../examples/pitu.toml",
+        "--certificates",
+        folder,
+    ]);
+    assert!(output.status.success());
+    let problems = String::from_utf8(output.stderr).unwrap();
+    let expected = format!(
+        "Site example.com has no HTTPS: {folder}/example.com.crt: it does not exist\n\
+         Site shop has no HTTPS: {folder}/shop.crt: there is no valid PEM certificate in it\n"
+    );
+    assert_eq!(problems, expected);
+}
+
+#[test]
+fn options_need_a_value_and_appear_once() {
+    let file = "../../examples/pitu.toml";
+    for arguments in [
+        &["--check", file, "--listen", "127.0.0.1:0"][..],
+        &["--check", file, "--certificates"],
+        &[
+            "--check",
+            file,
+            "--certificates",
+            "a",
+            "--certificates",
+            "b",
+        ],
+        &["--serve", file, "--listen"],
+        &["--serve", file, "--listen", "localhost"],
+        &["--serve", file, "--listen-https", "443"],
+        &["--serve", file, "--certificate", "a"],
+        &["--version", file],
+    ] {
+        assert_eq!(run(arguments).status.code(), Some(2), "{arguments:?}");
+    }
+}
+
+#[test]
 fn distinguishes_file_errors_from_bad_arguments() {
     for path in ["missing-file.toml", "Cargo.toml"] {
         let output = run(&["--check", path]);

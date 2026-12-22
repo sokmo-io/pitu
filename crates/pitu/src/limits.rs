@@ -81,14 +81,22 @@ pub struct Activity {
     since: Instant,
     header: Duration,
     idle: Duration,
-    /// The idle limit of the last response.
-    stream: Duration,
+    last: Last,
     /// Part of the current request body has not arrived.
     body_open: bool,
     /// Bytes of the next request arrived during the current one.
     ahead: bool,
     /// The client does not take the bytes that are ready for it.
     blocked: bool,
+}
+
+/// The last response.
+#[derive(Debug)]
+struct Last {
+    /// The limit on time without a byte.
+    idle: Duration,
+    /// It went out as a whole.
+    complete: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,7 +121,10 @@ impl Activity {
             since: now,
             header: Duration::ZERO,
             idle: Duration::ZERO,
-            stream: Duration::ZERO,
+            last: Last {
+                idle: Duration::ZERO,
+                complete: false,
+            },
             body_open: false,
             ahead: false,
             blocked: false,
@@ -135,11 +146,11 @@ impl Activity {
     /// When to close the connection, if nothing happens before that.
     pub fn deadline(&self) -> Option<Instant> {
         let limit = match self.phase {
-            Phase::Idle if self.blocked => self.stream,
+            Phase::Idle if self.blocked => self.last.idle,
             Phase::Idle => self.idle,
             Phase::Head => self.header,
             Phase::Asked => return None,
-            Phase::Answering => self.stream,
+            Phase::Answering => self.last.idle,
             Phase::Lingering => LINGER,
         };
         Some(self.since + limit)
@@ -178,6 +189,7 @@ impl Activity {
         self.configure(server);
         self.body_open = has_body;
         self.ahead = false;
+        self.last.complete = false;
         self.enter(Phase::Asked, now);
     }
 
@@ -188,14 +200,21 @@ impl Activity {
 
     /// A response starts, with its limit on time without a byte.
     pub fn answering(&mut self, now: Instant, stream: Duration) {
-        self.stream = stream;
+        self.last.idle = stream;
         self.enter(Phase::Answering, now);
     }
 
-    /// The response is complete.
-    pub fn answered(&mut self, now: Instant) {
+    /// The response ended, and is `complete` unless something broke it off.
+    pub fn answered(&mut self, now: Instant, complete: bool) {
+        self.last.complete = complete;
         let phase = if self.ahead { Phase::Head } else { Phase::Idle };
         self.enter(phase, now);
+    }
+
+    /// Whether the last response was complete, and its limit on time without a
+    /// byte.
+    pub fn result(&self) -> (bool, Duration) {
+        (self.last.complete, self.last.idle)
     }
 
     /// The connection is about to close. Returns whether the client may still
@@ -322,7 +341,7 @@ mod tests {
             Asked { body } => activity.asked(now, body, &Server::default()),
             BodyEnded => activity.body_ended(),
             Answering => activity.answering(now, STREAM),
-            Answered => activity.answered(now),
+            Answered => activity.answered(now, true),
             Closing => drop(activity.closing(now)),
         }
     }

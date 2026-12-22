@@ -37,9 +37,9 @@ assuming a fixed renewal date.
 | --- | --- | --- | --- | --- |
 | ACME HTTP-01 | Answer `/.well-known/acme-challenge/` for configured names before redirects or authentication. | Must | 1 | Caddy automates this. nginx offers a separate ACME module and HAProxy 3.2 introduced experimental support. |
 | ACME TLS-ALPN-01 | Prove control of a name on port 443 when port 80 is unavailable. | Must | 1 | Caddy, Traefik and Apache's `mod_md` support it [K], and so does the nginx module. |
-| Certificate storage | Keep keys in `/var/lib/pitu/certs` with mode `0600`, outside site directories. | Must | 1 | Caddy manages local certificate storage. |
+| Certificate storage | Keep keys in `/var/lib/pitu/certs` with mode `0600`, outside site directories. Refuse a key that other users can read. | Must | 1 | Caddy manages local certificate storage. |
 | Short-lived certificates | Renew six-day certificates using ACME Renewal Information (ARI) where available. Otherwise renew with a third of the lifetime left and stagger retries. | Must | 1 | Caddy manages renewal automatically. |
-| TLS defaults | Negotiate TLS 1.2 or 1.3. Assess optional hybrid key exchange (X25519MLKEM768) with rustls [K]. | Must | 1 | Pingora offers several TLS back ends, including rustls. |
+| TLS defaults | Negotiate TLS 1.2 or 1.3. Prefer X25519, and offer the hybrid X25519MLKEM768 to clients without it. Share session tickets between cores. | Must | 1 | Pingora offers several TLS back ends, including rustls. |
 | ACME DNS-01 | Issue wildcard certificates through Cloudflare DNS first, then add a provider hook. | Should | 2 | Pingap supports DNS-01. Caddy uses plugins. HAProxy support is unconfirmed [U]. |
 | Uploaded certificates | Accept a matching certificate and key from the panel for a site. | Should | 2 | HAProxy updates certificates through its Runtime API [K]. |
 | HSTS | Send a one-year policy without preload over HTTPS, as Sokmo does today, and let a site turn it off. | Must | 1 | Traefik sets HSTS through header middleware. |
@@ -52,7 +52,7 @@ assuming a fixed renewal date.
 | Feature | What Pitu will do | Priority | Phase | Other servers |
 | --- | --- | --- | --- | --- |
 | HTTP/1.1 | Accept persistent connections and reuse loopback connections. | Must | 1 | Both Caddy and Pingora support persistent HTTP/1.1 connections. |
-| HTTP/2 | Negotiate HTTP/2 with clients by default through ALPN. | Must | 1 | Pingora handles HTTP/2 on both sides of the proxy. |
+| HTTP/2 | Negotiate HTTP/2 with clients by default through ALPN, with the same request checks and limits as HTTP/1.1. | Must | 1 | Pingora handles HTTP/2 on both sides of the proxy. |
 | HTTP/3 over QUIC | Serve on UDP port 443 and advertise `Alt-Svc` only when that port is reachable. | Must | 1 | Caddy enables it by default [K]. Pingora has no HTTP/3 yet. River is paused. Pingap support is unclear [U]. |
 | WebSocket passthrough | Handle upgrades automatically and allow long idle periods on WebSocket routes. | Must | 1 | nginx needs explicit `Upgrade` and `Connection` headers. |
 | Server-sent events (SSE) | Stream events as they arrive. Honour `text/event-stream` and `X-Accel-Buffering: no`. | Must | 1 | nginx streams when proxy buffering is disabled. |

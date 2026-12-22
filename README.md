@@ -55,14 +55,15 @@ The agent will manage sites and releases locally. Only Pitu will face the intern
 
 **Early development, not for production.** This works today:
 
-- An HTTP/1.1 server that sends each request to the right site and streams in both directions.
+- A server for HTTP/1.1 and HTTP/2 that sends each request to the right site and streams in both directions.
+- HTTPS with certificates from disk, replaced without closing connections.
 - Request checks that refuse malformed or ambiguous requests, tested with hostile input and fuzzing in CI.
 - A configuration check that names the line and column, and a reload that keeps connections open.
 - Limits on size, time and connections, and requests that wait while an application restarts.
 
-HTTPS, HTTP/2 and release switches come next. The [roadmap](docs/roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
+Automatic certificates and release switches come next. The [roadmap](docs/roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
 
-Pitu is built on [hyper](https://hyper.rs) and will use [rustls](https://github.com/rustls/rustls) for TLS. [RFC 0002](docs/rfcs/0002-engine.md) explains the choice. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the name.
+Pitu is built on [hyper](https://hyper.rs) and uses [rustls](https://github.com/rustls/rustls) for TLS. [RFC 0002](docs/rfcs/0002-engine.md) explains the choice. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the name.
 
 ## Try it
 

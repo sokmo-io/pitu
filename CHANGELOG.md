@@ -20,6 +20,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An `id` for each site that stays the same when its domain changes.
 - Pitu raises its limit on open files at startup, and refuses a `max_connections` that does not fit.
 - One single-threaded runtime for each CPU core. Each new connection goes to the core with the fewest, and every limit still holds for the whole server.
+- HTTPS with TLS 1.2 and 1.3 on the addresses in `https`, port 443 by default. Certificates and keys come from `/var/lib/pitu/certs`, or from the folder in `--certificates`. A key that other users can read is refused. A problem with one site never stops the others, and `pitu --check` reports it.
+- HTTP/2 for clients that offer it, with the same request checks and limits as HTTP/1.1, at most 100 open requests for each connection, and an end for clients that open and drop requests.
+- A reload reads the certificates again. New connections get the new ones, and open connections stay.
+- 421 for a request whose host does not belong to the site and certificate of its TLS connection.
+- Session tickets that work on every core. Their keys change every six hours.
+- The option `--listen-https`, beside `--listen`.
 - Property tests and fuzz targets for requests and configurations, run in CI.
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).
@@ -27,6 +33,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Pitu listens on port 443 too, unless `https`, `--listen` or `--listen-https` says otherwise.
+- Trailers after a body are dropped in both directions.
 - Fewer memory allocations for the headers of each request.
 - Release builds optimize the whole program as one unit.
 

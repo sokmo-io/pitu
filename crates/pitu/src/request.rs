@@ -9,9 +9,14 @@ use std::fmt;
 
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::request::Parts;
+use http::uri::Scheme;
 use http::{Method, StatusCode, Uri, Version};
 
 use crate::authority::Authority;
+
+/// The most headers in one request. hyper has the same limit for HTTP/1.1, and
+/// none for HTTP/2.
+pub const MOST_HEADERS: usize = 100;
 
 /// Why a request was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,8 +37,12 @@ pub enum Refusal {
     TransferCoding,
     /// The Connection header asks to drop a header that routing or framing needs.
     InvalidConnection,
-    /// No room is left for the headers Pitu has to add.
+    /// More than [`MOST_HEADERS`], or no room for those Pitu has to add.
     TooManyHeaders,
+    /// The target starts with `https`, but the connection has no TLS.
+    NotSecured,
+    /// The certificate of the connection belongs to other names.
+    OtherCertificate,
     /// No site uses this host.
     UnknownHost,
     /// The body is larger than the site allows.
@@ -52,7 +61,9 @@ impl Refusal {
             | Self::InvalidConnection => StatusCode::BAD_REQUEST,
             Self::Tunnel | Self::TransferCoding => StatusCode::NOT_IMPLEMENTED,
             Self::TooManyHeaders => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
-            Self::UnknownHost => StatusCode::MISDIRECTED_REQUEST,
+            Self::NotSecured | Self::OtherCertificate | Self::UnknownHost => {
+                StatusCode::MISDIRECTED_REQUEST
+            }
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
     }
@@ -70,6 +81,8 @@ impl fmt::Display for Refusal {
             Self::TransferCoding => "the transfer coding is not supported",
             Self::InvalidConnection => "the Connection header names a required header",
             Self::TooManyHeaders => "the request has too many headers",
+            Self::NotSecured => "the request needs a connection with TLS",
+            Self::OtherCertificate => "the connection was opened for another name",
             Self::UnknownHost => "no site uses this host",
             Self::BodyTooLarge => "the body is larger than the site allows",
         })
@@ -89,6 +102,7 @@ impl Error for Refusal {}
 /// Returns the first reason to refuse the request.
 pub fn validate(request: &Parts) -> Result<Authority<'_>, Refusal> {
     check_target(&request.method, &request.uri)?;
+    check_count(&request.headers)?;
     check_body(request.version, &request.headers)?;
     let required = [
         header::HOST,
@@ -114,11 +128,29 @@ fn check_target(method: &Method, uri: &Uri) -> Result<(), Refusal> {
     if method == Method::CONNECT {
         return Err(Refusal::Tunnel);
     }
+    let web = [Scheme::HTTP, Scheme::HTTPS];
+    if uri.scheme().is_some_and(|scheme| !web.contains(scheme)) {
+        return Err(Refusal::InvalidTarget);
+    }
     let whole_server = method == Method::OPTIONS && uri.path() == "*";
     if uri.path().starts_with('/') || whole_server {
         Ok(())
     } else {
         Err(Refusal::InvalidTarget)
+    }
+}
+
+/// HTTP/2 allows one cookie header for each cookie, and Pitu joins them. They
+/// count as one here too, as they do over HTTP/1.1.
+fn check_count(headers: &HeaderMap) -> Result<(), Refusal> {
+    if headers.len() <= MOST_HEADERS {
+        return Ok(());
+    }
+    let cookies = headers.get_all(header::COOKIE).iter().count();
+    if headers.len() - cookies.saturating_sub(1) <= MOST_HEADERS {
+        Ok(())
+    } else {
+        Err(Refusal::TooManyHeaders)
     }
 }
 
@@ -345,6 +377,12 @@ mod tests {
             (Method::OPTIONS, "*", Ok(())),
             (Method::GET, "*", Err(Refusal::InvalidTarget)),
             (Method::GET, "example.com", Err(Refusal::InvalidTarget)),
+            (Method::GET, "HTTPS://example.com/", Ok(())),
+            (
+                Method::GET,
+                "ftp://example.com/",
+                Err(Refusal::InvalidTarget),
+            ),
             (Method::CONNECT, "example.com:443", Err(Refusal::Tunnel)),
             (Method::CONNECT, "/", Err(Refusal::Tunnel)),
         ] {
@@ -355,11 +393,32 @@ mod tests {
     }
 
     #[test]
+    fn cookies_that_http2_split_count_as_one_header() {
+        for (cookies, others, expected) in [
+            (0, 99, Ok(())),
+            (0, 100, Err(Refusal::TooManyHeaders)),
+            (1, 98, Ok(())),
+            (1, 99, Err(Refusal::TooManyHeaders)),
+            (500, 98, Ok(())),
+            (500, 99, Err(Refusal::TooManyHeaders)),
+        ] {
+            let mut headers = vec![("host", "example.com")];
+            headers.extend((0..cookies).map(|_| ("cookie", "a=1")));
+            headers.extend((0..others).map(|_| ("x-a", "1")));
+            let request = request(Version::HTTP_2, "/", &headers);
+            let count = validate(&request).map(drop);
+            assert_eq!(count, expected, "{cookies} and {others}");
+        }
+    }
+
+    #[test]
     fn every_refusal_is_an_error_status() {
         for refusal in [
             Refusal::HostCount,
             Refusal::TransferCoding,
             Refusal::TooManyHeaders,
+            Refusal::NotSecured,
+            Refusal::OtherCertificate,
             Refusal::UnknownHost,
             Refusal::BodyTooLarge,
         ] {

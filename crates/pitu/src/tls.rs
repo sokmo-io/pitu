@@ -1,5 +1,246 @@
-//! Planned TLS termination and certificate management.
+//! TLS settings, the certificate for each name, and the names that a secured
+//! connection may ask for.
 //!
-//! Issue certificates for validated names using ACME HTTP-01 or TLS-ALPN-01.
-//! Renew before expiry and replace the certificate set without interrupting
-//! existing connections. Redirect names also need certificates.
+//! [`certificates`](crate::certificates) reads the files. This module does not
+//! touch a socket.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519, X25519MLKEM768};
+use rustls::crypto::aws_lc_rs::{Ticketer, default_provider};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
+use rustls::server::{
+    NoServerSessionStorage, ProducesTickets, ResolvesServerCert, ResolvesServerCertUsingSni,
+};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use rustls::version::{TLS12, TLS13};
+use rustls::{Error, NamedGroup, ServerConfig};
+
+/// The protocols that Pitu offers after a handshake, best first.
+const PROTOCOLS: [&[u8]; 2] = [b"h2", b"http/1.1"];
+
+/// The groups for the key exchange in Pitu's own order, fastest first. This one
+/// is for every client that knows it.
+///
+/// There are two lists because rustls ranks groups by itself, in whatever order
+/// they are listed: post-quantum ones, then P-384, then the others. P-384 is in
+/// neither list. It costs an extra round trip and several times the processor
+/// time.
+const FIRST: &[&dyn SupportedKxGroup] = &[X25519];
+/// For all other clients. The first of these is safe against quantum computers.
+const OTHERS: &[&dyn SupportedKxGroup] = &[X25519MLKEM768, SECP256R1];
+
+/// What every handshake of a server shares. It lives as long as the server, so
+/// that a reload does not make returning visitors start over.
+#[derive(Debug)]
+pub struct Handshakes {
+    first: Arc<CryptoProvider>,
+    others: Arc<CryptoProvider>,
+    /// One set of keys for all cores. It replaces them every six hours and
+    /// accepts a ticket for twelve hours at most.
+    tickets: Arc<dyn ProducesTickets>,
+    /// For a name without a certificate. It refuses in the words of TLS.
+    refusal: Arc<ServerConfig>,
+}
+
+impl Handshakes {
+    /// Create the first keys for tickets.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the system has no random numbers.
+    pub fn new() -> Result<Self, Error> {
+        let provider = |groups: &[&'static dyn SupportedKxGroup]| {
+            Arc::new(CryptoProvider {
+                kx_groups: groups.to_vec(),
+                ..default_provider()
+            })
+        };
+        let first = provider(FIRST);
+        let tickets = Ticketer::new()?;
+        let nobody = Arc::new(ResolvesServerCertUsingSni::new());
+        Ok(Self {
+            refusal: config(&first, &tickets, nobody)?,
+            others: provider(OTHERS),
+            first,
+            tickets,
+        })
+    }
+
+    /// The algorithms, for reading keys.
+    pub(crate) fn provider(&self) -> &CryptoProvider {
+        &self.first
+    }
+}
+
+fn config(
+    provider: &Arc<CryptoProvider>,
+    tickets: &Arc<dyn ProducesTickets>,
+    resolver: Arc<dyn ResolvesServerCert>,
+) -> Result<Arc<ServerConfig>, Error> {
+    let mut config = ServerConfig::builder_with_provider(Arc::clone(provider))
+        .with_protocol_versions(&[&TLS13, &TLS12])?
+        .with_no_client_auth()
+        .with_cert_resolver(resolver);
+    config.alpn_protocols = PROTOCOLS.map(<[u8]>::to_vec).into();
+    config.ticketer = Arc::clone(tickets);
+    // Tickets do the same without memory on this side.
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    Ok(Arc::new(config))
+}
+
+/// Names that a certificate covers and that belong to its site.
+///
+/// A secured connection may ask for these only. The client checked the
+/// certificate for one of them, and may use the connection for the others. RFC
+/// 9110, section 7.4, wants a server to refuse any other name. Pitu also refuses
+/// a name of another site that shares the certificate, so that one connection
+/// never reaches two sites. A client then opens another one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Names(HashSet<String>);
+
+impl Names {
+    /// Whether a connection for these names may ask for `host`, which is in
+    /// lower case and has no final dot.
+    pub fn allow(&self, host: &str) -> bool {
+        self.0.contains(host)
+    }
+
+    /// Whether there is no name.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl<S: AsRef<str>> FromIterator<S> for Names {
+    fn from_iter<I: IntoIterator<Item = S>>(names: I) -> Self {
+        let names = names.into_iter();
+        Self(
+            names
+                .map(|name| name.as_ref().to_ascii_lowercase())
+                .collect(),
+        )
+    }
+}
+
+/// The certificate of one site, ready for handshakes.
+#[derive(Debug)]
+pub struct Certificate {
+    key: Arc<CertifiedKey>,
+    names: Names,
+    first: Arc<ServerConfig>,
+    others: Arc<ServerConfig>,
+}
+
+impl Certificate {
+    pub(crate) fn new(
+        key: Arc<CertifiedKey>,
+        names: Names,
+        handshakes: &Handshakes,
+    ) -> Result<Self, Error> {
+        let build = |provider| {
+            let resolver = Arc::new(SingleCertAndKey::from(Arc::clone(&key)));
+            config(provider, &handshakes.tickets, resolver)
+        };
+        Ok(Self {
+            first: build(&handshakes.first)?,
+            others: build(&handshakes.others)?,
+            names,
+            key,
+        })
+    }
+
+    pub(crate) fn key(&self) -> &Arc<CertifiedKey> {
+        &self.key
+    }
+
+    /// The names that a connection with this certificate may ask for.
+    pub fn names(&self) -> &Names {
+        &self.names
+    }
+
+    /// The settings for a client that knows these key exchange groups.
+    pub fn settings(&self, groups: Option<&[NamedGroup]>) -> &Arc<ServerConfig> {
+        let first = |groups: &[NamedGroup]| FIRST.iter().any(|own| groups.contains(&own.name()));
+        if groups.is_some_and(first) {
+            &self.first
+        } else {
+            &self.others
+        }
+    }
+}
+
+/// The certificates of one revision.
+#[derive(Debug, Default)]
+pub struct Certificates {
+    names: HashMap<String, Arc<Certificate>>,
+    sites: HashMap<String, Arc<Certificate>>,
+    refusal: Option<Arc<ServerConfig>>,
+}
+
+impl Certificates {
+    pub(crate) fn new(handshakes: &Handshakes) -> Self {
+        Self {
+            refusal: Some(Arc::clone(&handshakes.refusal)),
+            ..Self::default()
+        }
+    }
+
+    /// Use a certificate for the names that it covers.
+    pub(crate) fn insert(&mut self, site: String, certificate: Certificate) {
+        let certificate = Arc::new(certificate);
+        for name in &certificate.names.0 {
+            self.names.insert(name.clone(), Arc::clone(&certificate));
+        }
+        self.sites.insert(site, certificate);
+    }
+
+    /// The certificate of a site, by its id.
+    pub fn of_site(&self, id: &str) -> Option<&Arc<Certificate>> {
+        self.sites.get(id)
+    }
+
+    /// The certificate for the name in a handshake. There is no default, so an
+    /// unknown name never gets the certificate of some site.
+    pub fn find(&self, name: &str) -> Option<&Arc<Certificate>> {
+        self.names.get(name)
+    }
+
+    /// Settings that refuse a handshake.
+    pub fn refusal(&self) -> Option<&Arc<ServerConfig>> {
+        self.refusal.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_compared_in_lower_case_and_in_full() {
+        let names = Names::from_iter(["Example.com", "www.example.com"]);
+        for (host, allowed) in [
+            ("example.com", true),
+            ("www.example.com", true),
+            ("shop.example.com", false),
+            ("example.co", false),
+            ("example.com.", false),
+            ("", false),
+        ] {
+            assert_eq!(names.allow(host), allowed, "{host}");
+        }
+        assert!(!Names::default().allow("example.com"));
+    }
+
+    #[test]
+    fn p_384_is_not_offered() {
+        let offered: Vec<_> = FIRST.iter().chain(OTHERS).map(|own| own.name()).collect();
+        let expected = [
+            NamedGroup::X25519,
+            NamedGroup::X25519MLKEM768,
+            NamedGroup::secp256r1,
+        ];
+        assert_eq!(offered, expected);
+    }
+}

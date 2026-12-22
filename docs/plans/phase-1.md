@@ -22,7 +22,7 @@ A slice that serves traffic also needs an integration test over real sockets.
 
 Slice 1 does not depend on the engine. The others build on hyper. The
 [Linux benchmark](../rfcs/0002-engine.md#how-to-verify) supports that choice on speed and found a memory
-problem with busy HTTP/2 connections, which slice 5 has to solve.
+problem with busy HTTP/2 connections, which [slice 5](#slice-5-in-detail) solves.
 
 | # | Slice | Status | Features it completes | Done when |
 | --- | --- | --- | --- | --- |
@@ -31,7 +31,7 @@ problem with busy HTTP/2 connections, which slice 5 has to solve.
 | 3 | **[RFC for site settings](../rfcs/0004-site-settings.md)**: limits, trusted proxies, path rules and access rules in the schema | [Done](https://github.com/sokmo-io/pitu/pull/26) | None | The RFC is accepted. Slices 4, 9, 10 and 13 to 16 depend on it. |
 | 4 | **Limits** | Done, [#11](https://github.com/sokmo-io/pitu/issues/11) | Timeouts, Request size, Slow requests, Connection caps, Waiting for a restart | Slow, oversized and excess clients are cut off while other clients are served. |
 | 4b | **One runtime for each CPU core** | Done, [#50](https://github.com/sokmo-io/pitu/issues/50) | Worker threads | Limits and counters hold for the whole process. Two cores differ by less than 15% with a few long connections. |
-| 5 | **TLS and HTTP/2** with certificates from disk | [#12](https://github.com/sokmo-io/pitu/issues/12) | TLS defaults, HTTP/2, Certificate storage | Certificates change without closing connections. The request checks pass over HTTP/2. A TLS name and authority for different sites have a tested rule. |
+| 5 | **TLS and HTTP/2** with certificates from disk | Done, [#12](https://github.com/sokmo-io/pitu/issues/12) | TLS defaults, HTTP/2, Certificate storage | Certificates change without closing connections. The request checks pass over HTTP/2. A TLS name and authority for different sites have a tested rule. |
 | 6 | **ACME HTTP-01** and renewal | [#13](https://github.com/sokmo-io/pitu/issues/13) | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
 | 7 | **ACME TLS-ALPN-01** | [#14](https://github.com/sokmo-io/pitu/issues/14) | ACME TLS-ALPN-01 | Issuance works with port 80 closed. |
 | 8 | **Releases** over a local socket, after an RFC for the protocol | [#15](https://github.com/sokmo-io/pitu/issues/15) | Release switch and rollback, Release health check, Local admin API, Configuration on disk, Passive health checks | A switch at 500 requests per second loses none. An unhealthy candidate leaves the old release active. A restart keeps the active port. |
@@ -66,7 +66,7 @@ forwarding header from a client is replaced.
 
 [`server`](../../crates/pitu/src/server.rs) is the only module that uses hyper.
 It is off by default. `pitu --serve <config> --listen <address>` starts it, and
-it is not for production: it has no TLS and no access logs.
+it is not for production: it does not get certificates and has no access logs.
 
 | Event | What happens |
 | --- | --- |
@@ -109,8 +109,6 @@ the `[server]` table.
 - **An answer to a client that is still sending.** Pitu reads on for at most
   5 seconds after a refusal. Closing at once would reset the connection, and a
   browser would show an error in place of the 413.
-- **`https` is not in the schema yet**, because a key exists only when it works. It
-  comes with slice 5.
 
 A client that leaves while its request waits for a restart gives its place back at
 once. The exception is a body that is large or not complete: Pitu does not read the
@@ -136,6 +134,34 @@ thread accepts for all cores.
 - **Release builds** treat the whole program as one unit (`lto = "fat"`). They take
   longer. A panic still unwinds, so it ends one connection and not the server.
 
+## Slice 5 in detail
+
+The [architecture notes](../architecture.md#tls-and-http2) explain the design, and the
+[configuration reference](../configuration.md#https) the files.
+
+| Part | Where |
+| --- | --- |
+| The `https` addresses | [pitu-config](../../crates/pitu-config/src/limits.rs) |
+| Files with certificates and keys | [certificates](../../crates/pitu/src/certificates.rs) |
+| Versions, key exchange, tickets and the names of a connection | [tls](../../crates/pitu/src/tls.rs) |
+| Certificates and routes in one revision | [live](../../crates/pitu/src/live.rs) |
+| The rule for a host on a TLS connection | [proxy](../../crates/pitu/src/proxy.rs) |
+| The handshake, and HTTP/2 with a task for each request | [secured](../../crates/pitu/src/server/secured.rs) |
+| Limits of an HTTP/2 connection, without a clock | [streams](../../crates/pitu/src/streams.rs) |
+| Tests with a client that writes its own frames | [http2](../../crates/pitu/tests/server/http2.rs) |
+
+- **No key for the folder.** RFC 0004 names one folder, so another one is an option of
+  the command line, for development and tests.
+- **Not checked:** the date on which a certificate expires, and the owner of a key.
+  Alerts about dates come with slice 6. The owner matters when the package of phase 2
+  creates the user.
+- **The cap for each visitor** (`max_connections_per_ip`) stays in slice 9, as RFC 0004
+  says. Until then, one visitor can use 100 requests on each connection, up to
+  `max_connections` in total.
+- **Uploads over a long distance.** 64 KiB for each request body bounds memory, but
+  also speed: a client 100 ms away can send at most about 640 KB per second for each
+  request. A larger number needs a change of RFC 0004.
+
 ## Raw socket cases
 
 An engine parses a request before Pitu's checks see it. With hyper 1.13.1,
@@ -155,8 +181,25 @@ problem that these checks exist to prevent. The
 record what the application receives. They fail if a hyper update lets the
 hidden request through, forwards two lengths or keeps the connection open.
 
+## HTTP/2 cases
+
+With hyper 1.13.1 and h2 0.4.21, these requests are reset before Pitu's checks see
+them, which fits RFC 9113:
+
+- `Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding` and `Upgrade`,
+  and `TE` with anything but `trailers`
+- a pseudo-header that is missing, repeated, unknown, or after a normal header
+- a body that does not match its `Content-Length`, and a `Content-Length` that is not
+  a number or has two values
+- a name with an upper-case letter, and a line break or a zero byte in a value
+
+Pitu's checks answer the others with a status, such as a `Host` header that differs
+from `:authority` (400). The [HTTP/2 tests](../../crates/pitu/tests/server/http2.rs) send
+every case and fail if an update of these libraries lets one through.
+
 ## Open decisions
 
-- **Unknown hosts** get 421, as in the prototypes. [RFC 0001](../rfcs/0001-pitu.md#open-questions) leaves the answer open.
+- **Unknown hosts** get 421, as in the prototypes, and a TLS error during a handshake. [RFC 0001](../rfcs/0001-pitu.md#open-questions) leaves the answer open.
+- **Post-quantum key exchange.** Browsers offer X25519 and X25519MLKEM768 together. The order here is the fastest first, so they get X25519. Putting the hybrid first would protect recorded traffic against a future quantum computer, at a cost for each handshake that is not measured yet.
 - **Measured defaults.** RFC 0004 asks whether 1,000 waiting requests suit a server with 1 GB of memory. Slice 4 tests that the number holds, but did not measure memory on such a server.
 - **A port change in a reload** and a release switch can both set a site's port. Slice 8 must define which one wins.

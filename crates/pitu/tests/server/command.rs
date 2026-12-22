@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
@@ -11,6 +12,8 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Instant;
 
+use crate::frames::{Http2, fields};
+use crate::secure::{Certificates, Client, connect};
 use crate::support::{App, PATIENCE, Stop, Wire, free_port, get, header, status};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_pitu");
@@ -97,6 +100,21 @@ impl Drop for Pitu {
         // Already gone unless the test failed.
         let _ = self.process.kill();
     }
+}
+
+/// Serve HTTPS only, with the certificates of a test. Returns its address too.
+fn secured(name: &str, port: u16, certificates: &Certificates) -> (Pitu, SocketAddr) {
+    let config = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.toml"));
+    write(&config, &revision(port));
+    let mut command = Command::new(BINARY);
+    command.arg("--serve").arg(&config);
+    command.arg("--certificates").arg(certificates.path());
+    command.args(["--listen-https", "127.0.0.1:0", "--listen", "127.0.0.1:0"]);
+    let mut pitu = Pitu::launch(&mut command, config);
+    let listening = pitu.message();
+    let address = listening.strip_prefix("Listening on https://").unwrap();
+    let address = address.parse().unwrap();
+    (pitu, address)
 }
 
 fn revision(port: u16) -> String {
@@ -251,12 +269,27 @@ fn the_file_can_name_several_addresses() {
     let app = App::echo("");
     let ports = [free_port(), free_port()];
     let [first, second] = ports;
+    let third = free_port();
     let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join("addresses.toml");
-    let server = format!("[server]\nhttp = ['127.0.0.1:{first}', '[::]:{second}']\n");
+    let server = format!(
+        "[server]\nhttp = ['127.0.0.1:{first}', '[::]:{second}']\nhttps = ['[::]:{third}']\n"
+    );
     fs::write(&config, server.clone() + &revision(app.port)).unwrap();
-    let mut pitu = Pitu::launch(Command::new(BINARY).arg("--serve").arg(&config), config);
-    let listening = pitu.message();
-    assert_eq!(listening, format!("Listening on http://[::]:{second}"));
+    let certificates = Certificates::new("addresses");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let mut command = Command::new(BINARY);
+    command.arg("--serve").arg(&config);
+    command.arg("--certificates").arg(certificates.path());
+    let mut pitu = Pitu::launch(&mut command, config);
+    for address in [
+        format!("http://[::]:{second}"),
+        format!("https://[::]:{third}"),
+    ] {
+        assert_eq!(pitu.message(), format!("Listening on {address}"));
+    }
+    let secured = ([127, 0, 0, 1], third).into();
+    let mut wire = connect(&client.config(), secured, "example.com").unwrap();
+    assert_eq!(wire.ask(get("/")).0, 200);
     assert_eq!(pitu.address.port(), first);
     // The second address accepts IPv4 too, and the application gets IPv4.
     for port in ports {
@@ -269,7 +302,7 @@ fn the_file_can_name_several_addresses() {
     }
 
     // Only a restart changes them. The rest of that file is not used either.
-    let moved = format!("[server]\nhttp = ['127.0.0.1:{first}']\n");
+    let moved = format!("[server]\nhttp = ['127.0.0.1:{first}']\nhttps = ['[::]:{third}']\n");
     let error = pitu.reload(&(moved + &revision(1)));
     assert!(error.contains("Restart Pitu"), "{error}");
     assert_eq!(pitu.message(), "Keeping the previous configuration");
@@ -348,4 +381,87 @@ fn connections_that_do_not_fit_the_open_files_are_refused() {
     }
     let head = Wire::open(pitu.address).head().unwrap();
     assert_eq!(status(&head), 503);
+}
+
+#[test]
+fn a_signal_replaces_the_certificate_without_closing_connections() {
+    let app = App::echo("");
+    let certificates = Certificates::new("command");
+    let old = certificates.issue("example.com", &["example.com"]);
+    let (mut pitu, address) = secured("command", app.port, &certificates);
+    let connect = |client: &Client| connect(&client.config(), address, "example.com");
+    let mut http1 = connect(&old).unwrap();
+    let mut http2 = Http2::connect(&old, address, &[]);
+    let mut requests = 0;
+    let mut check = || {
+        assert_eq!(http1.ask(get("/")).0, 200);
+        assert_eq!(http2.status(&fields("GET", "/")), Some(200));
+        requests += 2;
+        assert_eq!(app.requests().len(), requests);
+    };
+    check();
+    let new = certificates.issue("example.com", &["example.com"]);
+    assert!(pitu.reload(&revision(app.port)).ends_with(": reloaded"));
+    check();
+    assert!(connect(&new).is_ok());
+    assert!(connect(&old).is_err());
+
+    // A key that others can read is refused, and the last one stays.
+    let key = certificates.path().join("example.com.key");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).unwrap();
+    let message = pitu.reload(&revision(app.port));
+    assert!(message.contains("keeps its last certificate"), "{message}");
+    assert!(message.contains("mode 0640"), "{message}");
+    assert!(pitu.message().ends_with(": reloaded"));
+    check();
+    assert!(connect(&new).is_ok());
+}
+
+/// Memory of a process in KiB, as the system counts it.
+fn memory(pitu: &Pitu) -> usize {
+    let id = pitu.process.id().to_string();
+    let listed = Command::new("ps").args(["-o", "rss=", "-p", &id]).output();
+    let listed = String::from_utf8(listed.unwrap().stdout).unwrap();
+    listed.trim().parse().unwrap()
+}
+
+/// Each response has another `Date`, as over many seconds of a busy site, and
+/// fills a read buffer of its own. HTTP/2 remembers the last 60 or so values for
+/// each connection. When those are parts of the buffers, this test fails by far.
+#[test]
+fn busy_http2_connections_do_not_keep_read_buffers() {
+    const CONNECTIONS: usize = 80;
+    const REQUESTS: usize = 80;
+    let count = AtomicUsize::new(0);
+    let app = App::start(move |wire, _| {
+        let number = count.fetch_add(1, Ordering::Relaxed);
+        let body = "a".repeat(7_000);
+        wire.send(format!(
+            "HTTP/1.1 200 OK\r\nDate: {number:029}\r\nContent-Length: 7000\r\n\r\n{body}"
+        ));
+        true
+    });
+    let certificates = Certificates::new("memory");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let (pitu, address) = secured("memory", app.port, &certificates);
+    // Room for every response, so that the test needs no window updates.
+    let settings = [(4, 1 << 20)];
+    let mut open: Vec<_> = (0..CONNECTIONS)
+        .map(|_| Http2::connect(&client, address, &settings))
+        .collect();
+    let mut round = || {
+        for http2 in &mut open {
+            http2.allow(0, 7_000);
+            let stream = http2.get(&fields("GET", "/"));
+            let answer = http2.answer(stream);
+            assert_eq!((answer.status, answer.body.len()), (Some(200), 7_000));
+        }
+    };
+    // Everything that a connection needs once is there after the first round.
+    round();
+    let before = memory(&pitu);
+    (1..REQUESTS).for_each(|_| round());
+    let grown = memory(&pitu).saturating_sub(before);
+    println!("{before} KiB, and {grown} KiB more after {REQUESTS} requests each");
+    assert!(grown < 12 << 10, "{grown} KiB more than {before}");
 }

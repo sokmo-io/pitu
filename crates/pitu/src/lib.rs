@@ -5,6 +5,7 @@
 //! hyper. The other modules do not depend on the engine.
 
 pub mod authority;
+pub mod certificates;
 pub mod config;
 pub mod cores;
 pub mod forwarding;
@@ -19,5 +20,6 @@ pub mod release;
 pub mod request;
 pub mod routing;
 pub mod server;
+pub mod streams;
 pub mod tls;
 pub mod watch;
