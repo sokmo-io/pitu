@@ -29,7 +29,7 @@ problem with busy HTTP/2 connections, which slice 5 has to solve.
 | 1 | **Configuration, routing and request checks**, as a library | [Done](https://github.com/sokmo-io/pitu/pull/6) | Host names, Configuration validation (both phase 0) | Errors give line and column. A failed reload keeps the old revision. Ambiguous requests are refused, and forged forwarding headers never reach the application. |
 | 2 | **HTTP/1.1 server** on a plain listener, with a streaming proxy and reload on `SIGHUP` | [Done](https://github.com/sokmo-io/pitu/pull/7) | HTTP/1.1, Loopback TCP, Server-sent events (SSE), Aliases, Canonical host, Unknown hosts, Forwarded headers, Live reload | The [raw socket cases](#raw-socket-cases) pass. A reload under load drops no connection. Events arrive without buffering. |
 | 3 | **[RFC for site settings](../rfcs/0004-site-settings.md)**: limits, trusted proxies, path rules and access rules in the schema | [Done](https://github.com/sokmo-io/pitu/pull/26) | None | The RFC is accepted. Slices 4, 9, 10 and 13 to 16 depend on it. |
-| 4 | **Limits** | [#11](https://github.com/sokmo-io/pitu/issues/11) | Timeouts, Request size, Slow requests, Connection caps, Waiting for a restart | Slow, oversized and excess clients are cut off while other clients are served. |
+| 4 | **Limits** | Done, [#11](https://github.com/sokmo-io/pitu/issues/11) | Timeouts, Request size, Slow requests, Connection caps, Waiting for a restart | Slow, oversized and excess clients are cut off while other clients are served. |
 | 4b | **One runtime for each CPU core** | [#50](https://github.com/sokmo-io/pitu/issues/50) | Worker threads | Limits and counters hold for the whole process. Two cores differ by less than 15% with a few long connections. |
 | 5 | **TLS and HTTP/2** with certificates from disk | [#12](https://github.com/sokmo-io/pitu/issues/12) | TLS defaults, HTTP/2, Certificate storage | Certificates change without closing connections. The request checks pass over HTTP/2. A TLS name and authority for different sites have a tested rule. |
 | 6 | **ACME HTTP-01** and renewal | [#13](https://github.com/sokmo-io/pitu/issues/13) | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
@@ -66,25 +66,56 @@ forwarding header from a client is replaced.
 
 [`server`](../../crates/pitu/src/server.rs) is the only module that uses hyper.
 It is off by default. `pitu --serve <config> --listen <address>` starts it, and
-it is not for production: it has no TLS, no access logs and few limits.
+it is not for production: it has no TLS and no access logs.
 
 | Event | What happens |
 | --- | --- |
 | A request that Pitu refuses | The connection closes after the answer. |
-| The application is down, or breaks before its response starts | 502. The request is not sent again, even if it is safe to repeat. |
+| The application breaks before its response starts | 502. The request is not sent again, even if it is safe to repeat. |
+| The application is down | The request waits, see [slice 4](#slice-4-in-detail). |
 | The application breaks during a response | The client's connection closes early, so the response never looks complete. |
 | The client leaves | The connection to the application closes too. |
 | `SIGHUP` | The file is loaded again. Connections stay open, and a request that already started keeps its application. |
 | `SIGTERM` or `SIGINT` | No new connections. Unused connections close at once, and open requests get 30 seconds to finish. |
 
 Bodies stream in both directions. When one side is slow, the other waits, and
-Pitu holds only small buffers. The limits so far are 5 seconds to connect to an
-application and hyper's 30 seconds to receive request headers, which also ends
-idle client connections. There is no limit on the size or speed of a body, or on
-the number of connections, until slice 4.
+Pitu holds only small buffers. Slice 4 added the limits and moved the address to
+the `[server]` table.
 
-The address is an option and not part of the schema.
-[RFC 0004](../rfcs/0004-site-settings.md) moves it to the `[server]` table in slice 4.
+## Slice 4 in detail
+
+[RFC 0004](../rfcs/0004-site-settings.md#limits) defines the settings, and the
+[configuration reference](../configuration.md) lists them with every answer.
+
+| Part | Where |
+| --- | --- |
+| Ranges, defaults and the check of open files | [pitu-config](../../crates/pitu-config/src/limits.rs) |
+| Decisions about time and speed, without a clock | [limits](../../crates/pitu/src/limits.rs) |
+| Size of an announced body | [proxy](../../crates/pitu/src/proxy.rs) |
+| The clock, and what happens on a client's socket | [watch](../../crates/pitu/src/watch.rs) |
+| Counters for connections, requests and waiting requests | [load](../../crates/pitu/src/load.rs) |
+| Unused connections to applications | [pool](../../crates/pitu/src/pool.rs) |
+
+- **One timer for each client connection.** It knows whether the connection has no
+  request, a part of a head, or an open response. hyper's own timer cannot tell
+  the first two apart, so it is off.
+- **Pitu connects to applications itself.** hyper-util's client has one connect
+  timeout for all sites, starts connections in the background and gives a
+  request back only in some cases. Pitu opens the connection first and hands
+  over the request when it stands, so a request that waits was never sent.
+- **Counts belong to guards.** Dropping a request gives back its slot, its place in
+  the queue and its connection, in every way a request can end. The tests end
+  requests in 19 ways and check that the counters return.
+- **An answer to a client that is still sending.** Pitu reads on for at most
+  5 seconds after a refusal. Closing at once would reset the connection, and a
+  browser would show an error in place of the 413.
+- **`https` is not in the schema yet**, because a key exists only when it works. It
+  comes with slice 5.
+
+A client that leaves while its request waits for a restart gives its place back at
+once. The exception is a body that is large or not complete: Pitu does not read the
+rest before the application is back, and the end of the connection is behind it. Such
+a request keeps its place until the wait ends, at most `restart_wait_seconds`.
 
 ## Raw socket cases
 
@@ -108,5 +139,5 @@ hidden request through, forwards two lengths or keeps the connection open.
 ## Open decisions
 
 - **Unknown hosts** get 421, as in the prototypes. [RFC 0001](../rfcs/0001-pitu.md#open-questions) leaves the answer open.
-- **Canonical host** only redirects `www` to the primary name, with 308 as in the prototypes. A site whose primary name starts with `www.` needs a schema change for the other direction. [RFC 0004](../rfcs/0004-site-settings.md) replaces `redirect_www` with a list of names in slice 4.
+- **Measured defaults.** RFC 0004 asks whether 1,000 waiting requests suit a server with 1 GB of memory. Slice 4 tests that the number holds, but did not measure memory on such a server.
 - **A port change in a reload** and a release switch can both set a site's port. Slice 8 must define which one wins.

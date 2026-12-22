@@ -85,9 +85,9 @@ fn a_slow_application_slows_the_upload_down() {
         let _ = finished.lock().unwrap().recv_timeout(PATIENCE);
         false
     });
-    let proxy = Proxy::start(app.port);
+    let proxy = Proxy::with_limits(app.port, "body_mib = 10240");
     let mut client = proxy.connect();
-    let length = 1_u64 << 40;
+    let length = 1_u64 << 30;
     client.send(format!(
         "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: {length}\r\n\r\n"
     ));

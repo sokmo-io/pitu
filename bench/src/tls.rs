@@ -20,7 +20,11 @@ use crate::Error;
 fn names(site: &Site) -> Vec<String> {
     site.hosts()
         .map(str::to_ascii_lowercase)
-        .chain(site.www_host().map(|host| host.to_ascii_lowercase()))
+        .chain(
+            site.redirect_from
+                .iter()
+                .map(|host| host.to_ascii_lowercase()),
+        )
         .collect()
 }
 

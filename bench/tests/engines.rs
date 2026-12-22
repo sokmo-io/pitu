@@ -93,7 +93,7 @@ impl Gateway {
         let main = Release::start("main-1", ALWAYS_HEALTHY).await?;
         let shop = Release::start("shop-1", ALWAYS_HEALTHY).await?;
         let config = format!(
-            "[[sites]]\nhost = 'example.com'\naliases = ['example.org']\nredirect_www = true\nport = {}\n\
+            "[[sites]]\nhost = 'example.com'\naliases = ['example.org']\nredirect_from = ['www.example.com']\nport = {}\n\
              [[sites]]\nhost = 'shop.example.com'\nport = {}\n",
             main.port, shop.port
         );

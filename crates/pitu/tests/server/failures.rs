@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread::sleep;
 use std::time::Duration;
 
-use crate::support::{App, PATIENCE, Proxy, Wire, get, header, status};
+use crate::support::{App, PATIENCE, Proxy, Wire, free_port, get, header, status};
 
 /// An application that reports when Pitu closes the connection to it.
 fn watched(
@@ -77,10 +77,8 @@ fn an_interrupted_upload_never_looks_complete() {
 
 #[test]
 fn an_application_that_is_down_gives_502_and_can_come_back() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let proxy = Proxy::start(port);
+    let port = free_port();
+    let proxy = Proxy::with_limits(port, "restart_wait_seconds = 0");
     let mut client = proxy.connect();
     assert_eq!(client.ask(get("/")), (502, "502 Bad Gateway\n".into()));
 

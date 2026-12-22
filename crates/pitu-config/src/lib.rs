@@ -5,7 +5,9 @@
 //! describes the entire server.
 
 mod error;
+mod limits;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
 use std::net::Ipv4Addr;
@@ -14,12 +16,18 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use toml::de::DeTable;
 
-pub use error::{ConfigError, LoadError, Location};
+use limits::{out_of_range, port};
 
-/// All sites in one configuration revision.
+pub use error::{ConfigError, LoadError, Location};
+pub use limits::{Limits, Server};
+
+/// One complete configuration revision.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Settings that apply before Pitu knows the site of a request.
+    #[serde(default)]
+    pub server: Server,
     /// At least one site must be present.
     pub sites: Vec<Site>,
 }
@@ -28,27 +36,37 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
-    /// Primary DNS name and destination of the optional www redirect.
+    /// Stable name for logs and counters. [`Site::id`] fills in the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Primary DNS name and destination of the redirects.
     pub host: String,
     /// Additional DNS names that serve the same site directly.
     #[serde(default)]
     pub aliases: Vec<String>,
-    /// Reserve `www.<host>` and redirect it to the primary name.
+    /// DNS names that redirect to the primary name.
     #[serde(default)]
-    pub redirect_www: bool,
+    pub redirect_from: Vec<String>,
     /// TCP port on 127.0.0.1. The agent cannot select a remote address.
+    #[serde(deserialize_with = "port")]
     pub port: u16,
+    /// How much and how long a request may take.
+    #[serde(default)]
+    pub limits: Limits,
 }
 
 impl Site {
+    /// The `id`, or the host in lower case when the file sets none.
+    pub fn id(&self) -> Cow<'_, str> {
+        match &self.id {
+            Some(id) => Cow::Borrowed(id),
+            None => Cow::Owned(self.host.to_ascii_lowercase()),
+        }
+    }
+
     /// Names that route directly to the application.
     pub fn hosts(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.host.as_str()).chain(self.aliases.iter().map(String::as_str))
-    }
-
-    /// Additional name reserved for redirection, if enabled.
-    pub fn www_host(&self) -> Option<String> {
-        self.redirect_www.then(|| format!("www.{}", self.host))
     }
 }
 
@@ -80,7 +98,7 @@ impl Config {
         }
     }
 
-    /// Check each upstream and ensure every name has one unambiguous route.
+    /// Check every number and ensure every name has one unambiguous route.
     ///
     /// # Errors
     ///
@@ -90,7 +108,28 @@ impl Config {
             .map_err(|invalid| ConfigError::new(invalid.message, None))
     }
 
+    /// Check that a running server can move from this revision to `next`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the addresses differ. Opening and closing listeners
+    /// can fail halfway, so that needs a restart.
+    pub fn check_reload(&self, next: &Self) -> Result<(), ConfigError> {
+        let sorted = |config: &Self| {
+            let mut addresses = config.server.http.clone();
+            addresses.sort_unstable();
+            addresses
+        };
+        if sorted(self) == sorted(next) {
+            return Ok(());
+        }
+        let message = "[server]: a reload cannot change the http addresses. Restart Pitu to \
+                       use the new ones.";
+        Err(ConfigError::new(message.into(), None))
+    }
+
     fn check(&self) -> Result<(), Invalid> {
+        self.server.check()?;
         if self.sites.is_empty() {
             return Err(Invalid {
                 key: Key::Sites,
@@ -99,6 +138,7 @@ impl Config {
         }
 
         let mut names = HashMap::new();
+        let mut ids = HashMap::new();
         for (index, site) in self.sites.iter().enumerate() {
             let number = index + 1;
             let invalid = |field, problem| Invalid {
@@ -109,11 +149,14 @@ impl Config {
                 let problem = "choose a port between 1 and 65535.".into();
                 return Err(invalid(Field::Port, problem));
             }
-            let www = site.www_host();
+            if let Some((key, problem)) = out_of_range(&site.limits.numbers()) {
+                return Err(invalid(Field::Limit(key), problem));
+            }
             let aliases = site.aliases.iter().enumerate();
-            let hosts = std::iter::once((Field::Host, site.host.as_str()))
-                .chain(aliases.map(|(index, alias)| (Field::Alias(index), alias.as_str())))
-                .chain(www.as_deref().map(|www| (Field::RedirectWww, www)));
+            let redirects = site.redirect_from.iter().enumerate();
+            let hosts = std::iter::once((Field::Host, &site.host))
+                .chain(aliases.map(|(index, name)| (Field::Alias(index), name)))
+                .chain(redirects.map(|(index, name)| (Field::RedirectFrom(index), name)));
             for (field, host) in hosts {
                 if !valid_host(host) {
                     let problem = format!(
@@ -125,6 +168,21 @@ impl Config {
                     let problem = format!("the name {host:?} is already in use by site {owner}.");
                     return Err(invalid(field, problem));
                 }
+            }
+            // A default comes from the host, so that is the value to change.
+            let field = site.id.as_ref().map_or(Field::Host, |_| Field::Id);
+            let id = site.id();
+            if !valid_id(&id) {
+                let problem = format!(
+                    "{id:?} is not a valid id. Use 1 to {MAX_NAME} lower-case letters, digits, \
+                     hyphens and dots."
+                );
+                return Err(invalid(field, problem));
+            }
+            if let Some(owner) = ids.insert(id.into_owned(), number) {
+                let id = site.id();
+                let problem = format!("the id {id:?} is already in use by site {owner}.");
+                return Err(invalid(field, problem));
             }
         }
         Ok(())
@@ -138,32 +196,44 @@ struct Invalid {
 }
 
 enum Key {
+    Server(&'static str),
+    Http(usize),
     Sites,
     Site(usize, Field),
 }
 
 #[derive(Clone, Copy)]
 enum Field {
+    Id,
     Host,
     Alias(usize),
-    RedirectWww,
+    RedirectFrom(usize),
     Port,
+    Limit(&'static str),
 }
 
 impl Key {
     /// Read the document again to find the value. Only a refused file pays for this.
     fn locate(&self, input: &str) -> Option<Location> {
         let document = DeTable::parse(input).ok()?;
-        let sites = document.get_ref().get("sites")?;
+        let document = document.get_ref();
+        let site = |index: usize| Some(document.get("sites")?.get_ref().get(index)?.get_ref());
         let value = match *self {
-            Self::Sites => sites,
+            Self::Server(key) => document.get("server")?.get_ref().get(key)?,
+            Self::Http(index) => {
+                let http = document.get("server")?.get_ref().get("http")?;
+                http.get_ref().get(index)?
+            }
+            Self::Sites => document.get("sites")?,
             Self::Site(index, field) => {
-                let site = sites.get_ref().get(index)?.get_ref();
+                let site = site(index)?;
                 match field {
+                    Field::Id => site.get("id")?,
                     Field::Host => site.get("host")?,
-                    Field::Alias(alias) => site.get("aliases")?.get_ref().get(alias)?,
-                    Field::RedirectWww => site.get("redirect_www")?,
+                    Field::Alias(name) => site.get("aliases")?.get_ref().get(name)?,
+                    Field::RedirectFrom(name) => site.get("redirect_from")?.get_ref().get(name)?,
                     Field::Port => site.get("port")?,
+                    Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
                 }
             }
         };
@@ -171,8 +241,18 @@ impl Key {
     }
 }
 
+/// The longest DNS name, and so the longest default id.
+const MAX_NAME: usize = 253;
+
+fn valid_id(id: &str) -> bool {
+    (1..=MAX_NAME).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.'))
+}
+
 fn valid_host(name: &str) -> bool {
-    name.len() <= 253
+    name.len() <= MAX_NAME
         && name.parse::<Ipv4Addr>().is_err()
         && name.split('.').all(|label| {
             (1..=63).contains(&label.len())
@@ -193,7 +273,9 @@ mod tests {
         let config = Config::parse(include_str!("../../../examples/pitu.toml")).unwrap();
         assert_eq!(config.sites.len(), 2);
         assert_eq!(config.sites[1].aliases, Vec::<String>::new());
-        assert!(!config.sites[1].redirect_www);
+        assert_eq!(config.sites[1].redirect_from, Vec::<String>::new());
+        assert_eq!(config.sites[0].id(), "example.com");
+        assert_eq!(config.sites[1].id(), "shop");
         assert_eq!(
             Config::parse(&toml::to_string(&config).unwrap()).unwrap(),
             config
@@ -216,7 +298,7 @@ mod tests {
 
     #[test]
     fn rejects_misspelt_options_and_remote_upstreams() {
-        for field in ["redirect_ww", "address"] {
+        for field in ["redirect_www", "address"] {
             let input = format!("[[sites]]\nhost = 'example.com'\nport = 8000\n{field} = 'remote'");
             assert!(Config::parse(&input).unwrap_err().message().contains(field));
         }
@@ -246,29 +328,17 @@ mod tests {
     }
 
     #[test]
-    fn generated_redirect_must_fit_the_dns_length_limit() {
-        let host = [
-            "a".repeat(63),
-            "b".repeat(63),
-            "c".repeat(63),
-            "d".repeat(61),
-        ]
-        .join(".");
-        let input = format!("[[sites]]\nhost = '{host}'\nport = 65535");
-        let mut config = Config::parse(&input).unwrap();
-        config.sites[0].redirect_www = true;
-        assert!(config.validate().unwrap_err().message().contains("www."));
-    }
-
-    #[test]
     fn all_names_share_one_case_insensitive_namespace() {
-        let base = "[[sites]]\nhost = 'example.com'\nport = 8000\nredirect_www = true\n";
+        let base =
+            "[[sites]]\nhost = 'example.com'\nport = 8000\nredirect_from = ['www.example.com']\n";
         for extra in [
             "aliases = ['EXAMPLE.COM']",
             "aliases = ['shop', 'Shop']",
             "aliases = ['www.example.com']",
             "[[sites]]\nhost = 'WWW.example.com'\nport = 8001",
             "[[sites]]\nhost = 'shop'\nport = 8001\naliases = ['example.com']",
+            "[[sites]]\nhost = 'shop'\nport = 8001\nredirect_from = ['Example.com']",
+            "[[sites]]\nhost = 'shop'\nport = 8001\nredirect_from = ['www.example.com']",
         ] {
             assert!(
                 Config::parse(&format!("{base}{extra}"))
@@ -286,10 +356,11 @@ mod tests {
             ("aliases = ['a', 'b c']", 4, 17, "\"b c\""),
             ("[[sites]]\nhost = 'EXAMPLE.com'\nport = 1", 5, 8, "site 1"),
             ("[[sites]]\nhost = 'a'\nport = 0", 6, 8, "Site 2"),
-            ("[[sites]]\nhost = 'a'\nport = 70000", 6, 8, "70000"),
+            ("[[sites]]\nhost = 'a'\nport = 70000", 6, 8, "1 and 65535"),
             ("[[sites]]\nhost = 'a'", 4, 1, "port"),
             ("prot = 8001", 4, 1, "prot"),
-            ("redirect_www = yes", 4, 16, ""),
+            ("redirect_from = yes", 4, 17, ""),
+            ("redirect_from = ['a', 'EXAMPLE.com']", 4, 23, "site 1"),
             // Columns count characters, so an editor lands on the right one.
             ("aliases = ['é']", 4, 12, "DNS"),
             ("aliases = [ # é\n'www']\nport = 2", 6, 1, "duplicate"),
@@ -300,12 +371,48 @@ mod tests {
             assert!(error.message().contains(message), "{error}");
             assert!(!error.message().contains('\n'), "{error}");
         }
+    }
 
-        let long = [63, 63, 63, 61].map(|length| "a".repeat(length)).join(".");
-        let input = format!("sites = [{{ host = '{long}', port = 1, redirect_www = true }}]");
-        let column = input.find("true").unwrap() + 1;
-        let location = Config::parse(&input).unwrap_err().location();
-        assert_eq!(location, Some(Location { line: 1, column }));
+    #[test]
+    fn an_id_defaults_to_the_host_and_is_unique() {
+        let base = "[[sites]]\nhost = 'Example.com'\nport = 1\n";
+        assert_eq!(Config::parse(base).unwrap().sites[0].id(), "example.com");
+        let named = Config::parse(&format!("{base}id = 'shop-1.eu'")).unwrap();
+        assert_eq!(named.sites[0].id(), "shop-1.eu");
+
+        let long = "a".repeat(254);
+        for id in ["", "Shop", "a b", "a_b", "a/b", "caf\u{e9}", "a\\nb", &long] {
+            let error = Config::parse(&format!("{base}id = \"{id}\"")).unwrap_err();
+            assert!(error.message().contains("not a valid id"), "{error}");
+            assert_eq!(error.location(), Some(Location { line: 4, column: 6 }));
+        }
+        let second = "[[sites]]\nhost = 'b'\nport = 2\nid = ";
+        for (first, second, line) in [
+            ("id = 'x'\n", format!("{second}'x'"), 8),
+            // The default of one site counts too, in either order.
+            ("", format!("{second}'example.com'"), 7),
+            ("id = 'b'\n", "[[sites]]\nhost = 'B'\nport = 2".into(), 6),
+        ] {
+            let error = Config::parse(&format!("{base}{first}{second}")).unwrap_err();
+            assert!(error.message().starts_with("Site 2: the id"), "{error}");
+            assert!(error.message().ends_with("by site 1."), "{error}");
+            assert_eq!(error.location().unwrap().line, line, "{error}");
+        }
+    }
+
+    #[test]
+    fn only_a_restart_changes_the_addresses() {
+        let with = |list: &str| {
+            let site = "[[sites]]\nhost = 'example.com'\nport = 8001";
+            Config::parse(&format!("[server]\nhttp = [{list}]\n{site}")).unwrap()
+        };
+        let current = with("'[::]:80', '127.0.0.1:8080'");
+        let reordered = with("'127.0.0.1:8080', '[::]:80'");
+        assert!(current.check_reload(&reordered).is_ok());
+        for other in ["'[::]:80'", "'[::]:80', '127.0.0.1:8081'"] {
+            let error = current.check_reload(&with(other)).unwrap_err();
+            assert!(error.message().contains("Restart Pitu"), "{error}");
+        }
     }
 
     #[test]
@@ -314,7 +421,7 @@ mod tests {
         assert!(missing.to_string().starts_with("missing.toml: "));
         let error = Config::load(Path::new("Cargo.toml")).unwrap_err();
         assert!(error.to_string().starts_with("Cargo.toml:"), "{error}");
-        assert!(error.to_string().contains("expected `sites`"), "{error}");
+        assert!(error.to_string().contains("`sites`"), "{error}");
     }
 
     #[test]
