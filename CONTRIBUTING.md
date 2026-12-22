@@ -23,7 +23,19 @@ With the toolchain and dependencies cached, set `CARGO_NET_OFFLINE=true`
 to run these checks offline. The separate dependency policy job needs
 cargo-deny and a current advisory database. It runs `cargo deny check` for
 the shipped crates and `cargo deny --config bench/deny.toml check` for the
-whole workspace.
+whole workspace. The fuzz targets have their own policy in `fuzz/deny.toml`.
+
+The tests include a seeded generator for hostile requests and configurations.
+For a longer search, install a nightly toolchain and cargo-fuzz, then run
+
+```sh
+mkdir -p fuzz/corpus/request
+cargo +nightly fuzz run request fuzz/corpus/request fuzz/seeds/request -- -max_total_time=60
+```
+
+The other target is `config`. Both use the checks in
+`crates/pitu/tests/invariants`. When fuzzing finds a problem, add the input as a
+test case with the fix.
 
 ## Propose a change
 

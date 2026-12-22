@@ -1,0 +1,32 @@
+# Policy for the fuzz targets, which are never published or shipped.
+#
+# Run `cargo deny --manifest-path fuzz/Cargo.toml --config fuzz/deny.toml check`
+# from the repository root. It matches ../deny.toml except for one licence.
+[advisories]
+yanked = "deny"
+ignore = []
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+]
+unused-license-exception = "deny"
+exceptions = [
+    # A permissive licence for the copy of LLVM's libFuzzer in this crate.
+    { crate = "libfuzzer-sys", allow = ["NCSA"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
