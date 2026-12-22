@@ -20,7 +20,7 @@ struct Pitu {
     messages: BufReader<ChildStderr>,
     config: PathBuf,
     address: SocketAddr,
-    /// What it said before it started to listen.
+    /// What it said besides the results that the tests wait for.
     notes: Vec<String>,
 }
 
@@ -74,10 +74,17 @@ impl Pitu {
     }
 
     /// Replace the file in one step, as the agent does, and wait for the result.
+    /// Where few files may be open, Pitu says so first, and that goes to `notes`.
     fn reload(&mut self, content: &str) -> String {
         write(&self.config, content);
         self.signal("-HUP");
-        self.message()
+        loop {
+            let message = self.message();
+            if !message.starts_with("max_connections lowered") {
+                return message;
+            }
+            self.notes.push(message);
+        }
     }
 
     fn wait(mut self) -> ExitStatus {
@@ -235,7 +242,7 @@ fn serving_needs_a_valid_file_and_a_free_address() {
             1,
             "none.toml",
         ),
-        (vec!["--serve", example, "--listen", &taken], 1, &taken),
+        (vec!["--serve", in_file, "--listen", &taken], 1, &taken),
         (vec!["--serve", in_file], 1, &taken),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_pitu"))
@@ -339,8 +346,9 @@ fn connections_that_do_not_fit_the_open_files_are_refused() {
     assert!(error.contains("at most 96"), "{error}");
     assert_eq!(pitu.message(), "Keeping the previous configuration");
     assert!(pitu.reload(&stated(96)).ends_with(": reloaded"));
-    assert!(pitu.reload(&revision(app.port)).contains("lowered to 96"));
-    assert!(pitu.message().ends_with(": reloaded"));
+    assert!(pitu.reload(&revision(app.port)).ends_with(": reloaded"));
+    assert_eq!(pitu.notes.len(), 2);
+    assert!(pitu.notes[1].contains("lowered to 96"));
 
     // Every connection really gets its files.
     let mut clients: Vec<_> = (0..96).map(|_| Wire::open(pitu.address)).collect();
