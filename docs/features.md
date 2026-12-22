@@ -35,9 +35,9 @@ assuming a fixed renewal date.
 
 | Feature | What Pitu will do | Priority | Phase | Other servers |
 | --- | --- | --- | --- | --- |
-| ACME HTTP-01 | Answer `/.well-known/acme-challenge/` for configured names before redirects or authentication. | Must | 1 | Caddy automates this. nginx offers a separate ACME module and HAProxy 3.2 introduced experimental support. |
+| ACME HTTP-01 | Answer `/.well-known/acme-challenge/` for configured names before redirects or authentication, and only for a token that Pitu waits for. | Must | 1 | Caddy automates this. nginx offers a separate ACME module and HAProxy 3.2 introduced experimental support. |
 | ACME TLS-ALPN-01 | Prove control of a name on port 443 when port 80 is unavailable. | Must | 1 | Caddy, Traefik and Apache's `mod_md` support it [K], and so does the nginx module. |
-| Certificate storage | Keep keys in `/var/lib/pitu/certs` with mode `0600`, outside site directories. Refuse a key that other users can read. | Must | 1 | Caddy manages local certificate storage. |
+| Certificate storage | Keep keys in `/var/lib/pitu/certs`, and those that Pitu gets itself in `/var/lib/pitu/acme`, with mode `0600` and outside site directories. Refuse a key that other users can read. | Must | 1 | Caddy manages local certificate storage. |
 | Short-lived certificates | Renew six-day certificates using ACME Renewal Information (ARI) where available. Otherwise renew with a third of the lifetime left and stagger retries. | Must | 1 | Caddy manages renewal automatically. |
 | TLS defaults | Negotiate TLS 1.2 or 1.3. Prefer X25519, and offer the hybrid X25519MLKEM768 to clients without it. Share session tickets between cores. | Must | 1 | Pingora offers several TLS back ends, including rustls. |
 | ACME DNS-01 | Issue wildcard certificates through Cloudflare DNS first, then add a provider hook. | Should | 2 | Pingap supports DNS-01. Caddy uses plugins. HAProxy support is unconfirmed [U]. |
@@ -157,7 +157,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | Access logs | Write panel-compatible JSON per site with host, method, path, status, bytes, total and upstream time, client IP, user agent, TLS version, protocol and request ID when present. | Must | 1 | Caddy emits JSON and nginx offers `escape=json` [K]. |
 | Log rotation | Cap disk use with size or time limits, or use journald retention. | Must | 1 | Caddy rotates files [K]. Other servers often use logrotate. |
 | Prometheus metrics | Expose `/metrics` locally. Label series by configured site and keep unknown host names out of labels. | Must | 1 | Caddy offers per-host labels. HAProxy has a built-in exporter. |
-| Certificate alerts | Report renewal failures and impending expiry to the agent for panel or webhook alerts. | Must | 1 | Caddy logs failures. Pingap supports webhooks. |
+| Certificate alerts | Report renewal failures and impending expiry to the agent for panel or webhook alerts, in a [status file](configuration.md#automatic-certificates) and the log. | Must | 1 | Caddy logs failures. Pingap supports webhooks. |
 | Request IDs | Generate `X-Request-Id` when absent, pass it to the app and include it in logs. | Should | 2 | nginx exposes `$request_id`. Envoy and Traefik also use request IDs [K]. |
 | Local status | Return version, uptime, certificate expiry, upstream health and connection counts from `GET /status` on the admin socket. | Should | 2 | HAProxy provides a statistics page. Apache has `mod_status` [K]. |
 | Binary upgrades | Pass listening sockets to the next process or use systemd socket activation while existing requests drain. | Should | 2 | Pingora and Pingap hand sockets to a new process. |

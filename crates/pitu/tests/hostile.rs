@@ -3,8 +3,9 @@
 //! The generator is seeded, so a failure repeats on every machine.
 
 mod invariants;
+mod issue;
 
-use invariants::{check_config, check_request};
+use invariants::{check_certificate, check_config, check_request};
 use pitu::request::MOST_HEADERS;
 
 const ROUNDS: usize = 40_000;
@@ -158,6 +159,20 @@ fn a_request_with_the_most_headers_keeps_the_invariants() {
     };
     assert_eq!(with(MOST_HEADERS), Some(true));
     assert_eq!(with(MOST_HEADERS + 1), Some(false));
+}
+
+#[test]
+fn no_certificate_breaks_an_invariant() {
+    let (certificate, _, _) = issue::issue(&issue::KINDS[0], &["example.com"]);
+    assert!(check_certificate(&certificate));
+    let mut random = Random(0x5eed);
+    let mut accepted = 0;
+    for _ in 0..ROUNDS {
+        let mut input = certificate.clone();
+        random.damage(&mut input);
+        accepted += usize::from(check_certificate(&input));
+    }
+    assert!((1..ROUNDS).contains(&accepted), "{accepted} accepted");
 }
 
 #[test]

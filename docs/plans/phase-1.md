@@ -32,7 +32,7 @@ problem with busy HTTP/2 connections, which [slice 5](#slice-5-in-detail) solves
 | 4 | **Limits** | Done, [#11](https://github.com/sokmo-io/pitu/issues/11) | Timeouts, Request size, Slow requests, Connection caps, Waiting for a restart | Slow, oversized and excess clients are cut off while other clients are served. |
 | 4b | **One runtime for each CPU core** | Done, [#50](https://github.com/sokmo-io/pitu/issues/50) | Worker threads | Limits and counters hold for the whole process. Two cores differ by less than 15% with a few long connections. |
 | 5 | **TLS and HTTP/2** with certificates from disk | Done, [#12](https://github.com/sokmo-io/pitu/issues/12) | TLS defaults, HTTP/2, Certificate storage | Certificates change without closing connections. The request checks pass over HTTP/2. A TLS name and authority for different sites have a tested rule. |
-| 6 | **ACME HTTP-01** and renewal | [#13](https://github.com/sokmo-io/pitu/issues/13) | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
+| 6 | **ACME HTTP-01** and renewal | Done, [#13](https://github.com/sokmo-io/pitu/issues/13) | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
 | 7 | **ACME TLS-ALPN-01** | [#14](https://github.com/sokmo-io/pitu/issues/14) | ACME TLS-ALPN-01 | Issuance works with port 80 closed. |
 | 8 | **Releases** over a local socket, after an RFC for the protocol | [#15](https://github.com/sokmo-io/pitu/issues/15) | Release switch and rollback, Release health check, Local admin API, Configuration on disk, Passive health checks | A switch at 500 requests per second loses none. An unhealthy candidate leaves the old release active. A restart keeps the active port. |
 | 9 | **Trusted proxies** | [#16](https://github.com/sokmo-io/pitu/issues/16) | Trusted proxies, Laravel trusted proxies | Only a configured peer can state the client address. A Laravel app reports the right address and scheme. |
@@ -66,7 +66,7 @@ forwarding header from a client is replaced.
 
 [`server`](../../crates/pitu/src/server.rs) is the only module that uses hyper.
 It is off by default. `pitu --serve <config> --listen <address>` starts it, and
-it is not for production: it does not get certificates and has no access logs.
+it is not for production: it has no access logs.
 
 | Event | What happens |
 | --- | --- |
@@ -152,15 +152,57 @@ The [architecture notes](../architecture.md#tls-and-http2) explain the design, a
 
 - **No key for the folder.** RFC 0004 names one folder, so another one is an option of
   the command line, for development and tests.
-- **Not checked:** the date on which a certificate expires, and the owner of a key.
-  Alerts about dates come with slice 6. The owner matters when the package of phase 2
-  creates the user.
+- **Not checked:** the owner of a key. It matters when the package of phase 2 creates
+  the user. Slice 6 added the check of the dates.
 - **The cap for each visitor** (`max_connections_per_ip`) stays in slice 9, as RFC 0004
   says. Until then, one visitor can use 100 requests on each connection, up to
   `max_connections` in total.
 - **Uploads over a long distance.** 64 KiB for each request body bounds memory, but
   also speed: a client 100 ms away can send at most about 640 KB per second for each
   request. A larger number needs a change of RFC 0004.
+
+## Slice 6 in detail
+
+The [architecture notes](../architecture.md#automatic-certificates) explain the design, and the
+[configuration reference](../configuration.md#automatic-certificates) the settings, the
+schedule and the status file.
+
+| Part | Where |
+| --- | --- |
+| The `[acme]` table | [pitu-config](../../crates/pitu-config/src/acme.rs) |
+| The thread, and which site is next | [acme](../../crates/pitu/src/acme.rs) |
+| Times to renew and to try again, without a clock | [schedule](../../crates/pitu/src/acme/schedule.rs) |
+| One order from start to end, also after a restart | [order](../../crates/pitu/src/acme/order.rs) |
+| Messages to the issuer | [client](../../crates/pitu/src/acme/client.rs) and [http](../../crates/pitu/src/acme/http.rs) |
+| Tokens that Pitu waits for | [challenges](../../crates/pitu/src/acme/challenges.rs) |
+| Files, and the status for the agent | [store](../../crates/pitu/src/acme/store.rs) and [status](../../crates/pitu/src/acme/status.rs) |
+| Dates and names in a certificate | [x509](../../crates/pitu/src/x509.rs) |
+| Tests with an issuer that makes mistakes, and with Pebble | [acme](../../crates/pitu/tests/acme/main.rs) |
+
+**Decision: a small client of our own**, on hyper, rustls and aws-lc-rs, which Pitu has
+already. Compared on 22 December 2026:
+
+| Client | Renewal information, profiles | Why not |
+| --- | --- | --- |
+| instant-acme 0.8.6 | Yes, yes | The best one, active and Apache-2.0. Its renewal information needs the `time` crate. The last `time` for Rust 1.85 has an open advisory (RUSTSEC-2026-0009), and the fixed one needs Rust 1.88, so `cargo deny` or the Rust version would have to give way. It also hides how long a busy issuer wants Pitu to wait. |
+| rustls-acme 0.15.4 | No, no | Brings a second async runtime and its own web client |
+| tokio-rustls-acme 0.11.0 | No, no | Brings reqwest and a `time` that needs Rust 1.88 |
+
+With any of them, Pitu would still need the schedule, the storage, the resumed orders and
+the reports, which are most of this slice. The cost of our own client is that a change of
+the protocol is our work. The [Pebble test](../../crates/pitu/tests/acme/pebble.sh) in CI
+checks it against the test server of Let's Encrypt. Look at instant-acme again when Pitu
+needs a newer Rust.
+
+- **Roots from the system** (`rustls-native-certs`), because the licence of the
+  `webpki-roots` list is not in the policy. The server needs its `ca-certificates` package.
+- **A file for the agent**, not a call. The socket comes with slice 8, and a file also
+  tells about a Pitu that has stopped.
+- **When a person is told.** This answers a question of
+  [RFC 0001](../rfcs/0001-pitu.md#open-questions): after three failures in a row, about
+  half an hour, or at the first failure with less than a quarter of the lifetime left.
+- **Not covered:** an issuer that needs an external account binding, and two processes with
+  one storage folder.
 
 ## Raw socket cases
 

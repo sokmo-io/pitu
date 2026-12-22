@@ -9,12 +9,14 @@ use std::sync::LazyLock;
 
 use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Request, Uri, Version};
+use pitu::acme::Challenges;
 use pitu::config::{Config, Site};
 use pitu::forwarding::Peer;
-use pitu::proxy::{Action, decide};
+use pitu::proxy::{Action, Https, decide};
 use pitu::request::MOST_HEADERS;
 use pitu::routing::{Route, Router};
 use pitu::tls::Names;
+use pitu::x509::Facts;
 
 /// The names of both example sites. One certificate may cover them all.
 static NAMES: LazyLock<Names> = LazyLock::new(|| {
@@ -26,6 +28,21 @@ static NAMES: LazyLock<Names> = LazyLock::new(|| {
 /// The names of a certificate for the first site only.
 static FIRST: LazyLock<Names> =
     LazyLock::new(|| Names::from_iter(["example.com", "www.example.com"]));
+
+/// Pitu waits for one token on one name.
+static CHALLENGES: LazyLock<Challenges> = LazyLock::new(|| {
+    let challenges = Challenges::default();
+    std::mem::forget(challenges.wait("example.com", "token", "answer").unwrap());
+    challenges
+});
+
+fn https() -> Https<'static> {
+    Https {
+        port: Some(443),
+        covers: &|host| NAMES.allow(host),
+        challenges: &CHALLENGES,
+    }
+}
 
 fn peer(names: Option<&Names>) -> Peer<'_> {
     Peer {
@@ -83,7 +100,7 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
     let before = request.clone();
     let peer = peer(Some(&NAMES));
     check_names(&before);
-    let action = match decide(&ROUTER, &mut request, &peer) {
+    let action = match decide(&ROUTER, https(), &mut request, &peer) {
         Ok(action) => action,
         Err(refusal) => {
             let status = refusal.status();
@@ -109,6 +126,7 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
     assert!(lengths + codings <= 1);
 
     match action {
+        Action::Challenge(answer) => check_challenge(&before, &answer, &claims),
         Action::Redirect(location) => {
             assert!(claims.iter().all(|host| host == "www.example.com"));
             let location = location.as_bytes();
@@ -130,7 +148,7 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
             let once = request.headers.clone();
             // The limit is for the client's headers, before Pitu adds its own.
             if once.len() <= MOST_HEADERS {
-                assert_eq!(decide(&ROUTER, &mut request, &peer), Ok(action));
+                assert_eq!(decide(&ROUTER, https(), &mut request, &peer), Ok(action));
                 assert_eq!(request.headers, once, "a second pass changes nothing");
             }
         }
@@ -142,7 +160,7 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
 /// and a target with `https` is never served without TLS.
 fn check_names(request: &Parts) {
     let first = &ROUTER.config().sites[0];
-    match decide(&ROUTER, &mut request.clone(), &peer(Some(&FIRST))) {
+    match decide(&ROUTER, https(), &mut request.clone(), &peer(Some(&FIRST))) {
         Ok(Action::Proxy(site)) => {
             assert_eq!(site, first);
             let claim = request.uri.authority().map(|a| a.as_str().as_bytes());
@@ -152,11 +170,50 @@ fn check_names(request: &Parts) {
         Ok(Action::Redirect(location)) => {
             assert!(location.as_bytes().starts_with(b"https://example.com"));
         }
-        Err(_) => {}
+        Ok(Action::Challenge(_)) | Err(_) => {}
     }
-    if request.uri.scheme_str() == Some("https") {
-        assert!(decide(&ROUTER, &mut request.clone(), &peer(None)).is_err());
+    match decide(&ROUTER, https(), &mut request.clone(), &peer(None)) {
+        Ok(_) if request.uri.scheme_str() == Some("https") => panic!("served without TLS"),
+        Ok(Action::Proxy(_)) => panic!("not sent to HTTPS"),
+        Ok(Action::Redirect(location)) => {
+            let host = Uri::try_from(location.as_bytes());
+            // A path can be too strange for a URL of its own.
+            assert!(host.is_err() || NAMES.allow(host.unwrap().host().unwrap()));
+            assert!(location.as_bytes().starts_with(b"https://"));
+        }
+        Ok(Action::Challenge(_)) | Err(_) => {}
     }
+}
+
+/// Only the exact path on the exact name gets the answer.
+fn check_challenge(request: &Parts, answer: &str, claims: &[String]) {
+    assert_eq!(answer, "answer");
+    assert!(matches!(request.method.as_str(), "GET" | "HEAD"));
+    assert_eq!(request.uri.path(), "/.well-known/acme-challenge/token");
+    assert!(claims.iter().all(|host| host == "example.com"));
+}
+
+/// Check the facts of one certificate.
+///
+/// Returns whether it was accepted.
+pub fn check_certificate(input: &[u8]) -> bool {
+    let Some(facts) = Facts::read(input) else {
+        return false;
+    };
+    assert!(facts.from <= facts.until);
+    assert_eq!(facts.lifetime(), facts.until - facts.from);
+    if let Some(id) = facts.renewal_id() {
+        // It becomes a part of an address.
+        let parts: Vec<_> = id.split('.').collect();
+        assert_eq!(parts.len(), 2);
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+        assert!(
+            parts
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(plain))
+        );
+    }
+    true
 }
 
 fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str) {
@@ -239,6 +296,11 @@ pub fn check_config(input: &str) -> bool {
     }
     let ids: HashSet<_> = config.sites.iter().map(Site::id).collect();
     assert_eq!(ids.len(), config.sites.len());
+    if let Some(acme) = &config.acme {
+        assert!(acme.directory.starts_with("https://"));
+        assert!(acme.storage.is_absolute());
+        assert!(acme.directory_ca.iter().all(|path| path.is_absolute()));
+    }
     let server = &config.server;
     assert!((8..=256).contains(&server.header_kib));
     assert!((1..=60).contains(&server.header_seconds));

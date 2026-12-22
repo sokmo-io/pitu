@@ -301,7 +301,7 @@ The rows on uploads, time limits and repeated `GET` requests go into the parity 
 | Slice | Adds |
 | --- | --- |
 | 4 Limits | `[server]` without `max_connections_per_ip`, `limits`, `restart_wait_seconds`, `redirect_from`, `id` |
-| 6 ACME | `[acme]`: the account email, the directory address for tests and the storage folder. That slice settles the details. |
+| 6 ACME | `[acme]`: `email`, `directory`, `profile`, `storage`, and `directory_ca` for a test server. The table turns automatic certificates on. The [reference](../configuration.md#automatic-certificates) has the details. |
 | 9 Trusted proxies | `max_connections_per_ip`, `[networks]`, `trusted_proxies` |
 | 10 Paths | `paths` with `prefix`, `exact`, `port`, `limits` and `block`, and the normal form |
 | 13 Access | `access`, `public`, `users`, `sensitive_paths` |

@@ -94,7 +94,12 @@ pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the sys
 
 ## HTTPS
 
-Pitu reads the certificate of each site from `/var/lib/pitu/certs`. There is no key for this in the file. `--certificates <folder>` names another folder. Pitu does not get or renew certificates yet, so put them there yourself.
+A site gets its certificate in one of two ways:
+
+- **By itself**, from Let's Encrypt or another issuer. Add an [`[acme]`](#automatic-certificates) table.
+- **From your own files**, as below. Your files always win, and Pitu then asks for no certificate for that site.
+
+Pitu reads your files from `/var/lib/pitu/certs`. There is no key for this in the file. `--certificates <folder>` names another folder.
 
 | File | Content | Mode |
 | --- | --- | --- |
@@ -111,13 +116,86 @@ A problem with one site never stops the others. Pitu says what is wrong, and nev
 Site shop has no HTTPS: /var/lib/pitu/certs/shop.key: other users can use this key (mode 0644). Set the mode to 0600, and replace the key if someone else may have read it
 ```
 
-A site without a certificate still answers over plain HTTP. Pitu does not redirect HTTP to HTTPS yet.
+**From HTTP to HTTPS.** As soon as a name has a certificate, plain HTTP for it answers 308 to the same address with `https`. A name without one still works over plain HTTP. So a new site works before its first certificate, and an expired certificate does not switch the site back to plain HTTP. The address has the port of the first `https` address, unless that is 443.
+
+If something in front of Pitu ends TLS and asks Pitu over plain HTTP, this redirect goes around in circles. Let it use HTTPS to Pitu until [trusted proxies](https://github.com/sokmo-io/pitu/issues/16) work.
 
 **What a client gets.** TLS 1.3 if it can, or else 1.2, and HTTP/2 if it can, or else HTTP/1.1. A client that asks for a name without a certificate, or for no name, gets a TLS error and never the certificate of another site.
 
 **One connection, several names.** A client may use one connection for more than one name. Pitu allows the names of one site that its certificate covers. Any other name gets 421, which tells a browser to try again on a new connection. [The rule](architecture.md#names-on-a-tls-connection) has the details.
 
 **HTTP/2 limits.** One connection can have 100 open requests, and Pitu holds at most 64 KiB of each request body. All limits of a site and of the server count for each request, as over HTTP/1.1. These two numbers are not settings.
+
+## Automatic certificates
+
+```toml
+[acme]
+email = "admin@example.com"
+```
+
+With this table Pitu gets a certificate for every site and renews it. **By adding it you accept the terms of the issuer.** Without it, Pitu contacts nobody. An empty table is enough.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `email` | None | Where the issuer may write to you about the account |
+| `directory` | `https://acme-v02.api.letsencrypt.org/directory` | The address of the issuer. It must start with `https://`. |
+| `profile` | None | The kind of certificate, if the issuer offers more than one. `shortlived` at Let's Encrypt is valid for about six days. |
+| `storage` | `/var/lib/pitu/acme` | Folder for the account, the certificates and the state of each site. An absolute path. |
+| `directory_ca` | None | For a test server only: a PEM file with the authority that signed the certificate of the `directory`. The authorities of the system do not count then. An absolute path. |
+
+To try it, use `https://acme-staging-v02.api.letsencrypt.org/directory`. Its limits are much higher, but browsers do not trust its certificates.
+
+**What it needs.** The issuer checks each name with a request to port 80 (HTTP-01). So every name must lead to this server, and port 80 must be open. Pitu must serve both HTTP and HTTPS. `host`, `aliases` and `redirect_from` share one certificate. A name without a dot, such as `localhost`, is left out.
+
+**When Pitu renews.**
+
+- In the window that the issuer suggests ([RFC 9773](https://www.rfc-editor.org/rfc/rfc9773)), but never with less than a sixth of the lifetime left.
+- Without a suggestion, with a third of the lifetime left, or a little earlier so that sites do not renew together. For six days that is two days before the end, and for 90 days it is 30.
+
+**When something fails.** Pitu tries again after 10 minutes, then waits twice as long each time, up to 6 hours, plus a random part of up to a quarter. If the issuer names a time, Pitu waits for that. The old certificate stays in use. An order that was open when Pitu stopped goes on after a restart. A reload tries failed sites again at once, if the last attempt is at least 15 minutes old.
+
+If the issuer refuses only some names, the others get a certificate. Pitu asks for the missing ones again after a day.
+
+**How you learn of it.** Pitu writes one line for each new certificate and each failure:
+
+```text
+Site shop: the certificate was not renewed (3 failures in a row): shop.example.com: 203.0.113.7: Connection refused. It expires in 46 hours. Next attempt in 44 minutes. Please check this site.
+```
+
+`status.json` in the `storage` folder has the same for programs. Pitu replaces the whole file at each change, so a reader never sees half of one. All times are seconds since 1970.
+
+```json
+{
+  "version": 1,
+  "updated_at": 1797931800,
+  "sites": [
+    {
+      "id": "shop",
+      "state": "failing",
+      "names": ["shop.example.com"],
+      "missing": [],
+      "expires_at": 1798097400,
+      "renew_at": 1797924600,
+      "failures": 3,
+      "error": "shop.example.com: 203.0.113.7: Connection refused",
+      "next_attempt_at": 1797934440
+    }
+  ]
+}
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `waiting` | A name has no certificate yet, and nothing failed |
+| `valid` | Every name has a certificate |
+| `retrying` | Something failed. There is time, and Pitu tries again. |
+| `failing` | Please look at it: three failures in a row, a failure with less than a quarter of the lifetime left (at most 21 days), or an expired certificate |
+
+A site with your own files is not in this list.
+
+**The storage folder.** Only the user that runs Pitu can read it, and Pitu refuses a folder that others can write to. Keep it when you move or update the server: without it Pitu must order every certificate again, and Let's Encrypt allows only five a week for the same names. Two running Pitu processes must not share a folder. The files of a site that you remove stay.
+
+**Not possible yet:** port 443 for the check ([#14](https://github.com/sokmo-io/pitu/issues/14)), wildcard names ([#31](https://github.com/sokmo-io/pitu/issues/31)), and issuers that need an external account binding.
 
 ## Checking a file
 
@@ -137,7 +215,7 @@ A number outside its range is an error too, and the message names the range:
 pitu.toml:5:12: Site 1: body_mib must be from 1 to 10240.
 ```
 
-The check also looks at the [certificates](#https). It prints every problem with them as an error message, but the exit code stays 0, because the file is valid and the other sites work. It does not look at the date on which a certificate expires, contact applications or look at DNS.
+The check also looks at the [certificates](#https). It prints every problem with them as an error message, but the exit code stays 0, because the file is valid and the other sites work. A certificate that has expired, or is not valid yet, is one of them. The check does not contact applications or an issuer, and does not look at DNS. With `[acme]`, a site that has no certificate yet is not a problem.
 
 ## Reloading
 
@@ -147,6 +225,7 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 - A request that waits for a restart keeps waiting for the port it started with.
 - New limits apply from the next request on a connection. `header_kib` applies to new connections.
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
+- A new or changed site gets its certificate after the reload, without another signal.
 - If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked.
 - The addresses in `http` and `https` cannot change. Pitu refuses such a file and asks for a restart.
 - If anything is wrong in the file, nothing changes and the previous version stays active.
@@ -164,11 +243,11 @@ Write a new version to another file and rename it into place, so Pitu never read
 
 | Option | What it does |
 | --- | --- |
-| `--certificates <folder>` | Reads certificates from this folder instead of `/var/lib/pitu/certs`. Works with both commands. |
+| `--certificates <folder>` | Reads your own certificates from this folder instead of `/var/lib/pitu/certs`. Works with both commands. |
 | `--listen <address>` | Serves plain HTTP on this address |
 | `--listen-https <address>` | Serves HTTPS on this address |
 
-With `--listen` or `--listen-https`, Pitu uses no address from the file. With only `--listen` there is no HTTPS and Pitu reads no certificates.
+With `--listen` or `--listen-https`, Pitu uses no address from the file. With only `--listen` there is no HTTPS, and Pitu reads and requests no certificates.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -182,7 +261,8 @@ With `--listen` or `--listen-https`, Pitu uses no address from the file. With on
 
 | Status | Why |
 | --- | --- |
-| 308 | The request used a name in `redirect_from` |
+| 200 | A check by the issuer of certificates, only for a token that Pitu waits for at that moment |
+| 308 | The request used a name in `redirect_from`, or plain HTTP for a name that [has a certificate](#https) |
 | 400 | The request is malformed, or could be read in two ways |
 | 408 | The client sent its body too slowly |
 | 413 | The body is larger than `body_mib` |

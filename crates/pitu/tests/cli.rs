@@ -42,19 +42,22 @@ fn the_check_reports_certificates_and_still_succeeds() {
     let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-certs");
     let _ = std::fs::create_dir(folder);
     std::fs::write(format!("{folder}/shop.crt"), "nonsense").unwrap();
-    let output = run(&[
-        "--check",
-        "../../examples/pitu.toml",
-        "--certificates",
-        folder,
-    ]);
-    assert!(output.status.success());
-    let problems = String::from_utf8(output.stderr).unwrap();
-    let expected = format!(
-        "Site example.com has no HTTPS: {folder}/example.com.crt: it does not exist\n\
-         Site shop has no HTTPS: {folder}/shop.crt: there is no valid PEM certificate in it\n"
+    let sites = "[[sites]]\nhost = 'example.com'\nport = 8001\n\
+                 [[sites]]\nid = 'shop'\nhost = 'shop.example.com'\nport = 8002\n";
+    let missing =
+        format!("Site example.com has no HTTPS: {folder}/example.com.crt: it does not exist\n");
+    let broken = format!(
+        "Site shop has no HTTPS: {folder}/shop.crt: there is no valid PEM certificate in it\n"
     );
-    assert_eq!(problems, expected);
+    let storage = format!("[acme]\nstorage = '{folder}/acme'\n");
+    // With `[acme]`, a site without files is not a problem.
+    for (start, expected) in [("", missing + &broken), (&storage, broken.clone())] {
+        let file = format!("{folder}/pitu.toml");
+        std::fs::write(&file, format!("{start}{sites}")).unwrap();
+        let output = run(&["--check", &file, "--certificates", folder]);
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
+    }
 }
 
 #[test]

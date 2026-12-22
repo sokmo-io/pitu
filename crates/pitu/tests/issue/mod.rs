@@ -21,6 +21,7 @@ const TEXT: u8 = 0x0c;
 const EC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
 const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
 const OTHER_NAMES: &[u8] = &[0x55, 0x1d, 0x11];
+const AUTHORITY_KEY: &[u8] = &[0x55, 0x1d, 0x23];
 
 /// A type of key, with the names of its curve and its signatures.
 #[derive(Debug)]
@@ -54,7 +55,7 @@ pub fn issue(kind: &Kind, names: &[&str]) -> (Vec<u8>, String, String) {
             let pair = EcdsaKeyPair::from_pkcs8(algorithm, key.as_ref()).unwrap();
             let kind = part(SEQUENCE, &[&object(EC_KEY), &object(curve)]);
             let signature = part(SEQUENCE, &[&object(signature)]);
-            let body = body(&signature, &kind, pair.public_key().as_ref(), names);
+            let body = body(&signature, &kind, pair.public_key().as_ref(), names, &LONG);
             let signed = pair.sign(&random, &body).unwrap();
             (certificate(&body, &signature, signed.as_ref()), key)
         }
@@ -62,7 +63,7 @@ pub fn issue(kind: &Kind, names: &[&str]) -> (Vec<u8>, String, String) {
             let key = Ed25519KeyPair::generate_pkcs8(&random).unwrap();
             let pair = Ed25519KeyPair::from_pkcs8(key.as_ref()).unwrap();
             let kind = part(SEQUENCE, &[&object(&[0x2b, 0x65, 0x70])]);
-            let body = body(&kind, &kind, pair.public_key().as_ref(), names);
+            let body = body(&kind, &kind, pair.public_key().as_ref(), names, &LONG);
             let signed = pair.sign(&body);
             (certificate(&body, &kind, signed.as_ref()), key)
         }
@@ -71,32 +72,74 @@ pub fn issue(kind: &Kind, names: &[&str]) -> (Vec<u8>, String, String) {
     (der, text, pem("PRIVATE KEY", key.as_ref()))
 }
 
+/// A certificate in PEM that an authority with a PKCS #8 key issues for the
+/// P-256 key of someone else. The dates are in the format `20261228100000Z`.
+#[allow(dead_code, reason = "not every test has an authority")]
+pub fn issue_for(
+    authority: &[u8],
+    public: &[u8],
+    names: &[&str],
+    dates: [&str; 2],
+    serial: u8,
+) -> String {
+    let Kind::Ecdsa(algorithm, curve, signature) = &KINDS[0] else {
+        unreachable!()
+    };
+    let random = SystemRandom::new();
+    let pair = EcdsaKeyPair::from_pkcs8(algorithm, authority).unwrap();
+    let object = |name: &[u8]| part(OBJECT, &[name]);
+    let kind = part(SEQUENCE, &[&object(EC_KEY), &object(curve)]);
+    let signature = part(SEQUENCE, &[&object(signature)]);
+    let facts = Facts {
+        dates: dates.map(|date| (0x18, date)),
+        serial,
+    };
+    let body = body(&signature, &kind, public, names, &facts);
+    let signed = pair.sign(&random, &body).unwrap();
+    pem(
+        "CERTIFICATE",
+        &certificate(&body, &signature, signed.as_ref()),
+    )
+}
+
+struct Facts<'a> {
+    dates: [(u8, &'a str); 2],
+    serial: u8,
+}
+
+/// For tests that are not about dates.
+const LONG: Facts<'_> = Facts {
+    dates: [(0x17, "750101000000Z"), (0x18, "40960101000000Z")],
+    serial: 1,
+};
+
 /// Everything that the signature covers.
-fn body(signature: &[u8], kind: &[u8], key: &[u8], names: &[&str]) -> Vec<u8> {
+fn body(signature: &[u8], kind: &[u8], key: &[u8], names: &[&str], facts: &Facts<'_>) -> Vec<u8> {
     let name = [part(OBJECT, &[COMMON_NAME]), part(TEXT, &[b"test"])].concat();
     let name = part(SEQUENCE, &[&part(SET, &[&part(SEQUENCE, &[&name])])]);
-    let dates = [
-        part(0x17, &[b"750101000000Z"]),
-        part(0x18, &[b"40960101000000Z"]),
-    ];
+    let dates = facts
+        .dates
+        .map(|(kind, date)| part(kind, &[date.as_bytes()]));
     let names: Vec<_> = names
         .iter()
         .map(|name| part(0x82, &[name.as_bytes()]))
         .collect();
     let names = part(OCTETS, &[&part(SEQUENCE, &[&names.concat()])]);
     let names = part(SEQUENCE, &[&part(OBJECT, &[OTHER_NAMES]), &names]);
+    let authority = part(OCTETS, &[&part(SEQUENCE, &[&part(0x80, &[b"authority"])])]);
+    let authority = part(SEQUENCE, &[&part(OBJECT, &[AUTHORITY_KEY]), &authority]);
     part(
         SEQUENCE,
         &[
             // Version 3, and a serial number.
             &part(0xa0, &[&part(INTEGER, &[&[2]])]),
-            &part(INTEGER, &[&[1]]),
+            &part(INTEGER, &[&[facts.serial]]),
             signature,
             &name,
             &part(SEQUENCE, &[&dates.concat()]),
             &name,
             &part(SEQUENCE, &[kind, &part(BITS, &[&[0], key])]),
-            &part(0xa3, &[&part(SEQUENCE, &[&names])]),
+            &part(0xa3, &[&part(SEQUENCE, &[&names, &authority])]),
         ],
     )
 }

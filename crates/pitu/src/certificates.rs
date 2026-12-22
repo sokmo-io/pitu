@@ -4,6 +4,9 @@
 //! the certificate and its chain, and `shop.key` with the private key. A
 //! problem with the files of one site leaves the others alone.
 //!
+//! A site without these files uses the certificate that [`acme`](crate::acme)
+//! got for it, if the configuration turns that on.
+//!
 //! No message contains anything from inside a file. Errors of the PEM reader
 //! can quote a line, so they are never passed on.
 
@@ -13,16 +16,20 @@ use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustls::client::verify_server_name;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::server::ParsedCertificate;
 use rustls::sign::CertifiedKey;
 use rustls::{Error, InconsistentKeys};
 
+use crate::acme;
 use crate::config::{Config, Site};
 use crate::tls::{Certificate, Certificates, Handshakes, Names};
+use crate::x509::Facts;
 
 /// Where certificates are, unless the operator names another folder.
 pub const FOLDER: &str = "/var/lib/pitu/certs";
@@ -54,60 +61,129 @@ impl Folder {
     pub fn load(&self, config: &Config, last: &Certificates) -> (Certificates, Vec<Problem>) {
         let mut certificates = Certificates::new(&self.handshakes);
         let mut problems = Vec::new();
+        let missing = self.missing(config);
         // One message instead of the same one for every site.
-        let missing = fs::metadata(&self.path).err();
-        if let Some(error) = &missing {
+        if let Some(kind) = missing {
             problems.push(Problem {
                 subject: Subject::AllSites,
                 path: self.path.clone(),
-                fault: Fault::Unreadable(error.kind()),
+                fault: Fault::Unreadable(kind),
             });
         }
         for site in &config.sites {
-            let id = site.id();
-            let old = last.of_site(&id).map(|old| Arc::clone(old.key()));
-            let read = if missing.is_some() {
-                None
-            } else {
-                match self.read(&id, site) {
-                    Ok(key) => Some(key),
-                    Err((path, fault)) => {
-                        let subject = if old.is_some() {
-                            Subject::KeepsLast(id.to_string())
-                        } else {
-                            Subject::NoHttps(id.to_string())
-                        };
-                        problems.push(Problem {
-                            subject,
-                            path,
-                            fault,
-                        });
-                        None
-                    }
-                }
-            };
-            let Some(key) = read.or(old) else { continue };
-            let (names, others) = covered(&key, site);
-            if !others.is_empty() {
-                problems.push(Problem {
-                    subject: Subject::Names(id.to_string(), others),
-                    path: self.file(&id, "crt"),
-                    fault: Fault::NotCovered,
-                });
-            }
-            if names.is_empty() {
-                continue;
-            }
-            match Certificate::new(key, names, &self.handshakes) {
-                Ok(certificate) => certificates.insert(id.into_owned(), certificate),
-                Err(_) => problems.push(Problem {
-                    subject: Subject::NoHttps(id.to_string()),
-                    path: self.file(&id, "key"),
-                    fault: Fault::Unusable,
-                }),
+            let read = missing.is_none();
+            let certificate = self.site(config, site, last, read, &mut problems);
+            if let Some(certificate) = certificate {
+                certificates.insert(site.id().into_owned(), certificate);
             }
         }
         (certificates, problems)
+    }
+
+    /// Read the certificate of one site again, by its id. The other sites keep
+    /// theirs.
+    pub(crate) fn refresh(
+        &self,
+        config: &Config,
+        last: &Certificates,
+        id: &str,
+    ) -> (Certificates, Vec<Problem>) {
+        let mut certificates = last.clone();
+        let mut problems = Vec::new();
+        if let Some(site) = config.sites.iter().find(|site| site.id() == id) {
+            let certificate = self.site(config, site, last, true, &mut problems);
+            certificates.remove(id);
+            if let Some(certificate) = certificate {
+                certificates.insert(id.to_owned(), certificate);
+            }
+        }
+        (certificates, problems)
+    }
+
+    /// Why the folder cannot be read, if that is a problem. With automatic
+    /// certificates, nobody has to create it.
+    fn missing(&self, config: &Config) -> Option<io::ErrorKind> {
+        let kind = fs::metadata(&self.path).err()?.kind();
+        let optional = config.acme.is_some() && kind == io::ErrorKind::NotFound;
+        (!optional).then_some(kind)
+    }
+
+    /// Whether the operator put a file for a site into the folder. When in
+    /// doubt it is yes, and Pitu asks nobody for a certificate.
+    pub(crate) fn provides(&self, id: &str) -> bool {
+        ["crt", "key"].iter().any(|ending| {
+            fs::symlink_metadata(self.file(id, ending))
+                .map_or_else(|error| error.kind() != io::ErrorKind::NotFound, |_| true)
+        })
+    }
+
+    fn site(
+        &self,
+        config: &Config,
+        site: &Site,
+        last: &Certificates,
+        read: bool,
+        problems: &mut Vec<Problem>,
+    ) -> Option<Certificate> {
+        let id = site.id();
+        let old = last.of_site(&id).map(|old| Arc::clone(old.key()));
+        let automatic = config.acme.as_ref().filter(|_| !self.provides(&id));
+        let source = match automatic {
+            Some(acme) => acme::certificate_file(&acme.storage, &id),
+            None => self.file(&id, "crt"),
+        };
+        let found = match automatic {
+            _ if !read => None,
+            Some(_) => self.automatic(&source).transpose(),
+            None => Some(self.read(&id, site)),
+        };
+        let found = match found {
+            Some(Err((path, fault))) => {
+                let subject = if old.is_some() {
+                    Subject::KeepsLast(id.to_string())
+                } else {
+                    Subject::NoHttps(id.to_string())
+                };
+                problems.push(Problem {
+                    subject,
+                    path,
+                    fault,
+                });
+                None
+            }
+            Some(Ok(key)) => Some(key),
+            None => None,
+        };
+        let key = found.or(old)?;
+        let (names, others) = covered(&key, site);
+        // Pitu itself takes care of names that an automatic certificate lacks.
+        if !others.is_empty() && automatic.is_none() {
+            problems.push(Problem {
+                subject: Subject::Names(id.to_string(), others),
+                path: source.clone(),
+                fault: Fault::NotCovered,
+            });
+        }
+        if names.is_empty() {
+            return None;
+        }
+        if let Some(fault) = out_of_date(&key) {
+            problems.push(Problem {
+                subject: Subject::OutOfDate(id.to_string()),
+                path: source.clone(),
+                fault,
+            });
+        }
+        let certificate = Certificate::new(key, names, &self.handshakes);
+        if certificate.is_err() {
+            let path = automatic.map_or_else(|| self.file(&id, "key"), |_| source);
+            problems.push(Problem {
+                subject: Subject::NoHttps(id.to_string()),
+                path,
+                fault: Fault::Unusable,
+            });
+        }
+        certificate.ok()
     }
 
     /// An id has only lower-case letters, digits, hyphens and dots, so with an
@@ -118,16 +194,18 @@ impl Folder {
 
     fn read(&self, id: &str, site: &Site) -> Result<Arc<CertifiedKey>, (PathBuf, Fault)> {
         let path = self.file(id, "crt");
-        let chain = read(&path, false).and_then(|text| chain(&text));
+        let chain = read(&path, false).and_then(|text| {
+            // This file may be open to everyone, so a key in it is a leak.
+            if text.windows(12).any(|part| part == b"PRIVATE KEY-") {
+                return Err(Fault::KeyInChain);
+            }
+            chain(&text)
+        });
         let chain = chain.map_err(|fault| (path, fault))?;
         let path = self.file(id, "key");
         let key = read(&path, true).and_then(|text| {
             let key = private_key(&text)?;
-            let provider = self.handshakes.provider();
-            CertifiedKey::from_der(chain, key, provider).map_err(|error| match error {
-                Error::InconsistentKeys(InconsistentKeys::KeyMismatch) => Fault::OtherKey,
-                _ => Fault::Unusable,
-            })
+            certified(chain, key, self.handshakes.provider())
         });
         let key = key.map_err(|fault| (path, fault))?;
         // The files of another site by mistake. The last certificate is better.
@@ -136,10 +214,25 @@ impl Folder {
         }
         Ok(Arc::new(key))
     }
+
+    /// The certificate that Pitu got for a site, with its key in one file.
+    /// There is none until the first one is issued.
+    fn automatic(&self, path: &Path) -> Result<Option<Arc<CertifiedKey>>, (PathBuf, Fault)> {
+        let text = match read(path, true) {
+            Err(Fault::Unreadable(io::ErrorKind::NotFound)) => return Ok(None),
+            text => text,
+        };
+        let key = text.and_then(|text| {
+            let key = private_key(&text)?;
+            certified(chain(&text)?, key, self.handshakes.provider())
+        });
+        key.map(|key| Some(Arc::new(key)))
+            .map_err(|fault| (path.to_owned(), fault))
+    }
 }
 
 /// Read a small file. A private one must not be open to other users.
-fn read(path: &Path, private: bool) -> Result<Vec<u8>, Fault> {
+pub(crate) fn read(path: &Path, private: bool) -> Result<Vec<u8>, Fault> {
     let unreadable = |error: io::Error| Fault::Unreadable(error.kind());
     let check = |metadata: Metadata| {
         let mode = metadata.permissions().mode() & 0o777;
@@ -166,11 +259,8 @@ fn read(path: &Path, private: bool) -> Result<Vec<u8>, Fault> {
     }
 }
 
-fn chain(text: &[u8]) -> Result<Vec<CertificateDer<'static>>, Fault> {
-    // This file may be open to everyone, so a key in it is a leak.
-    if text.windows(12).any(|part| part == b"PRIVATE KEY-") {
-        return Err(Fault::KeyInChain);
-    }
+/// The certificates in a PEM text. The first one has to be readable.
+pub(crate) fn chain(text: &[u8]) -> Result<Vec<CertificateDer<'static>>, Fault> {
     let chain: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(text).collect();
     let chain = chain.map_err(|_| Fault::NoCertificate)?;
     let first = chain.first().ok_or(Fault::NoCertificate)?;
@@ -186,19 +276,48 @@ fn private_key(text: &[u8]) -> Result<PrivateKeyDer<'static>, Fault> {
     }
 }
 
+/// Put a certificate and its key together, if they belong together.
+pub(crate) fn certified(
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+    provider: &CryptoProvider,
+) -> Result<CertifiedKey, Fault> {
+    CertifiedKey::from_der(chain, key, provider).map_err(|error| match error {
+        Error::InconsistentKeys(InconsistentKeys::KeyMismatch) => Fault::OtherKey,
+        _ => Fault::Unusable,
+    })
+}
+
+/// Why browsers refuse a certificate today, if they do.
+fn out_of_date(key: &CertifiedKey) -> Option<Fault> {
+    let facts = Facts::read(key.cert.first()?)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    if facts.until < now {
+        Some(Fault::Expired)
+    } else if facts.from > now {
+        Some(Fault::TooEarly)
+    } else {
+        None
+    }
+}
+
 /// The names of a site that its certificate covers, and those that it does not.
 fn covered(key: &CertifiedKey, site: &Site) -> (Names, Vec<String>) {
+    let covers = covers(key);
+    let (names, others): (Vec<_>, Vec<_>) = site.names().partition(|name| covers(name));
+    let others = others.into_iter().map(str::to_ascii_lowercase).collect();
+    (names.into_iter().collect(), others)
+}
+
+/// Whether a certificate is for a name.
+pub(crate) fn covers(key: &CertifiedKey) -> impl Fn(&str) -> bool {
     let certificate = key.cert.first().map(ParsedCertificate::try_from);
-    let covers = |name: &&str| {
+    move |name| {
         let Some(Ok(certificate)) = &certificate else {
             return false;
         };
-        ServerName::try_from(*name).is_ok_and(|name| verify_server_name(certificate, &name).is_ok())
-    };
-    let redirects = site.redirect_from.iter().map(String::as_str);
-    let (names, others): (Vec<_>, Vec<_>) = site.hosts().chain(redirects).partition(covers);
-    let others = others.into_iter().map(str::to_ascii_lowercase).collect();
-    (names.into_iter().collect(), others)
+        ServerName::try_from(name).is_ok_and(|name| verify_server_name(certificate, &name).is_ok())
+    }
 }
 
 /// Why some names have no HTTPS, or an old certificate.
@@ -215,10 +334,11 @@ enum Subject {
     NoHttps(String),
     KeepsLast(String),
     Names(String, Vec<String>),
+    OutOfDate(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fault {
+pub(crate) enum Fault {
     Unreadable(io::ErrorKind),
     NotAFile,
     TooLarge,
@@ -229,6 +349,8 @@ enum Fault {
     OtherKey,
     Unusable,
     NotCovered,
+    Expired,
+    TooEarly,
 }
 
 impl fmt::Display for Problem {
@@ -237,6 +359,9 @@ impl fmt::Display for Problem {
             Subject::AllSites => f.write_str("No certificate was read")?,
             Subject::NoHttps(id) => write!(f, "Site {id} has no HTTPS")?,
             Subject::KeepsLast(id) => write!(f, "Site {id} keeps its last certificate")?,
+            Subject::OutOfDate(id) => {
+                write!(f, "Browsers refuse the certificate of site {id}")?;
+            }
             Subject::Names(id, names) => {
                 write!(f, "Site {id} has no HTTPS for {}", names.join(", "))?;
             }
@@ -260,6 +385,8 @@ impl fmt::Display for Problem {
             Fault::OtherKey => f.write_str("the key does not belong to the certificate"),
             Fault::Unusable => f.write_str("this type of key is not supported"),
             Fault::NotCovered => f.write_str("the certificate is for other names"),
+            Fault::Expired => f.write_str("the certificate has expired"),
+            Fault::TooEarly => f.write_str("the certificate is not valid yet"),
         }
     }
 }

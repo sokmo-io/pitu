@@ -5,7 +5,7 @@ Pitu is a web server and reverse proxy for Laravel sites on Sokmo servers. It wi
 ## Layout
 
 - `crates/pitu-config/`: the TOML schema, validation and errors with a location. The Sokmo agent uses it too.
-- `crates/pitu/`: the server. `proxy.rs` decides about one request without any input or output. `server.rs` is the only module that uses hyper. `cores.rs` runs one thread for each CPU core.
+- `crates/pitu/`: the server. `proxy.rs` decides about one request without any input or output. `server.rs` serves with hyper. `acme.rs` gets certificates on its own thread, and only its `http.rs` uses hyper there. `cores.rs` runs one thread for each CPU core.
 - `crates/pitu/tests/invariants/`: rules that must hold for any input. Property tests and fuzz targets share them.
 - `fuzz/`: fuzz targets, in their own workspace.
 - `bench/`: unpublished prototypes and the benchmark runner. Not the server.
@@ -19,6 +19,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo +1.85 check --locked --workspace --all-targets
 cargo run --locked -p pitu -- --check examples/pitu.toml
+crates/pitu/tests/acme/pebble.sh   # certificates from a real test issuer, needs Go
 ```
 
 `--workspace` includes `bench`, which needs CMake. Use `-p pitu -p pitu-config` for the server alone.

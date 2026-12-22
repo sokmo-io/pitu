@@ -1,0 +1,643 @@
+//! What happens to one site: when it is due, and how it gets a certificate.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
+use rustls::crypto::aws_lc_rs::default_provider;
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+
+use super::client::{Account, Client, Failure, Status};
+use super::encoding::{new_key, pem, request};
+use super::http::{Address, Http};
+use super::schedule::{self, Covered, DAY, HOUR, Life, MINUTE, Situation, needs_help};
+use super::store::{KEY, Open, Renewal, State, Store};
+use super::{Current, Shared, share};
+use crate::certificates::{certified, chain, covers};
+use crate::config::Acme;
+use crate::x509::Facts;
+
+/// The longest that one refusal of a busy issuer stops the other sites.
+const LONGEST_HOLD: u64 = MINUTE;
+/// A certificate may start this much later, for a clock that is slow.
+const CLOCK_ERROR: u64 = 5 * MINUTE;
+/// Names can be refused one after the other. More rounds are not worth it.
+const MOST_ROUNDS: usize = 5;
+
+impl State {
+    /// Start over when the names of the site have changed.
+    pub(super) fn want(&mut self, wanted: &[String]) {
+        if self.wanted != wanted {
+            wanted.clone_into(&mut self.wanted);
+            self.refused.clear();
+            self.failures = 0;
+            self.error = None;
+            self.next_try = self.wait_until;
+        }
+    }
+
+    /// Choose a time to renew a certificate that has none yet.
+    pub(super) fn plan(&mut self, current: Option<&Current>, share: u16) {
+        let Some(current) = current else {
+            self.renewal = None;
+            return;
+        };
+        let known = self.renewal.as_ref();
+        if known.is_none_or(|renewal| renewal.id != current.renewal_id) {
+            self.renewal = Some(Renewal {
+                id: current.renewal_id.clone(),
+                at: schedule::renew_at(current.life, None, share),
+                window: None,
+                check_at: 0,
+            });
+        }
+    }
+
+    /// Use the window that the issuer suggests. The chosen time only changes
+    /// when the window does.
+    fn window(&mut self, life: Life, window: (u64, u64), share: u16) {
+        if let Some(renewal) = &mut self.renewal {
+            if renewal.window != Some(window) {
+                renewal.window = Some(window);
+                renewal.at = schedule::renew_at(life, Some(window), share);
+            }
+        }
+    }
+
+    /// Whether the certificate is from this issuer and covers every name,
+    /// except those that the issuer refused.
+    fn is_covered(&self, current: &Current, acme: &Acme) -> bool {
+        let covered = |name| current.names.contains(name) || self.refused.contains(name);
+        self.directory.as_ref() == Some(&acme.directory) && self.wanted.iter().all(covered)
+    }
+
+    pub(super) fn order_at(&self, current: Option<&Current>, acme: &Acme) -> u64 {
+        let covered = current.filter(|current| self.is_covered(current, acme));
+        let covered = covered.zip(self.renewal.as_ref());
+        schedule::order_at(Situation {
+            covered: covered.map(|(current, renewal)| Covered {
+                renew_at: renewal.at,
+                again_at: self.issued_at + schedule::least_age(current.life),
+            }),
+            refused: !self.refused.is_empty(),
+            not_before: self.next_try,
+        })
+    }
+
+    /// When to ask about the renewal, if there is something to ask.
+    fn check_at(&self, current: Option<&Current>, acme: &Acme, now: u64) -> Option<u64> {
+        let current = current.filter(|current| self.is_covered(current, acme))?;
+        let renewal = self.renewal.as_ref()?;
+        // RFC 9773, section 4.3: not after the end of the certificate.
+        let useful = renewal.id.is_some() && now < current.life.until;
+        useful.then_some(renewal.check_at.max(self.wait_until))
+    }
+
+    /// When there is something to do for this site.
+    pub(super) fn next_step(&self, current: Option<&Current>, acme: &Acme, now: u64) -> u64 {
+        let order = self.order_at(current, acme);
+        self.check_at(current, acme, now)
+            .map_or(order, |check| check.min(order))
+    }
+
+    /// Count a failure and choose the time for the next attempt.
+    pub(super) fn failed(&mut self, failure: &Failure, now: u64, share: u16) {
+        self.failures = self.failures.saturating_add(1);
+        self.last_try = now;
+        self.error = Some(failure.why.clone());
+        let own = schedule::pause(self.failures, share);
+        let pause = match failure.wait {
+            // The issuer knows best, but an issuer that is always busy must
+            // not be asked every minute.
+            Some(wait) => {
+                self.wait_until = now + wait;
+                let least = if self.failures > 3 { own } else { MINUTE };
+                wait.max(least) + u64::from(share) * MINUTE / u64::from(u16::MAX)
+            }
+            None => own,
+        };
+        self.next_try = now + pause;
+    }
+}
+
+/// One visit to the issuer for one site.
+pub(super) struct Job {
+    pub shared: Arc<Shared>,
+    pub http: Http,
+    pub store: Store,
+    pub acme: Acme,
+    pub id: String,
+    pub state: State,
+    pub current: Option<Current>,
+}
+
+pub(super) struct Outcome {
+    pub id: String,
+    pub state: State,
+}
+
+impl Job {
+    pub(super) async fn run(mut self) -> Outcome {
+        let mut client = self.ask_when_to_renew().await;
+        let now = self.shared.clock.now();
+        if self.state.order_at(self.current.as_ref(), &self.acme) <= now {
+            let result = self.order(&mut client).await;
+            self.settle(result);
+        }
+        if let Err(failure) = self.store.save_state(&self.id, &self.state) {
+            self.report(&failure.why);
+        }
+        Outcome {
+            id: self.id,
+            state: self.state,
+        }
+    }
+
+    fn report(&self, text: &str) {
+        (self.shared.report)(&format!("Site {}: {text}", self.id));
+    }
+
+    /// ACME Renewal Information, RFC 9773. Without an answer the time that Pitu
+    /// chose stays, so this is never a failure of the site.
+    async fn ask_when_to_renew(&mut self) -> Option<Client> {
+        let now = self.shared.clock.now();
+        let current = self.current.as_ref();
+        let due = self.state.check_at(current, &self.acme, now);
+        let (life, id) = match current {
+            Some(Current {
+                life,
+                renewal_id: Some(id),
+                ..
+            }) if due.is_some_and(|due| due <= now) => (*life, id.clone()),
+            _ => return None,
+        };
+        let opened = Client::open(self.http.clone(), &self.acme.directory).await;
+        let (client, answer) = match opened {
+            Ok(client) => {
+                let answer = client.renewal(&id).await;
+                (Some(client), answer)
+            }
+            Err(failure) => (None, Err(failure)),
+        };
+        let wait = match answer {
+            Ok(Some((window, wait))) => {
+                self.state.window(life, window, share());
+                wait
+            }
+            Ok(None) => DAY,
+            Err(_) => 6 * HOUR,
+        };
+        if let Some(renewal) = &mut self.state.renewal {
+            renewal.check_at = now + wait;
+        }
+        client
+    }
+
+    /// Record the end of an attempt, and tell the operator.
+    fn settle(&mut self, result: Result<Option<Life>, Failure>) {
+        let now = self.shared.clock.now();
+        match result {
+            Ok(new) => {
+                self.state.failures = 0;
+                self.state.last_try = now;
+                self.state.wait_until = 0;
+                self.state.next_try = 0;
+                if !self.state.refused.is_empty() {
+                    let again = now + schedule::refused_pause(share());
+                    let renewal = self.state.renewal.as_ref().map(|renewal| renewal.at);
+                    let due = new
+                        .map(|life| schedule::renew_at(life, None, 0))
+                        .or(renewal);
+                    let soon = now + schedule::pause(1, share());
+                    self.state.next_try = due.map_or(again, |due| again.min(due.max(soon)));
+                }
+                if let Some(life) = new {
+                    let names = |name: &&String| !self.state.refused.contains(name);
+                    let names: Vec<_> = self.state.wanted.iter().filter(names).cloned().collect();
+                    let until = date(life.until);
+                    let names = names.join(", ");
+                    self.report(&format!("certificate for {names}, valid until {until}"));
+                }
+                if let Some(why) = &self.state.error {
+                    let refused = self.state.refused.join(", ");
+                    self.report(&format!("no certificate for {refused}: {why}"));
+                }
+            }
+            Err(failure) => {
+                if let Some(wait) = failure.wait {
+                    let until = now + wait.min(LONGEST_HOLD);
+                    self.shared.hold_until.fetch_max(until, Ordering::Relaxed);
+                }
+                self.state.failed(&failure, now, share());
+                let life = self.current.as_ref().map(|current| current.life);
+                self.report(&message(&self.state, life, now));
+            }
+        }
+    }
+
+    /// Get a certificate for as many names as possible. Returns nothing if the
+    /// current one is still the best.
+    async fn order(&mut self, client: &mut Option<Client>) -> Result<Option<Life>, Failure> {
+        let mut client = match client.take() {
+            Some(client) => client,
+            None => Client::open(self.http.clone(), &self.acme.directory).await?,
+        };
+        client.check_profile(self.acme.profile.as_deref())?;
+        let account = self.account(&mut client).await?;
+        let mut names = self.state.wanted.clone();
+        let mut refused = Vec::new();
+        let mut why = Vec::new();
+        for _ in 0..MOST_ROUNDS {
+            let failure = match self.certificate(&mut client, &account, &names).await {
+                Ok(life) => {
+                    self.state.refused = refused;
+                    self.state.error = (!why.is_empty()).then(|| why.join(" "));
+                    return Ok(Some(life));
+                }
+                Err(failure) if failure.kind == "accountDoesNotExist" => {
+                    self.forget_account()?;
+                    return Err(failure);
+                }
+                Err(failure) => failure,
+            };
+            let before = names.len();
+            let (bad, good): (Vec<_>, Vec<_>) = names
+                .into_iter()
+                .partition(|name| failure.names.contains(name));
+            if good.is_empty() || good.len() == before {
+                return Err(failure);
+            }
+            names = good;
+            refused.extend(bad);
+            why.push(failure.why.clone());
+            // The certificate already covers the others and is not due.
+            let now = self.shared.clock.now();
+            if let (Some(current), Some(renewal)) = (&self.current, &self.state.renewal) {
+                let same = self.state.directory.as_ref() == Some(&self.acme.directory);
+                let covered = names.iter().all(|name| current.names.contains(name));
+                if same && covered && now < renewal.at {
+                    self.state.refused = refused;
+                    self.state.error = Some(why.join(" "));
+                    return Ok(None);
+                }
+            }
+        }
+        Err(Failure::new(why.join(" ")))
+    }
+
+    /// The account with the issuer, registered if it is new.
+    async fn account(&self, client: &mut Client) -> Result<Account, Failure> {
+        let _registering = self.shared.registering.lock().await;
+        let mut saved = self.store.account(&self.acme.directory)?;
+        let mut account = Account::new(&saved.key()?, saved.url.clone())?;
+        let email = self.acme.email.as_deref();
+        if account.url.is_none() {
+            let url = client.register(&account, email).await?;
+            saved.url = Some(url.clone());
+            account.url = Some(url);
+        } else if saved.email.as_deref() != email {
+            // Only messages depend on it, so certificates do not wait for it.
+            if let Err(failure) = client.change_email(&account, email).await {
+                self.report(&format!(
+                    "the account keeps its email address: {}",
+                    failure.why
+                ));
+                return Ok(account);
+            }
+        } else {
+            return Ok(account);
+        }
+        saved.email = email.map(str::to_owned);
+        self.store.save_account(&saved)?;
+        Ok(account)
+    }
+
+    /// The issuer does not know the account any more. The next attempt registers
+    /// the same key again.
+    fn forget_account(&self) -> Result<(), Failure> {
+        let mut saved = self.store.account(&self.acme.directory)?;
+        saved.url = None;
+        self.store.save_account(&saved)
+    }
+
+    /// Continue the open order for these names, or make a new one.
+    async fn certificate(
+        &mut self,
+        client: &mut Client,
+        account: &Account,
+        names: &[String],
+    ) -> Result<Life, Failure> {
+        let directory = &self.acme.directory;
+        let open = self.state.order.take();
+        let open = open.filter(|open| open.names == names && open.directory == *directory);
+        if let Some(open) = open {
+            match self.complete(client, account, open).await {
+                // It ended while Pitu was away, perhaps because nobody was
+                // there to answer. That says nothing about the names.
+                Err(failure) if failure.over => {}
+                result => return result,
+            }
+        }
+        let key = new_key().map_err(|_| Failure::new("A key could not be made"))?;
+        let url = self.new_order(client, account, names).await?;
+        let open = Open::new(url, self.acme.directory.clone(), names.to_vec(), &key);
+        self.complete(client, account, open).await
+    }
+
+    async fn new_order(
+        &self,
+        client: &mut Client,
+        account: &Account,
+        names: &[String],
+    ) -> Result<String, Failure> {
+        let profile = self.acme.profile.as_deref();
+        // It tells the issuer that this is a renewal, which can lift limits.
+        let same = self.state.directory.as_ref() == Some(&self.acme.directory);
+        let current = self.current.as_ref().filter(|_| same);
+        let replaces = current.and_then(|current| current.renewal_id.as_deref());
+        let result = client.order(account, names, profile, replaces).await;
+        match result {
+            // The field only helps. An order without it can still work.
+            Err(failure)
+                if replaces.is_some()
+                    && ["alreadyReplaced", "malformed", "unauthorized"]
+                        .contains(&failure.kind.as_str()) =>
+            {
+                client.order(account, names, profile, None).await
+            }
+            result => result,
+        }
+    }
+
+    /// Take an order to its end. While it can be continued, it stays saved.
+    async fn complete(
+        &mut self,
+        client: &mut Client,
+        account: &Account,
+        open: Open,
+    ) -> Result<Life, Failure> {
+        self.state.order = Some(open.clone());
+        self.store.save_state(&self.id, &self.state)?;
+        let result = self.follow(client, account, &open).await;
+        if result.as_ref().is_err_and(|failure| failure.over) {
+            self.state.order = None;
+        }
+        let (text, life) = result?;
+        // If this fails, the next attempt downloads the same certificate.
+        self.store.save_certificate(&self.id, &text)?;
+        self.state.order = None;
+        self.state.directory = Some(self.acme.directory.clone());
+        self.state.issued_at = self.shared.clock.now();
+        self.state.renewal = None;
+        self.store.save_state(&self.id, &self.state)?;
+        let problems = self.shared.live.refresh(&self.id);
+        let revision = self.shared.live.current();
+        let used = Current::of(&revision, &self.id, &self.state.wanted);
+        match problems.first() {
+            Some(problem) if used.is_none_or(|used| used.life != life) => {
+                Err(Failure::new(problem.to_string()))
+            }
+            _ => Ok(life),
+        }
+    }
+
+    async fn follow(
+        &self,
+        client: &mut Client,
+        account: &Account,
+        open: &Open,
+    ) -> Result<(String, Life), Failure> {
+        let address = Address::parse(&open.url)?;
+        let order = client.state(account, &address).await?;
+        if order.status == Status::Pending {
+            let challenges = self.shared.live.challenges();
+            let answer = |host: &str, token: &str, text: &str| challenges.wait(host, token, text);
+            client.prove(account, &order, &open.names, answer).await?;
+        }
+        let key = open.key()?;
+        let broken = |_| Failure::over("The key of the order cannot be used");
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &key);
+        let pair = pair.map_err(broken)?;
+        let request = request(&pair, &open.names);
+        let request = request.map_err(|_| Failure::new("A request could not be signed"))?;
+        let answer = client.finish(account, &address, &request).await?;
+        accept(&answer, &key, &open.names, self.shared.clock.now()).map_err(Failure::over)
+    }
+}
+
+/// Check a certificate before it replaces another one. Returns the content of
+/// its file.
+fn accept(
+    answer: &[u8],
+    key: &[u8],
+    names: &[String],
+    now: u64,
+) -> Result<(String, Life), &'static str> {
+    let chain = chain(answer).map_err(|_| "The issuer sent no valid certificate")?;
+    let mut text = pem(KEY, key);
+    for part in &chain {
+        text.push_str(&pem("CERTIFICATE", part));
+    }
+    let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.to_vec()));
+    let pair = certified(chain, key, &default_provider());
+    let pair = pair.map_err(|_| "The issuer sent a certificate for another key")?;
+    let covers = covers(&pair);
+    if !names.iter().all(|name| covers(name)) {
+        return Err("The issuer sent a certificate for other names");
+    }
+    let facts = pair.cert.first().and_then(|first| Facts::read(first));
+    let facts = facts.ok_or("The issuer sent a certificate without dates")?;
+    if facts.until <= now || facts.from > now + CLOCK_ERROR {
+        return Err("The issuer sent a certificate that is not valid today");
+    }
+    let life = Life {
+        from: facts.from,
+        until: facts.until,
+    };
+    Ok((text, life))
+}
+
+fn date(seconds: u64) -> String {
+    // Later dates have no such format.
+    let seconds = std::time::Duration::from_secs(seconds.min(253_402_300_799));
+    httpdate::fmt_http_date(std::time::UNIX_EPOCH + seconds)
+}
+
+/// A length of time in words, rounded down.
+fn words(seconds: u64) -> String {
+    let (count, unit) = if seconds < 2 * MINUTE {
+        (seconds, "seconds")
+    } else if seconds < 2 * HOUR {
+        (seconds / MINUTE, "minutes")
+    } else if seconds < 2 * DAY {
+        (seconds / HOUR, "hours")
+    } else {
+        (seconds / DAY, "days")
+    };
+    format!("{count} {unit}")
+}
+
+/// One line for the log about a failed attempt.
+fn message(state: &State, life: Option<Life>, now: u64) -> String {
+    let what = if life.is_some() {
+        "the certificate was not renewed"
+    } else {
+        "there is no certificate yet"
+    };
+    let count = match state.failures {
+        ..=1 => String::new(),
+        count => format!(" ({count} failures in a row)"),
+    };
+    let why = state.error.as_deref().unwrap_or_default();
+    let why = why.trim_end_matches('.');
+    let end = match life.map(|life| life.until) {
+        Some(until) if until > now => format!(" It expires in {}.", words(until - now)),
+        Some(_) => " It has expired.".to_owned(),
+        None => String::new(),
+    };
+    let next = words(state.next_try.saturating_sub(now));
+    let help = if needs_help(state.failures, life, now) {
+        " Please check this site."
+    } else {
+        ""
+    };
+    format!("{what}{count}: {why}.{end} Next attempt in {next}.{help}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ISSUER: &str = "https://acme.example.com/directory";
+
+    fn acme(directory: &str) -> Acme {
+        Acme {
+            directory: directory.into(),
+            ..Acme::default()
+        }
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|&name| name.into()).collect()
+    }
+
+    fn current(covered: &[&str]) -> Current {
+        Current {
+            life: Life {
+                from: 1000 * DAY,
+                until: 1006 * DAY,
+            },
+            renewal_id: Some("a.b".into()),
+            names: names(covered),
+        }
+    }
+
+    fn state(wanted: &[&str]) -> State {
+        let mut state = State {
+            directory: Some(ISSUER.into()),
+            issued_at: 1000 * DAY,
+            ..State::default()
+        };
+        state.want(&names(wanted));
+        state.plan(Some(&current(wanted)), u16::MAX);
+        state
+    }
+
+    #[test]
+    fn a_site_is_due_without_a_complete_certificate_of_this_issuer() {
+        let site = state(&["a.example.com", "b.example.com"]);
+        let full = current(&["a.example.com", "b.example.com"]);
+        let part = current(&["a.example.com"]);
+        let at = |current, issuer| site.order_at(current, &acme(issuer));
+        assert_eq!(at(Some(&full), ISSUER), 1004 * DAY);
+        assert_eq!(at(Some(&part), ISSUER), 0);
+        assert_eq!(at(None, ISSUER), 0);
+        assert_eq!(at(Some(&full), "https://other.example.com/directory"), 0);
+    }
+
+    #[test]
+    fn a_new_name_starts_over_but_respects_the_issuer() {
+        let mut site = state(&["a.example.com"]);
+        let busy = Failure {
+            wait: Some(500),
+            ..Failure::new("busy")
+        };
+        site.failed(&busy, 100, 0);
+        assert_eq!(
+            (site.failures, site.wait_until, site.next_try),
+            (1, 600, 600)
+        );
+        site.want(&names(&["a.example.com"]));
+        assert_eq!(site.failures, 1);
+        site.want(&names(&["b.example.com"]));
+        assert_eq!((site.failures, site.next_try), (0, 600));
+    }
+
+    #[test]
+    fn an_issuer_that_is_always_busy_is_asked_less_and_less() {
+        let mut site = State::default();
+        let busy = Failure {
+            wait: Some(0),
+            ..Failure::new("busy")
+        };
+        let mut pauses = Vec::new();
+        for _ in 0..9 {
+            site.failed(&busy, 0, 0);
+            pauses.push(site.next_try / MINUTE);
+        }
+        assert_eq!(pauses, [1, 1, 1, 80, 160, 320, 360, 360, 360]);
+    }
+
+    #[test]
+    fn the_time_to_renew_only_moves_with_the_window() {
+        let mut site = state(&["a.example.com"]);
+        let life = current(&[]).life;
+        let window = (1002 * DAY, 1003 * DAY);
+        site.window(life, window, 0);
+        site.window(life, window, u16::MAX);
+        assert_eq!(site.renewal.as_ref().unwrap().at, 1002 * DAY);
+        site.window(life, (1001 * DAY, 1003 * DAY), 0);
+        assert_eq!(site.renewal.as_ref().unwrap().at, 1001 * DAY);
+        site.plan(Some(&current(&["a.example.com"])), 0);
+        assert_eq!(site.renewal.as_ref().unwrap().at, 1001 * DAY);
+        let next = Current {
+            renewal_id: Some("a.c".into()),
+            ..current(&["a.example.com"])
+        };
+        site.plan(Some(&next), u16::MAX);
+        assert_eq!(site.renewal.unwrap().at, 1004 * DAY);
+    }
+
+    #[test]
+    fn messages_say_what_happened_and_what_follows() {
+        let mut site = state(&["a.example.com"]);
+        let life = current(&[]).life;
+        site.failed(&Failure::new("No route."), 1004 * DAY, 0);
+        assert_eq!(
+            message(&site, Some(life), 1004 * DAY),
+            "the certificate was not renewed: No route. It expires in 2 days. Next attempt in \
+             10 minutes."
+        );
+        site.failures = 2;
+        site.failed(&Failure::new("No route."), 1004 * DAY + 1, 0);
+        assert_eq!(
+            message(&site, Some(life), 1004 * DAY + 1),
+            "the certificate was not renewed (3 failures in a row): No route. It expires in 47 \
+             hours. Next attempt in 40 minutes. Please check this site."
+        );
+        assert!(message(&site, None, 0).starts_with("there is no certificate yet (3 failures"));
+        assert!(message(&site, Some(life), 1006 * DAY).contains(" It has expired. "));
+    }
+
+    #[test]
+    fn a_certificate_has_to_be_one() {
+        let key = new_key().unwrap();
+        for answer in [
+            "",
+            "<html>",
+            "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        ] {
+            assert!(accept(answer.as_bytes(), &key, &[], 0).is_err(), "{answer}");
+        }
+    }
+}
