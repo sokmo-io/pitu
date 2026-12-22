@@ -151,13 +151,18 @@ impl Setup {
         eventually(&format!("{part} in {:?}", self.lines()), found);
     }
 
-    /// Wait until this many certificates were issued in total, and are in use.
-    pub fn wait_for_certificates(&self, count: usize) {
+    /// Wait until this many certificates were issued in total.
+    pub fn wait_until_issued(&self, count: usize) {
         let issued = |line: &&String| line.contains(": certificate for ");
         eventually(&format!("{count} certificates"), || {
             self.lines().iter().filter(issued).count() >= count
         });
         assert_eq!(self.lines().iter().filter(issued).count(), count);
+    }
+
+    /// Wait until this many certificates were issued in total, and none is due.
+    pub fn wait_for_certificates(&self, count: usize) {
+        self.wait_until_issued(count);
         eventually("the status is up to date", || {
             let status = self.status();
             let sites = status["sites"].as_array().unwrap();

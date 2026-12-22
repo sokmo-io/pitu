@@ -125,7 +125,8 @@ fn the_issuer_can_ask_for_an_early_renewal() {
     setup.pause();
     assert_eq!(setup.authority.count("/order"), 1);
     setup.forward(5 * HOUR);
-    setup.wait_for_certificates(2);
+    // The issuer still names the old window, so the new one is due as well.
+    setup.wait_until_issued(2);
 }
 
 #[test]
