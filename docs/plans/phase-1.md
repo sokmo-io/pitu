@@ -27,7 +27,7 @@ Linux benchmarks still have to [confirm](../rfcs/0002-engine.md#how-to-verify).
 | --- | --- | --- | --- |
 | 1 | **Configuration, routing and request checks**, as a library | Host names, Configuration validation (both phase 0) | Errors give line and column. A failed reload keeps the old revision. Ambiguous requests are refused, and forged forwarding headers never reach the application. |
 | 2 | **HTTP/1.1 server** on a plain listener, with a streaming proxy and reload on `SIGHUP` | HTTP/1.1, Loopback TCP, Server-sent events (SSE), Aliases, Canonical host, Unknown hosts, Forwarded headers, Live reload | The [raw socket cases](#raw-socket-cases) pass. A reload under load drops no connection. Events arrive without buffering. |
-| 3 | **RFC for site settings**: limits, trusted proxies, path rules and access rules in the schema | None | The RFC is accepted. Slices 4, 9, 10 and 13 to 16 depend on it. |
+| 3 | **[RFC for site settings](../rfcs/0004-site-settings.md)**: limits, trusted proxies, path rules and access rules in the schema | None | The RFC is accepted. Slices 4, 9, 10 and 13 to 16 depend on it. |
 | 4 | **Limits** | Timeouts, Request size, Slow requests, Connection caps | Slow, oversized and excess clients are cut off while other clients are served. |
 | 5 | **TLS and HTTP/2** with certificates from disk | TLS defaults, HTTP/2, Certificate storage | Certificates change without closing connections. The request checks pass over HTTP/2. A TLS name and authority for different sites have a tested rule. |
 | 6 | **ACME HTTP-01** and renewal | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
@@ -39,7 +39,7 @@ Linux benchmarks still have to [confirm](../rfcs/0002-engine.md#how-to-verify).
 | 12 | **Metrics endpoint** | Prometheus metrics | Unknown hosts create no series. The endpoint is not public. |
 | 13 | **Access rules** | IP rules, Staging authentication, Sensitive paths | Rules hold for encoded and unusual paths. ACME challenges and health probes still work. |
 | 14 | **Rate limits** | Rate limits | Memory stays bounded with many client addresses. |
-| 15 | **Response rules** | Security headers, Immutable assets, Vite, Compression, Conditional and range requests | Headers from the application win where the inventory says so. Event streams are never compressed into a buffer. |
+| 15 | **Response rules** | Security headers, HSTS, Immutable assets, Vite, Compression, Conditional and range requests | Headers from the application win where the inventory says so. Event streams are never compressed into a buffer. |
 | 16 | **Maintenance mode** | Maintenance mode | The page is served with the application stopped, and the bypass cookie works. |
 | 17 | **HTTP/3** | HTTP/3 over QUIC | The same tests pass over HTTP/3, with shared certificates, routes and counters. |
 
@@ -81,8 +81,8 @@ application and hyper's 30 seconds to receive request headers, which also ends
 idle client connections. There is no limit on the size or speed of a body, or on
 the number of connections, until slice 4.
 
-The address is an option and not part of the schema. Slice 3 decides where it
-belongs.
+The address is an option and not part of the schema.
+[RFC 0004](../rfcs/0004-site-settings.md) moves it to the `[server]` table in slice 4.
 
 ## Raw socket cases
 
@@ -106,5 +106,5 @@ hidden request through, forwards two lengths or keeps the connection open.
 ## Open decisions
 
 - **Unknown hosts** get 421, as in the prototypes. [RFC 0001](../rfcs/0001-pitu.md#open-questions) leaves the answer open.
-- **Canonical host** only redirects `www` to the primary name, with 308 as in the prototypes. A site whose primary name starts with `www.` needs a schema change for the other direction. That belongs in slice 3.
+- **Canonical host** only redirects `www` to the primary name, with 308 as in the prototypes. A site whose primary name starts with `www.` needs a schema change for the other direction. [RFC 0004](../rfcs/0004-site-settings.md) replaces `redirect_www` with a list of names in slice 4.
 - **A port change in a reload** and a release switch can both set a site's port. Slice 8 must define which one wins.
