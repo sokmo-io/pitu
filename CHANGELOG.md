@@ -9,11 +9,17 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A Rust 2024 workspace with the `pitu` library and binary and the `pitu-config` crate.
 - A typed TOML schema shared with the Sokmo agent and a `pitu --check` command to validate files.
 - Host and alias routing, optional `www` redirects and loopback upstream selection.
+- Configuration errors with the line and column to fix, and the other site when a name is used twice.
+- Library code that replaces the configuration in one step and keeps the old one when a reload fails.
+- Request checks that refuse malformed or conflicting hosts, body lengths with more than one reading, unsupported transfer codings and tunnels.
+- Forwarding headers set from the connection. Values sent by the client are removed in every spelling.
+- Property tests and fuzz targets for requests and configurations, run in CI.
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).
 
 ### Docs
 
+- A [plan for phase 1](docs/plans/phase-1.md) in 17 slices.
 - [RFC 0002](docs/rfcs/0002-engine.md) chooses hyper with rustls as the engine, with a [comparison of the two prototypes](docs/research/engine-prototypes.md) as evidence, including a preliminary benchmark on one Mac.
 - A [survey of existing servers](docs/research/existing-servers.md) and a [feature inventory](docs/features.md) for Pitu.
 

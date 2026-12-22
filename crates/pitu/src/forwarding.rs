@@ -1,0 +1,292 @@
+//! Headers that change between the client and the application.
+
+use std::net::IpAddr;
+
+use http::header::{self, HeaderMap, HeaderName, HeaderValue};
+
+use crate::request::{Refusal, connection_options};
+
+const X_FORWARDED: &str = "x-forwarded-";
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+const X_FORWARDED_PORT: HeaderName = HeaderName::from_static("x-forwarded-port");
+const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+
+/// Other headers that applications read as facts about the client or the body.
+const CLAIMS: [&str; 10] = [
+    "cf-connecting-ip",
+    "cf-connecting-ipv6",
+    "cf-visitor",
+    "client-ip",
+    "content_length",
+    "forwarded",
+    "true-client-ip",
+    "x-client-ip",
+    "x-cluster-client-ip",
+    "x-real-ip",
+];
+
+/// Headers that describe one connection and not the message.
+const HOP_BY_HOP: [&str; 11] = [
+    "connection",
+    "http2-settings",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    // CGI turns it into HTTP_PROXY, which many clients obey (CVE-2016-5385).
+    "proxy",
+];
+
+/// What the listener knows about a connection without asking the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Peer {
+    /// Address of the other end of the socket.
+    pub address: IpAddr,
+    /// Port of the listener that accepted the connection.
+    pub port: u16,
+    /// Whether the connection uses TLS.
+    pub secure: bool,
+}
+
+impl Peer {
+    /// The URL scheme the client used.
+    pub fn scheme(&self) -> &'static str {
+        if self.secure { "https" } else { "http" }
+    }
+}
+
+/// Prepare the headers of a validated request for the application.
+///
+/// The client's own account of its address, scheme and host is replaced with
+/// facts from the connection. `host` is the validated authority.
+///
+/// # Errors
+///
+/// Returns [`Refusal::TooManyHeaders`] if the map is full.
+pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer) -> Result<(), Refusal> {
+    // First, so that a client cannot name Pitu's own headers in Connection.
+    strip_hop_by_hop(headers);
+    let claims: Vec<_> = headers
+        .keys()
+        .filter(|name| is_claim(name))
+        .cloned()
+        .collect();
+    for name in claims {
+        headers.remove(name);
+    }
+
+    let text = |text: &str| HeaderValue::from_str(text).map_err(|_| Refusal::InvalidHost);
+    let address = peer.address.to_canonical();
+    let node = match address {
+        IpAddr::V4(address) => address.to_string(),
+        IpAddr::V6(address) => format!("[{address}]"),
+    };
+    let scheme = peer.scheme();
+    let facts = [
+        (header::HOST, text(host)?),
+        (
+            header::FORWARDED,
+            text(&format!("for=\"{node}\";host=\"{host}\";proto={scheme}"))?,
+        ),
+        (X_FORWARDED_FOR, text(&address.to_string())?),
+        (X_FORWARDED_HOST, text(host)?),
+        (X_FORWARDED_PORT, HeaderValue::from(peer.port)),
+        (X_FORWARDED_PROTO, HeaderValue::from_static(scheme)),
+    ];
+    for (name, value) in facts.into_iter().chain(joined_cookies(headers)) {
+        headers
+            .try_insert(name, value)
+            .map_err(|_| Refusal::TooManyHeaders)?;
+    }
+    Ok(())
+}
+
+/// Remove the headers that apply to one connection, including those that the
+/// Connection header names. Use it for requests and responses.
+pub fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let named: Vec<_> = connection_options(headers).collect();
+    for name in named {
+        headers.remove(name);
+    }
+    for name in HOP_BY_HOP {
+        headers.remove(name);
+    }
+}
+
+/// Whether an application could take this header for something that Pitu decides.
+///
+/// Applications that read headers as CGI variables cannot tell `_` from `-`, so
+/// this also finds other spellings of the hop-by-hop headers.
+fn is_claim(name: &HeaderName) -> bool {
+    let name = name.as_str();
+    let same = |name: &str, known: &str| {
+        name.len() == known.len()
+            && name
+                .bytes()
+                .zip(known.bytes())
+                .all(|(a, b)| a == b || (a == b'_' && b == b'-'))
+    };
+    name.get(..X_FORWARDED.len())
+        .is_some_and(|prefix| same(prefix, X_FORWARDED))
+        || CLAIMS
+            .iter()
+            .chain(&HOP_BY_HOP)
+            .any(|known| same(name, known))
+}
+
+/// Join the separate cookie fields HTTP/2 allows into the one HTTP/1.1
+/// requires. See RFC 9113, section 8.2.3.
+fn joined_cookies(headers: &HeaderMap) -> Option<(HeaderName, HeaderValue)> {
+    let cookies: Vec<_> = headers
+        .get_all(header::COOKIE)
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect();
+    if cookies.len() < 2 {
+        return None;
+    }
+    let joined = HeaderValue::from_bytes(&cookies.join(&b"; "[..])).ok()?;
+    Some((header::COOKIE, joined))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PEER: Peer = Peer {
+        address: IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1)),
+        port: 443,
+        secure: true,
+    };
+
+    fn headers(entries: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in entries {
+            headers.append(*name, HeaderValue::from_static(value));
+        }
+        headers
+    }
+
+    fn prepared(entries: &[(&'static str, &'static str)], peer: &Peer) -> Vec<(String, String)> {
+        let mut headers = headers(entries);
+        prepare(&mut headers, "example.com", peer).unwrap();
+        let mut entries: Vec<_> = headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn replaces_every_spelling_of_a_forwarded_claim() {
+        let clean = prepared(&[("accept", "text/html")], &PEER);
+        let expected = [
+            ("accept", "text/html"),
+            (
+                "forwarded",
+                "for=\"192.0.2.1\";host=\"example.com\";proto=https",
+            ),
+            ("host", "example.com"),
+            ("x-forwarded-for", "192.0.2.1"),
+            ("x-forwarded-host", "example.com"),
+            ("x-forwarded-port", "443"),
+            ("x-forwarded-proto", "https"),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()));
+        assert_eq!(clean, expected);
+
+        for name in [
+            "forwarded",
+            "x-forwarded-for",
+            "x-forwarded-proto",
+            "x-forwarded-prefix",
+            "x-forwarded-",
+            "x_forwarded_for",
+            "x-forwarded_host",
+            "x-real-ip",
+            "x_real-ip",
+            "client-ip",
+            "true-client-ip",
+            "cf-connecting-ip",
+            "cf-visitor",
+            "content_length",
+            "transfer_encoding",
+        ] {
+            let forged = [
+                ("accept", "text/html"),
+                (name, "203.0.113.9"),
+                (name, "203.0.113.10"),
+            ];
+            assert_eq!(prepared(&forged, &PEER), clean, "{name}");
+        }
+    }
+
+    #[test]
+    fn leaves_similar_names_alone() {
+        for name in ["x-forwarded", "x-real-ipv6", "cf-ray", "content-length"] {
+            assert!(!is_claim(&HeaderName::from_static(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn describes_ipv6_and_plain_connections() {
+        for (address, forwarded, plain) in [
+            ("2001:db8::1", "for=\"[2001:db8::1]\"", "2001:db8::1"),
+            ("::ffff:192.0.2.1", "for=\"192.0.2.1\"", "192.0.2.1"),
+        ] {
+            let peer = Peer {
+                address: address.parse().unwrap(),
+                port: 80,
+                secure: false,
+            };
+            let mut headers = HeaderMap::new();
+            prepare(&mut headers, "example.com:80", &peer).unwrap();
+            let expected = format!("{forwarded};host=\"example.com:80\";proto=http");
+            assert_eq!(headers["forwarded"], expected);
+            assert_eq!(headers["x-forwarded-for"], plain);
+            assert_eq!(headers["x-forwarded-port"], "80");
+            assert_eq!(headers["x-forwarded-proto"], "http");
+        }
+    }
+
+    #[test]
+    fn connection_options_cannot_remove_what_pitu_adds() {
+        let clean = prepared(&[], &PEER);
+        let nominated = [
+            ("connection", "x-forwarded-for, Forwarded"),
+            ("connection", "x-internal, not a name"),
+            ("x-internal", "1"),
+            ("te", "trailers"),
+            ("upgrade", "h2c"),
+            ("http2-settings", "AAMAAABk"),
+            ("transfer-encoding", "chunked"),
+            ("proxy", "http://203.0.113.9"),
+        ];
+        assert_eq!(prepared(&nominated, &PEER), clean);
+    }
+
+    #[test]
+    fn joins_cookies_that_http2_split() {
+        let cookies = prepared(&[("cookie", "a=1"), ("cookie", "b=2")], &PEER);
+        assert_eq!(cookies[0], ("cookie".into(), "a=1; b=2".into()));
+    }
+
+    #[test]
+    fn a_full_header_map_is_refused_without_a_panic() {
+        let mut headers = HeaderMap::new();
+        for number in 0_u32.. {
+            let name = HeaderName::try_from(format!("x-{number}")).unwrap();
+            if headers.try_insert(name, HeaderValue::from(number)).is_err() {
+                break;
+            }
+        }
+        let result = prepare(&mut headers, "example.com", &PEER);
+        assert_eq!(result, Err(Refusal::TooManyHeaders));
+    }
+}

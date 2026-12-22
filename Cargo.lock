@@ -1475,6 +1475,7 @@ dependencies = [
 name = "pitu"
 version = "0.0.2"
 dependencies = [
+ "http",
  "pitu-config",
 ]
 

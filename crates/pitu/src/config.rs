@@ -1,5 +1,5 @@
 //! Typed site configuration shared with the Sokmo agent.
 //!
-//! Parse a complete revision with [`Config::parse`] before building routes.
+//! Read a complete revision with [`Config::load`] before building routes.
 
-pub use pitu_config::{Config, Site};
+pub use pitu_config::{Config, ConfigError, LoadError, Location, Site};

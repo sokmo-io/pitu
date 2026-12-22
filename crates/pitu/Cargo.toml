@@ -13,6 +13,7 @@ keywords = ["web-server", "reverse-proxy", "https", "laravel", "sokmo"]
 categories = ["web-programming::http-server", "network-programming"]
 
 [dependencies]
+http = "1"
 pitu-config = { path = "../pitu-config", version = "0.0.2" }
 
 [lints]

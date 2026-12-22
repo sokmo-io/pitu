@@ -1,0 +1,153 @@
+//! Generated requests and configurations, checked against shared invariants.
+//!
+//! The generator is seeded, so a failure repeats on every machine.
+
+mod invariants;
+
+use invariants::{check_config, check_request};
+
+const ROUNDS: usize = 40_000;
+
+/// Marsaglia's xorshift64. Good enough to pick test cases.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 >> 33).unwrap() % limit
+    }
+
+    fn pick<'a>(&mut self, options: &[&'a str]) -> &'a str {
+        options[self.below(options.len())]
+    }
+
+    /// Insert, delete or replace a few bytes.
+    fn damage(&mut self, input: &mut Vec<u8>) {
+        const BYTES: &[u8] = b"\0\t\r\n ,.:;=@/\\%*+-_\"'[]{}#?0a\x7f\x80\xc3\xff";
+        for _ in 0..self.below(4) {
+            let at = self.below(input.len() + 1);
+            let byte = BYTES[self.below(BYTES.len())];
+            match self.below(3) {
+                0 => input.insert(at, byte),
+                1 if at < input.len() => drop(input.remove(at)),
+                _ if at < input.len() => input[at] = byte,
+                _ => {}
+            }
+        }
+    }
+}
+
+const HOSTS: &[&str] = &[
+    "example.com",
+    "example.com",
+    "EXAMPLE.org",
+    "shop.example.com",
+    "www.example.com",
+    "example.com.",
+    "example.com:443",
+    "example.com:0",
+    "www.shop.example.com",
+    "example.net",
+    "example.com@shop.example.com",
+    "example.com,shop.example.com",
+    "[::1]:443",
+    "",
+];
+
+const HEADERS: &[(&str, &[&str])] = &[
+    ("Host", HOSTS),
+    (
+        "Content-Length",
+        &["0", "5", "5, 5", "+5", "", "99999999999999999999"],
+    ),
+    (
+        "Transfer-Encoding",
+        &[
+            "chunked",
+            "CHUNKED",
+            "gzip, chunked",
+            "identity",
+            "chunked\t",
+        ],
+    ),
+    (
+        "Connection",
+        &[
+            "close",
+            "Host",
+            "x-forwarded-for, te",
+            "content-length",
+            "cookie",
+            ",,",
+        ],
+    ),
+    ("Upgrade", &["websocket", "h2c"]),
+    ("Cookie", &["a=1", "b=2"]),
+    (
+        "X-Forwarded-For",
+        &["203.0.113.9", "192.0.2.1, 203.0.113.9"],
+    ),
+    ("X_Forwarded_Proto", &["http"]),
+    ("X-Forwarded-Prefix", &["/admin"]),
+    ("Forwarded", &["for=203.0.113.9", "for=\"\\\""]),
+    ("X-Real-Ip", &["203.0.113.9"]),
+    ("CF_Connecting-IP", &["203.0.113.9"]),
+    ("Accept", &["text/html"]),
+];
+
+fn request(random: &mut Random) -> Vec<u8> {
+    let method = random.pick(&["GET", "GET", "POST", "OPTIONS", "CONNECT"]);
+    let version = random.pick(&["HTTP/1.1", "HTTP/1.1", "HTTP/1.0", "HTTP/2"]);
+    let host = random.pick(HOSTS);
+    let path = random.pick(&["/", "/a?b=c", "//example.net", "?a", "*", ""]);
+    let target = match random.below(4) {
+        0 => format!("https://{host}{path}"),
+        _ => path.to_owned(),
+    };
+    let mut lines = vec![format!("{method} {target} {version}")];
+    if random.below(8) > 0 {
+        lines.push(format!("Host:{host}"));
+    }
+    for _ in 0..random.below(5) {
+        let (name, values) = HEADERS[random.below(HEADERS.len())];
+        lines.push(format!("{name}:{}", random.pick(values)));
+    }
+    lines.join("\n").into_bytes()
+}
+
+#[test]
+fn no_request_breaks_an_invariant() {
+    let mut random = Random(0x5eed);
+    let (mut accepted, mut refused) = (0, 0);
+    for round in 0..ROUNDS {
+        let mut input = request(&mut random);
+        if round % 2 == 0 {
+            random.damage(&mut input);
+        }
+        match check_request(&input) {
+            Some(true) => accepted += 1,
+            Some(false) => refused += 1,
+            None => {}
+        }
+    }
+    // Otherwise the generator no longer tests anything.
+    assert!(accepted > ROUNDS / 20, "{accepted} accepted");
+    assert!(refused > ROUNDS / 20, "{refused} refused");
+}
+
+#[test]
+fn no_configuration_breaks_an_invariant() {
+    let example = include_str!("../../../examples/pitu.toml");
+    let mut random = Random(0x5eed);
+    let mut accepted = 0;
+    for _ in 0..ROUNDS / 4 {
+        let mut input = example.as_bytes().to_vec();
+        random.damage(&mut input);
+        if let Ok(input) = String::from_utf8(input) {
+            accepted += usize::from(check_config(&input));
+        }
+    }
+    assert!((1..ROUNDS / 4).contains(&accepted), "{accepted} accepted");
+}

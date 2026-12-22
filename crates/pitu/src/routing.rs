@@ -1,8 +1,10 @@
 //! Exact host routing for a single configuration revision.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::config::{Config, Site};
+use crate::authority::Authority;
+use crate::config::{Config, ConfigError, Site};
 
 /// A decision for a recognised HTTP authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,10 +15,18 @@ pub enum Route<'a> {
     Redirect(&'a str),
 }
 
-/// An immutable index that borrows the sites in a configuration.
+/// An immutable index of the names in one configuration.
 #[derive(Debug)]
 pub struct Router<'a> {
-    routes: HashMap<String, Route<'a>>,
+    config: Cow<'a, Config>,
+    names: HashMap<String, Target>,
+}
+
+/// What a name selects, by position in the configuration.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    Site(usize),
+    Www(usize),
 }
 
 impl<'a> Router<'a> {
@@ -25,39 +35,48 @@ impl<'a> Router<'a> {
     /// # Errors
     ///
     /// Returns the validation error if a site is invalid or names overlap.
-    pub fn new(config: &'a Config) -> Result<Self, String> {
-        config.validate()?;
-        let mut routes = HashMap::new();
-        for site in &config.sites {
-            for host in site.hosts() {
-                routes.insert(host.to_ascii_lowercase(), Route::Proxy(site));
-            }
-            if let Some(www) = site.www_host() {
-                routes.insert(www.to_ascii_lowercase(), Route::Redirect(&site.host));
-            }
-        }
-        Ok(Self { routes })
+    pub fn new(config: &'a Config) -> Result<Self, ConfigError> {
+        Self::index(Cow::Borrowed(config))
     }
 
-    /// Resolve a Host header or HTTP authority. Unknown and malformed names
-    /// return `None`, so they can never fall through to another site.
-    pub fn resolve(&self, authority: &str) -> Option<Route<'a>> {
-        let host = match authority.split_once(':') {
-            Some((host, port)) => {
-                if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().ok()? == 0 {
-                    return None;
-                }
-                host
+    fn index(config: Cow<'a, Config>) -> Result<Self, ConfigError> {
+        config.validate()?;
+        let mut names = HashMap::new();
+        for (index, site) in config.sites.iter().enumerate() {
+            for host in site.hosts() {
+                names.insert(host.to_ascii_lowercase(), Target::Site(index));
             }
-            None => authority,
-        };
-        let host = host.strip_suffix('.').unwrap_or(host);
-        // Most authorities are already lower case. Avoid allocating on that path.
-        if host.bytes().any(|b| b.is_ascii_uppercase()) {
-            self.routes.get(&host.to_ascii_lowercase()).copied()
-        } else {
-            self.routes.get(host).copied()
+            if let Some(www) = site.www_host() {
+                names.insert(www.to_ascii_lowercase(), Target::Www(index));
+            }
         }
+        Ok(Self { config, names })
+    }
+
+    /// Resolve the text of a Host header. Unknown and malformed names return
+    /// `None`, so they can never fall through to another site.
+    pub fn resolve(&self, authority: &str) -> Option<Route<'_>> {
+        self.route(&Authority::parse(authority)?)
+    }
+
+    /// Resolve an authority that was already parsed. Its port is ignored.
+    pub fn route(&self, authority: &Authority<'_>) -> Option<Route<'_>> {
+        let site = |index: usize| self.config.sites.get(index);
+        match *self.names.get(authority.host())? {
+            Target::Site(index) => site(index).map(Route::Proxy),
+            Target::Www(index) => site(index).map(|site| Route::Redirect(&site.host)),
+        }
+    }
+}
+
+impl Router<'static> {
+    /// Build an index that keeps its configuration, for use across threads.
+    ///
+    /// # Errors
+    ///
+    /// Returns the validation error if a site is invalid or names overlap.
+    pub fn owned(config: Config) -> Result<Self, ConfigError> {
+        Self::index(Cow::Owned(config))
     }
 }
 
