@@ -1,14 +1,14 @@
 # Roadmap
 
-Pitu replaces Caddy on Sokmo servers only when it meets every [target](../README.md#targets). The phases have no dates. Each one ends when its checks pass.
+Sokmo will let you choose between Caddy, nginx and Pitu. It recommends Pitu only when it meets every [target](../README.md#targets). The phases have no dates. Each one ends when its checks pass.
 
 | Phase | Goal | Status |
 | --- | --- | --- |
-| [0. Research](#phase-0-research) | Prove the idea | Nearly done |
+| [0. Research](#phase-0-research) | Prove the idea | Done |
 | [1. Parity](#phase-1-parity) | Do what Sokmo needs from Caddy | In progress |
 | [2. Sokmo integration](#phase-2-sokmo-integration) | Run behind the panel, with a way back | Planned |
 | [3. Beyond Caddy](#phase-3-beyond-caddy) | Faster than nginx, with numbers and controls for each site | Speed work has started |
-| [4. Default](#phase-4-default) | New Sokmo servers use Pitu | Planned |
+| [4. Stable](#phase-4-stable) | A full choice beside Caddy and nginx | Planned |
 
 This page gives the order. The issues hold the details and their current state, grouped by [milestone](https://github.com/sokmo-io/pitu/milestones?state=all).
 
@@ -67,9 +67,9 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] The reload benchmark with open WebSockets ([#43](https://github.com/sokmo-io/pitu/issues/43))
 - [ ] An outside review ([#44](https://github.com/sokmo-io/pitu/issues/44))
 
-## Phase 4: Default
+## Phase 4: Stable
 
-- [ ] New Sokmo servers use Pitu ([#45](https://github.com/sokmo-io/pitu/issues/45)). Caddy remains available.
+- [ ] Pitu 1.0, recommended by Sokmo beside Caddy and nginx ([#45](https://github.com/sokmo-io/pitu/issues/45))
 - [ ] Options that can come later ([#46](https://github.com/sokmo-io/pitu/issues/46))
 
 ## Suggest something
