@@ -9,7 +9,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT"
 repository = "https://github.com/sokmo-io/pitu"
-homepage = "https://sokmo.io"
+homepage = "https://pitu.sokmo.io"
 authors = ["Sokmo contributors"]
 
 # The whole program as one unit. It is slower to build and faster to run.

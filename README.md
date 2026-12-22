@@ -1,6 +1,6 @@
 <p align="center">
-  <a href="https://sokmo.io#gh-dark-mode-only"><img src="design/banner/pitu-banner-dark.png#gh-dark-mode-only" alt="Pitu: the web server for Laravel apps, built in Rust. Automatic HTTPS, zero-downtime switches, per-site metrics. By Sokmo." width="900"></a>
-  <a href="https://sokmo.io#gh-light-mode-only"><img src="design/banner/pitu-banner-light.png#gh-light-mode-only" alt="Pitu: the web server for Laravel apps, built in Rust. Automatic HTTPS, zero-downtime switches, per-site metrics. By Sokmo." width="900"></a>
+  <a href="https://pitu.sokmo.io#gh-dark-mode-only"><img src="design/banner/pitu-banner-dark.png#gh-dark-mode-only" alt="Pitu: the web server for Laravel apps, built in Rust. Automatic HTTPS, zero-downtime switches, per-site metrics. By Sokmo." width="900"></a>
+  <a href="https://pitu.sokmo.io#gh-light-mode-only"><img src="design/banner/pitu-banner-light.png#gh-light-mode-only" alt="Pitu: the web server for Laravel apps, built in Rust. Automatic HTTPS, zero-downtime switches, per-site metrics. By Sokmo." width="900"></a>
 </p>
 
 <p align="center"><strong>A Rust web server and reverse proxy for Laravel apps on Sokmo servers.</strong></p>
@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="https://pitu.sokmo.io">Website</a> ·
   <a href="docs/getting-started.md">Getting started</a> ·
   <a href="docs/configuration.md">Configuration</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
