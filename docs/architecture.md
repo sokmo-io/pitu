@@ -13,10 +13,11 @@ flowchart LR
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
-request checks, a router, header rules for the proxy, atomic reload and
-in-memory metrics. The rest of this document describes the intended server. It
-will use hyper with rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
-[phase 1 plan](plans/phase-1.md) lists what comes next.
+request checks, a router, header rules for the proxy, atomic reload, in-memory
+metrics and an experimental [HTTP/1.1 server](../crates/pitu/src/server.rs) for
+development. The rest of this document describes the intended server. It uses
+hyper and will add rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
+[phase 1 plan](plans/phase-1.md) lists what works and what comes next.
 
 ## Request lifecycle
 
@@ -60,7 +61,8 @@ does no input or output and does not depend on the engine.
 | `CONNECT` | 501 |
 | A well-formed host that no site uses | 421 |
 
-An engine may settle some of these before Pitu sees them. The plan records
+The connection closes after a refused request. An engine may settle some of
+these cases before Pitu sees them. The plan records
 [what hyper does](plans/phase-1.md#raw-socket-cases).
 
 For an accepted request, Pitu removes hop-by-hop headers and everything the
@@ -138,8 +140,10 @@ It does not contact upstreams, check DNS or request certificates.
 For a reload, the agent will write a complete TOML revision to a temporary
 file, validate it and rename it into place. Pitu will then call
 [`Live::reload`](../crates/pitu/src/live.rs), which parses the revision and
-builds a complete routing table before publishing it. If any site fails, the previous revision stays active and the agent receives the
-error. Existing requests finish using the revision they started with.
+builds a complete routing table before publishing it. If any site fails, the
+previous revision stays active and the agent receives the error. Existing
+requests finish using the revision they started with. The experimental server
+reloads on `SIGHUP` and prints the result.
 The agent must persist a successful release's port so a restart uses the
 same upstream.
 

@@ -13,6 +13,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Library code that replaces the configuration in one step and keeps the old one when a reload fails.
 - Request checks that refuse malformed or conflicting hosts, body lengths with more than one reading, unsupported transfer codings and tunnels.
 - Forwarding headers set from the connection. Values sent by the client are removed in every spelling.
+- An experimental HTTP/1.1 server and streaming proxy, started with `pitu --serve <config> --listen <address>`. It reloads on `SIGHUP`, finishes open requests on `SIGTERM` and is not for production.
 - Property tests and fuzz targets for requests and configurations, run in CI.
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).
