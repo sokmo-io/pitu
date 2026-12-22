@@ -1,0 +1,7 @@
+2
+6.8.0-155-generic
+Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz
+nginx version: nginx/1.30.9
+4
+6.8.0-155-generic
+Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz

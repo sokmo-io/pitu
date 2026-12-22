@@ -130,8 +130,9 @@ thread accepts for all cores.
 | Tests with four cores over real sockets | [cores](../../crates/pitu/tests/server/cores.rs) |
 
 - **Even by count.** The tests open 8 and 200 long connections and find the same
-  number on every core, also after half of them left. The processor time of each
-  core on a Linux server is not measured yet. The issue asks for that too.
+  number on every core, also after half of them left. On a Linux server with two
+  cores, 8 busy connections used [both cores equally](../research/engine-prototypes.md#one-runtime-for-each-core),
+  within 5%.
 - **Release builds** treat the whole program as one unit (`lto = "fat"`). They take
   longer. A panic still unwinds, so it ends one connection and not the server.
 

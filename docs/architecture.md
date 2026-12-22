@@ -133,10 +133,11 @@ Other reasons for this choice:
   address.
 
 It costs one step from thread to thread for each new connection, and nothing for
-each request. One thread can also accept only so many connections per second. How
-many that is on a Linux server is not measured yet, and neither are the
-alternatives. If it turns out to be the limit, a listener for each core that
-gives connections away when it has too many is the next thing to try.
+each request. One thread can also accept only so many connections per second. On
+two cores that is [not the main limit](research/engine-prototypes.md#one-runtime-for-each-core):
+a listener for each core that gives connections away when it has too many took 5%
+more new connections per second, and `SO_REUSEPORT` alone took 6% fewer. Servers
+with more cores are not measured.
 
 Two limits remain. Pitu counts connections and not their work, so one very busy
 connection weighs as much as a quiet one. And a connection never moves, so cores
