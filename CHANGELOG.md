@@ -21,6 +21,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Docs
 
 - A [documentation index](docs/README.md), a [getting started guide](docs/getting-started.md), a [configuration reference](docs/configuration.md) and a [roadmap](docs/roadmap.md) with an issue for each piece of work.
+- The README says what works today and how to try it.
 - Rules for coding agents in [AGENTS.md](AGENTS.md).
 - The comparison with nginx matches its releases up to 1.31.11.
 - A [plan for phase 1](docs/plans/phase-1.md) in 17 slices.

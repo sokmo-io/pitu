@@ -13,13 +13,13 @@
 </p>
 
 <p align="center">
+  <a href="docs/getting-started.md">Getting started</a> ·
+  <a href="docs/configuration.md">Configuration</a> ·
   <a href="docs/architecture.md">Architecture</a> ·
   <a href="docs/features.md">Features</a> ·
-  <a href="docs/research/existing-servers.md">Server survey</a> ·
-  <a href="#targets">Targets</a> ·
   <a href="docs/benchmarks.md">Benchmarks</a> ·
-  <a href="#roadmap">Roadmap</a> ·
-  <a href="#getting-involved">Getting involved</a> ·
+  <a href="docs/roadmap.md">Roadmap</a> ·
+  <a href="docs/README.md">All documentation</a> ·
   <a href="https://sokmo.io">Sokmo</a>
 </p>
 
@@ -38,7 +38,7 @@ These capabilities are part of the [proposed design](docs/rfcs/0001-pitu.md).
 - **Laravel-native**
   - Serve a maintenance page with a bypass secret and check `/up` before switching releases.
   - Enable Reverb with one switch and cache fingerprinted Vite assets as immutable.
-  - Protect Horizon, Telescope and Pulse, block scanner probes and trust configured proxies with built-in Cloudflare ranges.
+  - Protect Horizon, Telescope and Pulse, block scanner probes, and trust proxies such as Cloudflare from address ranges that the agent keeps current.
 
 ## How it fits
 
@@ -53,11 +53,27 @@ The agent will manage sites and releases locally. Only Pitu will face the intern
 
 ## Status
 
-**Early development.** The workspace validates TOML, resolves hosts and aliases, selects loopback addresses and records metrics in memory. The binary checks configuration files. It does not serve traffic yet. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) reserves the name and is owned by the Sokmo maintainers team.
+**Early development, not for production.** This works today:
 
-Pitu will use [hyper](https://hyper.rs) with [rustls](https://github.com/rustls/rustls) as its engine. [RFC 0002](docs/rfcs/0002-engine.md) explains why it was chosen over Cloudflare's [Pingora](https://github.com/cloudflare/pingora) and what Pitu has to build itself. The choice still has to hold up against the [benchmark targets](docs/benchmarks.md). Experimental [prototypes](bench/README.md) on both engines route two sites and switch releases under load. Automatic HTTPS comes next. Caddy remains Sokmo's default until Pitu meets the targets below.
+- An HTTP/1.1 server that sends each request to the right site and streams in both directions.
+- Request checks that refuse malformed or ambiguous requests, tested with hostile input and fuzzing in CI.
+- A configuration check that names the line and column, and a reload that keeps connections open.
 
-The [feature inventory](docs/features.md) gives each feature a priority and a phase. The [survey of existing servers](docs/research/existing-servers.md) explains which approaches Pitu can use.
+HTTPS, HTTP/2, limits and release switches come next. The [roadmap](docs/roadmap.md) links each step to its issue. Caddy remains Sokmo's default until Pitu meets the targets below.
+
+Pitu is built on [hyper](https://hyper.rs) and will use [rustls](https://github.com/rustls/rustls) for TLS. [RFC 0002](docs/rfcs/0002-engine.md) explains the choice. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the name.
+
+## Try it
+
+You need Rust 1.85 or newer, and an application on `127.0.0.1:8001`.
+
+```sh
+git clone https://github.com/sokmo-io/pitu.git && cd pitu
+cargo run --locked -p pitu -- --serve examples/pitu.toml --listen 127.0.0.1:8080
+curl -H 'Host: example.com' http://127.0.0.1:8080/   # in another terminal
+```
+
+[Getting started](docs/getting-started.md) goes through it step by step.
 
 ## Targets
 
@@ -98,7 +114,7 @@ The [survey](docs/research/existing-servers.md) marks prior knowledge with [K] a
 | Feature | nginx | Apache | Caddy | Traefik | Pitu (target) |
 | --- | --- | --- | --- | --- | --- |
 | Automatic HTTPS (ACME) | Optional ACME module | Optional `mod_md` [K] | Yes | Yes [K] | Yes |
-| HTTP/3 | Yes | Unconfirmed [U] | Yes [K] | Yes [K] | Yes |
+| HTTP/3 | Experimental | Unconfirmed [U] | Yes [K] | Yes [K] | Yes |
 | Memory-safe language | No (C) | No (C) | Yes (Go) | Yes (Go) | Yes (Rust) |
 | Release switch with a health check | No | No | No | Partly | Yes |
 | Per-site metrics without parsing logs | Paid (Plus) | No | Partly | Yes | Yes |
@@ -120,19 +136,11 @@ The [survey](docs/research/existing-servers.md) marks prior knowledge with [K] a
 | **3. Beyond Caddy** | Earn the switch | All Should features are in place. The panel uses release switches, metrics and rate limits. Every performance and safety target is met. |
 | **4. Default** | Ship it | New Sokmo servers use Pitu by default and Caddy remains available. Could features are optional. |
 
-Progress and decisions are tracked in [sokmo-io/sokmo#55](https://github.com/sokmo-io/sokmo/issues/55).
+The [roadmap](docs/roadmap.md) has an issue for each piece of work.
 
 ## Getting involved
 
-With Rust 1.85 or newer (the minimum version, checked in CI), build from the repository root and check the [sample configuration](examples/pitu.toml).
-
-```sh
-cargo build --locked --workspace
-cargo test --locked --workspace
-cargo run --locked -p pitu -- --check examples/pitu.toml
-```
-
-Read [RFC 0001](docs/rfcs/0001-pitu.md) for the design and open questions. [Open an issue](https://github.com/sokmo-io/pitu/issues) to report a bug or discuss a change. The [contributing guide](CONTRIBUTING.md) covers local checks and new RFCs, and the [changelog](CHANGELOG.md) lists every change.
+[Open an issue](https://github.com/sokmo-io/pitu/issues) to report a bug or discuss a change. The [contributing guide](CONTRIBUTING.md) covers local checks and RFCs, [RFC 0001](docs/rfcs/0001-pitu.md) explains the design, and the [changelog](CHANGELOG.md) lists every change.
 
 ## Security
 
