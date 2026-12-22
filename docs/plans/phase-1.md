@@ -57,8 +57,32 @@ Phase 1 then ends with the parity checks on a test server.
 | The complete decision for one request | [proxy](../../crates/pitu/src/proxy.rs) |
 | Atomic reload | [live](../../crates/pitu/src/live.rs) |
 
-The schema does not change, and `pitu` still only checks files. Until slice 9,
-no peer is trusted, so every forwarding header from a client is replaced.
+The schema does not change. Until slice 9, no peer is trusted, so every
+forwarding header from a client is replaced.
+
+## Slice 2 in detail
+
+[`server`](../../crates/pitu/src/server.rs) is the only module that uses hyper.
+It is off by default. `pitu --serve <config> --listen <address>` starts it, and
+it is not for production: it has no TLS, no access logs and few limits.
+
+| Event | What happens |
+| --- | --- |
+| A request that Pitu refuses | The connection closes after the answer. |
+| The application is down, or breaks before its response starts | 502. The request is not sent again, even if it is safe to repeat. |
+| The application breaks during a response | The client's connection closes early, so the response never looks complete. |
+| The client leaves | The connection to the application closes too. |
+| `SIGHUP` | The file is loaded again. Connections stay open, and a request that already started keeps its application. |
+| `SIGTERM` or `SIGINT` | No new connections. Unused connections close at once, and open requests get 30 seconds to finish. |
+
+Bodies stream in both directions. When one side is slow, the other waits, and
+Pitu holds only small buffers. The limits so far are 5 seconds to connect to an
+application and hyper's 30 seconds to receive request headers, which also ends
+idle client connections. There is no limit on the size or speed of a body, or on
+the number of connections, until slice 4.
+
+The address is an option and not part of the schema. Slice 3 decides where it
+belongs.
 
 ## Raw socket cases
 
@@ -72,9 +96,12 @@ An engine parses a request before Pitu's checks see it. With hyper 1.13.1,
 - Different lengths, a space before the colon and folded headers get a 400
   from hyper.
 
-Slice 2 turns these into tests that send raw bytes and record what the
-application receives. It must also decide whether to refuse the first case,
-and close the connection after a refused request.
+**Decision for the first case:** keep hyper's behaviour. Refusing it would need a
+second parser in front of hyper, and two parsers that can disagree are the
+problem that these checks exist to prevent. The
+[raw socket tests](../../crates/pitu/tests/server/raw.rs) send such requests and
+record what the application receives. They fail if a hyper update lets the
+hidden request through, forwards two lengths or keeps the connection open.
 
 ## Open decisions
 

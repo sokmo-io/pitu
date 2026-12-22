@@ -1476,7 +1476,11 @@ name = "pitu"
 version = "0.0.2"
 dependencies = [
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "pitu-config",
+ "tokio",
 ]
 
 [[package]]
