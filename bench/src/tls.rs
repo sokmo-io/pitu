@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pitu::config::{Config, Site};
+use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
 use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -94,6 +95,9 @@ pub fn server_config(certificates: Arc<ResolvesServerCertUsingSni>) -> Result<Se
 
 /// Client settings that trust only the generated certificates.
 ///
+/// The client offers X25519 first, like browsers do. rustls with ring would
+/// offer P-384, which costs about ten times as much on both sides.
+///
 /// # Errors
 ///
 /// Returns an error if a certificate cannot be read.
@@ -108,7 +112,11 @@ pub fn client_config(
             .map_err(io::Error::other)?;
         roots.add(certificate)?;
     }
-    let mut client = ClientConfig::builder_with_provider(provider())
+    let provider = CryptoProvider {
+        kx_groups: vec![X25519, SECP256R1, SECP384R1],
+        ..CryptoProvider::clone(&provider())
+    };
+    let mut client = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();

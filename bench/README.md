@@ -38,20 +38,58 @@ target/release/bench throughput h1
 
 | Scenario | Measures | Related to |
 | --- | --- | --- |
-| `throughput` | Requests per second with 64 concurrent requests, CPU time per request | S1 |
+| `throughput` | Requests per second with 64 concurrent requests | S1 |
 | `latency` | p50, p99 and p99.9 at 5,000 req/s | S1 |
-| `switch` | Failed requests during four switches at 500 req/s | S5 |
+| `handshakes` | Requests per second with a new connection and full TLS handshake each | S2 |
+| `connections` | Latency at 5,000 req/s over 1,000 connections, memory under that load | S3 |
+| `sites` | Latency at 5,000 req/s over 20 sites, answers from the wrong site | S4 |
+| `memory` | Resident memory when idle and with 1,000 connections, 20 sites | S3, S4 |
+| `switch` | Failed requests during four switches at 500 req/s, time until each takes effect | S5, S6 |
 | `cold-start` | Process start to the first response over TLS | S7 |
-| `memory` | Resident memory when idle, with 1,000 connections and after load | S3, S4 |
+| `cross-check` | Throughput and latency again, measured with [`oha`](https://github.com/hatoo/oha) | S1 |
 
-The second argument is `h1` or `h2`. Each command takes about a minute and prints tab-separated values, with a median and range at the end. Caddy joins the comparison if `caddy` is on the path. It runs with its own configuration, data directory and admin socket. For Caddy, `switch` means a configuration reload, which has no health check.
+The second argument is `h1` or `h2`. Every command prints tab-separated values for each run, then a median and range. The options `--warm-up`, `--duration` (both in seconds) and `--servers hyper,nginx` change a run.
+
+nginx and Caddy join the comparison if they are on the path. Each runs with its own configuration and directory, away from any other copy on the machine. For them, `switch` means a configuration reload, which has no health check. The prototypes cannot reload their configuration, so S6 covers only nginx and Caddy.
 
 A run checks itself:
 
 - `failed` counts requests without a complete 200 response, and each distinct error is printed. Outside `switch`, any failure ends the run with `INVALID` and an error status.
-- `app_connections` counts connections the application accepted while measuring. A number far above the 64 concurrent requests means that a proxy does not reuse connections, which can use up the machine's ports.
+- `app_connections` counts connections the application accepted while measuring. A number far above the concurrent requests means that a proxy does not reuse connections, which can use up the machine's ports.
+- `generator_busy_pct` shows on Linux how busy the machine that sends requests was. Near 100, the result describes that machine and not the server.
+- `server_steal_pct` and `generator_steal_pct` show on Linux how much processor time the host gave to other virtual machines. Distrust runs where it is more than a few percent or differs between servers.
+- `cross-check` repeats the measurement with a second tool. The two should agree.
 - Each case waits until fewer than 1,000 sockets are in `TIME_WAIT`, for at most a minute.
 
-All proxies may keep 1,024 idle connections to the application. Caddy's default of 32 is lower than the number of concurrent requests here, so it would open connections constantly.
+### How each server is set up
 
-These runs are **preliminary**. The client, the server and the application share one machine over loopback, so the numbers only compare servers with each other on that machine. They cannot show that Pitu meets the [published targets](../docs/benchmarks.md#targets), which need the documented test bed. Raw output is in [`results/`](results), and the [comparison](../docs/research/engine-prototypes.md#clean-results) explains it.
+The templates in [`servers/`](servers) explain every setting that differs from a default. The aim is the same work and the same limits for all four.
+
+| Setting | Prototypes | nginx | Caddy |
+| --- | --- | --- | --- |
+| Threads that serve traffic | 2 | 2 worker processes | `GOMAXPROCS=2` |
+| Idle connections to the application | 1,024 | 1,024 for each site and worker | 1,024 for each site (default 32) |
+| Idle time of those connections | 30 s | 30 s (default 60 s) | 30 s (default 2 min) |
+| Requests on one connection | No limit | No practical limit (default 1,000) | No limit |
+| Key exchange | X25519, P-256, P-384 | The same | The same |
+| Certificates | ECDSA P-256 | The same files | The same files |
+| `X-Forwarded-For`, `-Host` and `-Proto` | Replaced | Replaced | Replaced |
+| Unknown host | Refused | Refused | Refused |
+| Access log | None | Off | Off (default) |
+| Accepting connections | One listener | One listener for each worker on Linux (`reuseport`) | One listener |
+
+Some differences remain. The prototypes also remove other headers that could forge an address, such as `Forwarded`, and set `X-Forwarded-Port`, as does nginx here. Go chooses the TLS 1.3 cipher itself, so Caddy may use AES-128 where the others follow the client and use AES-256. nginx keeps its default response buffering, while the others stream.
+
+## Two machines
+
+Results on one machine over loopback are **preliminary**: the client, the server and the application compete for it. They cannot show that Pitu meets the [published targets](../docs/benchmarks.md#targets). Those need the [documented test bed](../docs/benchmarks.md#test-bed), which these scripts set up on two fresh Ubuntu 26.04 machines in one private network:
+
+1. On each machine, run [`linux/setup.sh`](linux/setup.sh) as root with its role, `server` or `load`, and the private network. It installs pinned releases of Caddy and `oha`, the current stable nginx, and a firewall that leaves only SSH public.
+2. On the load generator, run `rustup default stable`, then `cargo build --release --locked -p pitu-bench`. Copy `bench` to `~/pitu-bench/` there. Copy `bench`, `pitu-hyper`, `pitu-pingora` and `linux/run.sh` to one directory on the server.
+3. Let the server sign in to the load generator over SSH with a key made for this run. Connect once by hand to accept its host key.
+4. On the server, set `PITU_BENCH_COMMIT` to the commit you built and start `./run.sh <server address> <user@load generator> results` inside `tmux`. `WARM_UP=2 DURATION=5` makes a quick trial. The full run warms up for 30 s and measures for 60 s, three times for each server and scenario, which takes about three hours.
+5. Copy `results/` away and delete both machines.
+
+Everything except the load runs on the server, so the harness can start processes and read their memory. Load runs on the other machine through `bench load`. `cold-start` and `memory` use a client on the server, because neither depends on where the client is. The scripts replace both addresses in the results.
+
+Raw output is in [`results/`](results), and the [comparison](../docs/research/engine-prototypes.md#clean-results) explains it. **No run on two machines has been published yet.**

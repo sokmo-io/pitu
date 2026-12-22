@@ -12,11 +12,14 @@ pub mod control;
 pub mod health;
 pub mod hyper_engine;
 pub mod load;
+pub mod machine;
 pub mod options;
 pub mod pingora_engine;
 pub mod process;
 pub mod releases;
+pub mod remote;
 pub mod request;
+pub mod servers;
 pub mod tls;
 
 /// Any failure while starting a prototype or running a scenario.

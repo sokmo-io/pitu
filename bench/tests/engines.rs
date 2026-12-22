@@ -12,7 +12,7 @@ use http_body_util::channel::Channel;
 use hyper::body::Incoming;
 use pitu_bench::Error;
 use pitu_bench::backend::{Backend, RELEASE};
-use pitu_bench::client::{Connection, Target, empty};
+use pitu_bench::client::{Connection, empty};
 use pitu_bench::load::Plan;
 use pitu_bench::process::{Prototype, Workspace};
 use tokio::net::TcpListener;
@@ -380,13 +380,16 @@ async fn switches_under_load_without_failures(gateway: Gateway) -> Result<(), Er
     let next = Release::start("main-2", ALWAYS_HEALTHY).await?;
     let client = gateway.workspace.client(gateway.protocol)?;
     let plan = Plan {
-        target: Target::tls(gateway.prototype.address, "example.com", &client)?,
-        host: "example.com".into(),
+        address: gateway.prototype.address,
+        tls: Some(client),
+        hosts: vec!["example.com".into()],
         paths: vec!["/".into(), "/slow".into()],
         connections: 30,
         streams: 1,
         rate: Some(300),
         duration: Duration::from_secs(2),
+        fresh: false,
+        named: false,
     };
     let load = tokio::spawn(async move { plan.run().await });
     for port in [next.port, gateway.main.port, next.port] {
