@@ -1,7 +1,6 @@
 //! Command-line checks for the Sokmo agent and local development.
 
 use std::env;
-use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -28,13 +27,10 @@ fn main() -> ExitCode {
         [flag] if flag == "--help" || flag == "-h" => println!("{VERSION}\n{HELP}"),
         [flag, path] if flag == "--check" => {
             let path = Path::new(path);
-            let result = fs::read_to_string(path)
-                .map_err(|error| error.to_string())
-                .and_then(|input| Config::parse(&input));
-            match result {
+            match Config::load(path) {
                 Ok(_) => println!("{}: configuration is valid", path.display()),
                 Err(error) => {
-                    eprintln!("{}: {error}", path.display());
+                    eprintln!("{error}");
                     return ExitCode::FAILURE;
                 }
             }
