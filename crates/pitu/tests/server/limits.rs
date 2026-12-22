@@ -216,19 +216,22 @@ fn a_body_slower_than_the_lowest_rate_is_cut_off() {
     let app = App::echo("");
     let proxy = Proxy::start(app.port);
     let bystander = Bystander::start(&proxy);
-    let ask = |bytes: usize, pause: Duration, parts: usize| {
+    let steady = |rate: usize, seconds: usize| {
         let mut client = proxy.connect().patient(SECOND * 60);
-        let length = bytes * parts;
+        let length = rate * seconds;
         client.send(post(&format!("Content-Length: {length}")));
         let start = Instant::now();
-        for _ in 0..parts {
-            if client.stream().write_all(&vec![b'a'; bytes]).is_err() {
+        let mut sent = 0;
+        while sent < length {
+            sleep(SECOND / 10);
+            // By the clock: on a busy machine a pause can take much longer.
+            let elapsed = usize::try_from(start.elapsed().as_millis()).unwrap();
+            let due = rate * elapsed / 1000;
+            let part = vec![b'a'; due.min(length) - sent];
+            if client.stream().write_all(&part).is_err() {
                 break;
             }
-            sleep(pause);
-            if start.elapsed() > SECOND * 40 {
-                break;
-            }
+            sent += part.len();
         }
         (client.response().map(|(status, _)| status), start.elapsed())
     };
@@ -242,7 +245,7 @@ fn a_body_slower_than_the_lowest_rate_is_cut_off() {
     thread::scope(|scope| {
         let silent = scope.spawn(silent);
         // 5,000 bytes per second, for longer than the grace.
-        let steady = scope.spawn(|| ask(500, SECOND / 10, 250));
+        let steady = scope.spawn(|| steady(5000, 25));
         let (status, elapsed) = silent.join().unwrap();
         assert_eq!(status, Some(408));
         assert!((SECOND * 19..SECOND * 40).contains(&elapsed), "{elapsed:?}");
