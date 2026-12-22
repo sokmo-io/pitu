@@ -1,0 +1,72 @@
+# scenario: throughput h1, load from a second machine
+# warm-up: 30 s, run: 60 s, 3 runs
+# commit: the commit that adds this file
+# system: Linux 7.0.0-48-generic x86_64
+# distribution: "Ubuntu 26.04.1 LTS"
+# processors: 2
+# rustc: unknown
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 0.74, 0.63, 0.52
+# connections in TIME_WAIT before: 437
+# direct: this commit
+# hyper: this commit
+# pingora: this commit
+# nginx: nginx/1.30.9, built with OpenSSL 3.5.5 27 Jan 2026
+# caddy: v2.11.9
+server	run	req_per_s	p50_us	p99_us	p999_us	cpu_us_per_req	rss_mib	pss_mib	failed	reconnects	app_connections	server_busy_pct	server_steal_pct	generator_busy_pct	generator_steal_pct
+direct	1	85970	738	1194	1569	0.0	0.0	-	0	0	64	98.4	0.0	36.0	0.3
+# hyper negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(X25519)
+hyper	1	19451	3243	5564	7275	75.9	12.4	9.9	0	0	0	99.0	0.0	8.3	0.0
+# pingora negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(X25519)
+pingora	1	11614	5474	9018	12788	137.3	20.2	17.6	0	0	0	99.1	0.1	4.6	0.0
+# nginx negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(X25519)
+nginx	1	23488	2562	5553	7370	59.9	58.3	27.2	0	0	3	98.3	0.0	10.5	0.0
+# caddy negotiates Some(TLSv1_3), Some(TLS13_AES_128_GCM_SHA256), Some(X25519)
+caddy	1	7684	7434	22150	28740	217.1	63.2	63.2	0	0	2	98.1	0.0	3.4	0.0
+direct	2	83867	754	1252	1731	0.0	0.0	-	0	0	64	98.9	0.0	35.1	0.3
+hyper	2	19389	3256	5567	7329	76.1	11.6	9.2	0	0	0	99.0	0.0	9.5	0.0
+pingora	2	11807	5406	8608	10846	135.5	20.4	17.9	0	0	0	99.2	0.0	5.3	0.0
+nginx	2	23642	2508	5736	7590	58.9	58.3	27.4	0	0	9	98.5	0.0	11.7	0.0
+caddy	2	7730	7397	21920	28869	216.0	63.3	63.3	0	0	3	98.0	0.0	3.1	0.0
+direct	3	78156	812	1331	1907	0.0	0.0	-	0	0	64	98.9	0.1	33.0	0.2
+hyper	3	19235	3280	5607	7400	76.8	11.7	9.1	0	0	0	98.9	0.0	9.1	0.0
+pingora	3	11749	5418	8899	11641	135.6	21.3	18.7	0	0	0	99.1	0.0	5.3	0.0
+nginx	3	23396	2583	5493	7449	60.1	58.1	27.3	0	0	6	98.6	0.0	12.1	0.0
+caddy	3	7696	7444	22073	29375	217.1	62.2	62.2	0	0	1	98.1	0.0	3.3	0.0
+# direct req_per_s: median 83867.3, range 78155.5 to 85969.9
+# hyper req_per_s: median 19389.4, range 19235.3 to 19450.8
+# pingora req_per_s: median 11749.2, range 11613.6 to 11807.3
+# nginx req_per_s: median 23487.8, range 23395.5 to 23642.4
+# caddy req_per_s: median 7696.1, range 7684.1 to 7730.1
+# direct p50_us: median 754.0, range 738.0 to 812.0
+# hyper p50_us: median 3256.0, range 3243.0 to 3280.0
+# pingora p50_us: median 5418.0, range 5406.0 to 5474.0
+# nginx p50_us: median 2562.0, range 2508.0 to 2583.0
+# caddy p50_us: median 7434.0, range 7397.0 to 7444.0
+# direct p99_us: median 1252.0, range 1194.0 to 1331.0
+# hyper p99_us: median 5567.0, range 5564.0 to 5607.0
+# pingora p99_us: median 8899.0, range 8608.0 to 9018.0
+# nginx p99_us: median 5553.0, range 5493.0 to 5736.0
+# caddy p99_us: median 22073.0, range 21920.0 to 22150.0
+# direct p999_us: median 1731.0, range 1569.0 to 1907.0
+# hyper p999_us: median 7329.0, range 7275.0 to 7400.0
+# pingora p999_us: median 11641.0, range 10846.0 to 12788.0
+# nginx p999_us: median 7449.0, range 7370.0 to 7590.0
+# caddy p999_us: median 28869.0, range 28740.0 to 29375.0
+# direct cpu_us_per_req: median 0.0, range 0.0 to 0.0
+# hyper cpu_us_per_req: median 76.1, range 75.9 to 76.8
+# pingora cpu_us_per_req: median 135.6, range 135.5 to 137.3
+# nginx cpu_us_per_req: median 59.9, range 58.9 to 60.1
+# caddy cpu_us_per_req: median 217.1, range 216.0 to 217.1
+# direct rss_mib: median 0.0, range 0.0 to 0.0
+# hyper rss_mib: median 11.7, range 11.6 to 12.4
+# pingora rss_mib: median 20.4, range 20.2 to 21.3
+# nginx rss_mib: median 58.3, range 58.1 to 58.3
+# caddy rss_mib: median 63.2, range 62.2 to 63.3
+# load average after: 2.85, 2.94, 2.39
+# failed requests in total: 0

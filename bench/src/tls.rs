@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use pitu::config::{Config, Site};
+use rustls::client::Resumption;
 use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
 use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::pem::PemObject;
@@ -52,9 +53,22 @@ pub fn key_path(directory: &Path, site: &Site) -> std::path::PathBuf {
 }
 
 /// Pingora's rustls back end installs ring, so hyper uses it here too.
+///
+/// A rustls server prefers P-384 to X25519 in whatever order the groups are
+/// listed. Every client that knows P-384 would need another round trip and
+/// several times the processor time, so servers leave it out.
 #[expect(deprecated, reason = "ring lacks post-quantum key exchange")]
 fn provider() -> Arc<CryptoProvider> {
-    Arc::new(ring::default_provider())
+    Arc::new(CryptoProvider {
+        kx_groups: vec![X25519, SECP256R1],
+        ..ring::default_provider()
+    })
+}
+
+/// Make rustls use these settings where the caller cannot pass them, as in Pingora.
+pub fn install_provider() {
+    // It is already installed if this process started another server before.
+    let _ = CryptoProvider::clone(&provider()).install_default();
 }
 
 /// Select a certificate by TLS server name. An unknown name ends the handshake.
@@ -93,10 +107,17 @@ pub fn server_config(certificates: Arc<ResolvesServerCertUsingSni>) -> Result<Se
     Ok(server)
 }
 
+/// The same client without any memory of earlier connections. rustls would
+/// otherwise resume a session or repeat the last server's choice of group.
+pub fn forgetful(client: &ClientConfig) -> Arc<ClientConfig> {
+    let mut client = client.clone();
+    client.resumption = Resumption::disabled();
+    Arc::new(client)
+}
+
 /// Client settings that trust only the generated certificates.
 ///
-/// The client offers X25519 first, like browsers do. rustls with ring would
-/// offer P-384, which costs about ten times as much on both sides.
+/// The client prefers X25519 and also knows P-384, like browsers.
 ///
 /// # Errors
 ///

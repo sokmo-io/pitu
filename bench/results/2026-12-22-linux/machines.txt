@@ -1,0 +1,21 @@
+# server
+processor: Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz
+processors: 2
+memory: 3910 MiB
+system: Ubuntu 26.04.1 LTS, kernel 7.0.0-48-generic
+net.core.somaxconn = 4096
+net.ipv4.ip_local_port_range = 32768	60999
+net.ipv4.tcp_tw_reuse = 2
+net.ipv4.tcp_congestion_control = cubic
+# load generator
+processor: Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz
+processors: 8
+memory: 15986 MiB
+system: Ubuntu 26.04.1 LTS, kernel 7.0.0-48-generic
+net.core.somaxconn = 4096
+net.ipv4.ip_local_port_range = 1024	65535
+net.ipv4.tcp_tw_reuse = 1
+net.ipv4.tcp_congestion_control = cubic
+oha 1.17.0
+# round trip between them
+rtt min/avg/max/mdev = 0.307/0.410/1.185/0.189 ms

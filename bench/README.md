@@ -71,7 +71,7 @@ The templates in [`servers/`](servers) explain every setting that differs from a
 | Idle connections to the application | 1,024 | 1,024 for each site and worker | 1,024 for each site (default 32) |
 | Idle time of those connections | 30 s | 30 s (default 60 s) | 30 s (default 2 min) |
 | Requests on one connection | No limit | No practical limit (default 1,000) | No limit |
-| Key exchange | X25519, P-256, P-384 | The same | The same |
+| Key exchange | X25519, P-256 | The same | The same |
 | Certificates | ECDSA P-256 | The same files | The same files |
 | `X-Forwarded-For`, `-Host` and `-Proto` | Replaced | Replaced | Replaced |
 | Unknown host | Refused | Refused | Refused |
@@ -79,6 +79,8 @@ The templates in [`servers/`](servers) explain every setting that differs from a
 | Accepting connections | One listener | One listener for each worker on Linux (`reuseport`) | One listener |
 
 Some differences remain. The prototypes also remove other headers that could forge an address, such as `Forwarded`, and set `X-Forwarded-Port`, as does nginx here. Go chooses the TLS 1.3 cipher itself, so Caddy may use AES-128 where the others follow the client and use AES-256. nginx keeps its default response buffering, while the others stream.
+
+P-384 is left out on purpose. A rustls server prefers it to X25519 for every client that knows it, in whatever order the groups are listed. That costs an extra round trip and several times the processor time. The first lines of each scenario print what each server negotiated.
 
 ## Two machines
 
@@ -92,4 +94,4 @@ Results on one machine over loopback are **preliminary**: the client, the server
 
 Everything except the load runs on the server, so the harness can start processes and read their memory. Load runs on the other machine through `bench load`. `cold-start` and `memory` use a client on the server, because neither depends on where the client is. The scripts replace both addresses in the results.
 
-Raw output is in [`results/`](results), and the [comparison](../docs/research/engine-prototypes.md#clean-results) explains it. **No run on two machines has been published yet.**
+Raw output is in [`results/`](results), and the [comparison](../docs/research/engine-prototypes.md#clean-results) explains it. The first [run on two machines](../docs/research/engine-prototypes.md#linux-results) is from 22 December 2026.

@@ -1,0 +1,9 @@
+
+ Performance counter stats for process id '103105':
+
+           6979.78 msec task-clock
+             21955      context-switches
+            482112      raw_syscalls:sys_enter
+
+       5.004267787 seconds time elapsed
+

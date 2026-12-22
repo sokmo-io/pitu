@@ -1,0 +1,30 @@
+# scenario: connections h2, load from a second machine
+# warm-up: 5 s, run: 100 s, 3 runs
+# commit: unknown
+# system: Linux 7.0.0-48-generic x86_64
+# distribution: "Ubuntu 26.04.1 LTS"
+# processors: 2
+# rustc: unknown
+# hyper: 1.13.1
+# hyper-util: 0.1.22
+# pingora-proxy: 0.9.1
+# rustls: 0.23.49
+# tokio: 1.55.0
+# server threads: 2
+# load average before: 2.52, 2.60, 2.16
+# connections in TIME_WAIT before: 3
+# hyper: this commit
+# fixed rate: 5000 req/s over 1000 connections
+server	run	req_per_s	p50_us	p99_us	p999_us	cpu_us_per_req	rss_mib	pss_mib	failed	reconnects	app_connections	server_busy_pct	server_steal_pct	generator_busy_pct	generator_steal_pct
+# hyper negotiates Some(TLSv1_3), Some(TLS13_AES_256_GCM_SHA384), Some(X25519)
+hyper	1	4990	757	2134	4781	122.0	381.6	379.1	0	0	33	31.4	0.1	88.8	0.0
+hyper	2	4990	699	1901	5902	124.4	381.0	378.5	0	0	163	51.3	0.1	21.5	0.0
+hyper	3	4990	705	2021	6458	123.2	383.9	381.5	0	0	76	46.0	0.1	39.8	0.0
+# hyper req_per_s: median 4990.0, range 4989.9 to 4990.0
+# hyper p50_us: median 705.0, range 699.0 to 757.0
+# hyper p99_us: median 2021.0, range 1901.0 to 2134.0
+# hyper p999_us: median 5902.0, range 4781.0 to 6458.0
+# hyper cpu_us_per_req: median 123.2, range 122.0 to 124.4
+# hyper rss_mib: median 381.6, range 381.0 to 383.9
+# load average after: 1.81, 1.81, 1.90
+# failed requests in total: 0

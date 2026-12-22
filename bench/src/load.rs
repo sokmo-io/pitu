@@ -8,7 +8,6 @@ use std::time::Duration;
 use http::{Method, StatusCode};
 use http_body_util::BodyExt;
 use rustls::ClientConfig;
-use rustls::client::Resumption;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until};
 
@@ -16,6 +15,7 @@ use crate::Error;
 use crate::backend::RELEASE;
 use crate::client::{Connection, Target, empty};
 use crate::machine::{Snapshot, Usage};
+use crate::tls::forgetful;
 
 const RECONNECT_DELAY: Duration = Duration::from_millis(10);
 
@@ -150,12 +150,11 @@ impl Plan {
         let Some(tls) = &self.tls else {
             return Ok(Target::plain(self.address));
         };
-        if !self.fresh {
-            return Target::tls(self.address, host, tls);
+        if self.fresh {
+            Target::tls(self.address, host, &forgetful(tls))
+        } else {
+            Target::tls(self.address, host, tls)
         }
-        let mut tls = ClientConfig::clone(tls);
-        tls.resumption = Resumption::disabled();
-        Target::tls(self.address, host, &Arc::new(tls))
     }
 
     async fn client(

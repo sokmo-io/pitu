@@ -1,8 +1,9 @@
 https://@host@:@listen_port@ {
 	bind @listen_ip@
 	tls @directory@/@host@.pem @directory@/@host@.key {
-		# rustls with ring offers no post-quantum key exchange, so nobody uses it.
-		curves x25519 secp256r1 secp384r1
+		# The same groups as the prototypes. rustls with ring has no
+		# post-quantum key exchange.
+		curves x25519 secp256r1
 	}
 	reverse_proxy 127.0.0.1:@port@ {
 		transport http {

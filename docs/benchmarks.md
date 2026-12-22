@@ -12,22 +12,22 @@ Pitu earns its place in Sokmo only by measuring well against the web servers peo
 | [Traefik](https://traefik.io) | A modern proxy with automatic HTTPS and metrics |
 | **Pitu** | Built on hyper with rustls. Phase 0 also runs the Pingora prototype to confirm [that choice](rfcs/0002-engine.md) |
 
-Each runs its latest stable release, with the closest equivalent configuration: the same TLS certificates and ciphers, HTTP/2 on, access logs on, compression off unless the scenario says otherwise. The configurations live in `bench/servers/`.
+Each runs its latest stable release, with the closest equivalent configuration: the same TLS certificates and ciphers, HTTP/2 on, access logs on, compression off unless the scenario says otherwise. The configurations live in [`bench/servers/`](../bench/servers), so far for nginx and Caddy. The phase 0 prototypes have no access log, so the engine comparison turns it off everywhere.
 
 ## Test bed
 
 - **Server under test:** 2 vCPU, 4 GB RAM, Ubuntu 26.04 LTS, nothing else running.
 - **Load generator:** a separate machine in the same region and private network, larger than the server so it is never the bottleneck.
-- **Backend:** a Laravel for Rust app returning a 1 KB JSON response from memory on `127.0.0.1`, so the proxy is what is measured.
-- **Tools:** [`oha`](https://github.com/hatoo/oha) for HTTP/1.1 and HTTP/2, [`h2load`](https://nghttp2.org/documentation/h2load-howto.html) for HTTP/2 and TLS handshakes, [`k6`](https://k6.io) for the release switch and reload scenarios.
-- **Method:** a 30 s warm-up, then 3 runs of 60 s each; the median run is reported. Latency is measured at a fixed request rate (open model), not at saturation, so tail latency is honest.
+- **Backend:** an application returning a 1 KB JSON response from memory on `127.0.0.1`, so the proxy is what is measured. Phase 0 uses a small stand-in on hyper. Later runs use a Laravel for Rust app.
+- **Tools:** phase 0 uses the load generator in [`bench/`](../bench/README.md), which knows which release and site answered each request, and repeats S1 with `oha` as a check. The full comparison uses [`oha`](https://github.com/hatoo/oha) for HTTP/1.1 and HTTP/2, [`h2load`](https://nghttp2.org/documentation/h2load-howto.html) for HTTP/2 and TLS handshakes, [`k6`](https://k6.io) for the release switch and reload scenarios.
+- **Method:** 3 runs of 60 s each, every one on a freshly started server after a 30 s warm-up; the median is reported. Latency is measured at a fixed request rate (open model), not at saturation, so tail latency is honest.
 
 ## Scenarios
 
 | # | Scenario | Measures |
 | --- | --- | --- |
 | S1 | Reverse proxy to the app, HTTPS, HTTP/1.1 keep-alive | Requests per second; p50, p99 and p99.9 latency at 5,000 req/s |
-| S2 | New TLS connections, no keep-alive | TLS handshakes per second; CPU per handshake |
+| S2 | New TLS connections, no keep-alive, no session resumption | TLS handshakes per second; CPU per handshake |
 | S3 | HTTP/2, 1,000 concurrent connections | p99 latency; resident memory |
 | S4 | 20 sites on one server, mixed traffic across hosts | Resident memory; correct routing (no request reaches the wrong site) |
 | S5 | Release switch at 500 req/s | Failed requests during the switch |
@@ -45,6 +45,8 @@ Each runs its latest stable release, with the closest equivalent configuration: 
 | Failed requests during a release switch | S5 | 0 |
 | Configuration reload | S6 | 100 ms or less, with no dropped connections |
 | Cold start | S7 | 50 ms or less |
+
+These targets are the first step. The goal after that is to pass nginx in proxy throughput, tail latency and new TLS connections ([issue 9](https://github.com/sokmo-io/pitu/issues/9)). On 22 December 2026 the hyper prototype was behind nginx in the first two and ahead in the third: 17% fewer requests per second over HTTP/1.1 and 22% fewer over HTTP/2, a p99 at 5,000 req/s that was 0.07 ms and 0.16 ms higher, and 67% more new TLS connections. [Faster variants](research/engine-prototypes.md#faster-variants-of-hyper) in an experiment were 9% ahead of nginx over HTTP/1.1 at best and 5% over HTTP/2, but no single variant was best in both, and tail latency is not clearly better.
 
 nginx, Caddy, Apache and Traefik have no operation that matches S5 (switch a site to a new release and confirm its health check in one step). For them, S5 uses their usual method: update the upstream and reload. Pitu is expected to lead here, because it is built for it.
 
@@ -67,4 +69,4 @@ S2 measures handshakes with an existing certificate. Test issuance and renewal o
 
 ## Publishing results
 
-The benchmark harness is built in phase 0 under `bench/`: it provisions the servers, applies each configuration in `bench/servers/`, runs every scenario and writes the tables on this page. A run is published only with its raw output, the exact versions of every server and tool, and the machine details.
+The [harness](../bench/README.md#two-machines) in `bench/` prepares two machines, applies each configuration in `bench/servers/` and runs every scenario. The first run on the test bed was on 22 December 2026, with the two engine prototypes in Pitu's place. The [comparison](research/engine-prototypes.md#linux-results) has the table, the limits and the [state of each target](research/engine-prototypes.md#against-the-targets). **The hyper prototype misses two targets: throughput against nginx, and memory with 1,000 busy HTTP/2 connections.** Pitu itself has not been measured, because its server does not exist yet. A run is published only with its raw output, the exact versions of every server and tool, and the machine details.

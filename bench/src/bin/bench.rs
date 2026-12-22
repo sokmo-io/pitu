@@ -24,6 +24,7 @@ use pitu_bench::machine::{Memory, Snapshot, Usage, cpu_time, memory, output};
 use pitu_bench::process::{Prototype, Workspace, free_address, wait_for};
 use pitu_bench::remote::{Remote, decode_plan, encode_report};
 use pitu_bench::servers::Setup;
+use pitu_bench::tls::forgetful;
 use rustls::ClientConfig;
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
@@ -647,8 +648,10 @@ impl Bench {
                     continue;
                 }
                 let running = self.start(server).await?;
-                if run == 1 {
-                    let connection = Connection::open(&self.target(&running)?).await?;
+                if run == 1 && server != Server::Direct {
+                    let client = forgetful(&self.client);
+                    let target = Target::tls(running.address(), HOST, &client)?;
+                    let connection = Connection::open(&target).await?;
                     if let Some((version, cipher, group)) = connection.negotiated {
                         println!(
                             "# {} negotiates {version:?}, {cipher:?}, {group:?}",
