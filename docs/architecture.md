@@ -13,8 +13,8 @@ flowchart LR
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
-request checks, a router, header rules for the proxy, atomic reload, in-memory
-metrics and an experimental [HTTP/1.1 server](../crates/pitu/src/server.rs) for
+request checks, a router, header rules for the proxy, limits on time and size,
+atomic reload, in-memory metrics and an experimental [HTTP/1.1 server](../crates/pitu/src/server.rs) for
 development. The rest of this document describes the intended server. It uses
 hyper and will add rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
 [phase 1 plan](plans/phase-1.md) lists what works and what comes next.
@@ -31,7 +31,7 @@ hyper and will add rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
    ignores ASCII case, an optional final dot and a valid port. An unknown
    host never falls through to the first site. The [request checks](#request-checks)
    refuse malformed or conflicting authorities first.
-3. **Redirect or proxy.** For an enabled `www` redirect, use the configured
+3. **Redirect or proxy.** For a name in `redirect_from`, use the configured
    primary name and retain the path and query. An alias serves the site
    directly. Apply the site's size limits and timeouts, then forward to
    `127.0.0.1` on the active release's port. Derive the client address and
@@ -60,6 +60,7 @@ does no input or output and does not depend on the engine.
 | A target that is not a path or a full URL | 400 |
 | `CONNECT` | 501 |
 | A well-formed host that no site uses | 421 |
+| A `Content-Length` above the limit of the site | 413 |
 
 The connection closes after a refused request. An engine may settle some of
 these cases before Pitu sees them. The plan records
@@ -71,6 +72,27 @@ client said about its own address, scheme or host. It then sets `Host`,
 sent in lower case without a final dot. Names with `_` in place of `-` are
 removed too, because an application that reads headers as CGI variables cannot
 tell them apart.
+
+### Limits
+
+The [configuration reference](configuration.md#limits-of-a-site) lists the limits.
+They work at three places:
+
+- **The client's socket** reports each read and write. From that, one timer knows
+  how long a connection may stay unused, send its headers or leave a response
+  unread.
+- **The request body** is counted on its way to the application. It is cut off
+  when it is too large or slower than 500 bytes per second. The application then
+  sees a broken connection, never a body that looks complete.
+- **The way to the application** has a limit to connect, to take the request and to
+  start its answer.
+
+When the application refuses the connection, the request waits and Pitu tries
+again every 250 ms, spread so that waiting requests do not all return at once. Pitu hands over a request only on a connection that stands.
+
+The decisions are [pure functions](../crates/pitu/src/limits.rs) that get the time
+as an argument. Every slot belongs to a [guard](../crates/pitu/src/load.rs) that
+gives it back when the request ends, in whichever way.
 
 ## Switching releases
 
@@ -116,24 +138,24 @@ the same rule protects requests already sent to the candidate.
 ## Configuration flow
 
 The [example file](../examples/pitu.toml) describes two independent sites.
-The first entry enables a redirect and adds an alias.
+The first entry adds an alias and a name that redirects.
 
 ```toml
 [[sites]]
 host = "example.com"
 aliases = ["example.org"]
-redirect_www = true
+redirect_from = ["www.example.com"]
 port = 8001
 ```
 
 `example.com` and `example.org` both select port 8001. Only
-`www.example.com` redirects. Omitting `aliases` and `redirect_www` gives an
-empty list and `false`. The schema accepts a port between 1 and 65535.
-It has no field for a remote address.
+`www.example.com` redirects. Both lists can be left out. The schema accepts a
+port between 1 and 65535. It has no field for a remote address.
 
 Run `cargo run -p pitu -- --check examples/pitu.toml` to validate the
 complete file. The checker rejects unknown fields, empty site lists,
-invalid DNS names and name collisions, including generated redirect names.
+numbers outside their range, invalid DNS names and name collisions, including
+names that redirect.
 An error gives the file, line and column.
 It does not contact upstreams, check DNS or request certificates.
 
@@ -143,7 +165,8 @@ file, validate it and rename it into place. Pitu will then call
 builds a complete routing table before publishing it. If any site fails, the
 previous revision stays active and the agent receives the error. Existing
 requests finish using the revision they started with. The experimental server
-reloads on `SIGHUP` and prints the result.
+reloads on `SIGHUP` and prints the result. A reload cannot change the addresses
+that Pitu listens on, because opening and closing them can fail halfway.
 The agent must persist a successful release's port so a restart uses the
 same upstream.
 

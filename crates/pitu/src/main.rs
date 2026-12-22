@@ -8,9 +8,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pitu::config::Config;
+use pitu::config::{Config, LoadError};
 use pitu::live::Live;
-use pitu::server;
+use pitu::open_files;
+use pitu::server::Server;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::task::spawn_blocking;
@@ -21,9 +22,10 @@ const HELP: &str = "Check a Pitu site configuration, or serve it over plain HTTP
 Usage: pitu [OPTIONS]
 
       --check <config>  Validate a TOML file and exit
-      --serve <config> --listen <address>
+      --serve <config> [--listen <address>]
                         Serve the sites over HTTP/1.1. Experimental: it has no
-                        TLS and few limits, so do not use it in production
+                        TLS, so do not use it in production. --listen replaces
+                        the addresses in the file
   -V, --version         Print the version (default)
   -h, --help            Show this help
 
@@ -49,11 +51,12 @@ fn main() -> ExitCode {
         [flag] if *flag == "--version" || *flag == "-V" => print(VERSION),
         [flag] if *flag == "--help" || *flag == "-h" => print(&format!("{VERSION}\n{HELP}")),
         [flag, path] if *flag == "--check" => check(Path::new(path)),
+        [flag, path] if *flag == "--serve" => serve(Path::new(path), None),
         [flag, path, listen, address] if *flag == "--serve" && *listen == "--listen" => {
             let Some(address) = address.to_str().and_then(|text| text.parse().ok()) else {
                 return invalid_arguments();
             };
-            serve(Path::new(path), address)
+            serve(Path::new(path), Some(address))
         }
         _ => return invalid_arguments(),
     };
@@ -83,21 +86,40 @@ fn check(path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn serve(path: &Path, address: SocketAddr) -> Result<(), Error> {
-    let live = Arc::new(Live::new(Config::load(path)?)?);
+/// Tell the operator that the default number of connections did not fit.
+fn report_lowered(lowered: Option<u32>, open_files: u64) {
+    if let Some(connections) = lowered {
+        eprintln!("max_connections lowered to {connections}: only {open_files} files may be open");
+    }
+}
+
+fn serve(path: &Path, address: Option<SocketAddr>) -> Result<(), Error> {
+    let open_files = open_files::raise()?;
+    let mut config = Config::load(path)?;
+    let lowered = config
+        .fit_open_files(open_files)
+        .map_err(|error| LoadError::config(path, error))?;
+    report_lowered(lowered, open_files);
+    let addresses = address.map_or_else(|| config.server.http.clone(), |address| vec![address]);
+    let live = Arc::new(Live::new(config)?.with_open_files(open_files));
     let runtime = tokio::runtime::Runtime::new()?;
     let cut_off = runtime.block_on(async {
         // Before the first message, so that whoever reads it can send signals.
         let hangup = signal(SignalKind::hangup())?;
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
-        let listener = TcpListener::bind(address)
-            .await
-            .map_err(|error| format!("{address}: {error}"))?;
+        let mut listeners = Vec::with_capacity(addresses.len());
+        for address in addresses {
+            let listener = TcpListener::bind(address).await;
+            listeners.push(listener.map_err(|error| format!("{address}: {error}"))?);
+        }
         eprintln!("Experimental server, not for production.");
-        eprintln!("Listening on http://{}", listener.local_addr()?);
+        for listener in &listeners {
+            eprintln!("Listening on http://{}", listener.local_addr()?);
+        }
 
-        tokio::spawn(reload(hangup, Arc::clone(&live), path.to_owned()));
+        let reloads = reload(hangup, Arc::clone(&live), path.to_owned(), open_files);
+        tokio::spawn(reloads);
         let shutdown = async move {
             tokio::select! {
                 _ = terminate.recv() => {}
@@ -105,7 +127,9 @@ fn serve(path: &Path, address: SocketAddr) -> Result<(), Error> {
             }
             eprintln!("Stopping");
         };
-        let cut_off = server::serve(listener, live, shutdown, DRAIN_LIMIT).await?;
+        let cut_off = Server::new(live)
+            .serve(listeners, shutdown, DRAIN_LIMIT)
+            .await?;
         Ok::<_, Error>(cut_off)
     })?;
     if cut_off > 0 {
@@ -115,12 +139,15 @@ fn serve(path: &Path, address: SocketAddr) -> Result<(), Error> {
 }
 
 /// Load the file again on every signal. A mistake in it changes nothing.
-async fn reload(mut hangup: Signal, live: Arc<Live>, path: PathBuf) {
+async fn reload(mut hangup: Signal, live: Arc<Live>, path: PathBuf, open_files: u64) {
     while hangup.recv().await.is_some() {
         let live = Arc::clone(&live);
         let file = path.clone();
         match spawn_blocking(move || live.reload(&file)).await {
-            Ok(Ok(())) => eprintln!("{}: reloaded", path.display()),
+            Ok(Ok(lowered)) => {
+                report_lowered(lowered, open_files);
+                eprintln!("{}: reloaded", path.display());
+            }
             Ok(Err(error)) => eprintln!("{error}\nKeeping the previous configuration"),
             Err(error) => eprintln!("Reload failed: {error}"),
         }

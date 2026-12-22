@@ -3,7 +3,7 @@
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -11,34 +11,50 @@ use std::sync::mpsc::channel;
 use std::thread;
 use std::time::Instant;
 
-use crate::support::{App, PATIENCE, Wire, get};
+use crate::support::{App, PATIENCE, Wire, free_port, get, header, status};
+
+const BINARY: &str = env!("CARGO_BIN_EXE_pitu");
 
 struct Pitu {
     process: Child,
     messages: BufReader<ChildStderr>,
     config: PathBuf,
     address: SocketAddr,
+    /// What it said before it started to listen.
+    notes: Vec<String>,
 }
 
 impl Pitu {
     fn start(name: &str, port: u16) -> Self {
         let config = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
         write(&config, &revision(port));
-        let mut process = Command::new(env!("CARGO_BIN_EXE_pitu"))
+        let mut command = Command::new(BINARY);
+        command
             .arg("--serve")
             .arg(&config)
-            .args(["--listen", "127.0.0.1:0"])
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+            .args(["--listen", "127.0.0.1:0"]);
+        Self::launch(&mut command, config)
+    }
+
+    /// Start the command and wait until it listens.
+    fn launch(command: &mut Command, config: PathBuf) -> Self {
+        let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
         let messages = BufReader::new(process.stderr.take().unwrap());
         let mut pitu = Self {
             process,
             messages,
             config,
             address: ([127, 0, 0, 1], 0).into(),
+            notes: Vec::new(),
         };
-        assert!(pitu.message().contains("not for production"));
+        loop {
+            let message = pitu.message();
+            assert_ne!(message, "", "it stopped after {:?}", pitu.notes);
+            if message.contains("not for production") {
+                break;
+            }
+            pitu.notes.push(message);
+        }
         let listening = pitu.message();
         let address = listening.strip_prefix("Listening on http://").unwrap();
         pitu.address = address.parse().unwrap();
@@ -202,8 +218,13 @@ fn serving_needs_a_valid_file_and_a_free_address() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = listener.local_addr().unwrap().to_string();
     let example = "../../examples/pitu.toml";
+    let in_file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("taken.toml");
+    let revision = format!("[server]\nhttp = ['{taken}']\n{}", revision(8001));
+    fs::write(&in_file, revision).unwrap();
+    let in_file = in_file.to_str().unwrap();
     for (arguments, code, message) in [
-        (vec!["--serve", example], 2, "Invalid arguments"),
+        (vec!["--serve"], 2, "Invalid arguments"),
+        (vec!["--serve", example, "--listen"], 2, "Invalid arguments"),
         (
             vec!["--serve", example, "--listen", "80"],
             2,
@@ -215,6 +236,7 @@ fn serving_needs_a_valid_file_and_a_free_address() {
             "none.toml",
         ),
         (vec!["--serve", example, "--listen", &taken], 1, &taken),
+        (vec!["--serve", in_file], 1, &taken),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_pitu"))
             .args(&arguments)
@@ -224,4 +246,107 @@ fn serving_needs_a_valid_file_and_a_free_address() {
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(message), "{error}");
     }
+}
+
+#[test]
+fn the_file_can_name_several_addresses() {
+    let app = App::echo("");
+    let ports = [free_port(), free_port()];
+    let [first, second] = ports;
+    let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join("addresses.toml");
+    let server = format!("[server]\nhttp = ['127.0.0.1:{first}', '[::]:{second}']\n");
+    fs::write(&config, server.clone() + &revision(app.port)).unwrap();
+    let mut pitu = Pitu::launch(Command::new(BINARY).arg("--serve").arg(&config), config);
+    let listening = pitu.message();
+    assert_eq!(listening, format!("Listening on http://[::]:{second}"));
+    assert_eq!(pitu.address.port(), first);
+    // The second address accepts IPv4 too, and the application gets IPv4.
+    for port in ports {
+        let mut client = Wire::open(([127, 0, 0, 1], port).into());
+        assert_eq!(client.ask(get("/")).0, 200);
+        let head = app.heads().pop().unwrap();
+        assert_eq!(header(&head, "x-forwarded-for"), Some("127.0.0.1"));
+        let port = port.to_string();
+        assert_eq!(header(&head, "x-forwarded-port"), Some(port.as_str()));
+    }
+
+    // Only a restart changes them. The rest of that file is not used either.
+    let moved = format!("[server]\nhttp = ['127.0.0.1:{first}']\n");
+    let error = pitu.reload(&(moved + &revision(1)));
+    assert!(error.contains("Restart Pitu"), "{error}");
+    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    let mut client = Wire::open(pitu.address);
+    assert_eq!(client.ask(get("/")).0, 200);
+}
+
+#[test]
+fn a_reload_applies_the_limits_to_the_next_request() {
+    let app = App::echo("");
+    let mut pitu = Pitu::start("limits.toml", app.port);
+    let mut client = Wire::open(pitu.address);
+    let post = "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 1048577\r\n\r\n";
+    let body = "a".repeat(1_048_577);
+    assert_eq!(client.ask(post.to_owned() + &body).0, 200);
+    let lower = revision(app.port) + "limits = { body_mib = 1 }\n";
+    assert!(pitu.reload(&lower).ends_with(": reloaded"));
+    assert_eq!(client.ask(post).0, 413);
+
+    let error = pitu.reload(&(revision(app.port) + "limits = { body_mib = 0 }\n"));
+    let expected = "limits.toml:4:23: Site 1: body_mib must be from 1 to 10240.";
+    assert!(error.ends_with(expected), "{error}");
+}
+
+#[test]
+fn connections_that_do_not_fit_the_open_files_are_refused() {
+    let app = App::echo("");
+    let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join("files.toml");
+    let stated = |count: u32| {
+        let server = format!("[server]\nmax_connections = {count}\n");
+        server + &revision(app.port)
+    };
+    // The shell lowers the hard limit too, so Pitu cannot raise it again.
+    let command = |path: &Path| {
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "ulimit -n 256 && exec \"$@\"",
+                "sh",
+                BINARY,
+                "--serve",
+            ])
+            .arg(path)
+            .args(["--listen", "127.0.0.1:0"]);
+        command
+    };
+    fs::write(&config, stated(97)).unwrap();
+    let output = command(&config).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    for part in ["files.toml", "97", "258", "256", "at most 96"] {
+        assert!(error.contains(part), "{part} in {error}");
+    }
+
+    // A default is lowered instead, and a reload repeats the check.
+    fs::write(&config, revision(app.port)).unwrap();
+    let mut pitu = Pitu::launch(&mut command(&config), config.clone());
+    assert!(
+        pitu.notes[0].starts_with("max_connections lowered to 96"),
+        "{:?}",
+        pitu.notes
+    );
+    let error = pitu.reload(&stated(97));
+    assert!(error.contains("at most 96"), "{error}");
+    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    assert!(pitu.reload(&stated(96)).ends_with(": reloaded"));
+    assert!(pitu.reload(&revision(app.port)).contains("lowered to 96"));
+    assert!(pitu.message().ends_with(": reloaded"));
+
+    // Every connection really gets its files.
+    let mut clients: Vec<_> = (0..96).map(|_| Wire::open(pitu.address)).collect();
+    for client in &mut clients {
+        assert_eq!(client.ask(get("/")).0, 200);
+    }
+    let head = Wire::open(pitu.address).head().unwrap();
+    assert_eq!(status(&head), 503);
 }

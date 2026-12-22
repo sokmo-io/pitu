@@ -1,9 +1,24 @@
+[server]
+http = ["[::]:80"]
+max_connections = 10000
+header_seconds = 10
+header_kib = 32
+idle_seconds = 60
+
 [[sites]]
 host = "example.com"
 aliases = ["example.org"]
-redirect_www = true
+redirect_from = ["www.example.com"]
 port = 8001
 
 [[sites]]
+id = "shop"
 host = "shop.example.com"
 port = 8002
+
+[sites.limits]
+body_mib = 64
+connect_seconds = 5
+response_seconds = 300
+stream_idle_seconds = 3600
+restart_wait_seconds = 10

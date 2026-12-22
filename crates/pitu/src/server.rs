@@ -1,204 +1,856 @@
 //! The HTTP/1.1 server and streaming proxy, built on hyper.
 //!
 //! This is the only module that knows the engine. It asks [`proxy::decide`]
-//! what to do with a request and moves the bytes. It is not ready for
-//! production: it has no TLS and only basic limits.
+//! what to do with a request, moves the bytes and applies the [`limits`].
+//! It is not ready for production: it has no TLS.
 
 use std::convert::Infallible;
 use std::error::Error;
-use std::io;
-use std::net::{IpAddr, SocketAddrV4};
-use std::pin::pin;
-use std::sync::Arc;
+use std::future::poll_fn;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr};
+use std::pin::{Pin, pin};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use http::header::{self, HeaderValue};
-use http::uri::{PathAndQuery, Scheme};
 use http::{Request, Response, StatusCode, Uri, Version};
 use http_body_util::{Either, Full};
-use hyper::body::{Bytes, Incoming};
+use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::client::conn::http1 as client;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
+use crate::config::{Limits, Site};
 use crate::forwarding::{Peer, strip_hop_by_hop};
+use crate::limits::{self, MAX_WAITING, Pace};
 use crate::live::Live;
+use crate::load::{Load, Taken};
+use crate::pool::Pool;
 use crate::proxy::{self, Action, upstream};
+use crate::watch::{Alarm, Watch, Watched};
 
-/// How long an application may take to accept a connection.
-const CONNECT_LIMIT: Duration = Duration::from_secs(5);
 /// How long an unused connection to an application stays open.
 const IDLE_LIMIT: Duration = Duration::from_secs(30);
+/// How often Pitu looks for unused connections to close.
+const IDLE_CHECK: Duration = Duration::from_secs(5);
 /// Pause after a failed accept, which usually means too many open files.
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+/// The answer to a connection above the cap. Pitu does not read its request.
+const FULL: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\
+    content-type: text/plain; charset=utf-8\r\ncontent-length: 24\r\n\r\n\
+    503 Service Unavailable\n";
 
-type Body = Either<Incoming, Full<Bytes>>;
+type BoxError = Box<dyn Error + Send + Sync>;
 
-/// Serve plain HTTP/1.1 until `shutdown` completes, then finish open requests.
-///
-/// Returns the number of connections that were still busy after `drain` and
-/// had to be cut off.
-///
-/// # Errors
-///
-/// Returns an error if the listener has no local address.
-pub async fn serve(
-    listener: TcpListener,
-    live: Arc<Live>,
-    shutdown: impl Future<Output = ()>,
-    drain: Duration,
-) -> io::Result<usize> {
-    let port = listener.local_addr()?.port();
-    let gateway = Arc::new(Gateway::new(live, port));
-    let (stop, stopping) = watch::channel(false);
-    let mut connections = JoinSet::new();
-    let mut shutdown = pin!(shutdown);
-    loop {
-        let accepted = tokio::select! {
-            () = &mut shutdown => break,
-            Some(_) = connections.join_next() => continue,
-            accepted = listener.accept() => accepted,
-        };
-        match accepted {
-            Ok((stream, client)) => {
-                let gateway = Arc::clone(&gateway);
-                connections.spawn(gateway.connection(stream, client.ip(), stopping.clone()));
-            }
-            Err(_) => sleep(ACCEPT_RETRY).await,
-        }
+/// A server that is ready to accept connections.
+pub struct Server(Arc<Gateway>);
+
+impl Server {
+    /// Prepare to serve the sites of `live`.
+    pub fn new(live: Arc<Live>) -> Self {
+        Self(Arc::new(Gateway {
+            live,
+            load: Arc::default(),
+            pool: Pool::default(),
+        }))
     }
-    drop(listener);
 
-    let _ = stop.send(true);
-    let finished = async { while connections.join_next().await.is_some() {} };
-    let _ = timeout(drain, finished).await;
-    Ok(connections.len())
+    /// Counts of what the server holds. They stay valid while it runs.
+    pub fn load(&self) -> Arc<Load> {
+        Arc::clone(&self.0.load)
+    }
+
+    /// Serve plain HTTP/1.1 until `shutdown` completes, then finish open
+    /// requests.
+    ///
+    /// Returns the number of connections that were still busy after `drain`
+    /// and had to be cut off.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a listener has no local address.
+    pub async fn serve(
+        self,
+        listeners: Vec<TcpListener>,
+        shutdown: impl Future<Output = ()>,
+        drain: Duration,
+    ) -> io::Result<usize> {
+        let gateway = self.0;
+        let mut ports = Vec::with_capacity(listeners.len());
+        for listener in &listeners {
+            ports.push(listener.local_addr()?.port());
+        }
+        let (stop, stopping) = watch::channel(false);
+        let mut connections = JoinSet::new();
+        let mut shutdown = pin!(shutdown);
+        let mut idle_check = interval(IDLE_CHECK);
+        idle_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut next = 0;
+        loop {
+            let (index, accepted) = tokio::select! {
+                () = &mut shutdown => break,
+                Some(_) = connections.join_next() => continue,
+                now = idle_check.tick() => {
+                    if let Some(limit) = now.checked_sub(IDLE_LIMIT) {
+                        gateway.pool.expire(limit);
+                    }
+                    continue;
+                }
+                accepted = accept(&listeners, &mut next) => accepted,
+            };
+            let Ok((stream, client)) = accepted else {
+                sleep(ACCEPT_RETRY).await;
+                continue;
+            };
+            let limit = gateway.live.current().server().connections();
+            let Some(place) = gateway.load.connections.take(amount(limit)) else {
+                let _ = turn_away(stream);
+                continue;
+            };
+            let peer = Peer {
+                address: client.ip(),
+                port: ports[index],
+                secure: false,
+            };
+            let connection = Arc::clone(&gateway).connection(stream, peer, stopping.clone());
+            connections.spawn(async move {
+                connection.await;
+                drop(place);
+            });
+        }
+        drop(listeners);
+
+        let _ = stop.send(true);
+        let finished = async { while connections.join_next().await.is_some() {} };
+        let _ = timeout(drain, finished).await;
+        Ok(connections.len())
+    }
+}
+
+/// Wait for a connection on any listener. `next` moves on with every
+/// connection, so that a busy address cannot starve the others.
+async fn accept(
+    listeners: &[TcpListener],
+    next: &mut usize,
+) -> (usize, io::Result<(TcpStream, SocketAddr)>) {
+    poll_fn(|cx| {
+        for offset in 0..listeners.len() {
+            let index = (*next + offset) % listeners.len();
+            if let Poll::Ready(accepted) = listeners[index].poll_accept(cx) {
+                *next = index + 1;
+                return Poll::Ready((index, accepted));
+            }
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// Answer a connection above the cap and close it, without ever waiting.
+fn turn_away(stream: TcpStream) -> io::Result<()> {
+    let mut stream = stream.into_std()?;
+    stream.write_all(FULL)?;
+    stream.shutdown(Shutdown::Write)?;
+    // Unread bytes would turn the close into a reset and destroy the answer.
+    let _ = stream.read(&mut [0; 4096])?;
+    Ok(())
+}
+
+fn amount(number: u32) -> usize {
+    usize::try_from(number).unwrap_or(usize::MAX)
 }
 
 struct Gateway {
     live: Arc<Live>,
-    client: Client<HttpConnector, Incoming>,
-    port: u16,
+    load: Arc<Load>,
+    pool: Pool<client::SendRequest<Upload<Incoming>>>,
 }
 
 impl Gateway {
-    fn new(live: Arc<Live>, port: u16) -> Self {
-        let mut connector = HttpConnector::new();
-        connector.set_nodelay(true);
-        connector.set_connect_timeout(Some(CONNECT_LIMIT));
-        let client = Client::builder(TokioExecutor::new())
-            .pool_timer(TokioTimer::new())
-            .pool_idle_timeout(IDLE_LIMIT)
-            .build(connector);
-        Self { live, client, port }
-    }
-
     /// Serve one client. An error here belongs to a client that is gone.
     async fn connection(
         self: Arc<Self>,
         stream: TcpStream,
-        address: IpAddr,
+        peer: Peer,
         mut stopping: watch::Receiver<bool>,
     ) {
         let _ = stream.set_nodelay(true);
-        let peer = Peer {
-            address,
-            port: self.port,
-            secure: false,
+        let (watch, header_bytes) = {
+            let current = self.live.current();
+            let server = current.server();
+            (
+                Arc::new(Watch::new(server)),
+                amount(server.header_kib) << 10,
+            )
         };
         let service = service_fn(|request| {
             let gateway = Arc::clone(&self);
-            async move { Ok::<_, Infallible>(gateway.answer(request, &peer).await) }
+            let watch = Arc::clone(&watch);
+            async move { Ok::<_, Infallible>(gateway.answer(request, &peer, watch).await) }
         });
-        // The timer enables hyper's limit of 30 seconds to read the headers.
+        let socket = TokioIo::new(Watched::new(stream, Arc::clone(&watch)));
+        // hyper's own timer does not tell an unused connection from a slow
+        // head, so the watch replaces it. hyper accepts at most 100 headers.
         let connection = http1::Builder::new()
-            .timer(TokioTimer::new())
-            .serve_connection(TokioIo::new(stream), service);
+            .header_read_timeout(None)
+            .max_header_size(header_bytes)
+            .max_buf_size(header_bytes)
+            .serve_connection(socket, service);
         let mut connection = pin!(connection);
-        tokio::select! {
-            _ = connection.as_mut() => return,
-            _ = stopping.wait_for(|&stop| stop) => {}
-        }
-        connection.as_mut().graceful_shutdown();
-        let _ = connection.await;
+        let mut stop = pin!(async {
+            let _ = stopping.wait_for(|&stop| stop).await;
+        });
+        let mut stopped = false;
+        let mut alarm = Alarm::default();
+        poll_fn(|cx| {
+            if !stopped && stop.as_mut().poll(cx).is_ready() {
+                stopped = true;
+                connection.as_mut().graceful_shutdown();
+            }
+            if connection.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(());
+            }
+            match watch.deadline() {
+                Some(deadline) => alarm.poll(cx, deadline),
+                None => Poll::Pending,
+            }
+        })
+        .await;
     }
 
-    async fn answer(&self, request: Request<Incoming>, peer: &Peer) -> Response<Body> {
+    async fn answer(
+        self: &Arc<Self>,
+        request: Request<Incoming>,
+        peer: &Peer,
+        watch: Arc<Watch>,
+    ) -> Response<Reply> {
+        let revision = self.live.current();
+        let server = revision.server();
+        watch.asked(!request.body().is_end_stream(), server);
+        let place = self.load.requests.take(amount(server.connections()));
+        // Bounds an answer of Pitu itself that the client does not read.
+        let mut stream_idle = seconds(server.idle_seconds);
+        let mut lease = None;
+
         let (mut parts, body) = request.into_parts();
-        let site = {
-            let router = self.live.current();
-            match proxy::decide(&router, &mut parts, peer) {
-                Ok(Action::Proxy(site)) => upstream(site),
+        let response = if place.is_none() {
+            refuse(StatusCode::SERVICE_UNAVAILABLE)
+        } else {
+            match proxy::decide(&revision, &mut parts, peer) {
                 Ok(Action::Redirect(location)) => {
                     let mut response = status(StatusCode::PERMANENT_REDIRECT);
                     response.headers_mut().insert(header::LOCATION, location);
-                    return response;
+                    response
                 }
-                Err(refusal) => return refuse(refusal.status()),
+                Ok(Action::Proxy(site)) => {
+                    let request = Request::from_parts(parts, body);
+                    match self.forward(request, site, &watch).await {
+                        Ok((response, used)) => {
+                            stream_idle = seconds(site.limits.stream_idle_seconds);
+                            lease = Some(used);
+                            response.map(Either::Left)
+                        }
+                        Err(failure) => failure.response(),
+                    }
+                }
+                Err(refusal) => refuse(refusal.status()),
             }
         };
-        self.forward(Request::from_parts(parts, body), site)
-            .await
-            .unwrap_or_else(refuse_or_blame_upstream)
+        watch.answering(stream_idle);
+        response.map(|body| Reply {
+            body,
+            complete: false,
+            lease,
+            watch,
+            _place: place,
+        })
     }
 
+    /// Send a request to the application of a site and wait for the head of
+    /// its response.
     async fn forward(
-        &self,
+        self: &Arc<Self>,
         mut request: Request<Incoming>,
-        site: SocketAddrV4,
-    ) -> Result<Response<Body>, Box<dyn Error + Send + Sync>> {
-        let path = request.uri().path_and_query();
-        *request.uri_mut() = Uri::builder()
-            .scheme(Scheme::HTTP)
-            .authority(site.to_string())
-            .path_and_query(path.map_or("/", PathAndQuery::as_str))
-            .build()?;
+        site: &Site,
+        watch: &Arc<Watch>,
+    ) -> Result<(Response<Incoming>, Lease), Failure> {
+        let path = request.uri().path_and_query().cloned();
+        *request.uri_mut() = path.map_or_else(|| Uri::from_static("/"), Uri::from);
         *request.version_mut() = Version::HTTP_11;
-
-        let mut response = self.client.request(request).await?;
-        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-            // The Upgrade header was removed, so nobody asked for this.
-            return Err("the application switched protocols".into());
+        let transfer = Arc::new(Transfer::new());
+        let mut request = request.map(|body| Upload {
+            body,
+            left: site.limits.body_bytes(),
+            pace: Pace::default(),
+            waiting_since: None,
+            alarm: Alarm::default(),
+            transfer: Arc::clone(&transfer),
+            watch: Arc::clone(watch),
+        });
+        loop {
+            let (mut connection, reused) = match self.reuse(site).await {
+                Some(connection) => (connection, true),
+                None => (self.connect(site).await?, false),
+            };
+            transfer.moved();
+            let sent = connection.try_send_request(request);
+            let answer = tokio::select! {
+                answer = sent => answer,
+                failure = transfer.overdue(&site.limits) => return Err(failure),
+            };
+            match answer {
+                Ok(response) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
+                    // The Upgrade header was removed, so nobody asked for this.
+                    return Err(Failure::Broken);
+                }
+                Ok(mut response) => {
+                    strip_hop_by_hop(response.headers_mut());
+                    *response.version_mut() = Version::HTTP_11;
+                    let lease = Lease {
+                        connection,
+                        port: site.port,
+                        transfer,
+                        gateway: Arc::clone(self),
+                    };
+                    return Ok((response, lease));
+                }
+                Err(mut error) => match error.take_message() {
+                    // The application closed an unused connection. hyper gives
+                    // the request back only if it did not write any of it.
+                    Some(unsent) if reused => request = unsent,
+                    _ => return Err(transfer.cut().map_or(Failure::Broken, Failure::Client)),
+                },
+            }
         }
-        strip_hop_by_hop(response.headers_mut());
-        *response.version_mut() = Version::HTTP_11;
-        Ok(response.map(Either::Left))
+    }
+
+    /// A connection that an earlier request left behind, if it still works.
+    async fn reuse(&self, site: &Site) -> Option<client::SendRequest<Upload<Incoming>>> {
+        while let Some(mut connection) = self.pool.take(site.port) {
+            // It becomes ready as soon as hyper has cleaned up.
+            let ready = timeout(seconds(site.limits.connect_seconds), connection.ready());
+            if let Ok(Ok(())) = ready.await {
+                return Some(connection);
+            }
+        }
+        None
+    }
+
+    /// Open a connection to the application, and wait for a while if nothing
+    /// listens on its port. The request was not sent yet, so waiting is safe
+    /// for every method.
+    async fn connect(&self, site: &Site) -> Result<client::SendRequest<Upload<Incoming>>, Failure> {
+        let limit = seconds(site.limits.restart_wait_seconds);
+        let mut wait = None;
+        let stream = loop {
+            match timeout(seconds(site.limits.connect_seconds), dial(site)).await {
+                Ok(Ok(stream)) => break stream,
+                Ok(Err(error)) if error.kind() == ErrorKind::ConnectionRefused => {}
+                _ => return Err(Failure::Unreachable),
+            }
+            let now = Instant::now();
+            let (since, place) = if let Some(waiting) = &wait {
+                waiting
+            } else {
+                let place = self.load.waiting.enter(&site.id(), MAX_WAITING);
+                wait.insert((now, place.ok_or(Failure::Unreachable)?))
+            };
+            let pause = limits::retry_pause(now - *since, limit, place.number());
+            sleep(pause.ok_or(Failure::Unreachable)?).await;
+        };
+        drop(wait);
+
+        // Unused connections must not push the open files over the limit.
+        let most = amount(self.live.current().server().connections());
+        if self.load.upstreams.count() >= most {
+            self.pool.evict();
+        }
+        let place = self.load.upstreams.take(usize::MAX);
+        let (sender, connection) = client::handshake(TokioIo::new(stream))
+            .await
+            .map_err(|_| Failure::Broken)?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+            drop(place);
+        });
+        Ok(sender)
     }
 }
 
-/// Answer for a request that got no response from the application.
-#[allow(clippy::needless_pass_by_value, reason = "passed to unwrap_or_else")]
-fn refuse_or_blame_upstream(error: Box<dyn Error + Send + Sync>) -> Response<Body> {
-    let mut cause: Option<&(dyn Error + 'static)> = Some(error.as_ref());
-    while let Some(error) = cause {
-        // hyper calls a body that it cannot read from the client a user error.
-        if error.downcast_ref().is_some_and(hyper::Error::is_user) {
-            return refuse(StatusCode::BAD_REQUEST);
-        }
-        cause = error.source();
+fn seconds(number: u32) -> Duration {
+    Duration::from_secs(number.into())
+}
+
+/// Connect to the application once.
+async fn dial(site: &Site) -> io::Result<TcpStream> {
+    let stream = TcpStream::connect(upstream(site)).await?;
+    // When nothing listens, the system can pick the same port for this end and
+    // connect the socket to itself. That would also block the application.
+    if stream.local_addr()? == stream.peer_addr()? {
+        return Err(ErrorKind::ConnectionRefused.into());
     }
-    status(StatusCode::BAD_GATEWAY)
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
+/// Why a request got no response from the application.
+#[derive(Debug, Clone, Copy)]
+enum Failure {
+    /// The application does not accept connections.
+    Unreachable,
+    /// The connection broke, or the answer was not HTTP.
+    Broken,
+    /// The application took too long to read the request or to answer it.
+    TimedOut,
+    /// The body from the client was cut off.
+    Client(Cut),
+}
+
+impl Failure {
+    fn response(self) -> Response<Either<Incoming, Full<Bytes>>> {
+        match self {
+            Self::Unreachable | Self::Broken => status(StatusCode::BAD_GATEWAY),
+            Self::TimedOut => status(StatusCode::GATEWAY_TIMEOUT),
+            Self::Client(Cut::TooLarge) => refuse(StatusCode::PAYLOAD_TOO_LARGE),
+            Self::Client(Cut::TooSlow) => refuse(StatusCode::REQUEST_TIMEOUT),
+            Self::Client(Cut::Unreadable) => refuse(StatusCode::BAD_REQUEST),
+        }
+    }
+}
+
+/// Why Pitu stopped to forward a request body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cut {
+    /// More bytes than the site allows.
+    TooLarge,
+    /// Slower than [`limits::LOWEST_RATE`].
+    TooSlow,
+    /// The client left or broke the framing.
+    Unreadable,
+}
+
+/// The way of one request to the application, as far as time matters.
+#[derive(Debug)]
+struct Transfer {
+    progress: Mutex<Progress>,
+    /// Tells [`Transfer::overdue`] that another limit applies.
+    done: Notify,
+    cut: OnceLock<Cut>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Progress {
+    since: Instant,
+    stage: Stage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// The application has to take the next part of the request.
+    Sending,
+    /// The client has to send the next part of its body.
+    Receiving,
+    /// The application has everything and has to answer.
+    Sent,
+}
+
+impl Transfer {
+    fn new() -> Self {
+        let progress = Progress {
+            since: Instant::now(),
+            stage: Stage::Sending,
+        };
+        Self {
+            progress: Mutex::new(progress),
+            done: Notify::new(),
+            cut: OnceLock::new(),
+        }
+    }
+
+    fn progress(&self) -> MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A part of the request is on its way.
+    fn moved(&self) {
+        *self.progress() = Progress {
+            since: Instant::now(),
+            stage: Stage::Sending,
+        };
+    }
+
+    /// The application would take more, and the client has not sent it.
+    fn starved(&self) {
+        self.progress().stage = Stage::Receiving;
+    }
+
+    /// The request is complete, or was cut off.
+    fn finish(&self) {
+        *self.progress() = Progress {
+            since: Instant::now(),
+            stage: Stage::Sent,
+        };
+        self.done.notify_one();
+    }
+
+    fn cut(&self) -> Option<Cut> {
+        self.cut.get().copied()
+    }
+
+    /// Wait until one side takes too long. An open body has a limit on the
+    /// time without a byte, and the answer has one after the last byte.
+    async fn overdue(&self, limits: &Limits) -> Failure {
+        loop {
+            let Progress { since, stage } = *self.progress();
+            let (limit, failure) = match stage {
+                Stage::Sending => (limits.stream_idle_seconds, Failure::TimedOut),
+                Stage::Receiving => (limits.stream_idle_seconds, Failure::Client(Cut::TooSlow)),
+                Stage::Sent => (limits.response_seconds, Failure::TimedOut),
+            };
+            let deadline = since + seconds(limit);
+            if Instant::now() >= deadline {
+                return failure;
+            }
+            tokio::select! {
+                () = sleep_until(deadline) => {}
+                () = self.done.notified() => {}
+            }
+        }
+    }
+}
+
+/// A request body that is measured on its way to the application.
+struct Upload<B> {
+    body: B,
+    /// Bytes that may still follow.
+    left: u64,
+    pace: Pace,
+    /// Since when Pitu waits for the client.
+    waiting_since: Option<Instant>,
+    alarm: Alarm,
+    transfer: Arc<Transfer>,
+    watch: Arc<Watch>,
+}
+
+impl<B> Upload<B> {
+    fn cut(&self, reason: Cut) -> BoxError {
+        let _ = self.transfer.cut.set(reason);
+        format!("the request body was cut off: {reason:?}").into()
+    }
+}
+
+impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = self.get_mut();
+        let Poll::Ready(frame) = Pin::new(&mut this.body).poll_frame(cx) else {
+            let since = *this.waiting_since.get_or_insert_with(|| {
+                this.transfer.starved();
+                Instant::now()
+            });
+            ready!(this.alarm.poll(cx, since + this.pace.credit()));
+            return Poll::Ready(Some(Err(this.cut(Cut::TooSlow))));
+        };
+        let frame = match frame {
+            Some(Ok(frame)) => frame,
+            Some(Err(_)) => return Poll::Ready(Some(Err(this.cut(Cut::Unreadable)))),
+            None => return Poll::Ready(None),
+        };
+        let bytes = frame.data_ref().map_or(0, Bytes::len);
+        let waited = this.waiting_since.take();
+        this.pace.arrived(
+            waited.map_or(Duration::ZERO, |since| since.elapsed()),
+            bytes,
+        );
+        let size = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let Some(left) = this.left.checked_sub(size) else {
+            return Poll::Ready(Some(Err(this.cut(Cut::TooLarge))));
+        };
+        this.left = left;
+        this.transfer.moved();
+        if this.body.is_end_stream() {
+            this.watch.body_ended();
+        }
+        Poll::Ready(Some(Ok(frame)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+impl<B> Drop for Upload<B> {
+    fn drop(&mut self) {
+        self.transfer.finish();
+    }
+}
+
+/// A connection to an application that is in use.
+struct Lease {
+    connection: client::SendRequest<Upload<Incoming>>,
+    port: u16,
+    transfer: Arc<Transfer>,
+    gateway: Arc<Gateway>,
+}
+
+impl Lease {
+    /// Keep the connection for another request.
+    fn give_back(self) {
+        // An application can answer before it read the whole request.
+        if self.transfer.progress().stage == Stage::Sent && self.transfer.cut().is_none() {
+            let now = Instant::now();
+            self.gateway.pool.put(self.port, now, self.connection);
+        }
+    }
+}
+
+/// A response body on its way to the client. It holds everything that the
+/// request uses, and dropping it gives all of that back.
+struct Reply {
+    body: Either<Incoming, Full<Bytes>>,
+    complete: bool,
+    lease: Option<Lease>,
+    watch: Arc<Watch>,
+    _place: Option<Taken>,
+}
+
+impl Body for Reply {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        let this = self.get_mut();
+        let frame = ready!(Pin::new(&mut this.body).poll_frame(cx));
+        this.complete = frame.is_none();
+        Poll::Ready(frame)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.watch.answered();
+        // A connection with half a response on it is of no use.
+        if self.complete || self.body.is_end_stream() {
+            if let Some(lease) = self.lease.take() {
+                lease.give_back();
+            }
+        }
+    }
 }
 
 /// Refuse a request and close its connection. What follows on the connection
 /// may be the rest of the refused request.
-fn refuse(code: StatusCode) -> Response<Body> {
+fn refuse(code: StatusCode) -> Response<Either<Incoming, Full<Bytes>>> {
     let mut response = status(code);
     let close = HeaderValue::from_static("close");
     response.headers_mut().insert(header::CONNECTION, close);
     response
 }
 
-fn status(code: StatusCode) -> Response<Body> {
+fn status(code: StatusCode) -> Response<Either<Incoming, Full<Bytes>>> {
     let mut response = Response::new(Either::Right(Full::from(format!("{code}\n"))));
     *response.status_mut() = code;
     let plain = HeaderValue::from_static("text/plain; charset=utf-8");
     response.headers_mut().insert(header::CONTENT_TYPE, plain);
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use http_body_util::BodyExt;
+
+    use super::*;
+    use crate::config::Server as Settings;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    /// A client that sends `size` bytes every `pause`, on schedule.
+    struct Trickle {
+        size: usize,
+        pause: Duration,
+        next: Pin<Box<tokio::time::Sleep>>,
+        left: usize,
+    }
+
+    impl Trickle {
+        fn new(size: usize, pause: Duration, parts: usize) -> Self {
+            Self {
+                size,
+                pause,
+                next: Box::pin(sleep(pause)),
+                left: parts,
+            }
+        }
+    }
+
+    impl Body for Trickle {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            if self.left == 0 {
+                return Poll::Ready(None);
+            }
+            ready!(self.next.as_mut().poll(cx));
+            // From the schedule and not from now, so that rounding of the
+            // timer does not add up.
+            let next = self.next.deadline() + self.pause;
+            self.next.as_mut().reset(next);
+            self.left -= 1;
+            let part = Bytes::from(vec![b'.'; self.size]);
+            Poll::Ready(Some(Ok(Frame::data(part))))
+        }
+    }
+
+    fn upload(body: Trickle, limit: u64) -> Upload<Trickle> {
+        Upload {
+            body,
+            left: limit,
+            pace: Pace::default(),
+            waiting_since: None,
+            alarm: Alarm::default(),
+            transfer: Arc::new(Transfer::new()),
+            watch: Arc::new(Watch::new(&Settings::default())),
+        }
+    }
+
+    /// Forward a whole body. Returns the bytes that got through and why it
+    /// was cut off.
+    async fn forward(mut upload: Upload<Trickle>) -> (usize, Option<Cut>) {
+        let mut bytes = 0;
+        while let Some(frame) = upload.frame().await {
+            let Ok(frame) = frame else { break };
+            bytes += frame.data_ref().map_or(0, Bytes::len);
+        }
+        (bytes, upload.transfer.cut())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_byte_at_a_time_passes_just_above_the_lowest_rate_only() {
+        const PARTS: usize = 300_000;
+        let start = Instant::now();
+        let above = Trickle::new(1, Duration::from_micros(1_900), PARTS);
+        assert_eq!(forward(upload(above, u64::MAX)).await, (PARTS, None));
+        assert!(start.elapsed() > SECOND * 500);
+
+        let start = Instant::now();
+        let below = Trickle::new(1, Duration::from_micros(2_100), PARTS);
+        let (bytes, cut) = forward(upload(below, u64::MAX)).await;
+        assert_eq!(cut, Some(Cut::TooSlow));
+        assert!((190_000..210_000).contains(&bytes), "{bytes}");
+        // It loses 0.1 ms per byte, so 20 seconds last for 420.
+        assert!(start.elapsed() < SECOND * 430, "{:?}", start.elapsed());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_client_is_cut_off_after_the_grace() {
+        for received in [0, 1 << 20] {
+            let start = Instant::now();
+            let mut body = upload(Trickle::new(1, SECOND * 3600, 1), u64::MAX);
+            // However fast the start was.
+            body.pace.arrived(Duration::ZERO, received);
+            assert_eq!(forward(body).await, (0, Some(Cut::TooSlow)));
+            assert_eq!(start.elapsed().as_secs(), 20);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_application_is_not_held_against_the_client() {
+        let mut body = upload(Trickle::new(1, SECOND, 100), u64::MAX);
+        for _ in 0..50 {
+            // The client sent this part long before anyone asked for it.
+            sleep(SECOND * 600).await;
+            assert!(body.frame().await.unwrap().is_ok());
+        }
+        assert_eq!(body.transfer.cut(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_passes_up_to_its_limit_and_not_a_byte_more() {
+        for (size, parts, limit, expected) in [
+            (10, 10, 100, (100, None)),
+            (10, 11, 100, (100, Some(Cut::TooLarge))),
+            (100, 1, 99, (0, Some(Cut::TooLarge))),
+            (1, 1, 0, (0, Some(Cut::TooLarge))),
+        ] {
+            let body = Trickle::new(size, Duration::from_millis(1), parts);
+            assert_eq!(forward(upload(body, limit)).await, expected);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_to_answer_counts_from_the_end_of_the_request() {
+        let limits = Limits {
+            response_seconds: 5,
+            stream_idle_seconds: 60,
+            ..Limits::default()
+        };
+        let transfer = Arc::new(Transfer::new());
+        let overdue = async {
+            let start = Instant::now();
+            let failure = transfer.overdue(&limits).await;
+            (start.elapsed().as_secs(), failure)
+        };
+        let sending = async {
+            for _ in 0..3 {
+                sleep(SECOND * 50).await;
+                transfer.moved();
+            }
+            transfer.finish();
+        };
+        let ((elapsed, failure), ()) = tokio::join!(overdue, sending);
+        assert_eq!(elapsed, 155);
+        assert!(matches!(failure, Failure::TimedOut));
+
+        // An application that reads nothing, and then a client that sends
+        // nothing.
+        for starved in [false, true] {
+            let start = Instant::now();
+            let transfer = Transfer::new();
+            if starved {
+                transfer.starved();
+            }
+            let failure = transfer.overdue(&limits).await;
+            assert_eq!(start.elapsed().as_secs(), 60);
+            let blamed = matches!(failure, Failure::Client(Cut::TooSlow));
+            assert_eq!(blamed, starved);
+        }
+    }
+
+    #[test]
+    fn the_answer_above_the_cap_has_the_length_it_announces() {
+        let text = std::str::from_utf8(FULL).unwrap();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap();
+        assert!(head.ends_with(&format!("content-length: {}", body.len())));
+    }
 }

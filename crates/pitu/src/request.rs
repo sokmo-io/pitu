@@ -36,6 +36,8 @@ pub enum Refusal {
     TooManyHeaders,
     /// No site uses this host.
     UnknownHost,
+    /// The body is larger than the site allows.
+    BodyTooLarge,
 }
 
 impl Refusal {
@@ -51,6 +53,7 @@ impl Refusal {
             Self::Tunnel | Self::TransferCoding => StatusCode::NOT_IMPLEMENTED,
             Self::TooManyHeaders => StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE,
             Self::UnknownHost => StatusCode::MISDIRECTED_REQUEST,
+            Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
     }
 }
@@ -68,6 +71,7 @@ impl fmt::Display for Refusal {
             Self::InvalidConnection => "the Connection header names a required header",
             Self::TooManyHeaders => "the request has too many headers",
             Self::UnknownHost => "no site uses this host",
+            Self::BodyTooLarge => "the body is larger than the site allows",
         })
     }
 }
@@ -133,6 +137,12 @@ fn is_length(value: &HeaderValue) -> bool {
     value
         .to_str()
         .is_ok_and(|text| text.bytes().all(|b| b.is_ascii_digit()) && text.parse::<u64>().is_ok())
+}
+
+/// The length that a validated request announces. A chunked body has none.
+pub(crate) fn announced_length(headers: &HeaderMap) -> Option<u64> {
+    let length = headers.get(header::CONTENT_LENGTH)?;
+    length.to_str().ok()?.parse().ok()
 }
 
 fn authority<'a>(
@@ -342,6 +352,7 @@ mod tests {
             Refusal::TransferCoding,
             Refusal::TooManyHeaders,
             Refusal::UnknownHost,
+            Refusal::BodyTooLarge,
         ] {
             let status = refusal.status();
             assert!(status.is_client_error() || status.is_server_error());

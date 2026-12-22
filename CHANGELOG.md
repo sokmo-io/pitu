@@ -8,12 +8,17 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - A Rust 2024 workspace with the `pitu` library and binary and the `pitu-config` crate.
 - A typed TOML schema shared with the Sokmo agent and a `pitu --check` command to validate files.
-- Host and alias routing, optional `www` redirects and loopback upstream selection.
+- Host and alias routing, redirects from other names with `redirect_from`, and loopback upstream selection.
 - Configuration errors with the line and column to fix, and the other site when a name is used twice.
 - Library code that replaces the configuration in one step and keeps the old one when a reload fails.
 - Request checks that refuse malformed or conflicting hosts, body lengths with more than one reading, unsupported transfer codings and tunnels.
 - Forwarding headers set from the connection. Values sent by the client are removed in every spelling.
-- An experimental HTTP/1.1 server and streaming proxy, started with `pitu --serve <config> --listen <address>`. It reloads on `SIGHUP`, finishes open requests on `SIGTERM` and is not for production.
+- An experimental HTTP/1.1 server and streaming proxy, started with `pitu --serve <config>`. It reloads on `SIGHUP`, finishes open requests on `SIGTERM` and is not for production.
+- Limits for each site: body size, time to connect, time to answer and time without a byte. A request body must arrive at 500 bytes per second or more.
+- A `[server]` table with the addresses, the total number of connections, the time and size of headers and the time a connection may stay unused.
+- Requests wait up to `restart_wait_seconds` while an application restarts, at most 1,000 for each site. A request that may have reached the application is never sent again.
+- An `id` for each site that stays the same when its domain changes.
+- Pitu raises its limit on open files at startup, and refuses a `max_connections` that does not fit.
 - Property tests and fuzz targets for requests and configurations, run in CI.
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).

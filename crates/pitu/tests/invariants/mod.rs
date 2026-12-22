@@ -3,11 +3,12 @@
 //! The seeded tests in `hostile.rs` and the fuzz targets in `fuzz/` share
 //! these checks. Each function panics when an invariant is broken.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
 use http::{HeaderMap, HeaderValue, Request, Uri, Version};
-use pitu::config::Config;
+use pitu::config::{Config, Site};
 use pitu::forwarding::Peer;
 use pitu::proxy::{Action, decide};
 use pitu::routing::{Route, Router};
@@ -100,6 +101,10 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
             }
         }
         Action::Proxy(site) => {
+            if let Some(length) = before.headers.get("content-length") {
+                let length: u64 = length.to_str().unwrap().parse().unwrap();
+                assert!(length <= site.limits.body_bytes());
+            }
             for claim in &claims {
                 assert!(site.hosts().any(|host| host == claim));
             }
@@ -176,9 +181,27 @@ pub fn check_config(input: &str) -> bool {
         for host in site.hosts() {
             assert_eq!(router.resolve(host), Some(Route::Proxy(site)));
         }
-        if let Some(www) = site.www_host() {
-            assert_eq!(router.resolve(&www), Some(Route::Redirect(&site.host)));
+        for host in &site.redirect_from {
+            assert_eq!(router.resolve(host), Some(Route::Redirect(&site.host)));
         }
+        // hyper and the timers rely on these ranges.
+        assert!((1 << 20..=10_240 << 20).contains(&site.limits.body_bytes()));
+        for (seconds, highest) in [
+            (site.limits.connect_seconds, 60),
+            (site.limits.response_seconds, 3_600),
+            (site.limits.stream_idle_seconds, 86_400),
+        ] {
+            assert!((1..=highest).contains(&seconds));
+        }
+        assert!(site.limits.restart_wait_seconds <= 60);
     }
+    let ids: HashSet<_> = config.sites.iter().map(Site::id).collect();
+    assert_eq!(ids.len(), config.sites.len());
+    let server = &config.server;
+    assert!((8..=256).contains(&server.header_kib));
+    assert!((1..=60).contains(&server.header_seconds));
+    assert!((1..=600).contains(&server.idle_seconds));
+    assert!((1..=1_000_000).contains(&server.connections()));
+    assert!((1..=16).contains(&server.http.len()));
     true
 }

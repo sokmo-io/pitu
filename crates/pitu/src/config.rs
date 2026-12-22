@@ -2,4 +2,4 @@
 //!
 //! Read a complete revision with [`Config::load`] before building routes.
 
-pub use pitu_config::{Config, ConfigError, LoadError, Location, Site};
+pub use pitu_config::{Config, ConfigError, Limits, LoadError, Location, Server, Site};
