@@ -10,7 +10,7 @@ these Laravel defaults together. Pitu will provide them per site.
 - Protect `/horizon`, `/telescope` and `/pulse` with an IP allowlist or basic authentication.
 - Send immutable cache headers for fingerprinted Vite files under `/build/assets/` and revalidate the manifest.
 - Check `/up` before sending traffic to a release and again before retiring the old one.
-- Trust known proxies, with built-in Cloudflare ranges that the agent refreshes.
+- Trust known proxies, with Cloudflare ranges that the agent keeps current in the configuration.
 - Block probes for `.env`, `.git` and other common scanner targets before they reach Laravel.
 
 ## Priorities and phases
@@ -42,7 +42,7 @@ assuming a fixed renewal date.
 | TLS defaults | Negotiate TLS 1.2 or 1.3. Assess optional hybrid key exchange (X25519MLKEM768) with rustls [K]. | Must | 1 | Pingora offers several TLS back ends, including rustls. |
 | ACME DNS-01 | Issue wildcard certificates through Cloudflare DNS first, then add a provider hook. | Should | 2 | Pingap supports DNS-01. Caddy uses plugins. HAProxy support is unconfirmed [U]. |
 | Uploaded certificates | Accept a matching certificate and key from the panel for a site. | Should | 2 | HAProxy updates certificates through its Runtime API [K]. |
-| HSTS | Once HTTPS works, let a site opt into a one-year policy without preload. | Should | 2 | Traefik sets HSTS through header middleware. |
+| HSTS | Send a one-year policy without preload over HTTPS, as Sokmo does today, and let a site turn it off. | Must | 1 | Traefik sets HSTS through header middleware. |
 | Issuer fallback | Try a second configured issuer if Let's Encrypt fails, with external account binding where required. | Should | 3 | Caddy can fall back to ZeroSSL [K]. |
 | On-demand TLS | Issue at handshake time only with agent approval and rate limits. Leave off by default. | Could | 4 | Caddy checks an `ask` endpoint or permission module. |
 | Mutual TLS | Require a trusted client certificate for selected services. | Could | 4 | nginx, HAProxy and Envoy can verify client certificates. |
@@ -87,7 +87,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | Loopback TCP | Select the site's port on `127.0.0.1` and pool keep-alive connections by upstream. | Must | 1 | Pingora pools upstream connections. |
 | Forwarded headers | Replace untrusted values. Set `Forwarded` and `X-Forwarded-For`, `-Proto`, `-Host` and `-Port` from validated details. | Must | 1 | Caddy sets forwarding headers in `reverse_proxy`. |
 | Passive health checks | After repeated failures or timeouts, mark the upstream unavailable and serve a 502 or 503 page. | Must | 1 | nginx uses `max_fails` and `fail_timeout`. |
-| Timeouts | Set connect, read, write and idle limits per route. Start with 5 s to connect, 60 s to read and 1 h idle for WebSockets. | Must | 1 | HAProxy separates connection and request timeouts [K]. |
+| Timeouts | Set connect, read, write and idle limits per route. Start with 5 s to connect, 5 min for the response to start and 1 h idle for streams and WebSockets. | Must | 1 | HAProxy separates connection and request timeouts [K]. |
 | Release switch and rollback | Check the candidate, switch new requests in one step, verify and roll back on failure. Report outstanding requests until the old release drains. | Must | 1 | nginx reloads upstreams. Plus offers live updates. Neither operation confirms an application release. |
 | Unix sockets | Let the agent select a local socket with file permissions instead of a TCP port. | Should | 2 | nginx, Caddy and Pingora support Unix sockets. |
 | Active health checks | Probe the configured health route every 5–10 s and report changes to the panel. | Should | 2 | Caddy provides active checks [K]. nginx requires Plus. |
@@ -120,7 +120,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | Rate limits | Limit requests per site and IP and allow short bursts. Offer stricter rules for `/login`, `/register`, `/password/*` and `/api`. Return 429 with `Retry-After`. | Must | 1 | nginx has `limit_req` [K]. Caddy needs a plugin [K]. |
 | IP rules | Allow or deny CIDR ranges per site or path. | Must | 1 | Traefik provides `ipAllowList`. |
 | Staging authentication | Protect a site with basic authentication and Argon2 or bcrypt hashes. Exempt ACME challenges and the health probe. | Must | 1 | Caddy, nginx and Apache support basic authentication. |
-| Sensitive paths | Block `.env`, `.git`, `vendor`, `storage/logs`, `composer.json`, `composer.lock` and `.DS_Store`. Deny PHP files on Rust and Go sites. | Must | 1 | Other servers need site rules for Laravel's sensitive files. |
+| Sensitive paths | Block `.env`, `.git`, `storage/logs`, `composer.json`, `composer.lock` and `.DS_Store`. Deny PHP files on Rust and Go sites. | Must | 1 | Other servers need site rules for Laravel's sensitive files. |
 | Request size | Limit body, header and URI sizes per site. Start with a 64 MB body limit and align PHP upload limits where applicable. | Must | 1 | nginx uses `client_max_body_size` [K]. |
 | Slow requests | Allow 10 s for headers, enforce a minimum body rate and expire idle keep-alive connections. | Must | 1 | Apache has `mod_reqtimeout` and HAProxy has `timeout http-request` [K]. |
 | Trusted proxies | Trust forwarded details only from configured peers. Use the Cloudflare ranges refreshed by the agent and accept `CF-Connecting-IP` only from those addresses when enabled. | Must | 1 | Caddy has `trusted_proxies` and a Cloudflare plugin [K]. |

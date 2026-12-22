@@ -37,7 +37,7 @@ hyper and will add rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
    `127.0.0.1` on the active release's port. Derive the client address and
    scheme from the connection and replace untrusted forwarding headers.
    Accept forwarded details only from the site's trusted proxies. For
-   Cloudflare, check the peer against the current built-in ranges before
+   Cloudflare, check the peer against the ranges in the configuration before
    accepting `CF-Connecting-IP`.
 4. **Finish the request.** Stream the response, account for the status,
    bytes and elapsed time, and write an access log entry. A request keeps
