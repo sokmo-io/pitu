@@ -148,10 +148,6 @@ The [roadmap](docs/roadmap.md) has an issue for each piece of work.
 
 No version has production support yet. [Report vulnerabilities privately](https://github.com/sokmo-io/pitu/security/advisories/new) as described in the [security policy](SECURITY.md).
 
-## About the name
-
-*Pitu* is Kelantanese for *pintu*, a door.
-
 ## Licence
 
 [MIT](LICENSE).
