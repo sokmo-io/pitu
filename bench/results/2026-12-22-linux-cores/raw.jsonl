@@ -1,0 +1,70 @@
+{"server": "nginx-log", "stage": "1k", "rate": 26422.71263123502, "p99": 4373.083, "cpu": 74.33881343817012, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx-log", "stage": "100k", "rate": 2352.16680054659, "p99": 234037.49500000002, "cpu": 748.4880825329064, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx-log", "stage": "rate", "rate": 4998.648996322408, "p99": 887.639, "cpu": 104.7552377618881, "bad": 0, "errors": {}, "steal": 1}
+{"server": "nginx-log", "stage": "new", "rate": 11954.167674295744, "p99": 9201.822, "cpu": 167.37602218927836, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx", "stage": "1k", "rate": 29172.769272586815, "p99": 3735.3199999999997, "cpu": 67.51713632901752, "bad": 0, "errors": {}, "steal": 1}
+{"server": "nginx", "stage": "100k", "rate": 2352.1216691582217, "p99": 233799.54, "cpu": 762.0606233100897, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx", "stage": "rate", "rate": 4998.898965601828, "p99": 865.571, "cpu": 110.75553777688884, "bad": 0, "errors": {}, "steal": 1}
+{"server": "nginx", "stage": "new", "rate": 12667.769525032028, "p99": 8584.3, "cpu": 158.15894861526314, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-before", "stage": "1k", "rate": 21841.582485844727, "p99": 4976.043000000001, "cpu": 90.85590741447285, "bad": 0, "errors": {}, "steal": 0}
+{"server": "pitu-before", "stage": "100k", "rate": 2352.6397250977648, "p99": 235766.15300000002, "cpu": 734.0493633971122, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-before", "stage": "rate", "rate": 4998.664662435835, "p99": 942.592, "cpu": 94.25706928019602, "bad": 0, "errors": {}, "steal": 0}
+{"server": "pitu-before", "stage": "new", "rate": 9333.646099967964, "p99": 11201.293, "cpu": 213.18304337172262, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-after", "stage": "1k", "rate": 27573.236094413765, "p99": 4061.688, "cpu": 71.19574195471999, "bad": 0, "errors": {}, "steal": 0}
+{"server": "pitu-after", "stage": "100k", "rate": 2353.5557306898086, "p99": 235622.299, "cpu": 708.241484747209, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-after", "stage": "rate", "rate": 4998.651297811112, "p99": 891.291, "cpu": 127.52231640537094, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-after", "stage": "new", "rate": 10675.44398392982, "p99": 10661.249, "cpu": 186.64560097473455, "bad": 0, "errors": {}, "steal": 0}
+{"server": "reuseport", "stage": "1k", "rate": 27547.153700903873, "p99": 4024.4829999999997, "cpu": 71.5604322664952, "bad": 0, "errors": {}, "steal": 0}
+{"server": "reuseport", "stage": "new", "rate": 10112.500811728996, "p99": 13397.471, "cpu": 190.41022306409207, "bad": 0, "errors": {}, "steal": 1}
+{"server": "hybrid", "stage": "1k", "rate": 27970.68505175634, "p99": 3959.1890000000003, "cpu": 70.1240066191342, "bad": 0, "errors": {}, "steal": 0}
+{"server": "hybrid", "stage": "new", "rate": 11328.111525490753, "p99": 11879.746, "cpu": 176.25980973529485, "bad": 0, "errors": {}, "steal": 0}
+{"server": "pitu-after", "stage": "1k", "rate": 27745.35627422587, "p99": 4000.789, "cpu": 70.83338338518705, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-after", "stage": "100k", "rate": 2351.2702429376777, "p99": 232039.983, "cpu": 721.7081850533808, "bad": 0, "errors": {}, "steal": 0}
+{"server": "pitu-after", "stage": "rate", "rate": 4998.90691106274, "p99": 891.7009999999999, "cpu": 89.75448772438622, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-after", "stage": "new", "rate": 10833.931794525779, "p99": 10639.588, "cpu": 183.76581401791486, "bad": 0, "errors": {}, "steal": 0}
+{"server": "reuseport", "stage": "1k", "rate": 27480.88156747191, "p99": 4104.78, "cpu": 71.83474889025189, "bad": 0, "errors": {}, "steal": 1}
+{"server": "reuseport", "stage": "new", "rate": 10076.116444487177, "p99": 13528.801, "cpu": 190.64911484339538, "bad": 0, "errors": {}, "steal": 0}
+{"server": "hybrid", "stage": "1k", "rate": 27093.56918214531, "p99": 4500.919, "cpu": 72.75334507227886, "bad": 0, "errors": {}, "steal": 1}
+{"server": "hybrid", "stage": "new", "rate": 11317.834540525077, "p99": 12332.659, "cpu": 176.05011239928265, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx-log", "stage": "1k", "rate": 26226.673106968054, "p99": 4608.438, "cpu": 74.68408589305307, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx-log", "stage": "100k", "rate": 2352.1205024943715, "p99": 235451.401, "cpu": 745.5360318702426, "bad": 0, "errors": {}, "steal": 1}
+{"server": "nginx-log", "stage": "rate", "rate": 4999.4353087824375, "p99": 879.152, "cpu": 74.50372518625932, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx-log", "stage": "new", "rate": 12015.691717070957, "p99": 9063.01, "cpu": 166.63891333824964, "bad": 0, "errors": {}, "steal": 1}
+{"server": "nginx", "stage": "1k", "rate": 28976.833065555893, "p99": 3865.192, "cpu": 68.04781365249994, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx", "stage": "100k", "rate": 2352.545672203978, "p99": 235753.96000000002, "cpu": 723.4829622252258, "bad": 0, "errors": {}, "steal": 1}
+{"server": "nginx", "stage": "rate", "rate": 4998.85819100337, "p99": 844.3860000000001, "cpu": 103.25516275813791, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx", "stage": "new", "rate": 12784.278829749568, "p99": 8616.901, "cpu": 156.49452269170578, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-before", "stage": "1k", "rate": 21961.26340997158, "p99": 4891.421, "cpu": 90.41371738503494, "bad": 0, "errors": {}, "steal": 0}
+{"server": "pitu-before", "stage": "100k", "rate": 2354.1249584708016, "p99": 235432.486, "cpu": 737.0291400142146, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-before", "stage": "rate", "rate": 4998.660663788786, "p99": 935.0880000000001, "cpu": 120.77113494861601, "bad": 0, "errors": {}, "steal": 1}
+{"server": "pitu-before", "stage": "new", "rate": 9267.190792714411, "p99": 11272.437, "cpu": 214.23944226794583, "bad": 0, "errors": {}, "steal": 0}
+{"server": "nginx-log", "stage": "8 busy", "uneven": 77.14285714285714, "used": [64, 280], "text": "19261 answers or events a second, 0 connections failed"}
+{"server": "nginx-log", "stage": "8 busy", "uneven": 100.0, "used": [0, 298], "text": "18387 answers or events a second, 0 connections failed"}
+{"server": "nginx-log", "stage": "8 busy", "uneven": 50.45454545454545, "used": [220, 109], "text": "17946 answers or events a second, 0 connections failed"}
+{"server": "nginx-log", "stage": "200 streams", "uneven": 7.6923076923076925, "counts": [96, 104], "text": "199 answers or events a second, 0 connections failed"}
+{"server": "nginx-log", "stage": "200 streams", "uneven": 3.9215686274509802, "counts": [98, 102], "text": "199 answers or events a second, 0 connections failed"}
+{"server": "nginx", "stage": "8 busy", "uneven": 76.42276422764228, "used": [246, 58], "text": "19191 answers or events a second, 0 connections failed"}
+{"server": "nginx", "stage": "8 busy", "uneven": 100.0, "used": [295, 0], "text": "20953 answers or events a second, 0 connections failed"}
+{"server": "nginx", "stage": "8 busy", "uneven": 57.6036866359447, "used": [92, 217], "text": "18212 answers or events a second, 0 connections failed"}
+{"server": "nginx", "stage": "200 streams", "uneven": 7.6923076923076925, "counts": [96, 104], "text": "200 answers or events a second, 0 connections failed"}
+{"server": "nginx", "stage": "200 streams", "uneven": 3.9215686274509802, "counts": [98, 102], "text": "200 answers or events a second, 0 connections failed"}
+{"server": "pitu-before", "stage": "8 busy", "uneven": 0.5555555555555556, "used": [180, 179], "text": "15274 answers or events a second, 0 connections failed"}
+{"server": "pitu-before", "stage": "8 busy", "uneven": 0.5434782608695652, "used": [184, 183], "text": "15665 answers or events a second, 0 connections failed"}
+{"server": "pitu-before", "stage": "8 busy", "uneven": 0.5405405405405406, "used": [185, 184], "text": "15875 answers or events a second, 0 connections failed"}
+{"server": "pitu-before", "stage": "200 streams", "uneven": null, "counts": [200], "text": "200 answers or events a second, 0 connections failed"}
+{"server": "pitu-before", "stage": "200 streams", "uneven": null, "counts": [200], "text": "199 answers or events a second, 0 connections failed"}
+{"server": "pitu-after", "stage": "8 busy", "uneven": 3.3112582781456954, "used": [151, 146], "text": "16904 answers or events a second, 0 connections failed"}
+{"server": "pitu-after", "stage": "8 busy", "uneven": 4.545454545454546, "used": [147, 154], "text": "16967 answers or events a second, 0 connections failed"}
+{"server": "pitu-after", "stage": "8 busy", "uneven": 0.0, "used": [149, 149], "text": "16972 answers or events a second, 0 connections failed"}
+{"server": "pitu-after", "stage": "200 streams", "uneven": 0.0, "counts": [100, 100], "text": "199 answers or events a second, 0 connections failed"}
+{"server": "pitu-after", "stage": "200 streams", "uneven": 0.0, "counts": [100, 100], "text": "199 answers or events a second, 0 connections failed"}
+{"server": "reuseport", "stage": "8 busy", "uneven": 26.857142857142858, "used": [128, 175], "text": "16876 answers or events a second, 0 connections failed"}
+{"server": "reuseport", "stage": "8 busy", "uneven": 30.337078651685392, "used": [178, 124], "text": "16830 answers or events a second, 0 connections failed"}
+{"server": "reuseport", "stage": "8 busy", "uneven": 75.0, "used": [63, 252], "text": "16939 answers or events a second, 0 connections failed"}
+{"server": "reuseport", "stage": "200 streams", "uneven": 1.9801980198019802, "counts": [99, 101], "text": "199 answers or events a second, 0 connections failed"}
+{"server": "reuseport", "stage": "200 streams", "uneven": 21.428571428571427, "counts": [88, 112], "text": "200 answers or events a second, 0 connections failed"}
+{"server": "hybrid", "stage": "8 busy", "uneven": 1.342281879194631, "used": [149, 147], "text": "16431 answers or events a second, 0 connections failed"}
+{"server": "hybrid", "stage": "8 busy", "uneven": 1.9736842105263157, "used": [149, 152], "text": "16371 answers or events a second, 0 connections failed"}
+{"server": "hybrid", "stage": "8 busy", "uneven": 0.6578947368421053, "used": [152, 151], "text": "16584 answers or events a second, 0 connections failed"}
+{"server": "hybrid", "stage": "200 streams", "uneven": 5.825242718446602, "counts": [97, 103], "text": "199 answers or events a second, 0 connections failed"}
+{"server": "hybrid", "stage": "200 streams", "uneven": 1.9801980198019802, "counts": [99, 101], "text": "200 answers or events a second, 0 connections failed"}

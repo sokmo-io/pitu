@@ -4,6 +4,7 @@
 //! Pitu uses it cannot hide itself.
 
 mod command;
+mod cores;
 mod failures;
 mod limits;
 mod raw;

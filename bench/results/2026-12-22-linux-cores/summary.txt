@@ -1,0 +1,17 @@
+                      1 KB/s        100 KB/s      new conn/s  p99 at 5000/s  us a request   bad
+nginx-log       26325   91%      2352  100%     11985   94%          883 us          74.5     0
+nginx           29075  100%      2352  100%     12726  100%          855 us          67.8     0
+pitu-before     21901   75%      2353  100%      9300   73%          939 us          90.6     0
+pitu-after      27659   95%      2352  100%     10755   85%          891 us          71.0     0
+reuseport       27514   95%                -    10094   79%               -          71.7     0
+hybrid          27532   95%                -    11323   89%               -          71.4     0
+
+Percent is of nginx without an access log. Pitu has no access log yet, so that is the fair comparison.
+
+Difference between the busiest and the least busy core (goal: below 15%):
+nginx-log    8 busy connections, processor time: 77%, 100%, 50%;  200 streams, connections: [96, 104] [98, 102]
+nginx        8 busy connections, processor time: 76%, 100%, 58%;  200 streams, connections: [96, 104] [98, 102]
+pitu-before  8 busy connections, processor time: 1%, 1%, 1%;  200 streams, connections: [200] [200]
+pitu-after   8 busy connections, processor time: 3%, 5%, 0%;  200 streams, connections: [100, 100] [100, 100]
+reuseport    8 busy connections, processor time: 27%, 30%, 75%;  200 streams, connections: [99, 101] [88, 112]
+hybrid       8 busy connections, processor time: 1%, 2%, 1%;  200 streams, connections: [97, 103] [99, 101]

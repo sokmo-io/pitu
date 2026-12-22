@@ -2,13 +2,14 @@
 //!
 //! This is the only module that knows the engine. It asks [`proxy::decide`]
 //! what to do with a request, moves the bytes and applies the [`limits`].
-//! It is not ready for production: it has no TLS.
+//! It is not ready for production: it has no TLS. One thread accepts all
+//! connections and applies the cap. [`Cores`] serve them.
 
 use std::convert::Infallible;
 use std::error::Error;
 use std::future::poll_fn;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Shutdown, SocketAddr};
+use std::net::{self, Shutdown, SocketAddr};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, ready};
@@ -24,13 +25,13 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
-use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
 use crate::config::{Limits, Site};
+use crate::cores::Cores;
 use crate::forwarding::{Peer, strip_hop_by_hop};
 use crate::limits::{self, MAX_WAITING, Pace};
-use crate::live::Live;
+use crate::live::{Live, View};
 use crate::load::{Load, Taken};
 use crate::pool::Pool;
 use crate::proxy::{self, Action, upstream};
@@ -50,21 +51,22 @@ const FULL: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\
 type BoxError = Box<dyn Error + Send + Sync>;
 
 /// A server that is ready to accept connections.
-pub struct Server(Arc<Gateway>);
+pub struct Server {
+    live: Arc<Live>,
+    load: Arc<Load>,
+}
 
 impl Server {
-    /// Prepare to serve the sites of `live`.
-    pub fn new(live: Arc<Live>) -> Self {
-        Self(Arc::new(Gateway {
-            live,
-            load: Arc::default(),
-            pool: Pool::default(),
-        }))
+    /// Prepare to serve the sites of `live` on this number of CPU cores. See
+    /// [`count`](crate::cores::count).
+    pub fn new(live: Arc<Live>, cores: usize) -> Self {
+        let load = Arc::new(Load::new(cores.max(1)));
+        Self { live, load }
     }
 
     /// Counts of what the server holds. They stay valid while it runs.
     pub fn load(&self) -> Arc<Load> {
-        Arc::clone(&self.0.load)
+        Arc::clone(&self.load)
     }
 
     /// Serve plain HTTP/1.1 until `shutdown` completes, then finish open
@@ -75,20 +77,30 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// Returns an error if a listener has no local address.
+    /// Returns an error if a listener or a core cannot start, or if a core
+    /// stops by itself. The caller should then end the process, because the
+    /// other cores still finish their requests.
     pub async fn serve(
         self,
         listeners: Vec<TcpListener>,
         shutdown: impl Future<Output = ()>,
         drain: Duration,
     ) -> io::Result<usize> {
-        let gateway = self.0;
+        let Self { live, load } = self;
         let mut ports = Vec::with_capacity(listeners.len());
         for listener in &listeners {
             ports.push(listener.local_addr()?.port());
         }
-        let (stop, stopping) = watch::channel(false);
-        let mut connections = JoinSet::new();
+        let pools: Arc<[_]> = load.cores.iter().map(|_| Pool::default()).collect();
+        let mut cores = Cores::start(&load.cores, drain, |core| {
+            let gateway = Arc::new(Gateway {
+                view: View::new(Arc::clone(&live)),
+                load: Arc::clone(&load),
+                pools: Arc::clone(&pools),
+                core,
+            });
+            move |client, stopping| Arc::clone(&gateway).connection(client, stopping)
+        })?;
         let mut shutdown = pin!(shutdown);
         let mut idle_check = interval(IDLE_CHECK);
         idle_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -96,10 +108,10 @@ impl Server {
         loop {
             let (index, accepted) = tokio::select! {
                 () = &mut shutdown => break,
-                Some(_) = connections.join_next() => continue,
+                error = cores.failed() => return Err(error),
                 now = idle_check.tick() => {
                     if let Some(limit) = now.checked_sub(IDLE_LIMIT) {
-                        gateway.pool.expire(limit);
+                        pools.iter().for_each(|pool| pool.expire(limit));
                     }
                     continue;
                 }
@@ -109,29 +121,35 @@ impl Server {
                 sleep(ACCEPT_RETRY).await;
                 continue;
             };
-            let limit = gateway.live.current().server().connections();
-            let Some(place) = gateway.load.connections.take(amount(limit)) else {
+            // The core registers the socket with its own runtime.
+            let Ok(stream) = stream.into_std() else {
+                continue;
+            };
+            let limit = live.current().server().connections();
+            let Some(place) = load.connections.take(amount(limit)) else {
                 let _ = turn_away(stream);
                 continue;
             };
-            let peer = Peer {
-                address: client.ip(),
-                port: ports[index],
-                secure: false,
-            };
-            let connection = Arc::clone(&gateway).connection(stream, peer, stopping.clone());
-            connections.spawn(async move {
-                connection.await;
-                drop(place);
+            cores.assign(Client {
+                stream,
+                peer: Peer {
+                    address: client.ip(),
+                    port: ports[index],
+                    secure: false,
+                },
+                _place: place,
             });
         }
         drop(listeners);
-
-        let _ = stop.send(true);
-        let finished = async { while connections.join_next().await.is_some() {} };
-        let _ = timeout(drain, finished).await;
-        Ok(connections.len())
+        cores.stop().await
     }
+}
+
+/// A connection that counts towards the cap.
+struct Client {
+    stream: net::TcpStream,
+    peer: Peer,
+    _place: Taken,
 }
 
 /// Wait for a connection on any listener. `next` moves on with every
@@ -154,8 +172,7 @@ async fn accept(
 }
 
 /// Answer a connection above the cap and close it, without ever waiting.
-fn turn_away(stream: TcpStream) -> io::Result<()> {
-    let mut stream = stream.into_std()?;
+fn turn_away(mut stream: net::TcpStream) -> io::Result<()> {
     stream.write_all(FULL)?;
     stream.shutdown(Shutdown::Write)?;
     // Unread bytes would turn the close into a reset and destroy the answer.
@@ -167,23 +184,30 @@ fn amount(number: u32) -> usize {
     usize::try_from(number).unwrap_or(usize::MAX)
 }
 
+/// What the connections of one core share.
 struct Gateway {
-    live: Arc<Live>,
+    view: View,
     load: Arc<Load>,
-    pool: Pool<client::SendRequest<Upload<Incoming>>>,
+    /// The unused connections of every core. A core uses only its own, but can
+    /// close any of them to stay below the cap.
+    pools: Arc<[Pool<client::SendRequest<Upload<Incoming>>>]>,
+    core: usize,
 }
 
 impl Gateway {
     /// Serve one client. An error here belongs to a client that is gone.
-    async fn connection(
-        self: Arc<Self>,
-        stream: TcpStream,
-        peer: Peer,
-        mut stopping: watch::Receiver<bool>,
-    ) {
+    async fn connection(self: Arc<Self>, client: Client, mut stopping: watch::Receiver<bool>) {
+        let Client {
+            stream,
+            peer,
+            _place,
+        } = client;
+        let Ok(stream) = TcpStream::from_std(stream) else {
+            return;
+        };
         let _ = stream.set_nodelay(true);
         let (watch, header_bytes) = {
-            let current = self.live.current();
+            let current = self.view.current();
             let server = current.server();
             (
                 Arc::new(Watch::new(server)),
@@ -231,7 +255,7 @@ impl Gateway {
         peer: &Peer,
         watch: Arc<Watch>,
     ) -> Response<Reply> {
-        let revision = self.live.current();
+        let revision = self.view.current();
         let server = revision.server();
         watch.asked(!request.body().is_end_stream(), server);
         let place = self.load.requests.take(amount(server.connections()));
@@ -281,8 +305,11 @@ impl Gateway {
         site: &Site,
         watch: &Arc<Watch>,
     ) -> Result<(Response<Incoming>, Lease), Failure> {
-        let path = request.uri().path_and_query().cloned();
-        *request.uri_mut() = path.map_or_else(|| Uri::from_static("/"), Uri::from);
+        // The target of most requests is a path already.
+        if request.uri().authority().is_some() || request.uri().scheme().is_some() {
+            let path = request.uri().path_and_query().cloned();
+            *request.uri_mut() = path.map_or_else(|| Uri::from_static("/"), Uri::from);
+        }
         *request.version_mut() = Version::HTTP_11;
         let transfer = Arc::new(Transfer::new());
         let mut request = request.map(|body| Upload {
@@ -333,7 +360,10 @@ impl Gateway {
 
     /// A connection that an earlier request left behind, if it still works.
     async fn reuse(&self, site: &Site) -> Option<client::SendRequest<Upload<Incoming>>> {
-        while let Some(mut connection) = self.pool.take(site.port) {
+        while let Some(mut connection) = self.pools[self.core].take(site.port) {
+            if connection.is_ready() {
+                return Some(connection);
+            }
             // It becomes ready as soon as hyper has cleaned up.
             let ready = timeout(seconds(site.limits.connect_seconds), connection.ready());
             if let Ok(Ok(())) = ready.await {
@@ -368,9 +398,9 @@ impl Gateway {
         drop(wait);
 
         // Unused connections must not push the open files over the limit.
-        let most = amount(self.live.current().server().connections());
+        let most = amount(self.view.current().server().connections());
         if self.load.upstreams.count() >= most {
-            self.pool.evict();
+            Pool::evict(&self.pools);
         }
         let place = self.load.upstreams.take(usize::MAX);
         let (sender, connection) = client::handshake(TokioIo::new(stream))
@@ -615,7 +645,8 @@ impl Lease {
         // An application can answer before it read the whole request.
         if self.transfer.progress().stage == Stage::Sent && self.transfer.cut().is_none() {
             let now = Instant::now();
-            self.gateway.pool.put(self.port, now, self.connection);
+            let pool = &self.gateway.pools[self.gateway.core];
+            pool.put(self.port, now, self.connection);
         }
     }
 }

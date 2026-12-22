@@ -5,7 +5,7 @@ Pitu is a web server and reverse proxy for Laravel sites on Sokmo servers. It wi
 ## Layout
 
 - `crates/pitu-config/`: the TOML schema, validation and errors with a location. The Sokmo agent uses it too.
-- `crates/pitu/`: the server. `proxy.rs` decides about one request without any input or output. `server.rs` is the only module that uses hyper.
+- `crates/pitu/`: the server. `proxy.rs` decides about one request without any input or output. `server.rs` is the only module that uses hyper. `cores.rs` runs one thread for each CPU core.
 - `crates/pitu/tests/invariants/`: rules that must hold for any input. Property tests and fuzz targets share them.
 - `fuzz/`: fuzz targets, in their own workspace.
 - `bench/`: unpublished prototypes and the benchmark runner. Not the server.

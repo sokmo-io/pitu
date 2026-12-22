@@ -211,6 +211,34 @@ An [earlier run](../../bench/results/2026-12-22-linux-variants/throughput-h1-sin
 
 Not measured: `lean` alone, mimalloc without `inline`, new TLS connections, and memory with 1,000 connections. The variants still have the memory growth and the P-384 problem below, so they do not pass nginx in new TLS connections as they are.
 
+### One runtime for each core
+
+After the experiment, Pitu itself got [one runtime for each core](../architecture.md#cores) and link-time optimisation ([issue 50](https://github.com/sokmo-io/pitu/issues/50)). This run compares it with Pitu before that change. It is not comparable with the tables above: **Pitu has no TLS yet, so everything here is plain HTTP/1.1.** It used another pair of machines, with Ubuntu 24.04, two processors for the server and four for the load, and `oha` with 64 connections. The runs were short: 7 to 9 seconds, twice. The [raw output](../../bench/results/2026-12-22-linux-cores) has both.
+
+| Server | 1 KB (req/s) | New connections per second | p99 at 5,000 req/s (µs) | CPU per request (µs) |
+| --- | --- | --- | --- | --- |
+| nginx | **29,075** | **12,726** | 855 | 67.8 |
+| nginx with an access log | 26,325 | 11,985 | 883 | 74.5 |
+| Pitu before | 21,901 | 9,300 | 939 | 90.6 |
+| Pitu now | 27,659 | 10,755 | 891 | 71.0 |
+
+No request failed. Each value is the middle of two runs, which differ by at most 4%.
+
+- **Pitu answers 26% more requests than before** and takes 16% more new connections.
+- **nginx is still ahead**, by 5% in requests and 18% in new connections. Pitu has no access log yet, so nginx without one is the fair comparison.
+- With responses of 100 KB every server reached the limit of the network, about 2,350 a second.
+
+Two other ways to spread connections ran beside it, in the same build: a listener for each core with `SO_REUSEPORT`, and such listeners that give connections away when they have too many.
+
+| Way to spread | 1 KB (req/s) | New connections per second | Difference between two cores with 8 busy connections |
+| --- | --- | --- | --- |
+| One thread accepts (Pitu) | 27,659 | 10,755 | 0% to 5% |
+| `SO_REUSEPORT` | 27,514 | 10,094 | 27% to 75% |
+| `SO_REUSEPORT`, giving away | 27,532 | 11,323 | 1% to 2% |
+| nginx | 29,075 | 12,726 | 58% to 100% |
+
+The difference is in processor time over three runs of 3 seconds. The goal is below 15%. With 200 open event streams Pitu held 100 on each core.
+
 ### Memory grows with busy HTTP/2 connections
 
 hyper's 414 MiB is not a constant cost of a connection. Memory rose in a straight line for about 70 seconds and then stayed at 380 MiB in a separate run. A heap profile at 60 seconds found 304 MB in the buffers that hyper's client reads application responses into. Nothing else held more than 17 MB.

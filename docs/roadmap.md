@@ -26,7 +26,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [x] HTTP/1.1 server with a streaming proxy and reload
 - [x] [Settings of a site](rfcs/0004-site-settings.md)
 - [x] Limits ([#11](https://github.com/sokmo-io/pitu/issues/11))
-- [ ] One runtime for each CPU core ([#50](https://github.com/sokmo-io/pitu/issues/50))
+- [x] One runtime for each CPU core ([#50](https://github.com/sokmo-io/pitu/issues/50))
 - [ ] TLS and HTTP/2 ([#12](https://github.com/sokmo-io/pitu/issues/12))
 - [ ] Automatic certificates ([#13](https://github.com/sokmo-io/pitu/issues/13), [#14](https://github.com/sokmo-io/pitu/issues/14))
 - [ ] Release switches ([#15](https://github.com/sokmo-io/pitu/issues/15))

@@ -15,7 +15,7 @@ Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
 request checks, a router, header rules for the proxy, limits on time and size,
 atomic reload, in-memory metrics and an experimental [HTTP/1.1 server](../crates/pitu/src/server.rs) for
-development. The rest of this document describes the intended server. It uses
+development, with [one runtime for each core](#cores). The rest of this document describes the intended server. It uses
 hyper and will add rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
 [phase 1 plan](plans/phase-1.md) lists what works and what comes next.
 
@@ -93,6 +93,84 @@ again every 250 ms, spread so that waiting requests do not all return at once. P
 The decisions are [pure functions](../crates/pitu/src/limits.rs) that get the time
 as an argument. Every slot belongs to a [guard](../crates/pitu/src/load.rs) that
 gives it back when the request ends, in whichever way.
+
+## Cores
+
+Pitu runs one thread with its own single-threaded runtime for each CPU core that
+the system gives it. A connection stays on one core for its whole life, with its
+requests, timers and connections to applications. So a request never waits for a
+lock or a thread of another core.
+
+The main thread only listens for signals, loads revisions and accepts
+connections. It gives each new connection to the core that has the
+[fewest open connections](../crates/pitu/src/cores.rs).
+
+### Why one thread accepts
+
+Linux can also spread connections itself, over one listener for each core with
+`SO_REUSEPORT`. It picks a listener from a hash of the addresses and ports, and
+does not look at how busy a core is. That is even for thousands of short
+connections, but not for a few long ones. The goal is that two cores differ by
+less than 15%. This is how often a random spread reaches it, by calculation:
+
+| Long connections | 2 cores | 4 cores | 8 cores |
+| --- | --- | --- | --- |
+| 8 | 27% | 4% | less than 1% |
+| 200 | 77% | 16% | less than 1% |
+
+With one thread that counts, new connections differ by at most one between cores.
+Other reasons for this choice:
+
+- **It is the same on Linux and macOS.** On macOS, `SO_REUSEPORT` does not balance
+  connections, so development would run different code from a server.
+- **A used address stays an error.** With `SO_REUSEPORT`, a second Pitu of the same
+  user could start by mistake and quietly take a part of the connections.
+- **The cap on connections needs no share for each core.** One place takes the slot,
+  and refuses the connection if there is none.
+- **A connection never waits behind a busy core** in the queue of its listener, and no
+  queue is lost when Pitu stops.
+- **systemd can hand over a socket later**, because Pitu needs only one for each
+  address.
+
+It costs one step from thread to thread for each new connection, and nothing for
+each request. One thread can also accept only so many connections per second. On
+two cores that is [not the main limit](research/engine-prototypes.md#one-runtime-for-each-core):
+a listener for each core that gives connections away when it has too many took 5%
+more new connections per second, and `SO_REUSEPORT` alone took 6% fewer. Servers
+with more cores are not measured.
+
+Two limits remain. Pitu counts connections and not their work, so one very busy
+connection weighs as much as a quiet one. And a connection never moves, so cores
+can differ after many connections of one core close. New ones fill that gap first.
+
+### What cores share
+
+| Shared by all cores | Own for each core |
+| --- | --- |
+| Slots for connections, requests and connections to applications | Client connections |
+| Places in the queue of a restarting application | Unused connections to applications |
+| The revision in use and its version | A reference to that revision |
+
+Slots are atomic numbers, so every limit is exact for the whole process. Each
+number has its own cache line, so two cores do not slow each other down by
+changing different ones.
+
+- **Connections to applications.** Each core keeps its own unused ones, at most
+  30 seconds. A quiet site can thus have one unused connection for each core in
+  place of one. All together never pass `max_connections`. When a core needs a
+  slot, Pitu closes the connection that has been unused for the longest time, on
+  whichever core it is.
+- **Reload.** Pitu publishes the new revision and then a new version number. A core
+  compares the number at every request, and a request keeps the revision that it
+  started with. After a reload has finished, no core starts a request with the old
+  revision.
+- **Stop.** All cores drain at the same time, within one limit of 30 seconds.
+- **Failure.** Pitu opens every address and starts every core before it accepts a
+  connection, and exits if one of them fails. A panic in a request ends only its
+  connection. If a core itself stops, the process exits with an error, so that a
+  service manager can start it again. It never goes on with fewer cores.
+
+Pitu uses fewer cores if it may open very few files: one for every 64.
 
 ## Switching releases
 

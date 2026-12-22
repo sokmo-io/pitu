@@ -82,13 +82,15 @@ max_connections = 10000
 
 There is no key for HTTPS yet.
 
-**Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
+**Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, and on a server with more than 8 CPU cores another 4 for each core above 8. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
 
 ```text
 pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the system allows 4096. Raise that limit (LimitNOFILE in systemd, ulimit -n in a shell) or set at most 2016 connections.
 ```
 
 `pitu --check` does not look at this, because it may run on another machine or as another user.
+
+**CPU cores.** Pitu uses every core that the system gives it, and all limits hold for the whole server. There is no key for this. To use fewer cores, set `CPUAffinity` or `CPUQuota` in systemd. [How cores share the work](architecture.md#cores) is in the architecture notes.
 
 ## Checking a file
 

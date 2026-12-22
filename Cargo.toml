@@ -12,6 +12,12 @@ repository = "https://github.com/sokmo-io/pitu"
 homepage = "https://sokmo.io"
 authors = ["Sokmo contributors"]
 
+# The whole program as one unit. It is slower to build and faster to run.
+# A panic still unwinds, so that it ends one connection and not the server.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"

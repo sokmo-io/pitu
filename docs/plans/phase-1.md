@@ -30,7 +30,7 @@ problem with busy HTTP/2 connections, which slice 5 has to solve.
 | 2 | **HTTP/1.1 server** on a plain listener, with a streaming proxy and reload on `SIGHUP` | [Done](https://github.com/sokmo-io/pitu/pull/7) | HTTP/1.1, Loopback TCP, Server-sent events (SSE), Aliases, Canonical host, Unknown hosts, Forwarded headers, Live reload | The [raw socket cases](#raw-socket-cases) pass. A reload under load drops no connection. Events arrive without buffering. |
 | 3 | **[RFC for site settings](../rfcs/0004-site-settings.md)**: limits, trusted proxies, path rules and access rules in the schema | [Done](https://github.com/sokmo-io/pitu/pull/26) | None | The RFC is accepted. Slices 4, 9, 10 and 13 to 16 depend on it. |
 | 4 | **Limits** | Done, [#11](https://github.com/sokmo-io/pitu/issues/11) | Timeouts, Request size, Slow requests, Connection caps, Waiting for a restart | Slow, oversized and excess clients are cut off while other clients are served. |
-| 4b | **One runtime for each CPU core** | [#50](https://github.com/sokmo-io/pitu/issues/50) | Worker threads | Limits and counters hold for the whole process. Two cores differ by less than 15% with a few long connections. |
+| 4b | **One runtime for each CPU core** | Done, [#50](https://github.com/sokmo-io/pitu/issues/50) | Worker threads | Limits and counters hold for the whole process. Two cores differ by less than 15% with a few long connections. |
 | 5 | **TLS and HTTP/2** with certificates from disk | [#12](https://github.com/sokmo-io/pitu/issues/12) | TLS defaults, HTTP/2, Certificate storage | Certificates change without closing connections. The request checks pass over HTTP/2. A TLS name and authority for different sites have a tested rule. |
 | 6 | **ACME HTTP-01** and renewal | [#13](https://github.com/sokmo-io/pitu/issues/13) | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
 | 7 | **ACME TLS-ALPN-01** | [#14](https://github.com/sokmo-io/pitu/issues/14) | ACME TLS-ALPN-01 | Issuance works with port 80 closed. |
@@ -116,6 +116,25 @@ A client that leaves while its request waits for a restart gives its place back 
 once. The exception is a body that is large or not complete: Pitu does not read the
 rest before the application is back, and the end of the connection is behind it. Such
 a request keeps its place until the wait ends, at most `restart_wait_seconds`.
+
+## Slice 4b in detail
+
+The [architecture notes](../architecture.md#cores) explain the design and why one
+thread accepts for all cores.
+
+| Part | Where |
+| --- | --- |
+| Threads, the choice of a core, stop and failure | [cores](../../crates/pitu/src/cores.rs) |
+| The revision that a core sees | [live](../../crates/pitu/src/live.rs) |
+| Unused connections of every core | [pool](../../crates/pitu/src/pool.rs) |
+| Tests with four cores over real sockets | [cores](../../crates/pitu/tests/server/cores.rs) |
+
+- **Even by count.** The tests open 8 and 200 long connections and find the same
+  number on every core, also after half of them left. On a Linux server with two
+  cores, 8 busy connections used [both cores equally](../research/engine-prototypes.md#one-runtime-for-each-core),
+  within 5%.
+- **Release builds** treat the whole program as one unit (`lto = "fat"`). They take
+  longer. A panic still unwinds, so it ends one connection and not the server.
 
 ## Raw socket cases
 

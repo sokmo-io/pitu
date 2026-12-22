@@ -9,10 +9,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pitu::config::{Config, LoadError};
+use pitu::cores;
 use pitu::live::Live;
 use pitu::open_files;
 use pitu::server::Server;
 use tokio::net::TcpListener;
+use tokio::runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::task::spawn_blocking;
 
@@ -95,14 +97,18 @@ fn report_lowered(lowered: Option<u32>, open_files: u64) {
 
 fn serve(path: &Path, address: Option<SocketAddr>) -> Result<(), Error> {
     let open_files = open_files::raise()?;
+    let cores = cores::count(open_files);
     let mut config = Config::load(path)?;
     let lowered = config
-        .fit_open_files(open_files)
+        .fit_open_files(open_files, cores)
         .map_err(|error| LoadError::config(path, error))?;
     report_lowered(lowered, open_files);
     let addresses = address.map_or_else(|| config.server.http.clone(), |address| vec![address]);
-    let live = Arc::new(Live::new(config)?.with_open_files(open_files));
-    let runtime = tokio::runtime::Runtime::new()?;
+    let live = Arc::new(Live::new(config)?.with_open_files(open_files, cores));
+    // Only for signals, reloads and new connections. Requests run on the cores.
+    let runtime = runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
     let cut_off = runtime.block_on(async {
         // Before the first message, so that whoever reads it can send signals.
         let hangup = signal(SignalKind::hangup())?;
@@ -127,7 +133,7 @@ fn serve(path: &Path, address: Option<SocketAddr>) -> Result<(), Error> {
             }
             eprintln!("Stopping");
         };
-        let cut_off = Server::new(live)
+        let cut_off = Server::new(live, cores)
             .serve(listeners, shutdown, DRAIN_LIMIT)
             .await?;
         Ok::<_, Error>(cut_off)
