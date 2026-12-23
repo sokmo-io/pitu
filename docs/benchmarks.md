@@ -57,7 +57,7 @@ The [server survey](research/existing-servers.md) distinguishes optional modules
 | Feature | nginx | Apache | Caddy | Traefik | Pitu (target) |
 | --- | --- | --- | --- | --- | --- |
 | Automatic HTTPS (ACME) | Optional ACME module | Optional `mod_md` [K] | Yes | Yes [K] | Yes |
-| HTTP/3 | Yes | Unconfirmed [U] | Yes [K] | Yes [K] | Yes |
+| HTTP/3 | Experimental | Unconfirmed [U] | Yes [K] | Yes [K] | Yes |
 | Memory-safe language | No (C) | No (C) | Yes (Go) | Yes (Go) | Yes (Rust, no `unsafe` in Pitu's code) |
 | Release switch with a health check | No | No | No | Partly | Yes |
 | Per-site metrics without parsing logs | Paid (Plus) | No | Partly | Yes | Yes |
