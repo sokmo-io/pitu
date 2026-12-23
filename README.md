@@ -64,7 +64,7 @@ The agent will manage sites and releases locally. Only Pitu will face the intern
 
 Certificates over port 443 and release switches come next. The [roadmap](docs/roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
 
-Pitu is built on [hyper](https://hyper.rs) and uses [rustls](https://github.com/rustls/rustls) for TLS. [RFC 0002](docs/rfcs/0002-engine.md) explains the choice. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the name.
+Pitu is built on [hyper](https://hyper.rs) and uses [rustls](https://github.com/rustls/rustls) for TLS. [RFC 0002](docs/rfcs/0002-engine.md) explains the choice, and [RFC 0003](docs/rfcs/0003-pitu-http.md) how `pitu-http`, an engine of our own, will take over one part at a time. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the name.
 
 ## Try it
 

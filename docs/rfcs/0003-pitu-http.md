@@ -1,0 +1,97 @@
+# RFC 0003 — pitu-http, our own HTTP engine
+
+**Accepted for part 1** on 23 December 2026 by the project owner; parts 2 and 3 are decided when their turn comes · Changes [RFC 0002](0002-engine.md) step by step · First part: [issue 71](https://github.com/sokmo-io/pitu/issues/71) · Evidence: [engine prototypes](../research/engine-prototypes.md)
+
+## Problem
+
+Pitu uses hyper for HTTP/1.1 and HTTP/2, on both sides: the visitor and the application. hyper is a good general library, and a proxy needs only part of what it does. With 1,000 busy HTTP/2 connections, half of Pitu's memory and a third of its time go into the client that talks to the application.
+
+| 1,000 busy HTTP/2 connections, 1 KB | nginx | Pitu today | Prototype with our own client |
+| --- | --- | --- | --- |
+| Memory at full load | 49.8 MiB | 69.1 MiB | **41.6 MiB** |
+| Requests a second | 9,358 | 7,315 | **9,851** |
+
+Over all 12 cases Pitu reaches 108% of nginx and the prototype 118%. The prototype is behind nginx in one place that matters: 100 KB answers over HTTP/2 (85%).
+
+## Proposal
+
+Build an engine of our own in the crate `pitu-http`, and move one part at a time from hyper to it. After each part Pitu is measured, released and used before the next one starts.
+
+| Part | What it does | When it starts |
+| --- | --- | --- |
+| 1. The client | HTTP/1.1 from Pitu to the application | Now (#71) |
+| 2. HTTP/1.1 for visitors | Reads requests from the internet and writes the answers | Only after part 1 has been in use, and if the [rule](#when-a-part-is-kept) says it is worth it |
+| 3. HTTP/2 for visitors | Frames, header compression and flow control | The same, after part 2 |
+
+The client comes first for three reasons. It is where the most memory and time go. It helps visitors over every protocol. And it reads what the site's own application sends, and not what a stranger sends, so a mistake costs less.
+
+**What stays a library**
+
+- **rustls and aws-lc** for encryption. Writing our own would be a risk without a gain.
+- **tokio** for sockets, timers and tasks. Pitu already runs one runtime for each core.
+- **hyper** for every part that has not moved. HTTP/3 (#24) is a question of its own.
+
+## The client
+
+- Each core has its own list of open connections for each application. There is no lock, and the last one used goes first.
+- The task of the request reads and writes the connection itself. No second task, and no channel between them.
+- Buffers have a fixed size, are used again, and are given back when a connection goes quiet.
+- Nothing is read on one side while the other side cannot take it.
+
+**Rules it must keep**
+
+| Case | Rule |
+| --- | --- |
+| Head of an answer | Limits for size, number of headers and time. A broken line, a space before the colon or a control character ends the connection. |
+| Where a body ends | Two different lengths, a length together with `chunked`, or an unknown coding: refuse the answer and close. |
+| Answers without a body | `HEAD`, 1xx, 204 and 304 |
+| Chunked bodies | Limits for size lines and trailers, and a check against numbers that are too large |
+| Early answers | An upload goes on or stops cleanly when the application answers first. It never blocks. |
+| Using a connection again | Only after the whole request was sent and the whole answer was read, with no bytes left over |
+| Sending a request again | Only when nothing of it left Pitu. A request that may have arrived is never repeated. |
+| WebSockets | Bytes pass only after the application answered 101. The connection is never used again. |
+| A visitor who leaves | The connection to the application is closed |
+
+## Safety
+
+Other proxies with their own HTTP code have had serious mistakes in exactly this place: where a body ends, and when an upgrade counts as accepted. Fixes in hyper reach Pitu today without work. For each part that moves, that work becomes ours.
+
+A part ships only with all of these:
+
+- No `unsafe` code. Limits, checks and logs stay as they are.
+- Fuzz targets for heads, bodies and whole connections that are cut at any byte.
+- The same bytes sent to our code, hyper and nginx. A case that only ours accepts, or where ours ends a body at another byte, stops the release until it is explained.
+- Every test that Pitu has today, without changes to what it expects.
+- A setting that goes back to hyper, for at least two releases.
+- For parts 2 and 3: a review by somebody outside the project before it is the default.
+
+## When a part is kept
+
+The limits are set before measuring and are not moved afterwards. Pitu before, Pitu after and nginx run in turn on the same machines, three times each.
+
+- **Kept** when it gives at least 10% more requests a second, or 20% less memory at full load, over the case it was made for.
+- **And** no other case loses more than 3% in speed or 5% in memory, and p99 is not higher.
+- **Otherwise** hyper stays for that part. The numbers go into the research document either way.
+
+For part 1 this also means that 100 KB answers over HTTP/2 may not be slower than today.
+
+## Costs
+
+- More code to look after for years, and every mistake in it is ours.
+- Each part needs its tests before its speed work, so parts 2 and 3 take much longer than part 1.
+- While a part has a way back to hyper, both paths have to pass every test.
+
+## Alternatives
+
+- **Stay with hyper and tune it.** This took Pitu from behind nginx to 108% over all 12 cases. What is left in the client comes from how the library is built: a task and a buffer of its own for each request.
+- **Write everything at once.** Nothing could be compared or released until the end, and the part that faces the internet would be as new as the rest.
+- **Change hyper itself.** Good for everybody, and small fixes will be offered there. A general library cannot drop what a proxy does not need.
+
+## Steps for part 1
+
+1. This RFC.
+2. The parser for answers, with its tests and fuzz targets, without using it in Pitu.
+3. The connection and the list of open connections, tested against an application that breaks the rules on purpose.
+4. Pitu can use it with a setting. hyper is still the default.
+5. The full comparison, and the decision with the rule above.
+6. The default changes. hyper stays available for two releases.

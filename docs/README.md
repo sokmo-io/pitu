@@ -26,11 +26,10 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [Architecture](architecture.md) | How a request, a reload and a release switch work |
 | [RFC 0001](rfcs/0001-pitu.md) | Why Pitu exists, and the alternatives |
 | [RFC 0002](rfcs/0002-engine.md) | Why it is built on hyper |
+| [RFC 0003](rfcs/0003-pitu-http.md) | How an engine of our own takes over, one part at a time |
 | [RFC 0004](rfcs/0004-site-settings.md) · plan | The settings of a site |
 | [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
 | [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
-
-RFC 0003, about the path that data takes through Pitu, is being written. It depends on the measurements in [#9](https://github.com/sokmo-io/pitu/issues/9).
 
 ## Work on it
 
