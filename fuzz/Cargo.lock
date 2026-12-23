@@ -384,9 +384,24 @@ dependencies = [
 name = "pitu-fuzz"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "http",
+ "http-body-util",
  "libfuzzer-sys",
  "pitu",
+ "pitu-http",
+ "tokio",
+]
+
+[[package]]
+name = "pitu-http"
+version = "0.0.2"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body",
+ "memchr",
+ "tokio",
 ]
 
 [[package]]

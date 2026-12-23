@@ -1,0 +1,33 @@
+[package]
+name = "pitu-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+description = "The HTTP engine of Pitu: an HTTP/1.1 client for the application behind a proxy"
+keywords = ["http", "http1", "client", "proxy", "pitu"]
+categories = ["web-programming::http-client", "network-programming"]
+
+[dependencies]
+bytes = "1"
+http = "1"
+http-body = "1"
+memchr = "2"
+tokio = { version = "1", features = ["time"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+httparse = "1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "test-util"] }
+
+[[bench]]
+name = "head"
+harness = false
+
+[lints]
+workspace = true

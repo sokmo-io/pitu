@@ -89,9 +89,9 @@ For part 1 this also means that 100 KB answers over HTTP/2 may not be slower tha
 
 ## Steps for part 1
 
-1. This RFC.
-2. The parser for answers, with its tests and fuzz targets, without using it in Pitu.
-3. The connection and the list of open connections, tested against an application that breaks the rules on purpose.
+1. This RFC. **Done.**
+2. The parser for answers, with its tests and fuzz targets, without using it in Pitu. **Done.**
+3. The connection and the list of open connections, tested against an application that breaks the rules on purpose. **Done.**
 4. Pitu can use it with a setting. hyper is still the default.
 5. The full comparison, and the decision with the rule above.
 6. The default changes. hyper stays available for two releases.
