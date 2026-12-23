@@ -6,12 +6,15 @@
 //! [`limits`]. One thread accepts all connections and applies the cap.
 //! [`Cores`] serve them. `secured` adds TLS and HTTP/2.
 
+mod exchange;
 mod secured;
+mod tunnel;
 
 use std::convert::Infallible;
 use std::error::Error;
 use std::future::poll_fn;
 use std::io::{self, ErrorKind, Read, Write};
+use std::mem;
 use std::net::{self, IpAddr, Shutdown, SocketAddr};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -19,23 +22,24 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use http::header::{self, HeaderMap, HeaderValue};
-use http::{Request, Response, StatusCode, Uri, Version};
-use http_body_util::{Either, Full};
+use http::{Method, Request, Response, StatusCode, Uri, Version};
+use http_body_util::Full;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1 as client;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use pitu_http::Stage;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
-use crate::config::{Limits, Site};
+use crate::config::{ApplicationClient, Limits, Site};
 use crate::cores::Cores;
 use crate::early::Early;
-use crate::forwarding::{Peer, strip_hop_by_hop};
+use crate::forwarding::{Peer, is_websocket, strip_hop_by_hop};
 use crate::limits::{self, MAX_WAITING, Pace};
 use crate::live::{Live, View};
 use crate::load::{Load, Taken};
@@ -44,6 +48,8 @@ use crate::proxy::{self, Action, Https, upstream};
 use crate::streams;
 use crate::tls::Certificate;
 use crate::watch::{Alarm, Watch, Watched};
+use exchange::{EarlyAnswer, Own};
+use tunnel::Tunnel;
 
 /// How long an unused connection to an application stays open.
 const IDLE_LIMIT: Duration = Duration::from_secs(30);
@@ -61,6 +67,8 @@ const FULL: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\
     503 Service Unavailable\n";
 
 type BoxError = Box<dyn Error + Send + Sync>;
+/// A place for the socket to an application that agreed to a WebSocket.
+type Agreed = Mutex<Option<Box<Tunnel>>>;
 
 /// The sockets of a server.
 #[derive(Debug, Default)]
@@ -290,10 +298,15 @@ impl Gateway {
         mut stopping: watch::Receiver<bool>,
     ) {
         let watch = Arc::new(Watch::new(self.view.current().server()));
+        let agreed = &Agreed::default();
         let service = service_fn(|request| {
             let gateway = Arc::clone(&self);
             let watch = Arc::clone(&watch);
-            async move { Ok::<_, Infallible>(gateway.answer(request, &origin.peer(), watch).await) }
+            async move {
+                let peer = origin.peer();
+                let answer = gateway.answer(request, &peer, watch, Some(agreed));
+                Ok::<_, Infallible>(answer.await)
+            }
         });
         let mut stop = pin!(async {
             let _ = stopping.wait_for(|&stop| stop).await;
@@ -333,22 +346,24 @@ impl Gateway {
             if stopped {
                 Pin::new(&mut *connection).graceful_shutdown();
             }
-            let rests = poll_fn(|cx| {
+            let end = poll_fn(|cx| {
                 if !stopped && stop.as_mut().poll(cx).is_ready() {
                     stopped = true;
                     Pin::new(&mut *connection).graceful_shutdown();
                 }
-                if Pin::new(&mut *connection).poll(cx).is_ready() {
-                    return Poll::Ready(false);
+                if let Poll::Ready(ended) = Pin::new(&mut *connection).poll(cx) {
+                    return Poll::Ready(ended.map_or(End::Cut, |()| End::Served));
                 }
                 let Some(deadline) = watch.deadline() else {
                     return Poll::Pending;
                 };
                 let rest = watch.rest().filter(|&rest| !stopped && rest < deadline);
                 ready!(alarm.poll(cx, rest.unwrap_or(deadline)));
-                Poll::Ready(rest.is_some())
+                Poll::Ready(rest.map_or(End::Cut, |_| End::Rests))
             });
-            if !rests.await {
+            let end = end.await;
+            let tunnel = agreed.lock().unwrap_or_else(PoisonError::into_inner).take();
+            if end == End::Cut || (end == End::Served && tunnel.is_none()) {
                 return;
             }
             let parts = connection.into_parts();
@@ -356,6 +371,10 @@ impl Gateway {
             // A part of the next request can be there already, right after the
             // body of the last one.
             early = Early::new(socket, [&parts.read_buf[..], &unread].concat());
+            if let Some(tunnel) = tunnel {
+                // On the heap, because few connections ever need that memory.
+                return Box::pin(tunnel.run(early, watch)).await;
+            }
         }
     }
 
@@ -364,6 +383,7 @@ impl Gateway {
         request: Request<Incoming>,
         peer: &Peer<'_>,
         watch: Arc<Watch>,
+        agreed: Option<&Agreed>,
     ) -> Response<Reply> {
         let revision = self.view.current();
         let server = revision.server();
@@ -375,6 +395,9 @@ impl Gateway {
 
         let many = request.version() == Version::HTTP_2;
         let (mut parts, body) = request.into_parts();
+        let own = server.application_client == ApplicationClient::PituHttp;
+        // Without a body, because what follows belongs to the WebSocket.
+        let agreed = agreed.filter(|_| own && body.is_end_stream() && is_websocket(&parts));
         let mut response = if place.is_none() {
             refuse(StatusCode::SERVICE_UNAVAILABLE)
         } else {
@@ -388,7 +411,7 @@ impl Gateway {
                 Ok(Action::Challenge(answer)) => {
                     let mut response = status(StatusCode::OK);
                     let answer = Bytes::copy_from_slice(answer.as_bytes());
-                    *response.body_mut() = Either::Right(Full::from(answer));
+                    *response.body_mut() = Answer::Text(Full::from(answer));
                     response
                 }
                 Ok(Action::Redirect(location)) => {
@@ -398,11 +421,20 @@ impl Gateway {
                 }
                 Ok(Action::Proxy(site)) => {
                     let request = Request::from_parts(parts, body);
-                    match self.forward(request, site, &watch).await {
-                        Ok((response, used)) => {
-                            stream_idle = seconds(site.limits.stream_idle_seconds);
+                    let request = upload(request, site, &watch);
+                    let forwarded = if own {
+                        self.exchange(request, site, many, agreed).await
+                    } else {
+                        let forwarded = self.forward(request, site, many).await;
+                        forwarded.map(|(response, used)| {
                             lease = Some(used);
-                            response.map(Either::Left)
+                            response.map(Answer::Incoming)
+                        })
+                    };
+                    match forwarded {
+                        Ok(response) => {
+                            stream_idle = seconds(site.limits.stream_idle_seconds);
+                            response
                         }
                         Err(failure) => failure.response(),
                     }
@@ -413,47 +445,32 @@ impl Gateway {
         if many {
             // Only this request was refused, and not the connection.
             response.headers_mut().remove(header::CONNECTION);
-            own(response.headers_mut());
         }
         watch.answering(stream_idle);
         response.map(|body| Reply {
             body,
             complete: false,
             under_way: false,
+            error: None,
             lease,
             watch,
             _place: place,
         })
     }
 
-    /// Send a request to the application of a site and wait for the head of
-    /// its response.
+    /// Send a request to the application of a site with hyper, and wait for the
+    /// head of its response.
     async fn forward(
         self: &Arc<Self>,
-        mut request: Request<Incoming>,
+        mut request: Request<Upload<Incoming>>,
         site: &Site,
-        watch: &Arc<Watch>,
+        many: bool,
     ) -> Result<(Response<Incoming>, Lease), Failure> {
-        // The target of most requests is a path already.
-        if request.uri().authority().is_some() || request.uri().scheme().is_some() {
-            let path = request.uri().path_and_query().cloned();
-            *request.uri_mut() = path.map_or_else(|| Uri::from_static("/"), Uri::from);
-        }
         let route = Route {
             port: site.port,
-            many: request.version() == Version::HTTP_2,
+            many,
         };
-        *request.version_mut() = Version::HTTP_11;
-        let transfer = Arc::new(Transfer::new());
-        let mut request = request.map(|body| Upload {
-            body,
-            left: site.limits.body_bytes(),
-            pace: Pace::default(),
-            waiting_since: None,
-            alarm: Alarm::default(),
-            transfer: Arc::clone(&transfer),
-            watch: Arc::clone(watch),
-        });
+        let transfer = Arc::clone(&request.body().transfer);
         loop {
             let (mut connection, reused) = match self.reuse(site, route).await {
                 Some(connection) => (connection, true),
@@ -472,6 +489,9 @@ impl Gateway {
                 }
                 Ok(mut response) => {
                     strip_hop_by_hop(response.headers_mut());
+                    if many {
+                        own(response.headers_mut());
+                    }
                     *response.version_mut() = Version::HTTP_11;
                     let lease = Lease {
                         connection,
@@ -512,12 +532,12 @@ impl Gateway {
     /// Open a connection to the application, and wait for a while if nothing
     /// listens on its port. The request was not sent yet, so waiting is safe
     /// for every method.
-    async fn connect(&self, site: &Site, route: Route) -> Result<Application, Failure> {
+    async fn open(&self, site: &Site) -> Result<TcpStream, Failure> {
         let limit = seconds(site.limits.restart_wait_seconds);
         let mut wait = None;
-        let stream = loop {
+        loop {
             match timeout(seconds(site.limits.connect_seconds), dial(site)).await {
-                Ok(Ok(stream)) => break stream,
+                Ok(Ok(stream)) => return Ok(stream),
                 Ok(Err(error)) if error.kind() == ErrorKind::ConnectionRefused => {}
                 _ => return Err(Failure::Unreachable),
             }
@@ -530,9 +550,12 @@ impl Gateway {
             };
             let pause = limits::retry_pause(now - *since, limit, place.number());
             sleep(pause.ok_or(Failure::Unreachable)?).await;
-        };
-        drop(wait);
+        }
+    }
 
+    /// Open a connection for hyper.
+    async fn connect(&self, site: &Site, route: Route) -> Result<Application, Failure> {
+        let stream = self.open(site).await?;
         // Unused connections must not push the open files over the limit.
         let most = amount(self.view.current().server().connections());
         if self.load.upstreams.count() >= most {
@@ -562,6 +585,52 @@ fn seconds(number: u32) -> Duration {
     Duration::from_secs(number.into())
 }
 
+/// How a connection of a client came to its end with the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// It is quiet, and does not need the engine for now.
+    Rests,
+    /// The last response went out.
+    Served,
+    /// The client left or was too slow.
+    Cut,
+}
+
+/// Prepare a request for the application of a site.
+fn upload(
+    mut request: Request<Incoming>,
+    site: &Site,
+    watch: &Arc<Watch>,
+) -> Request<Upload<Incoming>> {
+    // The target of most requests is a path already.
+    if request.uri().authority().is_some() || request.uri().scheme().is_some() {
+        let path = request.uri().path_and_query().cloned();
+        *request.uri_mut() = path.map_or_else(|| Uri::from_static("/"), Uri::from);
+    }
+    *request.version_mut() = Version::HTTP_11;
+    // Some applications answer 411 without it. See RFC 9110, section 8.6.
+    if matches!(
+        *request.method(),
+        Method::POST | Method::PUT | Method::PATCH
+    ) && request.body().is_end_stream()
+        && !request.headers().contains_key(header::CONTENT_LENGTH)
+    {
+        let nothing = HeaderValue::from_static("0");
+        request
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, nothing);
+    }
+    request.map(|body| Upload {
+        body,
+        left: site.limits.body_bytes(),
+        pace: Pace::default(),
+        waiting_since: None,
+        alarm: Alarm::default(),
+        transfer: Arc::default(),
+        watch: Arc::clone(watch),
+    })
+}
+
 /// Connect to the application once.
 async fn dial(site: &Site) -> io::Result<TcpStream> {
     let stream = TcpStream::connect(upstream(site)).await?;
@@ -588,7 +657,7 @@ enum Failure {
 }
 
 impl Failure {
-    fn response(self) -> Response<Either<Incoming, Full<Bytes>>> {
+    fn response(self) -> Response<Answer> {
         match self {
             Self::Unreachable | Self::Broken => status(StatusCode::BAD_GATEWAY),
             Self::TimedOut => status(StatusCode::GATEWAY_TIMEOUT),
@@ -625,18 +694,19 @@ struct Progress {
     stage: Stage,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Stage {
-    /// The application has to take the next part of the request.
-    Sending,
-    /// The client has to send the next part of its body.
-    Receiving,
-    /// The application has everything and has to answer.
-    Sent,
+/// How long this side may take, and whose fault it is after that. An open body has
+/// a limit on the time without a byte, and the answer has one after the last byte.
+fn overdue(stage: Stage, limits: &Limits) -> (Duration, Failure) {
+    let (limit, failure) = match stage {
+        Stage::Sending => (limits.stream_idle_seconds, Failure::TimedOut),
+        Stage::Receiving => (limits.stream_idle_seconds, Failure::Client(Cut::TooSlow)),
+        Stage::Sent => (limits.response_seconds, Failure::TimedOut),
+    };
+    (seconds(limit), failure)
 }
 
-impl Transfer {
-    fn new() -> Self {
+impl Default for Transfer {
+    fn default() -> Self {
         let progress = Progress {
             since: Instant::now(),
             stage: Stage::Sending,
@@ -647,7 +717,9 @@ impl Transfer {
             cut: OnceLock::new(),
         }
     }
+}
 
+impl Transfer {
     fn progress(&self) -> MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -693,17 +765,12 @@ impl Transfer {
         }
     }
 
-    /// Wait until one side takes too long. An open body has a limit on the
-    /// time without a byte, and the answer has one after the last byte.
+    /// Wait until one side takes too long.
     async fn overdue(&self, limits: &Limits) -> Failure {
         loop {
             let Progress { since, stage } = *self.progress();
-            let (limit, failure) = match stage {
-                Stage::Sending => (limits.stream_idle_seconds, Failure::TimedOut),
-                Stage::Receiving => (limits.stream_idle_seconds, Failure::Client(Cut::TooSlow)),
-                Stage::Sent => (limits.response_seconds, Failure::TimedOut),
-            };
-            let deadline = since + seconds(limit);
+            let (limit, failure) = overdue(stage, limits);
+            let deadline = since + limit;
             if Instant::now() >= deadline {
                 return failure;
             }
@@ -791,7 +858,7 @@ impl<B> Drop for Upload<B> {
     }
 }
 
-/// An open connection to an application. It ends when this is dropped.
+/// An open connection to an application through hyper. It ends when this is dropped.
 ///
 /// The engine alone does not see to that. While an application does not read, the
 /// engine waits for the socket and never notices that nobody wants the answer.
@@ -824,7 +891,7 @@ impl Drop for Application {
     }
 }
 
-/// A connection to an application that is in use.
+/// A connection through hyper that is in use.
 struct Lease {
     connection: Application,
     route: Route,
@@ -848,13 +915,63 @@ impl Lease {
     }
 }
 
+/// Where a response body comes from.
+enum Answer {
+    /// From Pitu itself.
+    Text(Full<Bytes>),
+    /// From an application, through hyper.
+    Incoming(Incoming),
+    /// From an application, through [`pitu_http`].
+    Own(Own),
+    /// The same, while the request is still on its way.
+    Early(EarlyAnswer),
+}
+
+impl Body for Answer {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        match self.get_mut() {
+            Self::Text(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+            Self::Incoming(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+            Self::Own(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+            Self::Early(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Text(body) => body.is_end_stream(),
+            Self::Incoming(body) => body.is_end_stream(),
+            Self::Own(body) => body.is_end_stream(),
+            Self::Early(body) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Self::Text(body) => body.size_hint(),
+            Self::Incoming(body) => body.size_hint(),
+            Self::Own(body) => body.size_hint(),
+            Self::Early(body) => body.size_hint(),
+        }
+    }
+}
+
 /// A response body on its way to the client. It holds everything that the
 /// request uses, and dropping it gives all of that back.
 struct Reply {
-    body: Either<Incoming, Full<Bytes>>,
+    body: Answer,
     complete: bool,
     /// A part is with the engine. It asks for the next one when that is gone.
     under_way: bool,
+    /// Why the body ends too early. The engine hears it one turn later, because it
+    /// throws away what it did not write until then.
+    error: Option<BoxError>,
     lease: Option<Lease>,
     watch: Arc<Watch>,
     _place: Option<Taken>,
@@ -873,7 +990,15 @@ impl Body for Reply {
             this.under_way = false;
             this.watch.body_sent();
         }
+        if let Some(error) = this.error.take() {
+            return Poll::Ready(Some(Err(error)));
+        }
         let frame = ready!(poll_data(&mut this.body, cx));
+        if let Some(Err(error)) = frame {
+            this.error = Some(error);
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
         this.complete = frame.is_none();
         this.under_way = !this.complete;
         Poll::Ready(frame)
@@ -896,6 +1021,10 @@ impl Drop for Reply {
         if complete {
             if let Some(lease) = self.lease.take() {
                 lease.give_back(self.watch.result().1);
+            }
+            let body = mem::replace(&mut self.body, Answer::Text(Full::default()));
+            if let Answer::Own(body) = body {
+                body.give_back();
             }
         }
     }
@@ -931,15 +1060,15 @@ fn own(headers: &mut HeaderMap) {
 
 /// Refuse a request and close its connection. What follows on the connection
 /// may be the rest of the refused request.
-fn refuse(code: StatusCode) -> Response<Either<Incoming, Full<Bytes>>> {
+fn refuse(code: StatusCode) -> Response<Answer> {
     let mut response = status(code);
     let close = HeaderValue::from_static("close");
     response.headers_mut().insert(header::CONNECTION, close);
     response
 }
 
-fn status(code: StatusCode) -> Response<Either<Incoming, Full<Bytes>>> {
-    let mut response = Response::new(Either::Right(Full::from(format!("{code}\n"))));
+fn status(code: StatusCode) -> Response<Answer> {
+    let mut response = Response::new(Answer::Text(Full::from(format!("{code}\n"))));
     *response.status_mut() = code;
     let plain = HeaderValue::from_static("text/plain; charset=utf-8");
     response.headers_mut().insert(header::CONTENT_TYPE, plain);
@@ -1003,7 +1132,7 @@ mod tests {
             pace: Pace::default(),
             waiting_since: None,
             alarm: Alarm::default(),
-            transfer: Arc::new(Transfer::new()),
+            transfer: Arc::default(),
             watch: Arc::new(Watch::new(&Settings::default())),
         }
     }
@@ -1079,7 +1208,7 @@ mod tests {
             stream_idle_seconds: 60,
             ..Limits::default()
         };
-        let transfer = Arc::new(Transfer::new());
+        let transfer = Arc::<Transfer>::default();
         let overdue = async {
             let start = Instant::now();
             let failure = transfer.overdue(&limits).await;
@@ -1100,7 +1229,7 @@ mod tests {
         // nothing.
         for starved in [false, true] {
             let start = Instant::now();
-            let transfer = Transfer::new();
+            let transfer = Transfer::default();
             if starved {
                 transfer.starved();
             }

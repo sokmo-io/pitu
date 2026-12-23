@@ -35,7 +35,7 @@ fn the_newest_connection_is_used_and_the_oldest_is_closed() {
     assert_eq!(name(idle.take(&1)), Some(5));
     assert_eq!(idle.len(), 4);
     assert!(idle.evict());
-    idle.expire(at(3));
+    idle.tidy(at(3), |_| true);
     // 0 was evicted, 2 expired, and 3 was still in time.
     assert_eq!(idle.len(), 2);
     assert_eq!(name(idle.take(&1)), Some(3));
@@ -56,8 +56,14 @@ fn there_are_never_more_than_allowed() {
         assert!(idle.len() <= 3);
     }
     assert_eq!(name(idle.take(&1)), Some(9));
-    idle.remove(&0);
+    // Only 7 and 8 are left, and nobody wants the even ones any more.
+    idle.tidy(start, |&kind| kind == 1);
     assert_eq!((idle.len(), name(idle.take(&1))), (1, Some(7)));
+    for number in 0..3 {
+        idle.put(1, start, wire(number, []));
+    }
+    idle.limit(1);
+    assert_eq!((idle.len(), name(idle.take(&1))), (1, Some(2)));
     let mut none = Idle::new(0);
     none.put(1, start, wire(1, []));
     assert!(none.is_empty() && none.take(&1).is_none());
@@ -79,6 +85,11 @@ fn a_connection_that_closed_or_spoke_is_passed_over() {
     idle.put(1, now, wire(2, [Step::Close]));
     assert_eq!(name(idle.take(&1)), None);
     assert!(idle.is_empty());
+    // Nobody has to ask for it.
+    idle.put(1, now, wire(1, []));
+    idle.put(1, now, wire(2, [Step::Close]));
+    idle.tidy(now, |_| true);
+    assert_eq!((idle.len(), name(idle.take(&1))), (1, Some(1)));
 }
 
 #[test]

@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 
 use crate::frames::{Http2, fields};
 use crate::secure::{Certificates, Client, connect};
-use crate::support::{App, PATIENCE, Stop, Wire, free_port, get, header, status};
+use crate::support::{
+    App, PATIENCE, Stop, Wire, file, free_port, get, header, status, write_config,
+};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_pitu");
 
@@ -29,7 +31,7 @@ struct Pitu {
 
 impl Pitu {
     fn start(name: &str, port: u16) -> Self {
-        let config = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let config = file(name);
         write(&config, &revision(port));
         let mut command = Command::new(BINARY);
         command
@@ -104,7 +106,7 @@ impl Drop for Pitu {
 
 /// Serve HTTPS only, with the certificates of a test. Returns its address too.
 fn secured(name: &str, port: u16, certificates: &Certificates) -> (Pitu, SocketAddr) {
-    let config = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.toml"));
+    let config = file(&format!("{name}.toml"));
     write(&config, &revision(port));
     let mut command = Command::new(BINARY);
     command.arg("--serve").arg(&config);
@@ -123,7 +125,7 @@ fn revision(port: u16) -> String {
 
 fn write(path: &PathBuf, content: &str) {
     let next = path.with_extension("next");
-    fs::write(&next, content).unwrap();
+    write_config(&next, content);
     fs::rename(&next, path).unwrap();
 }
 
@@ -234,9 +236,9 @@ fn serving_needs_a_valid_file_and_a_free_address() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = listener.local_addr().unwrap().to_string();
     let example = "../../examples/pitu.toml";
-    let in_file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("taken.toml");
+    let in_file = file("taken.toml");
     let revision = format!("[server]\nhttp = ['{taken}']\n{}", revision(8001));
-    fs::write(&in_file, revision).unwrap();
+    write_config(&in_file, &revision);
     let in_file = in_file.to_str().unwrap();
     for (arguments, code, message) in [
         (vec!["--serve"], 2, "Invalid arguments"),
@@ -270,7 +272,7 @@ fn the_file_can_name_several_addresses() {
     let ports = [free_port(), free_port()];
     let [first, second] = ports;
     let third = free_port();
-    let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join("addresses.toml");
+    let config = file("addresses.toml");
     let server = format!(
         "[server]\nhttp = ['127.0.0.1:{first}', '[::]:{second}']\nhttps = ['[::]:{third}']\n"
     );
@@ -280,7 +282,7 @@ fn the_file_can_name_several_addresses() {
         app.port
     );
     let sites = revision(app.port) + &plain;
-    fs::write(&config, server.clone() + &sites).unwrap();
+    write_config(&config, &(server.clone() + &sites));
     let certificates = Certificates::new("addresses");
     let client = certificates.issue("example.com", &["example.com"]);
     let mut command = Command::new(BINARY);
@@ -343,7 +345,7 @@ fn a_reload_applies_the_limits_to_the_next_request() {
 #[test]
 fn connections_that_do_not_fit_the_open_files_are_refused() {
     let app = App::echo("");
-    let config = Path::new(env!("CARGO_TARGET_TMPDIR")).join("files.toml");
+    let config = file("files.toml");
     let stated = |count: u32| {
         let server = format!("[server]\nmax_connections = {count}\n");
         server + &revision(app.port)
@@ -363,7 +365,7 @@ fn connections_that_do_not_fit_the_open_files_are_refused() {
             .args(["--listen", "127.0.0.1:0"]);
         command
     };
-    fs::write(&config, stated(97)).unwrap();
+    write_config(&config, &stated(97));
     let output = command(&config).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let error = String::from_utf8(output.stderr).unwrap();
@@ -372,7 +374,7 @@ fn connections_that_do_not_fit_the_open_files_are_refused() {
     }
 
     // A default is lowered instead, and a reload repeats the check.
-    fs::write(&config, revision(app.port)).unwrap();
+    write_config(&config, &revision(app.port));
     let mut pitu = Pitu::launch(&mut command(&config), config.clone());
     assert!(
         pitu.notes[0].starts_with("max_connections lowered to 96"),

@@ -1,7 +1,8 @@
 //! The HTTP engine of Pitu.
 //!
 //! This first part is an HTTP/1.1 client for the connections to an application.
-//! Pitu does not use it yet. [RFC 0003] has the plan and the rules.
+//! Pitu uses it with `application_client = "pitu-http"`, and hyper is the
+//! default. [RFC 0003] has the plan and the rules.
 //!
 //! - [`answer`] and [`chunked`] read what an application sends. They get bytes
 //!   and decide, without a socket.

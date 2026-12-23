@@ -93,9 +93,12 @@ const HEADERS: &[(&str, &[&str])] = &[
             "content-length",
             "cookie",
             ",,",
+            "Upgrade",
+            "close, upgrade",
         ],
     ),
-    ("Upgrade", &["websocket", "h2c"]),
+    ("Upgrade", &["websocket", "h2c", "websocket, h2c"]),
+    ("Expect", &["100-continue", "a"]),
     ("Cookie", &["a=1", "b=2"]),
     (
         "X-Forwarded-For",

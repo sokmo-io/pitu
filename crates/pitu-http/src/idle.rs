@@ -31,6 +31,12 @@ impl<K: Clone + Eq + Hash, S: AsyncRead + Unpin> Idle<K, S> {
         }
     }
 
+    /// Keep up to `most` connections from now on, and close the oldest above that.
+    pub fn limit(&mut self, most: usize) {
+        self.most = most;
+        while self.count > self.most && self.evict() {}
+    }
+
     /// Keep a connection that finished its request at `now`. If there are too many,
     /// the one that waited longest is closed.
     pub fn put(&mut self, kind: K, now: Instant, connection: Connection<S>) {
@@ -62,13 +68,18 @@ impl<K: Clone + Eq + Hash, S: AsyncRead + Unpin> Idle<K, S> {
         found
     }
 
-    /// Close every connection that was not used since `limit`.
-    pub fn expire(&mut self, limit: Instant) {
+    /// Close every connection that was not used since `limit`, that the application
+    /// closed or spoke on, or whose kind is not `wanted` any more.
+    pub fn tidy(&mut self, limit: Instant, wanted: impl Fn(&K) -> bool) {
         let count = &mut self.count;
-        self.kinds.retain(|_, unused| {
-            let old = unused.partition_point(|(since, _)| *since < limit);
-            unused.drain(..old);
-            *count -= old;
+        *count = 0;
+        self.kinds.retain(|kind, unused| {
+            if wanted(kind) {
+                unused.retain_mut(|(since, connection)| *since >= limit && connection.is_quiet());
+            } else {
+                unused.clear();
+            }
+            *count += unused.len();
             !unused.is_empty()
         });
     }
@@ -92,13 +103,6 @@ impl<K: Clone + Eq + Hash, S: AsyncRead + Unpin> Idle<K, S> {
             }
         }
         true
-    }
-
-    /// Close every connection of one kind, such as those to an old release.
-    pub fn remove(&mut self, kind: &K) {
-        if let Some(unused) = self.kinds.remove(kind) {
-            self.count -= unused.len();
-        }
     }
 
     /// How many connections wait.

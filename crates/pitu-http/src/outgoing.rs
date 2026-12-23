@@ -57,7 +57,12 @@ impl<B> Outgoing<B> {
         let mut framing = Vec::with_capacity(room(&parts.headers));
         framing.extend_from_slice(parts.method.as_str().as_bytes());
         framing.push(b' ');
-        framing.extend_from_slice(target(&parts.uri)?.as_bytes());
+        let target = target(&parts.uri)?;
+        // `http://example.com?a` has a query and no path. See RFC 9112, section 3.2.1.
+        if target.starts_with('?') {
+            framing.push(b'/');
+        }
+        framing.extend_from_slice(target.as_bytes());
         framing.extend_from_slice(b" HTTP/1.1\r\n");
         for (name, value) in &parts.headers {
             framing.extend_from_slice(name.as_ref());
@@ -67,7 +72,7 @@ impl<B> Outgoing<B> {
         }
         if left.is_none() {
             framing.extend_from_slice(b"transfer-encoding: chunked\r\n");
-        } else if announced.is_none() && !body.is_end_stream() {
+        } else if announced.is_none() && (!body.is_end_stream() || has_meaning(&parts.method)) {
             let length = left.unwrap_or(0);
             // Writing to a vector cannot fail.
             let _ = write!(framing, "content-length: {length}\r\n");
@@ -213,6 +218,12 @@ where
     }
 }
 
+/// Whether an application expects a body, so that it should hear that there is none.
+/// See RFC 9110, section 8.6. Some answer 411 otherwise.
+fn has_meaning(method: &Method) -> bool {
+    matches!(*method, Method::POST | Method::PUT | Method::PATCH)
+}
+
 /// Room for the head, so that writing it allocates once.
 fn room(headers: &HeaderMap) -> usize {
     let lines = headers.iter();
@@ -247,7 +258,7 @@ fn check(parts: &Parts) -> Result<Option<u64>, Error> {
 
 fn target(uri: &Uri) -> Result<&str, Error> {
     let target = uri.path_and_query().map_or("/", |target| target.as_str());
-    let is_path = target.starts_with('/') || target == "*";
+    let is_path = target.starts_with(['/', '?']) || target == "*";
     // The types see to this already. A line break here would be a second request.
     let is_clean = target.bytes().all(|byte| byte > b' ' && byte != 0x7f);
     if uri.authority().is_some() || !is_path || !is_clean {

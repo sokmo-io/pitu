@@ -10,7 +10,8 @@ use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use crate::support::{
-    App, Bystander, PATIENCE, Proxy, Wire, eventually, get, header, site, status,
+    App, Bystander, PATIENCE, Proxy, Wire, eventually, file, get, header, site, status,
+    write_config,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -469,9 +470,9 @@ fn a_lower_cap_applies_to_open_connections_after_a_reload() {
     let proxy = proxy("max_connections = 2", app.port, "");
     let mut idle = proxy.connect();
     assert_eq!(idle.ask(get("/")).0, 200);
-    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("lower.toml");
+    let path = file("lower.toml");
     let lower = format!("[server]\nmax_connections = 1\n{}", site(app.port, ""));
-    std::fs::write(&path, lower).unwrap();
+    write_config(&path, &lower);
     proxy.live.reload(&path).unwrap();
     // The open connection stays, and nobody else gets in.
     assert_eq!(proxy.connect().head().map(|head| status(&head)), Some(503));

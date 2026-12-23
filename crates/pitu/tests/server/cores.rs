@@ -1,15 +1,15 @@
 //! Several cores behave as one server.
 
-use std::fs;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
-use crate::support::{App, PATIENCE, Proxy, Stop, Wire, eventually, get, header, site, status};
+use crate::support::{
+    App, PATIENCE, Proxy, Stop, Wire, eventually, file, get, header, site, status, write_config,
+};
 
 const CORES: usize = 4;
 
@@ -106,9 +106,9 @@ fn the_cap_on_requests_holds_for_all_cores_together() {
     let proxy = on_cores("max_connections = 9", &site(app.port, ""));
     let mut clients = open(&proxy, 9);
     // A lower cap does not close connections, so only their requests count.
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("requests.toml");
+    let path = file("requests.toml");
     let lower = format!("[server]\nmax_connections = 5\n{}", site(app.port, ""));
-    fs::write(&path, lower).unwrap();
+    write_config(&path, &lower);
     proxy.live.reload(&path).unwrap();
     let (held, others) = clients.split_at_mut(5);
     for client in &mut *held {
@@ -153,8 +153,8 @@ fn a_reload_reaches_every_core_and_no_request_mixes_two_revisions() {
     // Only the second revision allows this body, and only for its own port.
     let (small, large) = (App::echo("small"), App::echo("large"));
     let files = [(small.port, 1), (large.port, 2)].map(|(port, mib)| {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("mixed-{mib}.toml"));
-        fs::write(&path, site(port, &format!("body_mib = {mib}"))).unwrap();
+        let path = file(&format!("mixed-{mib}.toml"));
+        write_config(&path, &site(port, &format!("body_mib = {mib}")));
         path
     });
     let proxy = on_cores("", &site(small.port, "body_mib = 1"));

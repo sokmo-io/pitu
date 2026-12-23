@@ -56,7 +56,7 @@ flowchart LR
     route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-`pitu-http` is written and tested, and comes into use once it has been measured in Pitu. Until then hyper talks to the application. The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
+hyper talks to the application by default. `pitu-http` does it with [one setting](docs/configuration.md#the-client-for-applications), and becomes the default if the measurements say so. The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
 
 ## Status
 
@@ -100,7 +100,7 @@ Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, a
 
 | Part | What it does | State |
 | --- | --- | --- |
-| 1. Client | HTTP/1.1 from Pitu to the application | Written and tested, not in use yet ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
+| 1. Client | HTTP/1.1 from Pitu to the application | Works with [a setting](docs/configuration.md#the-client-for-applications), to be measured ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
 | 2. HTTP/1.1 server | Requests from visitors | Decided after part 1 is in use |
 | 3. HTTP/2 server | Frames, header compression and flow control | Decided after part 2 |
 

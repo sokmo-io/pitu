@@ -1,0 +1,418 @@
+//! What goes to an application and when its connections close, with either client.
+//!
+//! The differences between the two are here, each with its reason.
+
+use std::io::{Read, Write};
+use std::net::Shutdown;
+use std::sync::mpsc::channel;
+use std::thread::{self, sleep};
+use std::time::{Duration, Instant};
+
+use crate::frames::{DATA, END, Http2, fields};
+use crate::secure::Certificates;
+use crate::support::{
+    App, Bystander, PATIENCE, Proxy, Wire, eventually, file, get, header, is_own, site, status,
+    write_config,
+};
+
+const SECOND: Duration = Duration::from_secs(1);
+
+const ASK: &str = "Connection: keep-alive, Upgrade\r\nUpgrade: WebSocket\r\n\
+    Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n";
+
+fn request(first: &str, headers: &str) -> String {
+    format!("{first} HTTP/1.1\r\nHost: example.com\r\n{headers}\r\n")
+}
+
+/// Agrees to a WebSocket, greets, and sends back what it gets. A `q` ends it.
+fn agreeing() -> App {
+    App::start(|wire, head| {
+        if head.starts_with("GET /no") {
+            wire.send("HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\n\r\nno");
+            return true;
+        }
+        // The greeting is in the same packet as the answer.
+        wire.send(
+            "HTTP/1.1 101 Sure\r\nUpgrade: websocket\r\nConnection: Upgrade, x-private\r\n\
+             X-Private: 1\r\nSec-WebSocket-Accept: abc\r\n\r\nhello",
+        );
+        while let Ok(byte) = wire.exactly(1) {
+            if byte == b"q" {
+                return false;
+            }
+            wire.send(byte);
+        }
+        false
+    })
+}
+
+#[test]
+fn a_write_without_a_body_says_so() {
+    let app = App::echo("");
+    let certificates = Certificates::new("length");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let config = site(app.port, "");
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let mut http2 = Http2::open(&client, &proxy);
+    for (method, length) in [
+        ("POST", Some("0")),
+        ("PUT", Some("0")),
+        ("PATCH", Some("0")),
+        ("GET", None),
+        ("DELETE", None),
+        ("OPTIONS", None),
+    ] {
+        let heads = app.heads().len();
+        // Plain HTTP goes to HTTPS here, so this is HTTP/1.1 over TLS.
+        let mut http1 = client.connect(&proxy, "example.com").unwrap();
+        assert_eq!(http1.ask(request(&format!("{method} /"), "")).0, 200);
+        assert_eq!(http2.status(&fields(method, "/")), Some(200));
+        let heads = app.heads().split_off(heads);
+        assert_eq!(heads.len(), 2);
+        for head in heads {
+            assert_eq!(header(&head, "content-length"), length, "{head}");
+            assert_eq!(header(&head, "transfer-encoding"), None, "{head}");
+        }
+    }
+}
+
+#[test]
+fn pitu_answers_an_expectation_and_the_application_never_sees_it() {
+    let app = App::echo("");
+    let certificates = Certificates::new("expect");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let proxy = Proxy::secured(&site(app.port, ""), certificates.path(), PATIENCE);
+    let mut http1 = client.connect(&proxy, "example.com").unwrap();
+    for expect in ["100-continue", "100-Continue"] {
+        let headers = format!("Content-Length: 3\r\nExpect: {expect}\r\n");
+        http1.send(request("POST /", &headers));
+        // Exactly one permission, and then the answer.
+        assert_eq!(status(&http1.head().unwrap()), 100);
+        assert_eq!(http1.ask("abc"), (200, "abc".into()));
+    }
+    // Without a body there is nothing to wait for.
+    let empty = request("GET /", "Expect: 100-continue\r\n");
+    assert_eq!(http1.ask(empty).0, 200);
+
+    let mut http2 = Http2::open(&client, &proxy);
+    let mut asked = fields("POST", "/");
+    asked.push(("expect", "100-continue"));
+    let stream = http2.start(&asked);
+    http2.send(DATA, END, stream, "abc");
+    let answer = http2.answer(stream);
+    assert_eq!((answer.status, &answer.body[..]), (Some(200), &b"abc"[..]));
+
+    let heads = app.heads();
+    assert_eq!(heads.len(), 4);
+    for head in heads {
+        assert_eq!(header(&head, "expect"), None, "{head}");
+    }
+}
+
+#[test]
+fn an_answer_keeps_its_reason() {
+    let app = App::start(|wire, _| {
+        wire.send("HTTP/1.1 404 Nobody Home\r\nContent-Length: 0\r\n\r\n");
+        true
+    });
+    let proxy = Proxy::start(app.port);
+    let mut client = proxy.connect();
+    client.send(get("/"));
+    let head = client.head().unwrap();
+    assert!(head.starts_with("HTTP/1.1 404 Nobody Home\r\n"), "{head}");
+}
+
+#[test]
+fn a_connection_is_used_again_unless_a_body_may_follow() {
+    let app = App::start(|wire, head| {
+        let status = if head.starts_with("GET /304") {
+            "304 Not Modified"
+        } else {
+            "200 OK"
+        };
+        let body = if head.starts_with("GET /200") {
+            "abc"
+        } else {
+            ""
+        };
+        wire.send(format!(
+            "HTTP/1.1 {status}\r\nContent-Length: 3\r\n\r\n{body}"
+        ));
+        true
+    });
+    let proxy = Proxy::start(app.port);
+    let mut client = proxy.connect();
+    for (first, opened) in [
+        ("GET /200", 1),
+        // Some applications send the body of these answers all the same. The own
+        // client does not give anybody the chance to take it for the next answer.
+        ("HEAD /", if is_own() { 5 } else { 1 }),
+        ("GET /304", if is_own() { 5 } else { 1 }),
+    ] {
+        let before = app.connections();
+        for _ in 0..5 {
+            client.send(request(first, ""));
+            let head = client.head().unwrap();
+            if first == "GET /200" {
+                assert_eq!(client.body(&head).unwrap(), b"abc");
+            }
+        }
+        let opened_now = app.connections() - before;
+        // The first one of a row can still use the connection of the last row.
+        assert!(
+            (opened - 1..=opened).contains(&opened_now),
+            "{first}: {opened_now}"
+        );
+    }
+}
+
+#[test]
+fn both_directions_go_on_when_an_answer_comes_early() {
+    // Far more than all buffers on the way.
+    const SIZE: usize = 24 << 20;
+    let app = App::start(|wire, _| {
+        // Answers with a part, and with the rest only after the whole request.
+        wire.send(format!("HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\n\r\n"));
+        let mut writer = wire.stream().try_clone().unwrap();
+        let answer = thread::spawn(move || writer.write_all(&vec![b'a'; SIZE]).is_ok());
+        assert!(wire.exactly(SIZE).unwrap().iter().all(|&byte| byte == b'u'));
+        answer.join().unwrap()
+    });
+    let proxy = Proxy::start(app.port);
+    let mut client = proxy.connect();
+    // The client reads nothing until it has sent everything.
+    client.send(request("POST /", &format!("Content-Length: {SIZE}\r\n")));
+    client.send(vec![b'u'; SIZE]);
+    let head = client.head().unwrap();
+    assert_eq!(status(&head), 200);
+    let body = client.body(&head).unwrap();
+    assert!(body.iter().all(|&byte| byte == b'a'));
+    drop(client);
+    proxy.assert_settles(1);
+}
+
+#[test]
+fn an_application_gets_the_rest_of_a_request_that_it_answered_early() {
+    const SIZE: usize = 4 << 20;
+    for answer in ["", "no"] {
+        let (done, rest) = channel();
+        let app = App::start(move |wire, _| {
+            wire.exactly(3).unwrap();
+            let length = answer.len();
+            wire.send(format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{answer}"
+            ));
+            done.send(wire.exactly(SIZE).is_ok()).unwrap();
+            false
+        });
+        let proxy = Proxy::start(app.port);
+        let mut client = proxy.connect();
+        let headers = format!("Content-Length: {}\r\n", SIZE + 3);
+        client.send(request("POST /", &headers) + "abc");
+        assert_eq!(client.response(), Some((200, answer.into())));
+        client.send(vec![b'u'; SIZE]);
+        assert!(rest.recv_timeout(PATIENCE).unwrap(), "{answer:?}");
+        drop(client);
+        proxy.assert_settles(0);
+    }
+}
+
+#[test]
+fn a_websocket_passes_bytes_both_ways_and_only_through_the_own_client() {
+    let app = agreeing();
+    let proxy = Proxy::start(app.port);
+    let mut client = proxy.connect();
+    // The connection had a request before, and a first message comes right behind.
+    assert_eq!(client.ask(request("GET /no", ASK)), (403, "no".into()));
+    client.send(request("GET /chat", ASK) + "early");
+    let head = client.head().unwrap();
+    let asked = app.heads().pop().unwrap();
+    assert_eq!(header(&asked, "sec-websocket-version"), Some("13"));
+    if !is_own() {
+        // hyper's side of Pitu has no WebSockets yet, and refuses what nobody asked for.
+        assert_eq!(header(&asked, "upgrade"), None);
+        assert_eq!(status(&head), 502);
+        return;
+    }
+    assert_eq!(header(&asked, "upgrade"), Some("websocket"));
+    assert_eq!(header(&asked, "connection"), Some("upgrade"));
+    assert!(head.starts_with("HTTP/1.1 101 Sure\r\n"), "{head}");
+    assert_eq!(header(&head, "upgrade"), Some("websocket"));
+    assert_eq!(header(&head, "connection"), Some("upgrade"));
+    assert_eq!(header(&head, "sec-websocket-accept"), Some("abc"));
+    for name in ["x-private", "content-length", "transfer-encoding"] {
+        assert_eq!(header(&head, name), None, "{head}");
+    }
+    assert_eq!(client.exactly(10).unwrap(), b"helloearly");
+    // Not a request any more, whatever it looks like.
+    let text = get("/other").replace('q', "");
+    client.send(&text);
+    assert_eq!(client.exactly(text.len()).unwrap(), text.as_bytes());
+    assert_eq!(app.requests(), ["GET /no", "GET /chat"]);
+    client.send("q");
+    client.assert_closed();
+    drop(client);
+    proxy.assert_settles(1);
+
+    // What has a body, or asks for something else too, is a normal request.
+    for headers in [
+        format!("{ASK}Content-Length: 3\r\n"),
+        format!("{ASK}Transfer-Encoding: chunked\r\n"),
+        ASK.replace("WebSocket\r\n", "h2c\r\n"),
+        ASK.replace("WebSocket\r\n", "websocket, h2c\r\n"),
+        ASK.replace(", Upgrade", ""),
+    ] {
+        let mut client = proxy.connect();
+        let body = if headers.contains("chunked") { "3\r\nabc\r\n0\r\n\r\n" } else { "abc" };
+        client.send(request("GET /", &headers) + body);
+        assert_eq!(client.response().unwrap().0, 502, "{headers}");
+        let asked = app.heads().pop().unwrap();
+        assert_eq!(header(&asked, "upgrade"), None, "{asked}");
+        assert_eq!(header(&asked, "connection"), None, "{asked}");
+    }
+
+    // The client can leave too.
+    let mut client = proxy.connect();
+    client.send(request("GET /", ASK));
+    client.head().unwrap();
+    client.stream().shutdown(Shutdown::Write).unwrap();
+    assert_eq!(client.exactly(5).unwrap(), b"hello");
+    client.assert_closed();
+    drop(client);
+    proxy.assert_settles(1);
+}
+
+#[test]
+fn a_large_message_passes_a_websocket_over_tls() {
+    if !is_own() {
+        return;
+    }
+    let app = agreeing();
+    let certificates = Certificates::new("websocket");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let proxy = Proxy::secured(&site(app.port, ""), certificates.path(), PATIENCE);
+    let mut wire = client.connect(&proxy, "example.com").unwrap();
+    wire.send(request("GET /", ASK));
+    assert_eq!(status(&wire.head().unwrap()), 101);
+    assert_eq!(wire.exactly(5).unwrap(), b"hello");
+    let message: Vec<u8> = (0..100_000_u32).map(|n| b'a' + (n % 16) as u8).collect();
+    wire.send(&message);
+    assert_eq!(wire.exactly(message.len()).unwrap(), message);
+    wire.send("q");
+    // With the goodbye of TLS, or this would be an error.
+    assert_eq!(wire.socket_mut().read(&mut [0]).unwrap(), 0);
+    drop(wire);
+    proxy.assert_settles(0);
+}
+
+#[test]
+fn only_a_silent_websocket_ends() {
+    if !is_own() {
+        return;
+    }
+    let app = agreeing();
+    let config = format!(
+        "[server]\nidle_seconds = 1\n{}",
+        site(app.port, "stream_idle_seconds = 2")
+    );
+    let proxy = Proxy::serve(&config, PATIENCE);
+    let mut client = proxy.connect();
+    client.send(request("GET /", ASK));
+    client.head().unwrap();
+    assert_eq!(client.exactly(5).unwrap(), b"hello");
+    let start = Instant::now();
+    for _ in 0..6 {
+        sleep(SECOND / 2);
+        client.send("a");
+        assert_eq!(client.exactly(1).unwrap(), b"a");
+    }
+    let silent = Instant::now();
+    client.assert_closed();
+    let elapsed = silent.elapsed();
+    assert!(start.elapsed() > SECOND * 4);
+    assert!((SECOND..SECOND * 5).contains(&elapsed), "{elapsed:?}");
+    proxy.assert_settles(0);
+}
+
+#[test]
+fn a_stop_cuts_an_open_websocket_when_the_time_is_over() {
+    if !is_own() {
+        return;
+    }
+    let app = agreeing();
+    let proxy = Proxy::with_drain(app.port, SECOND);
+    let mut client = proxy.connect();
+    client.send(request("GET /", ASK));
+    client.head().unwrap();
+    assert_eq!(client.exactly(5).unwrap(), b"hello");
+    let stopped = proxy.stop();
+    client.send("a");
+    assert_eq!(client.exactly(1).unwrap(), b"a");
+    assert_eq!(stopped.join().unwrap(), 1);
+    client.assert_closed();
+}
+
+#[test]
+fn unused_connections_close_when_nobody_wants_them() {
+    let (stays, moves, leaves) = (App::echo(""), App::echo(""), App::echo(""));
+    let named = |name: &str, port| format!("[[sites]]\nhost = '{name}'\nport = {port}\n");
+    let config = named("stays", stays.port);
+    let before = config.clone() + &named("moves", moves.port) + &named("leaves", leaves.port);
+    let proxy = Proxy::serve(&before, PATIENCE);
+    let ask = |client: &mut Wire, name: &str| {
+        let request = format!("GET / HTTP/1.1\r\nHost: {name}\r\n\r\n");
+        assert_eq!(client.ask(request).0, 200);
+    };
+    let mut client = proxy.connect();
+    for name in ["moves", "leaves", "stays"] {
+        ask(&mut client, name);
+    }
+    let start = Instant::now();
+    let new = App::echo("");
+    let path = file("wanted.toml");
+    write_config(&path, &(config + &named("moves", new.port)));
+    proxy.live.reload(&path).unwrap();
+    assert_eq!(proxy.load.upstreams.count(), 3);
+    if is_own() {
+        // Its own check looks at the configuration as well. hyper's connections to
+        // an old release wait for the end of the idle time below.
+        eventually("two are not wanted", || proxy.load.upstreams.count() == 1);
+        assert!(start.elapsed() < SECOND * 15);
+        ask(&mut client, "stays");
+        assert_eq!(stays.connections(), 1);
+    }
+    let start = Instant::now();
+    while proxy.load.upstreams.count() > 0 {
+        assert!(start.elapsed() < SECOND * 45, "never closed");
+        sleep(SECOND / 10);
+    }
+    assert!(start.elapsed() > SECOND * 20, "{:?}", start.elapsed());
+    ask(&mut client, "stays");
+    assert_eq!(stays.connections(), 2);
+}
+
+#[test]
+fn a_reload_changes_the_client_without_losing_a_request() {
+    let app = App::beside_bystanders(|wire, _| {
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        true
+    });
+    let proxy = Proxy::start(app.port);
+    let bystander = Bystander::start(&proxy);
+    let mut client = proxy.connect();
+    let path = file("client.toml");
+    // Only one of them passes a request for a WebSocket on.
+    let is_used = |client: &mut Wire| {
+        assert_eq!(client.ask(request("GET /", ASK)).0, 200);
+        header(&app.heads().pop().unwrap(), "upgrade").is_some()
+    };
+    for round in 0..6 {
+        let own = round % 2 == 0;
+        let name = if own { "pitu-http" } else { "hyper" };
+        let server = format!("[server]\napplication_client = '{name}'\n");
+        std::fs::write(&path, server + &site(app.port, "")).unwrap();
+        proxy.live.reload(&path).unwrap();
+        assert_eq!(is_used(&mut client), own);
+    }
+    bystander.assert_served();
+}

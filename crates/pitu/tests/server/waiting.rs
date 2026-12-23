@@ -1,13 +1,13 @@
 //! Requests that wait while their application restarts.
 
-use std::fs;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::path::Path;
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
-use crate::support::{App, Bystander, PATIENCE, Proxy, Wire, eventually, free_port, get, site};
+use crate::support::{
+    App, Bystander, PATIENCE, Proxy, Wire, eventually, file, free_port, get, site, write_config,
+};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -132,8 +132,8 @@ fn a_reload_does_not_disturb_requests_that_wait() {
     waiting.send(get("/"));
     wait_for(&proxy, 1);
 
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("waiting.toml");
-    fs::write(&path, site(new.port, "restart_wait_seconds = 0")).unwrap();
+    let path = file("waiting.toml");
+    write_config(&path, &site(new.port, "restart_wait_seconds = 0"));
     proxy.live.reload(&path).unwrap();
     // New requests use the new revision, and the old one keeps its port.
     let mut other = proxy.connect();
