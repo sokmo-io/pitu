@@ -765,7 +765,7 @@ At 500 requests a second, which both answer easily, the web server's processor t
 | Case | nginx (µs) | Apache (µs) | p99 in ms, nginx / Apache |
 | --- | --- | --- | --- |
 | HTTP/1.1, 1 KB, 16 | **300** (277–320) | 488 (460–540) | 1.3 / 1.6 |
-| HTTP/2, 1 KB, 8 × 8 | **317** (307–320) | 770 (750–839) | 3.2 / 3.5 |
+| HTTP/2, 1 KB, 8 × 8 | **307** (287–320) | 773 (750–839) | 3.2 / 4.3 |
 
 Memory of the web server without PHP-FPM, in MiB, three rounds:
 

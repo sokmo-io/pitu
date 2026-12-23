@@ -4,8 +4,8 @@ h1:1:16:1      nginx-php          3925/s (3886–3964)   159.7 us  p50    3.76  
 h1:1:16:1      apache-php         3085/s (2982–3149)   318.6 us  p50    4.93  p99   10.24  p99.9   14.59 ms    17.8 MiB  failed 0  runs 4  rps 78% (76–81)  core_us 201% (192–213)  mem 145% (145–148)
 h1:100:16:1    nginx-php          2024/s (1871–2087)   391.0 us  p50    7.17  p99   15.23  p99.9   17.92 ms    13.1 MiB  failed 0  runs 3
 h1:100:16:1    apache-php         1354/s (1322–1387)   733.6 us  p50   10.05  p99   31.87  p99.9   47.36 ms    18.3 MiB  failed 0  runs 4  rps 69% (66–71)  core_us 183% (173–191)  mem 140% (138–142)
-h2:1:8:8:500   nginx-php           500/s (500–500)   316.7 us  p50    0.70  p99    3.17  p99.9    6.21 ms    12.2 MiB  failed 0  runs 3
-h2:1:8:8:500   apache-php          500/s (500–500)   770.0 us  p50    1.07  p99    3.52  p99.9    6.78 ms    18.5 MiB  failed 0  runs 3  rps 100% (100–100)  core_us 258% (251–265)  mem 152% (152–152)
+h2:1:8:8:500   nginx-php           500/s (500–500)   306.6 us  p50    0.67  p99    3.17  p99.9    6.21 ms    12.2 MiB  failed 0  runs 5
+h2:1:8:8:500   apache-php          500/s (500–500)   773.3 us  p50    1.07  p99    4.26  p99.9   13.12 ms    18.6 MiB  failed 0  runs 4  rps 100% (100–100)  core_us 258% (251–265)  mem 152% (152–152)
 h2:1:8:8       nginx-php          4006/s (3736–4354)   151.7 us  p50   15.49  p99   23.30  p99.9   25.98 ms    13.1 MiB  failed 0  runs 4
 h2:1:8:8       apache-php         2472/s (2425–2546)   401.7 us  p50   25.09  p99   40.19  p99.9   51.71 ms    21.7 MiB  failed 0  runs 4  rps 62% (56–68)  core_us 262% (238–286)  mem 166% (165–166)
 h2:100:8:8     nginx-php          1819/s (1758–1862)   483.0 us  p50   34.56  p99   46.08  p99.9   49.66 ms    13.7 MiB  failed 0  runs 4
