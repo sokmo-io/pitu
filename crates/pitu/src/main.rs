@@ -21,6 +21,12 @@ use tokio::runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::task::spawn_blocking;
 
+/// glibc keeps the holes that many clients leave, 120 MiB in one measurement.
+/// This one gives them back within seconds.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 const VERSION: &str = concat!("pitu ", env!("CARGO_PKG_VERSION"));
 const HELP: &str = "Check a Pitu site configuration, or serve it for development.
 

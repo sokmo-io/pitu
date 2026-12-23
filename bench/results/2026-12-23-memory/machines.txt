@@ -1,0 +1,19 @@
+# one machine, server and load
+processor: shared virtual processors, no hardware counters
+processors: 2 (0: the web server, 1: the application and the load)
+memory: 3910 MiB
+system: Ubuntu 26.04.1 LTS, kernel 7.0.0-48-generic, glibc 2.43
+Another server than in 2026-12-23-https and 2026-12-23-quiet, with the same settings.
+# servers
+nginx 1.30.9 from nginx.org
+pitu-before   Pitu at the end of 2026-12-23-https, before a quiet connection gave its buffers back
+pitu-main     Pitu at the end of 2026-12-23-quiet
+pitu-jd       pitu-main with jemalloc 5.4.0 (tikv-jemallocator 0.8.0) and a background thread
+pitu-je       the same, and unused memory goes back after 1 second in place of 10. This is in Pitu now.
+A name after a plus sign is a variable that the server got.
+# files
+five-runs           full:h2:100:1000:1 of bench/https/memory.py, five rounds
+heap                bench/https/holes.py: what the allocator holds a minute later, before and after a trim.
+                    For jemalloc only the first line counts, because heap.c asks glibc.
+allocator-memory    memory.py with other allocators, one round
+allocator-speed     duel.py, 14 rounds of 4 seconds

@@ -12,9 +12,12 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys"] }
 http = "1"
 libfuzzer-sys = "0.4"
 pitu = { path = "../crates/pitu", version = "0.0.2" }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio = { version = "1", features = ["net"] }
 
 [[bin]]
 name = "request"
@@ -33,6 +36,20 @@ bench = false
 [[bin]]
 name = "certificate"
 path = "fuzz_targets/certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "records"
+path = "fuzz_targets/records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "handshake"
+path = "fuzz_targets/handshake.rs"
 test = false
 doc = false
 bench = false

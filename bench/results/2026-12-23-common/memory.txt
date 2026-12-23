@@ -1,0 +1,60 @@
+sites:1              nginx                before   11.1 MiB (private 7.3)
+sites:1              pitu-now             before    5.5 MiB (private 0.9)
+sites:1              apache               before   10.3 MiB (private 5.3)
+sites:1              caddy                before   27.1 MiB (private 8.7)
+idle:h1:1000         nginx                before   11.1 MiB (private 7.3)  during   33.4 (private 29.4, sockets 0)  after   33.4    22.9 KiB for each connection  closed 0
+idle:h1:1000         pitu-now             before    5.2 MiB (private 0.9)  during   14.6 (private 9.9, sockets 0)  after    8.4     9.6 KiB for each connection  closed 0
+idle:h1:1000         apache               before   10.3 MiB (private 5.3)  during  125.2 (private 118.0, sockets 0)  after   88.2   117.7 KiB for each connection  closed 0
+idle:h1:1000         caddy                before   27.0 MiB (private 8.8)  during   67.7 (private 49.3, sockets 0)  after   67.7    41.7 KiB for each connection  closed 0
+idle:h2:1000         nginx                before   11.1 MiB (private 7.3)  during   38.8 (private 34.8, sockets 0)  after   38.8    28.4 KiB for each connection  closed 0
+idle:h2:1000         pitu-now             before    5.5 MiB (private 0.9)  during   31.6 (private 26.7, sockets 0)  after    9.0    26.7 KiB for each connection  closed 0
+idle:h2:1000         apache               before   10.3 MiB (private 5.3)  during  208.3 (private 200.9, sockets 0)  after  117.5   202.8 KiB for each connection  closed 0
+idle:h2:1000         caddy                before   27.0 MiB (private 9.0)  during   74.5 (private 55.9, sockets 0)  after   74.5    48.6 KiB for each connection  closed 0
+full:h2:1:1000:1     nginx                before   11.1 MiB (private 7.3)  during   59.5 (private 55.6, sockets 4)  after   58.9    49.6 KiB for each connection  7881/s p50 88.1 p99 139.3 ms  failed 0
+full:h2:1:1000:1     pitu-now             before    5.5 MiB (private 0.9)  during   63.3 (private 58.5, sockets 1)  after   10.0    59.2 KiB for each connection  6562/s p50 145.4 p99 227.3 ms  failed 0
+full:h2:1:1000:1     apache               before   10.3 MiB (private 5.3)  during  259.1 (private 250.8, sockets 2)  after  210.5   254.8 KiB for each connection  1902/s p50 229.4 p99 1949.7 ms  failed 0
+full:h2:1:1000:1     caddy                before   27.3 MiB (private 8.8)  during  174.2 (private 155.3, sockets 3)  after  174.2   150.4 KiB for each connection  2089/s p50 450.6 p99 761.9 ms  failed 0
+full:h2:100:1000:1   nginx                before   11.2 MiB (private 7.3)  during   54.7 (private 50.6, sockets 31)  after   54.4    44.6 KiB for each connection  2513/s p50 145.4 p99 294.9 ms  failed 0
+full:h2:100:1000:1   pitu-now             before    5.5 MiB (private 0.9)  during  125.2 (private 120.3, sockets 31)  after   11.3   122.5 KiB for each connection  2547/s p50 389.1 p99 450.6 ms  failed 0
+full:h2:100:1000:1   apache               before   10.3 MiB (private 5.3)  during  298.8 (private 290.4, sockets 9)  after  276.0   295.4 KiB for each connection  664/s p50 307.2 p99 8650.8 ms  failed 0
+full:h2:100:1000:1   caddy                before   27.1 MiB (private 9.0)  during  235.4 (private 216.8, sockets 51)  after  235.7   213.4 KiB for each connection  1004/s p50 966.7 p99 1261.6 ms  failed 0
+sites:1              nginx                before   11.1 MiB (private 7.3)
+sites:1              pitu-now             before    5.5 MiB (private 0.9)
+sites:1              apache               before   10.3 MiB (private 5.3)
+sites:1              caddy                before   27.5 MiB (private 8.8)
+idle:h1:1000         nginx                before   11.1 MiB (private 7.3)  during   33.5 (private 29.5, sockets 0)  after   33.5    23.0 KiB for each connection  closed 0
+idle:h1:1000         pitu-now             before    5.3 MiB (private 0.9)  during   14.7 (private 10.0, sockets 0)  after    8.4     9.6 KiB for each connection  closed 0
+idle:h1:1000         apache               before   10.3 MiB (private 5.3)  during  125.2 (private 117.7, sockets 0)  after   88.2   117.6 KiB for each connection  closed 0
+idle:h1:1000         caddy                before   26.9 MiB (private 8.8)  during   67.6 (private 49.2, sockets 0)  after   67.6    41.8 KiB for each connection  closed 0
+idle:h2:1000         nginx                before   11.1 MiB (private 7.3)  during   38.9 (private 34.8, sockets 0)  after   38.9    28.4 KiB for each connection  closed 0
+idle:h2:1000         pitu-now             before    5.5 MiB (private 0.9)  during   31.3 (private 26.6, sockets 0)  after    9.1    26.5 KiB for each connection  closed 0
+idle:h2:1000         apache               before   10.3 MiB (private 5.3)  during  208.3 (private 200.8, sockets 0)  after  114.8   202.7 KiB for each connection  closed 0
+idle:h2:1000         caddy                before   26.7 MiB (private 9.0)  during   74.8 (private 56.5, sockets 0)  after   74.8    49.3 KiB for each connection  closed 0
+full:h2:1:1000:1     nginx                before   11.1 MiB (private 7.3)  during   57.2 (private 53.2, sockets 4)  after   57.2    47.2 KiB for each connection  8698/s p50 82.9 p99 135.2 ms  failed 0
+full:h2:1:1000:1     pitu-now             before    5.5 MiB (private 0.9)  during   65.4 (private 60.6, sockets 0)  after   10.1    61.4 KiB for each connection  7243/s p50 135.2 p99 204.8 ms  failed 0
+full:h2:1:1000:1     apache               before   10.3 MiB (private 5.3)  during  241.0 (private 232.6, sockets 1)  after  230.1   236.2 KiB for each connection  2221/s p50 117.8 p99 2916.4 ms  failed 0
+full:h2:1:1000:1     caddy                before   26.9 MiB (private 8.7)  during  168.3 (private 149.7, sockets 3)  after  168.3   144.8 KiB for each connection  1874/s p50 520.2 p99 794.6 ms  failed 0
+full:h2:100:1000:1   nginx                before   11.1 MiB (private 7.3)  during   55.6 (private 51.5, sockets 33)  after   51.8    45.5 KiB for each connection  2213/s p50 157.7 p99 315.4 ms  failed 0
+full:h2:100:1000:1   pitu-now             before    5.4 MiB (private 0.9)  during  127.8 (private 123.1, sockets 37)  after   12.3   125.3 KiB for each connection  2524/s p50 385.0 p99 663.6 ms  failed 0
+full:h2:100:1000:1   apache               before   10.4 MiB (private 5.3)  during  293.5 (private 285.6, sockets 19)  after  203.1   289.9 KiB for each connection  637/s p50 581.6 p99 2850.8 ms  failed 0
+full:h2:100:1000:1   caddy                before   27.3 MiB (private 9.0)  during  238.5 (private 219.6, sockets 0)  after  238.5   216.3 KiB for each connection  969/s p50 925.7 p99 1884.2 ms  failed 0
+sites:1              nginx                before   11.2 MiB (private 7.3)
+sites:1              pitu-now             before    5.6 MiB (private 0.9)
+sites:1              apache               before   10.3 MiB (private 5.3)
+sites:1              caddy                before   26.8 MiB (private 8.7)
+idle:h1:1000         nginx                before   11.1 MiB (private 7.3)  during   33.4 (private 29.4, sockets 0)  after   33.3    22.8 KiB for each connection  closed 0
+idle:h1:1000         pitu-now             before    5.4 MiB (private 0.9)  during   14.8 (private 9.9, sockets 0)  after    8.5     9.6 KiB for each connection  closed 0
+idle:h1:1000         apache               before   10.3 MiB (private 5.3)  during  123.9 (private 116.5, sockets 0)  after   87.7   116.3 KiB for each connection  closed 0
+idle:h1:1000         caddy                before   27.1 MiB (private 9.0)  during   70.1 (private 51.8, sockets 0)  after   70.1    44.0 KiB for each connection  closed 0
+idle:h2:1000         nginx                before   11.1 MiB (private 7.3)  during   38.8 (private 34.8, sockets 0)  after   38.8    28.4 KiB for each connection  closed 0
+idle:h2:1000         pitu-now             before    5.4 MiB (private 0.9)  during   31.3 (private 26.5, sockets 0)  after    9.1    26.5 KiB for each connection  closed 0
+idle:h2:1000         apache               before   10.3 MiB (private 5.3)  during  200.2 (private 193.3, sockets 0)  after  107.6   194.5 KiB for each connection  closed 0
+idle:h2:1000         caddy                before   26.9 MiB (private 8.8)  during   75.8 (private 57.3, sockets 0)  after   75.8    50.1 KiB for each connection  closed 0
+full:h2:1:1000:1     nginx                before   11.2 MiB (private 7.3)  during   57.2 (private 53.2, sockets 4)  after   55.9    47.2 KiB for each connection  8767/s p50 82.9 p99 139.3 ms  failed 0
+full:h2:1:1000:1     pitu-now             before    5.4 MiB (private 0.9)  during   65.1 (private 60.3, sockets 2)  after   10.7    61.1 KiB for each connection  6466/s p50 149.5 p99 204.8 ms  failed 0
+full:h2:1:1000:1     apache               before   10.3 MiB (private 5.3)  during  255.4 (private 247.0, sockets 1)  after  235.0   251.0 KiB for each connection  2006/s p50 81.9 p99 3801.1 ms  failed 0
+full:h2:1:1000:1     caddy                before   27.0 MiB (private 8.9)  during  180.3 (private 161.6, sockets 0)  after  180.3   157.0 KiB for each connection  2049/s p50 475.1 p99 786.4 ms  failed 0
+full:h2:100:1000:1   nginx                before   11.1 MiB (private 7.3)  during   56.7 (private 52.7, sockets 0)  after   56.7    46.7 KiB for each connection  2404/s p50 153.6 p99 311.3 ms  failed 0
+full:h2:100:1000:1   pitu-now             before    5.3 MiB (private 0.9)  during  134.2 (private 129.5, sockets 40)  after   10.7   132.0 KiB for each connection  2426/s p50 393.2 p99 1015.8 ms  failed 0
+full:h2:100:1000:1   apache               before   10.3 MiB (private 5.3)  during  246.5 (private 238.8, sockets 0)  after  194.3   241.9 KiB for each connection  625/s p50 417.8 p99 2129.9 ms  failed 0
+full:h2:100:1000:1   caddy                before   27.2 MiB (private 8.9)  during  239.8 (private 221.0, sockets 0)  after  239.8   217.7 KiB for each connection  1006/s p50 958.5 p99 1474.6 ms  failed 0

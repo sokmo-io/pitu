@@ -1,0 +1,15 @@
+full:h2:100:1000:1   nginx                before   11.2 MiB (private 7.3)  during   54.1 (private 49.9, sockets 1)  after   51.7    44.0 KiB for each connection  2497/s p50 151.6 p99 356.4 ms  failed 0
+full:h2:100:1000:1   pitu-before          before    4.6 MiB (private 0.6)  during  149.5 (private 144.9, sockets 26)  after  121.6   148.3 KiB for each connection  2162/s p50 442.4 p99 647.2 ms  failed 0
+full:h2:100:1000:1   pitu-main            before    5.0 MiB (private 0.7)  during  140.4 (private 135.6, sockets 30)  after  138.4   138.6 KiB for each connection  2199/s p50 438.3 p99 860.2 ms  failed 0
+full:h2:100:1000:1   nginx                before   11.2 MiB (private 7.3)  during   55.5 (private 51.3, sockets 26)  after   47.0    45.4 KiB for each connection  2210/s p50 157.7 p99 290.8 ms  failed 0
+full:h2:100:1000:1   pitu-before          before    4.8 MiB (private 0.6)  during  134.5 (private 129.8, sockets 34)  after  124.3   132.8 KiB for each connection  2407/s p50 397.3 p99 688.1 ms  failed 0
+full:h2:100:1000:1   pitu-main            before    4.7 MiB (private 0.7)  during  134.7 (private 130.1, sockets 38)  after  106.8   133.1 KiB for each connection  2476/s p50 401.4 p99 471.0 ms  failed 0
+full:h2:100:1000:1   nginx                before   11.1 MiB (private 7.3)  during   51.2 (private 47.1, sockets 33)  after   46.5    41.1 KiB for each connection  2021/s p50 172.0 p99 368.6 ms  failed 0
+full:h2:100:1000:1   pitu-before          before    4.8 MiB (private 0.6)  during  134.7 (private 130.1, sockets 0)  after  129.3   133.0 KiB for each connection  2529/s p50 393.2 p99 466.9 ms  failed 0
+full:h2:100:1000:1   pitu-main            before    5.0 MiB (private 0.7)  during  136.6 (private 131.9, sockets 22)  after  123.1   134.7 KiB for each connection  2619/s p50 372.7 p99 614.4 ms  failed 0
+full:h2:100:1000:1   nginx                before   11.2 MiB (private 7.3)  during   51.0 (private 46.9, sockets 34)  after   49.2    40.7 KiB for each connection  2744/s p50 143.4 p99 282.6 ms  failed 0
+full:h2:100:1000:1   pitu-before          before    4.7 MiB (private 0.6)  during  138.8 (private 134.1, sockets 0)  after  122.8   137.3 KiB for each connection  2586/s p50 376.8 p99 606.2 ms  failed 0
+full:h2:100:1000:1   pitu-main            before    5.0 MiB (private 0.7)  during  129.2 (private 124.4, sockets 30)  after  112.3   127.1 KiB for each connection  2519/s p50 393.2 p99 471.0 ms  failed 0
+full:h2:100:1000:1   nginx                before   11.2 MiB (private 7.3)  during   78.7 (private 74.5, sockets 0)  after   56.4    69.1 KiB for each connection  2646/s p50 145.4 p99 323.6 ms  failed 0
+full:h2:100:1000:1   pitu-before          before    4.9 MiB (private 0.6)  during  140.1 (private 135.4, sockets 40)  after  131.7   138.5 KiB for each connection  2101/s p50 462.8 p99 720.9 ms  failed 0
+full:h2:100:1000:1   pitu-main            before    4.8 MiB (private 0.7)  during  133.9 (private 129.4, sockets 0)  after   97.4   132.2 KiB for each connection  2473/s p50 397.3 p99 606.2 ms  failed 0

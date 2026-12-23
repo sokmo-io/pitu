@@ -1,0 +1,4 @@
+[env]
+# jemalloc gives unused memory back after a second. Its default of ten seconds
+# makes Pitu larger under load and no faster. It is read when jemalloc is built.
+JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000"

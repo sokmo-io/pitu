@@ -1,0 +1,27 @@
+# one machine, server and load
+processor: shared virtual processors, no hardware counters
+processors: 2 (0: the web server, 1: the application and the load)
+memory: 3910 MiB
+system: Ubuntu 26.04.1 LTS, kernel 7.0.0-48-generic, glibc 2.43
+net.core.somaxconn = 4096
+net.ipv4.ip_local_port_range = 32768	60999
+net.ipv4.tcp_congestion_control = cubic
+The same server as in 2026-12-23-memory. Another one than in 2026-12-23-https and 2026-12-23-quiet.
+# servers
+nginx 1.30.9 from nginx.org, OpenSSL 3.5.5
+Apache httpd 2.4.66-2ubuntu2.10 from Ubuntu, event MPM, unpacked beside the scripts
+Caddy 2.11.9 from its own packages
+PHP 8.5.14 (FPM) from Ubuntu, for the files that start with php
+pitu-now     Pitu at the end of this round: jemalloc that gives unused memory back after 1 second
+pitu-main    Pitu before it, only in waves
+# every connection
+TLS 1.3, TLS_AES_128_GCM_SHA256, X25519, a P-256 certificate
+# files
+table        every case, five rounds, all four servers in turns
+table-more   more rounds over HTTP/2, because the host was busy in the first ones
+memory       bench/https/memory.py, three rounds
+reload       bench/https/reload.py, three runs with ten reloads and three without
+after-now    five more runs of Pitu, one minute after 100 KB answers over HTTP/2
+waves        five times the same 200 slow clients, against one process
+php, php-memory   nginx and Apache with PHP-FPM. Pitu cannot do that yet.
+Lines with "disturbed": true do not count. Other machines took more than 1.5% of the processor.

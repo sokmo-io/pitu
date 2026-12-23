@@ -21,7 +21,7 @@ pub mod metrics;
 pub mod open_files;
 pub mod pool;
 pub mod proxy;
-mod records;
+pub mod records;
 pub mod release;
 pub mod request;
 pub mod routing;
