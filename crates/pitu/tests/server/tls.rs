@@ -9,7 +9,9 @@ use rustls::NamedGroup;
 use rustls::version::{TLS12, TLS13};
 
 use crate::secure::{Certificates, Client, connect};
-use crate::support::{App, PATIENCE, Proxy, Wire, eventually, free_port, get, header, site};
+use crate::support::{
+    App, PATIENCE, Proxy, Wire, eventually, free_port, get, header, site, write_config,
+};
 
 const NAMES: &[&str] = &["example.com", "www.example.com"];
 
@@ -193,7 +195,7 @@ fn a_ticket_is_good_on_every_core_and_after_a_reload() {
 
         let file = certificates.path().join("next.toml");
         let ports = site(app.port, "");
-        fs::write(&file, ports).unwrap();
+        write_config(&file, &ports);
         proxy.live.reload(&file).unwrap();
         assert!(open().is_resumed());
 
@@ -214,7 +216,7 @@ fn a_new_certificate_is_for_new_connections_only() {
     // Nothing changes before the reload.
     assert!(new.connect(&proxy, "example.com").is_err());
     let file = certificates.path().join("next.toml");
-    fs::write(&file, site(app.port, "")).unwrap();
+    write_config(&file, &site(app.port, ""));
     let problems = proxy.live.reload(&file).unwrap().problems;
     assert_eq!(problems.len(), 0, "{problems:?}");
 
@@ -237,7 +239,7 @@ fn a_new_certificate_is_for_new_connections_only() {
         "[[sites]]\nid = 'example.com'\nhost = 'www.example.com'\nport = {}\n",
         app.port
     );
-    fs::write(&file, moved).unwrap();
+    write_config(&file, &moved);
     proxy.live.reload(&file).unwrap();
     let mut wire = new.connect(&proxy, "www.example.com").unwrap();
     assert_eq!(wire.ask(ask("www.example.com")).0, 200);

@@ -363,6 +363,7 @@ dependencies = [
  "hyper-util",
  "pin-project-lite",
  "pitu-config",
+ "pitu-http",
  "rlimit",
  "rustls",
  "rustls-native-certs",
@@ -386,10 +387,24 @@ name = "pitu-fuzz"
 version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
+ "bytes",
  "http",
+ "http-body-util",
  "libfuzzer-sys",
  "pitu",
+ "pitu-http",
  "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "pitu-http"
+version = "0.0.2"
+dependencies = [
+ "bytes",
+ "http",
+ "http-body",
+ "memchr",
  "tokio",
 ]
 

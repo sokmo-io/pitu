@@ -3,6 +3,8 @@
 use std::net::IpAddr;
 
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
+use http::request::Parts;
+use http::{Method, Version};
 
 use crate::request::{Refusal, connection_options};
 use crate::tls::Names;
@@ -43,6 +45,9 @@ const HOP_BY_HOP: [&str; 11] = [
     "proxy",
 ];
 
+const UPGRADE: HeaderValue = HeaderValue::from_static("upgrade");
+const WEBSOCKET: HeaderValue = HeaderValue::from_static("websocket");
+
 /// What the listener knows about a connection without asking the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Peer<'a> {
@@ -77,7 +82,9 @@ impl Peer<'_> {
 pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer<'_>) -> Result<(), Refusal> {
     // First, so that a client cannot name Pitu's own headers in Connection.
     strip_named(headers);
-    strip(headers, is_claim);
+    // The server answers `Expect: 100-continue` itself, as soon as the application
+    // is there. Two programs that answer it would confuse a third.
+    strip(headers, |name| *name == header::EXPECT || is_claim(name));
     let cookies = joined_cookies(headers);
 
     let text = |text: &str| HeaderValue::from_str(text).map_err(|_| Refusal::InvalidHost);
@@ -123,6 +130,28 @@ pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer<'_>) -> Result<(
             .map_err(|_| Refusal::TooManyHeaders)?;
     }
     Ok(())
+}
+
+/// Whether a client asks to turn its connection into a WebSocket and nothing else.
+pub fn is_websocket(request: &Parts) -> bool {
+    let headers = &request.headers;
+    let mut options = headers.get_all(header::CONNECTION).iter();
+    let mut protocols = headers.get_all(header::UPGRADE).iter();
+    let protocol = protocols.next().map(HeaderValue::as_bytes);
+    request.method == Method::GET
+        && request.version == Version::HTTP_11
+        && protocol.is_some_and(|name| name.eq_ignore_ascii_case(WEBSOCKET.as_bytes()))
+        && protocols.next().is_none()
+        && options.any(|value| {
+            connection_options(value).any(|name| name.eq_ignore_ascii_case(UPGRADE.as_bytes()))
+        })
+}
+
+/// Say that this message is about a WebSocket, in words that do not come from the
+/// other side. For a request to an application, and for the answer 101.
+pub fn name_websocket(headers: &mut HeaderMap) {
+    headers.insert(header::CONNECTION, UPGRADE);
+    headers.insert(header::UPGRADE, WEBSOCKET);
 }
 
 /// Remove the headers that apply to one connection, including those that the
@@ -226,6 +255,73 @@ mod tests {
             .collect();
         entries.sort();
         entries
+    }
+
+    #[test]
+    fn only_a_plain_request_for_a_websocket_is_one() {
+        let (key, ask) = ("connection", ("upgrade", "websocket"));
+        for (method, version, entries, expected) in [
+            ("GET", Version::HTTP_11, &[(key, "Upgrade"), ask][..], true),
+            (
+                "GET",
+                Version::HTTP_11,
+                &[(key, "keep-alive, upgrade"), ("upgrade", "WebSocket")],
+                true,
+            ),
+            (
+                "GET",
+                Version::HTTP_11,
+                &[(key, "keep-alive"), (key, "upgrade"), ask],
+                true,
+            ),
+            ("GET", Version::HTTP_11, &[ask], false),
+            ("GET", Version::HTTP_11, &[(key, "upgrade")], false),
+            ("GET", Version::HTTP_11, &[(key, "upgrades"), ask], false),
+            (
+                "GET",
+                Version::HTTP_11,
+                &[(key, "upgrade"), ("upgrade", "h2c")],
+                false,
+            ),
+            (
+                "GET",
+                Version::HTTP_11,
+                &[(key, "upgrade"), ("upgrade", "websocket, h2c")],
+                false,
+            ),
+            (
+                "GET",
+                Version::HTTP_11,
+                &[(key, "upgrade"), ask, ("upgrade", "h2c")],
+                false,
+            ),
+            (
+                "GET",
+                Version::HTTP_11,
+                &[(key, "upgrade"), ask, ask],
+                false,
+            ),
+            ("POST", Version::HTTP_11, &[(key, "upgrade"), ask], false),
+            ("GET", Version::HTTP_10, &[(key, "upgrade"), ask], false),
+            ("GET", Version::HTTP_2, &[(key, "upgrade"), ask], false),
+        ] {
+            let mut request = http::Request::new(()).into_parts().0;
+            request.method = method.parse().unwrap();
+            request.version = version;
+            request.headers = headers(entries);
+            assert_eq!(is_websocket(&request), expected, "{request:?}");
+            // Whatever it is, the application hears nothing of it by accident.
+            prepare(&mut request.headers, "example.com", &PEER).unwrap();
+            assert!(!request.headers.contains_key("upgrade") && !request.headers.contains_key(key));
+        }
+    }
+
+    #[test]
+    fn an_expectation_stays_here() {
+        for value in ["100-continue", "100-Continue, x", "teapot"] {
+            let entries = prepared(&[("expect", value), ("accept", "a")], &PEER);
+            assert!(entries.iter().all(|(name, _)| name != "expect"), "{value}");
+        }
     }
 
     #[test]

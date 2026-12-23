@@ -13,9 +13,12 @@ cargo-fuzz = true
 
 [dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys"] }
+bytes = "1"
 http = "1"
+http-body-util = "0.1"
 libfuzzer-sys = "0.4"
 pitu = { path = "../crates/pitu", version = "0.0.2" }
+pitu-http = { path = "../crates/pitu-http", version = "0.0.2" }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio = { version = "1", features = ["net"] }
 
@@ -50,6 +53,27 @@ bench = false
 [[bin]]
 name = "handshake"
 path = "fuzz_targets/handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "answer"
+path = "fuzz_targets/answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunked"
+path = "fuzz_targets/chunked.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exchange"
+path = "fuzz_targets/exchange.rs"
 test = false
 doc = false
 bench = false

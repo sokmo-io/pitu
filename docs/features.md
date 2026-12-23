@@ -95,7 +95,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | Retries | Retry only idempotent requests on connection failure. Never replay a write across a switch. | Should | 3 | nginx uses `proxy_next_upstream` and HAProxy has `retry-on` [K]. |
 | Request buffering | Stream uploads by default. Allow bounded buffering on routes with slow uploads. | Should | 3 | nginx buffers by default. Traefik offers middleware. |
 | Response buffering | Stream by default. Enable bounded buffering on selected cacheable routes. | Should | 3 | nginx exposes `proxy_buffering`. |
-| FastCGI | Connect to PHP-FPM if Sokmo needs direct PHP support alongside HTTP upstreams. | Should | 3 | Caddy offers `php_fastcgi`. Traefik, Envoy, Pingora and Pingap lack a built-in equivalent [K]. |
+| FastCGI | Talk to PHP-FPM directly, with a client of our own and no plugin. | Should | 2 | Caddy offers `php_fastcgi`. Traefik, Envoy, Pingora and Pingap lack a built-in equivalent [K]. |
 | Circuit breaker | Pause requests after repeated failures and send a trial request before reopening. | Could | 4 | Envoy and Traefik have circuit breakers. |
 | Weighted releases | Send a chosen share of new traffic to a candidate. | Could | 4 | Traefik uses weighted services [K]. |
 | Copied requests | Send copies of real `GET` requests to a new release before the switch and compare the answers. Off by default. | Should | 3 | nginx has `mirror`, without a comparison. |
@@ -149,7 +149,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | Laravel trusted proxies | Document how to trust Pitu on `127.0.0.1` so `request()->ip()` and `isSecure()` reflect the original request. | Must | 1 | Laravel's `TrustProxies` must agree with the proxy's forwarding rules. |
 | Dashboard protection | Add IP rules or basic authentication to `/horizon`, `/telescope`, `/pulse` and `/log-viewer` alongside Laravel's own authorisation. | Should | 2 | Other proxies need explicit path matchers. |
 | Octane and FrankenPHP | Proxy over loopback HTTP, check for exposed `X-Powered-By` headers and tell the agent when workers can restart. | Should | 3 | FrankenPHP keeps the app in memory between requests. |
-| PHP-FPM front controller | Serve public files first. Set `SCRIPT_FILENAME` only to `public/index.php` so uploads cannot select a PHP script. | Should | 3 | nginx combines `try_files` with FastCGI. |
+| PHP-FPM front controller | Serve public files first. Set `SCRIPT_FILENAME` only to `public/index.php` so uploads cannot select a PHP script. | Should | 2 | nginx combines `try_files` with FastCGI. |
 | Private downloads | Let Laravel authorise signed URLs and delegate delivery to Pitu from a restricted internal directory. | Could | 4 | nginx uses `X-Accel-Redirect`. Apache can use `X-Sendfile`. |
 
 ## Operations and observability

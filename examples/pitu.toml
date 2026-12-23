@@ -5,6 +5,8 @@ max_connections = 10000
 header_seconds = 10
 header_kib = 32
 idle_seconds = 60
+# Temporary, for tests of Pitu's own code: "pitu-http".
+application_client = "hyper"
 
 [acme]
 email = "admin@example.com"

@@ -40,8 +40,10 @@ cargo +nightly fuzz run request fuzz/corpus/request fuzz/seeds/request -- -max_t
 
 The other targets are `config`, `certificate`, `records` and `handshake`. The
 last two are TLS clients that seal whatever they want with the right keys. All
-of them use the checks in `crates/pitu/tests/invariants`. When fuzzing finds a
-problem, add the input as a test case with the fix.
+of them use the checks in `crates/pitu/tests/invariants`. `answer`, `chunked` and
+`exchange` test `pitu-http`, with the checks in
+`crates/pitu-http/tests/client/invariants.rs`. When fuzzing finds a problem, add
+the input as a test case with the fix.
 
 ## Propose a change
 

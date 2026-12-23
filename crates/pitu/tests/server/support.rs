@@ -2,9 +2,10 @@
 //!
 //! [`secure`](crate::secure) adds TLS to the client.
 
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -16,6 +17,38 @@ use pitu::live::Live;
 use pitu::load::Load;
 use pitu::server::{Listeners, Server};
 use tokio::sync::oneshot;
+
+/// Whether requests reach the applications through `pitu-http` and not hyper. Each
+/// test runs in both programs, and asks for this only where the two differ on
+/// purpose.
+pub fn is_own() -> bool {
+    env!("CARGO_CRATE_NAME") == "server_pitu_http"
+}
+
+/// A configuration with the client that this program tests.
+pub fn with_client(config: &str) -> String {
+    if !is_own() {
+        return config.to_owned();
+    }
+    let table = "[server]\n";
+    let own = format!("{table}application_client = 'pitu-http'\n");
+    if config.contains(table) {
+        return config.replacen(table, &own, 1);
+    }
+    // At the end, so that positions in errors stay the same.
+    format!("{config}\n{own}")
+}
+
+/// A place for a file that the other program does not use.
+pub fn file(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    folder.join(format!("{}-{name}", env!("CARGO_CRATE_NAME")))
+}
+
+/// Write a configuration for a reload.
+pub fn write_config(path: &Path, config: &str) {
+    fs::write(path, with_client(config)).unwrap();
+}
 
 /// The server under test uses more than one core, whatever this machine has.
 const CORES: usize = 2;
@@ -350,13 +383,13 @@ impl Proxy {
         config: &str,
         drain: Duration,
     ) -> Self {
-        let live = Live::new(Config::parse(config).unwrap()).unwrap();
+        let live = Live::new(Config::parse(&with_client(config)).unwrap()).unwrap();
         Self::run(live, listeners, Vec::new(), cores, drain)
     }
 
     /// Serve with and without TLS, with the certificates in `folder`.
     pub fn secured(config: &str, folder: &Path, drain: Duration) -> Self {
-        let config = Config::parse(config).unwrap();
+        let config = Config::parse(&with_client(config)).unwrap();
         let folder = Folder::new(folder.to_owned()).unwrap();
         let (live, _) = Live::with_certificates(config, folder).unwrap();
         let [http, https] = [(); 2].map(|()| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());

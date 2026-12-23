@@ -1,0 +1,127 @@
+//! Everything that can end a request.
+
+use std::error::Error as StdError;
+use std::{fmt, io};
+
+/// Why a request got no complete answer.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// The request cannot be written without a second reading.
+    Invalid(&'static str),
+    /// The connection was closed, or spoke without a question, before anything of
+    /// the request left. [`Exchange::into_request`](crate::Exchange::into_request)
+    /// returns the request.
+    Unsent,
+    /// The body of the request failed.
+    Upload(Box<dyn StdError + Send + Sync>),
+    /// The body of the request was longer or shorter than announced.
+    UploadLength,
+    /// The application closed the connection without an answer.
+    Closed,
+    /// The application closed the connection in the middle of its answer.
+    Cut,
+    /// The answer breaks a rule.
+    Refused(Refusal),
+    /// The connection failed while it waited for the answer.
+    Io(io::Error),
+    /// The head was read already, was not read yet, or the exchange has failed.
+    OutOfTurn,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Invalid(reason) => write!(f, "the request is invalid: {reason}"),
+            Self::Unsent => f.write_str("the connection was not usable and nothing was sent"),
+            Self::Upload(_) => f.write_str("the request body failed"),
+            Self::UploadLength => {
+                f.write_str("the request body does not have the length it announces")
+            }
+            Self::Closed => f.write_str("the application closed the connection without an answer"),
+            Self::Cut => f.write_str("the application closed the connection during its answer"),
+            Self::Refused(refusal) => write!(f, "the answer was refused: {refusal}"),
+            Self::Io(_) => f.write_str("the connection to the application failed"),
+            Self::OutOfTurn => f.write_str("this part of the exchange is not next"),
+        }
+    }
+}
+
+impl StdError for Error {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match self {
+            Self::Upload(error) => Some(&**error),
+            Self::Refused(refusal) => Some(refusal),
+            Self::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<Refusal> for Error {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal)
+    }
+}
+
+/// Which rule an answer breaks. The connection is of no use after that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Refusal {
+    /// The first line is not one of HTTP/1.0 or HTTP/1.1.
+    StatusLine,
+    /// A line in the head does not end in a carriage return and a line feed.
+    LineEnd,
+    /// A header has no colon, a space before it, or a character that is not
+    /// allowed. Also a header over more than one line.
+    HeaderLine,
+    /// The head is larger than allowed.
+    HeadTooLarge,
+    /// The head has more headers than allowed.
+    TooManyHeaders,
+    /// The length is not a number, or there are two different ones.
+    Length,
+    /// A length together with a transfer coding.
+    TwoFramings,
+    /// A transfer coding that is not `chunked` alone, or one in HTTP/1.0.
+    TransferCoding,
+    /// The size of a chunk is not a number, or too large to count.
+    ChunkSize,
+    /// The size of a chunk is too long to write, or the extensions are.
+    ChunkLine,
+    /// The data of a chunk is not followed by the end of a line.
+    ChunkEnd,
+    /// A line after the last chunk is not a header.
+    Trailer,
+    /// There are too many lines after the last chunk, or they are too long together.
+    TrailersTooLarge,
+    /// An interim answer announces a body.
+    InterimBody,
+    /// 101 without a question for it, before the end of the request, or for
+    /// another protocol.
+    Upgrade,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::StatusLine => "the status line is malformed",
+            Self::LineEnd => "a line does not end in CR LF",
+            Self::HeaderLine => "a header is malformed",
+            Self::HeadTooLarge => "the head is too large",
+            Self::TooManyHeaders => "there are too many headers",
+            Self::Length => "the length of the body is ambiguous",
+            Self::TwoFramings => "the body has a length and a transfer coding",
+            Self::TransferCoding => "the transfer coding is not supported",
+            Self::ChunkSize => "the size of a chunk is malformed",
+            Self::ChunkLine => "the lines between the chunks are too long",
+            Self::ChunkEnd => "a chunk is longer than its size",
+            Self::Trailer => "a trailer is malformed",
+            Self::TrailersTooLarge => "the trailers are too large",
+            Self::InterimBody => "an interim answer has a body",
+            Self::Upgrade => "nobody asked to switch to this protocol",
+        })
+    }
+}
+
+impl StdError for Refusal {}

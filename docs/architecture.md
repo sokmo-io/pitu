@@ -6,10 +6,16 @@ starts releases and tells Pitu where to send requests.
 
 ```mermaid
 flowchart LR
-    client[Client] -->|HTTPS| pitu["Pitu<br/>TLS · routing · metrics"]
-    pitu -->|HTTP| app["Laravel site<br/>127.0.0.1:port"]
-    agent[Sokmo agent] -->|Configuration and release API| pitu
+    client[Visitor] -->|HTTPS| front
+    agent[Sokmo agent] -->|"Configuration<br/>and releases"| route
+    subgraph pitu [Pitu]
+        front["TLS and HTTP<br/>rustls · hyper"] --> route["Routing · limits<br/>metrics"] --> http["pitu-http<br/>our own client"]
+    end
+    http -->|HTTP| app["Rust or Go site<br/>127.0.0.1:port"]
+    route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
+
+The client [`pitu-http`](rfcs/0003-pitu-http.md) works with [a setting](configuration.md#the-client-for-applications), and hyper is the default until the measurements say otherwise.
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
@@ -209,6 +215,10 @@ of the prototype. Pitu copies the values of a response before it hands them to H
 HTTP/1.1 remembers nothing, so it needs no copy. A
 [test](../crates/pitu/tests/server/command.rs) watches the memory of the process.
 
+Pitu answers `Expect: 100-continue` itself, as soon as the application is reached,
+and does not pass it on. A `POST`, `PUT` or `PATCH` without a body gets
+`Content-Length: 0`, because some applications answer 411 without it.
+
 Trailers, the fields after a body, are dropped in both directions and over both
 protocols. They arrive when every decision has been made.
 
@@ -309,6 +319,14 @@ changing different ones.
   place of one. All together never pass `max_connections`. When a core needs a
   slot, Pitu closes the connection that has been unused for the longest time, on
   whichever core it is.
+- **Connections to applications with `pitu-http`.** With
+  [`application_client`](configuration.md#the-client-for-applications), a core never
+  looks at the connections of another one, so there is no lock. Each core keeps at
+  most its share of `max_connections` and never less than 4. If all cores together
+  have too many, a core does not keep the next one, and closes some of its own at its
+  check every 5 seconds. Until then there can be more than `max_connections`. The
+  same check closes connections that were unused for 30 seconds, that the application
+  closed, and those to a port that no site has any more.
 - **Reload.** Pitu publishes the new revision and then a new version number. A core
   compares the number at every request, and a request keeps the revision that it
   started with. After a reload has finished, no core starts a request with the old

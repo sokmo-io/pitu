@@ -24,17 +24,19 @@
   <a href="https://sokmo.io">Sokmo</a>
 </p>
 
-Each Laravel site on a [Sokmo](https://sokmo.io) server listens on its own loopback port. Pitu will route requests by host name. During a deployment, the Sokmo agent will be able to send new requests to the next release while the previous one finishes serving its clients.
+Pitu stands in front of the sites on a server. It answers the visitor over HTTPS, sends each request to the right application, and will switch a site to its next release while the previous one finishes serving its clients. It is made for [Sokmo](https://sokmo.io) and Laravel in Rust, Go and PHP, and works in front of any application that speaks HTTP.
 
 ## Highlights
 
-These capabilities are part of the [proposed design](docs/rfcs/0001-pitu.md).
+These capabilities are part of the [design](docs/rfcs/0001-pitu.md). [Status](#status) says which of them work today.
 
 - Automatic HTTPS with certificate issuance and renewal.
 - HTTP/1.1, HTTP/2 and HTTP/3 on the same public endpoint.
 - Zero-downtime release switches driven by Sokmo, with health checks and rollback.
 - Built-in per-site metrics for traffic, status codes and latency.
 - Typed configuration validated before each reload.
+- PHP sites through PHP-FPM, built in: no plugin and no second web server.
+- An HTTP engine of our own, [`pitu-http`](#pitu-http), that takes over one part at a time.
 - Memory-safe Rust, with no `unsafe` code in Pitu itself.
 - **Laravel-native**
   - Serve a maintenance page with a bypass secret and check `/up` before switching releases.
@@ -45,12 +47,16 @@ These capabilities are part of the [proposed design](docs/rfcs/0001-pitu.md).
 
 ```mermaid
 flowchart LR
-    client[Client] -->|HTTPS| pitu["Pitu<br/>TLS · routing · metrics"]
-    pitu -->|HTTP| app["Laravel site<br/>127.0.0.1:port"]
-    agent[Sokmo agent] -->|Configuration and release API| pitu
+    client[Visitor] -->|HTTPS| front
+    agent[Sokmo agent] -->|"Configuration<br/>and releases"| route
+    subgraph pitu [Pitu]
+        front["TLS and HTTP<br/>rustls · hyper"] --> route["Routing · limits<br/>metrics"] --> http["pitu-http<br/>our own client"]
+    end
+    http -->|HTTP| app["Rust or Go site<br/>127.0.0.1:port"]
+    route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
+hyper talks to the application by default. `pitu-http` does it with [one setting](docs/configuration.md#the-client-for-applications), and becomes the default if the measurements say so. The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
 
 ## Status
 
@@ -60,11 +66,45 @@ The agent will manage sites and releases locally. Only Pitu will face the intern
 - HTTPS with automatic certificates over ACME HTTP-01, or with your own from disk. Both are replaced without closing connections.
 - Request checks that refuse malformed or ambiguous requests, tested with hostile input and fuzzing in CI.
 - A configuration check that names the line and column, and a reload that keeps connections open.
+- Quiet connections that give their memory back.
 - Limits on size, time and connections, and requests that wait while an application restarts.
 
-Certificates over port 443 and release switches come next. The [roadmap](docs/roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
+Certificates over port 443 and release switches come next. PHP-FPM follows in phase 2 ([#39](https://github.com/sokmo-io/pitu/issues/39)). The [roadmap](docs/roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
 
-Pitu is built on [hyper](https://hyper.rs) and uses [rustls](https://github.com/rustls/rustls) for TLS. [RFC 0002](docs/rfcs/0002-engine.md) explains the choice. Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the name.
+Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the name.
+
+## Measured so far
+
+Pitu against nginx 1.30.9 as an HTTPS proxy, on 23 December 2026. Each has one processor of a small shared server (2 vCPU, 4 GB, Ubuntu). The last column is an experiment and **not part of Pitu yet**: the same Pitu with the first part of [`pitu-http`](#pitu-http).
+
+| Requests a second, 1 KB answers | nginx | Pitu today | With our own client |
+| --- | ---: | ---: | ---: |
+| HTTP/1.1, 16 connections | 16,186 | **18,944** | 18,411 |
+| HTTP/2, 8 connections with 8 requests each | 16,395 | 19,024 | **24,480** |
+| HTTP/2, 1,000 busy connections | 9,358 | 7,315 | **9,851** |
+
+| Memory in MiB | nginx | Pitu today | With our own client |
+| --- | ---: | ---: | ---: |
+| 400 sites, no connection | 33.2 | **5.8** | **5.8** |
+| 5,000 quiet HTTP/1.1 connections | 82.5 | 54.4 | **52.4** |
+| 5,000 quiet HTTP/2 connections | **109.6** | 149.0 | 141.3 |
+| HTTP/2, 1,000 busy connections | 49.8 | 69.1 | **41.6** |
+
+Over all 12 speed cases Pitu reaches 108% of nginx, and the experiment 118%. Ten reloads under load closed 1,000 connections in nginx and none in Pitu.
+
+**Where Pitu is behind:** with 1,000 busy HTTP/2 connections, in memory for quiet HTTP/2 connections and slow clients, and with 100 KB answers over HTTP/2 (91% of nginx). Pitu also does less than nginx today, for example it writes no access log. Runs on a shared server differ by 10% to 40%, so small differences mean nothing. [All cases, ranges and the method](docs/research/engine-prototypes.md#https-against-nginx-and-apache) are public, with Apache beside them, and so is the [raw output](bench/results).
+
+## pitu-http
+
+Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, and [RFC 0002](docs/rfcs/0002-engine.md) explains that choice. A proxy needs only part of what hyper does. With 1,000 busy HTTP/2 connections, half of the memory goes into the client that talks to the application. So we build an engine of our own, `pitu-http`, as a crate in this repository.
+
+| Part | What it does | State |
+| --- | --- | --- |
+| 1. Client | HTTP/1.1 from Pitu to the application | Works with [a setting](docs/configuration.md#the-client-for-applications), to be measured ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
+| 2. HTTP/1.1 server | Requests from visitors | Decided after part 1 is in use |
+| 3. HTTP/2 server | Frames, header compression and flow control | Decided after part 2 |
+
+A part stays only if it is measured to be worth it: at least 10% more requests or 20% less memory in its main case, and no other case clearly worse. hyper stays the default until then, and one setting goes back to it. Encryption stays with [rustls](https://github.com/rustls/rustls) and sockets with [tokio](https://tokio.rs). [RFC 0003](docs/rfcs/0003-pitu-http.md) has the design, the limits and the tests each part must pass.
 
 ## Try it
 
@@ -89,6 +129,7 @@ Sokmo will let you choose between Caddy, nginx and Pitu ([sokmo#52](https://gith
 - [ ] Passthrough for WebSockets and server-sent events (SSE), with no buffering of the event stream.
 - [ ] Routing by host and alias, the `www` redirect, and a fallback for unknown hosts.
 - [ ] Reverse proxy to each site's port on loopback, with the original client address and protocol forwarded.
+- [ ] PHP sites through PHP-FPM, with a PHP version for each site.
 - [ ] Trusted proxies per site, including Cloudflare ranges, with untrusted forwarding headers replaced.
 - [ ] gzip and zstd, request size limits, and timeouts per site.
 - [ ] Access logs in the format the Sokmo panel reads today.
@@ -96,7 +137,7 @@ Sokmo will let you choose between Caddy, nginx and Pitu ([sokmo#52](https://gith
 
 ### Performance against nginx and Caddy
 
-Measured on the same server (2 vCPU, 4 GB, Ubuntu 26.04) with equivalent configurations. The scenarios, tools and method are in [Benchmarks](docs/benchmarks.md); every figure is a target until a published run says otherwise.
+To be measured on one server (2 vCPU, 4 GB, Ubuntu 26.04) with load from a second machine and equivalent configurations. The scenarios, tools and method are in [Benchmarks](docs/benchmarks.md). These are targets; what we have so far is under [Measured so far](#measured-so-far).
 
 | Metric | Target for Pitu |
 | --- | --- |

@@ -1,0 +1,384 @@
+//! Requests to an application through [`pitu_http`], which `application_client`
+//! turns on.
+//!
+//! The task that serves the client does all the work. Only an application that
+//! answers before it has the whole request gets a task of its own, because then
+//! both directions have to go on, whatever the client takes.
+
+use std::cell::RefCell;
+use std::future::poll_fn;
+use std::io::{self, IoSlice};
+use std::pin::Pin;
+use std::sync::{Arc, PoisonError};
+use std::task::{Context, Poll, ready};
+use std::time::Duration;
+
+use http::{Request, Response, StatusCode, Version};
+use http_body_util::Full;
+use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::ext::ReasonPhrase;
+use pitu_http::answer::Reason;
+use pitu_http::{Connection, Error, Idle, Settings, Stage};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep};
+
+use super::tunnel::Tunnel;
+use super::{Agreed, Answer, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Transfer, Upload};
+use super::{amount, overdue, seconds};
+use crate::config::{ApplicationClient, Site};
+use crate::forwarding::{name_websocket, strip_hop_by_hop};
+use crate::load::Taken;
+use crate::watch::Alarm;
+
+type Exchange = pitu_http::Exchange<Socket, Upload<Incoming>>;
+
+thread_local! {
+    /// The unused connections of this core, by the port of the application. A task
+    /// looks after them for as long as there are any.
+    static UNUSED: RefCell<Option<Idle<u16, Socket>>> = const { RefCell::new(None) };
+}
+
+/// Every core may keep this many unused connections, also where `max_connections` is
+/// lower than that for each core.
+const FEW: usize = 4;
+
+/// A socket to an application that is counted for as long as it is open.
+#[derive(Debug)]
+pub(super) struct Socket {
+    stream: TcpStream,
+    _place: Taken,
+}
+
+impl AsyncRead for Socket {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for Socket {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        parts: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write_vectored(cx, parts)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+impl Gateway {
+    /// Send a request to the application of a site and wait for the head of its
+    /// response. `agreed` is there if the client asks for a WebSocket.
+    pub(super) async fn exchange(
+        self: &Arc<Self>,
+        mut request: Request<Upload<Incoming>>,
+        site: &Site,
+        many: bool,
+        agreed: Option<&Agreed>,
+    ) -> Result<Response<Answer>, Failure> {
+        if agreed.is_some() {
+            name_websocket(request.headers_mut());
+        }
+        let settings = Settings {
+            // HTTP/2 remembers header values for as long as the connection is open,
+            // and each one would keep a whole buffer.
+            separate_values: many,
+            ..Settings::default()
+        };
+        let transfer = Arc::clone(&request.body().transfer);
+        let (mut exchange, head) = loop {
+            let unused = with_unused(|unused| unused.take(&site.port)).flatten();
+            let reused = unused.is_some();
+            let connection = match unused {
+                Some(connection) => connection,
+                None => self.dial(site).await?,
+            };
+            transfer.moved();
+            let exchange = connection.send(request, settings);
+            // On the heap, because every future on the way would keep room for it.
+            let mut exchange = Box::new(exchange.map_err(|_| Failure::Broken)?);
+            let mut alarm = Alarm::default();
+            let head = poll_fn(|cx| {
+                if let Poll::Ready(head) = exchange.poll_head(cx) {
+                    return Poll::Ready(Ok(head));
+                }
+                let (limit, failure) = overdue(exchange.stage(), &site.limits);
+                ready!(alarm.poll(cx, transfer.progress().since + limit));
+                Poll::Ready(Err(failure))
+            });
+            match head.await? {
+                Ok(head) => break (exchange, head),
+                // The application closed an unused connection. Nothing of the
+                // request left, or this would not give it back.
+                Err(_) => match exchange.into_request().filter(|_| reused) {
+                    Some(unsent) => request = unsent,
+                    None => {
+                        return Err(transfer.cut().map_or(Failure::Broken, Failure::Client));
+                    }
+                },
+            }
+        };
+
+        let idle = seconds(site.limits.stream_idle_seconds);
+        let mut response = head;
+        strip_hop_by_hop(response.headers_mut());
+        *response.version_mut() = Version::HTTP_11;
+        if let Some(reason) = response.extensions_mut().remove::<Reason>() {
+            // Both allow the same characters.
+            if let Ok(reason) = ReasonPhrase::try_from(reason.as_bytes()) {
+                response.extensions_mut().insert(reason);
+            }
+        }
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            // `exchange` refuses this answer if nobody asked for it.
+            let (Some(agreed), Some((socket, unread))) = (agreed, exchange.into_tunnel()) else {
+                return Err(Failure::Broken);
+            };
+            name_websocket(response.headers_mut());
+            let tunnel = Box::new(Tunnel::new(socket, unread, idle));
+            *agreed.lock().unwrap_or_else(PoisonError::into_inner) = Some(tunnel);
+            return Ok(response.map(|()| Answer::Text(Full::default())));
+        }
+        if exchange.stage() == Stage::Sent {
+            let gateway = Arc::clone(self);
+            let port = site.port;
+            return Ok(response.map(|()| {
+                Answer::Own(Own {
+                    exchange,
+                    gateway,
+                    port,
+                })
+            }));
+        }
+        let announced = exchange.size_hint();
+        if exchange.is_end_stream() {
+            tokio::spawn(async move { finish(&mut exchange, &transfer, idle).await });
+            return Ok(response.map(|()| Answer::Text(Full::default())));
+        }
+        let (parts, next) = mpsc::channel(1);
+        tokio::spawn(both_ways(exchange, transfer, idle, parts));
+        Ok(response.map(|()| {
+            Answer::Early(EarlyAnswer {
+                next,
+                size: announced,
+            })
+        }))
+    }
+
+    /// Open a connection to the application.
+    async fn dial(&self, site: &Site) -> Result<Connection<Socket>, Failure> {
+        let stream = self.open(site).await?;
+        // Unused connections must not push the open files over the limit.
+        let most = amount(self.view.current().server().connections());
+        if self.load.upstreams.count() >= most {
+            with_unused(Idle::evict);
+        }
+        let place = self.load.upstreams.take(usize::MAX);
+        let place = place.ok_or(Failure::Unreachable)?;
+        Ok(Connection::new(Socket {
+            stream,
+            _place: place,
+        }))
+    }
+
+    /// Keep a connection for the next request on this core.
+    fn keep(self: &Arc<Self>, port: u16, connection: Connection<Socket>) {
+        let most = amount(self.view.current().server().connections());
+        // Other cores have so many that all together are too many. They close some
+        // at their next check.
+        if self.load.upstreams.count() > most {
+            return;
+        }
+        let share = (most / self.load.cores.len()).max(FEW);
+        let first = UNUSED.try_with(|unused| {
+            let mut unused = unused.borrow_mut();
+            let first = unused.is_none();
+            let unused = unused.get_or_insert_with(|| Idle::new(share));
+            unused.limit(share);
+            unused.put(port, Instant::now(), connection);
+            first
+        });
+        if first == Ok(true) {
+            tokio::spawn(Arc::clone(self).tidy(Tidying));
+        }
+    }
+
+    /// Close unused connections that nobody needs, until there are none.
+    async fn tidy(self: Arc<Self>, _tidying: Tidying) {
+        loop {
+            sleep(IDLE_CHECK).await;
+            let revision = self.view.current();
+            let server = revision.server();
+            let own = server.application_client == ApplicationClient::PituHttp;
+            let sites = &revision.config().sites;
+            let wanted = |port: &u16| own && sites.iter().any(|site| site.port == *port);
+            let now = Instant::now();
+            let left = with_unused(|unused| {
+                unused.tidy(now.checked_sub(IDLE_LIMIT).unwrap_or(now), wanted);
+                let most = amount(server.connections());
+                while self.load.upstreams.count() > most && unused.evict() {}
+                unused.len()
+            });
+            if left.unwrap_or(0) == 0 {
+                return;
+            }
+        }
+    }
+}
+
+fn with_unused<T>(act: impl FnOnce(&mut Idle<u16, Socket>) -> T) -> Option<T> {
+    let act = |unused: &RefCell<Option<_>>| unused.borrow_mut().as_mut().map(act);
+    UNUSED.try_with(act).ok().flatten()
+}
+
+/// Belongs to the task that looks after the unused connections. When that ends, also
+/// because its core stops, there are none any more.
+struct Tidying;
+
+impl Drop for Tidying {
+    fn drop(&mut self) {
+        let _ = UNUSED.try_with(RefCell::take);
+    }
+}
+
+/// The body of an answer that came after the whole request was sent.
+pub(super) struct Own {
+    exchange: Box<Exchange>,
+    gateway: Arc<Gateway>,
+    port: u16,
+}
+
+impl Own {
+    /// Keep the connection for another request, if it is still good.
+    pub(super) fn give_back(self) {
+        if let Some(connection) = self.exchange.into_connection() {
+            self.gateway.keep(self.port, connection);
+        }
+    }
+}
+
+impl Body for Own {
+    type Data = Bytes;
+    type Error = Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Error>>> {
+        Pin::new(&mut *self.exchange).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.exchange.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.exchange.size_hint()
+    }
+}
+
+/// The body of an answer that came while the request was still on its way.
+pub(super) struct EarlyAnswer {
+    next: mpsc::Receiver<Result<Bytes, Error>>,
+    /// What is left, as far as the application announced it.
+    size: SizeHint,
+}
+
+impl Body for EarlyAnswer {
+    type Data = Bytes;
+    type Error = Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Error>>> {
+        let part = ready!(self.next.poll_recv(cx));
+        if let (Some(Ok(part)), Some(left)) = (&part, self.size.exact()) {
+            let part = u64::try_from(part.len()).unwrap_or(u64::MAX);
+            self.size.set_exact(left.saturating_sub(part));
+        }
+        Poll::Ready(part.map(|part| part.map(Frame::data)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.size.exact() == Some(0)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.size
+    }
+}
+
+/// Send the rest of a request, and hand over the answer as fast as the client takes
+/// it. An application may wait for the one before it goes on with the other.
+///
+/// An error drops the exchange, which closes the connection. So does a client that
+/// left before the end of the answer.
+async fn both_ways(
+    mut exchange: Box<Exchange>,
+    transfer: Arc<Transfer>,
+    idle: Duration,
+    parts: mpsc::Sender<Result<Bytes, Error>>,
+) {
+    while !exchange.is_end_stream() {
+        let place = tokio::select! {
+            place = parts.reserve() => place,
+            sent = exchange.upload(), if exchange.stage() != Stage::Sent => {
+                let Err(error) = sent else { continue };
+                drop(exchange);
+                let _ = parts.send(Err(error)).await;
+                return;
+            }
+        };
+        let Ok(place) = place else { return };
+        let part = tokio::select! {
+            part = exchange.data() => part,
+            () = parts.closed() => return,
+        };
+        match part {
+            Some(Ok(part)) => place.send(Ok(part)),
+            Some(Err(error)) => return place.send(Err(error)),
+            None => break,
+        }
+    }
+    drop(parts);
+    finish(&mut exchange, &transfer, idle).await;
+}
+
+/// Let the application read the rest of a request that it answered already, for as
+/// long as it takes a part of it every `idle`.
+async fn finish(exchange: &mut Exchange, transfer: &Transfer, idle: Duration) {
+    let mut alarm = Alarm::default();
+    poll_fn(|cx| {
+        if exchange.poll_upload(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        alarm.poll(cx, transfer.progress().since + idle)
+    })
+    .await;
+}

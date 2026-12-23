@@ -1,7 +1,6 @@
 //! HTTP/2: the same requests are refused as over HTTP/1.1, and the same limits
 //! hold.
 
-use std::fs;
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::mpsc::channel;
@@ -15,7 +14,9 @@ use crate::frames::{
     REFUSED_STREAM, RESET, block, fields, frame,
 };
 use crate::secure::{Certificates, Client};
-use crate::support::{App, Bystander, PATIENCE, Proxy, Wire, eventually, header, site};
+use crate::support::{
+    App, Bystander, PATIENCE, Proxy, Wire, eventually, header, site, write_config,
+};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -704,7 +705,7 @@ fn a_reload_changes_open_connections_without_closing_them() {
     let mut http2 = Http2::open(&client, &proxy);
     assert_eq!(http2.status(&fields("GET", "/old")), Some(200));
     let file = certificates.path().join("next.toml");
-    fs::write(&file, site(new.port, "")).unwrap();
+    write_config(&file, &site(new.port, ""));
     certificates.issue("example.com", &["example.com"]);
     proxy.live.reload(&file).unwrap();
     assert_eq!(http2.status(&fields("GET", "/new")), Some(200));

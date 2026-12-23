@@ -11,7 +11,7 @@ use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Request, Uri, Version};
 use pitu::acme::Challenges;
 use pitu::config::{Config, Site};
-use pitu::forwarding::Peer;
+use pitu::forwarding::{Peer, is_websocket};
 use pitu::proxy::{Action, Https, decide};
 use pitu::request::MOST_HEADERS;
 use pitu::routing::{Route, Router};
@@ -145,6 +145,19 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
                 assert!(site.hosts().any(|host| host == claim));
             }
             check_forwarded(&before.headers, &request.headers, &claims[0]);
+            if is_websocket(&before) {
+                assert!(before.method == "GET" && before.version == Version::HTTP_11);
+                assert_eq!(count(&before.headers, "upgrade"), 1);
+                let named = before.headers.get_all("connection").iter();
+                let named = named.map(|value| value.as_bytes().to_ascii_lowercase());
+                assert!(
+                    named
+                        .into_iter()
+                        .any(|value| value.windows(7).any(|part| part == b"upgrade"))
+                );
+                // The answer depends on what the client said, not on what is left of it.
+                assert!(!is_websocket(&request));
+            }
             let once = request.headers.clone();
             // The limit is for the client's headers, before Pitu adds its own.
             if once.len() <= MOST_HEADERS {
@@ -237,7 +250,7 @@ fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str) {
                 assert!(value.ends_with("\";proto=https"));
                 assert_eq!(value.matches(['"', ';', ',']).count(), 6);
             }
-            "connection" | "upgrade" | "te" | "transfer-encoding" | "x-real-ip"
+            "connection" | "upgrade" | "expect" | "te" | "transfer-encoding" | "x-real-ip"
             | "cf-connecting-ip" => panic!("{name} was forwarded"),
             "content-length" => assert_eq!(name.as_str(), "content-length"),
             other => {

@@ -1,6 +1,6 @@
 # RFC 0002 — hyper as Pitu's engine
 
-**Accepted** on 22 December 2026 by the project owner · [Tracking issue](https://github.com/sokmo-io/sokmo/issues/55) · [Evidence](../research/engine-prototypes.md) · Settles the engine question in [RFC 0001](0001-pitu.md#engine)
+**Accepted** on 22 December 2026 by the project owner · [Tracking issue](https://github.com/sokmo-io/sokmo/issues/55) · [Evidence](../research/engine-prototypes.md) · Settles the engine question in [RFC 0001](0001-pitu.md#engine) · [RFC 0003](0003-pitu-http.md) replaces hyper one part at a time
 
 ## Problem
 
