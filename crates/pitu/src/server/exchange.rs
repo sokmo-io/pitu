@@ -124,7 +124,10 @@ impl Gateway {
             let mut exchange = Box::new(exchange.map_err(|_| Failure::Broken)?);
             let mut alarm = Alarm::default();
             let head = poll_fn(|cx| {
-                if let Poll::Ready(head) = exchange.poll_head(cx) {
+                let head = advance(&mut exchange, &transfer, cx, |exchange, cx| {
+                    exchange.poll_head(cx)
+                });
+                if let Poll::Ready(head) = head {
                     return Poll::Ready(Ok(head));
                 }
                 let (limit, failure) = overdue(exchange.stage(), &site.limits);
@@ -346,9 +349,15 @@ async fn both_ways(
     parts: mpsc::Sender<Result<Bytes, Error>>,
 ) {
     while !exchange.is_end_stream() {
+        let uploading = exchange.stage() != Stage::Sent;
+        let upload = poll_fn(|cx| {
+            advance(&mut exchange, &transfer, cx, |exchange, cx| {
+                exchange.poll_upload(cx)
+            })
+        });
         let place = tokio::select! {
             place = parts.reserve() => place,
-            sent = exchange.upload(), if exchange.stage() != Stage::Sent => {
+            sent = upload, if uploading => {
                 let Err(error) = sent else { continue };
                 drop(exchange);
                 let _ = parts.send(Err(error)).await;
@@ -356,8 +365,13 @@ async fn both_ways(
             }
         };
         let Ok(place) = place else { return };
+        let data = poll_fn(|cx| {
+            advance(&mut exchange, &transfer, cx, |exchange, cx| {
+                exchange.poll_data(cx)
+            })
+        });
         let part = tokio::select! {
-            part = exchange.data() => part,
+            part = data => part,
             () = parts.closed() => return,
         };
         match part {
@@ -370,12 +384,34 @@ async fn both_ways(
     finish(&mut exchange, &transfer, idle).await;
 }
 
+/// Poll an exchange. It can ask the body for more while it still has bytes, and then
+/// the application may not take them. That time is not the client's.
+pub(super) fn advance<S, B, T>(
+    exchange: &mut pitu_http::Exchange<S, Upload<B>>,
+    transfer: &Transfer,
+    cx: &mut Context<'_>,
+    poll: impl FnOnce(&mut pitu_http::Exchange<S, Upload<B>>, &mut Context<'_>) -> Poll<T>,
+) -> Poll<T>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    B: Body<Data = Bytes> + Unpin,
+{
+    let polled = poll(exchange, cx);
+    if exchange.stage() == Stage::Sending {
+        transfer.held();
+    }
+    polled
+}
+
 /// Let the application read the rest of a request that it answered already, for as
 /// long as it takes a part of it every `idle`.
 async fn finish(exchange: &mut Exchange, transfer: &Transfer, idle: Duration) {
     let mut alarm = Alarm::default();
     poll_fn(|cx| {
-        if exchange.poll_upload(cx).is_ready() {
+        let sent = advance(exchange, transfer, cx, |exchange, cx| {
+            exchange.poll_upload(cx)
+        });
+        if sent.is_ready() {
             return Poll::Ready(());
         }
         alarm.poll(cx, transfer.progress().since + idle)

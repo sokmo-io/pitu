@@ -25,6 +25,8 @@ const PATIENCE: Duration = Duration::from_secs(20);
 /// What a visitor does next.
 #[derive(Debug, Clone)]
 enum Part {
+    /// Nothing now, and something in the next turn of the task.
+    Turn,
     Data(&'static [u8]),
     Trailers,
     /// Nothing more for now, and nobody says when.
@@ -56,13 +58,17 @@ impl Body for Visitor {
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
+        cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, &'static str>>> {
         let next = self.parts.pop_front().or(self.endless.map(Part::Data));
         let frame = match next {
             None => return Poll::Ready(None),
             Some(Part::Silence) => {
                 self.parts.push_front(Part::Silence);
+                return Poll::Pending;
+            }
+            Some(Part::Turn) => {
+                cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
             Some(Part::Break) => return Poll::Ready(Some(Err("the visitor left"))),
@@ -435,13 +441,26 @@ fn parts_that_are_there_leave_together_and_none_waits_for_the_next() {
         ),
         // Eight parts at once, however small they are, and then the error.
         (vec![small.clone(); 10], vec![16, 4]),
-        (vec![small, data, Part::Silence], vec![FRAME.len() + 2]),
+        (
+            vec![small, data.clone(), Part::Silence],
+            vec![FRAME.len() + 2],
+        ),
         (vec![Part::Silence], vec![0]),
+        // One part in each turn, as over HTTP/1.1. The first leaves with the head, and
+        // a turn without a part is the end of the others' patience.
+        (
+            [&[&data; 5][..], &[&data, &Part::Turn], &[&data]]
+                .concat()
+                .into_iter()
+                .flat_map(|part| [part.clone(), Part::Turn])
+                .collect(),
+            vec![FRAME.len(), 4 * FRAME.len(), FRAME.len(), FRAME.len()],
+        ),
         (vec![Part::Break], vec![0]),
     ] {
         let app = Writes::default();
         let seen = Arc::clone(&app.seen);
-        let mut exchange = post(app, Some(6 * FRAME.len()), Visitor::new(&parts));
+        let mut exchange = post(app, Some(7 * FRAME.len()), Visitor::new(&parts));
         let _ = run(exchange.head());
         let seen = seen.lock().unwrap();
         let head = seen[0].windows(4).position(|part| part == b"\r\n\r\n");

@@ -1,0 +1,13 @@
+h1:1up100:16:1     pitu-a71b@hyper          4838/s  205.2 us  p50 3.23 p99 5.06 ms     6.0 MiB  busy 99%, load 84%  failed 0  runs 16
+h1:1up100:16:1     pitu-a71b@pitu-http      5595/s  172.7 us  p50 2.83 p99 4.58 ms     5.9 MiB  busy 98%, load 90%  failed 0  runs 16  rps 113.6% (110.5–114.9)  core_us 86.2% (85.7–89.5)  p50 89.0% (86.7–91.4)  p99 91.8% (85.9–95.2)  mem 97.5% (95.9–98.3)
+h1:1up100:16:1     nginx                    2714/s  367.7 us  p50 5.12 p99 44.03 ms    12.9 MiB  busy 100%, load 50%  failed 0  runs 16  rps 53.8% (52.1–55.1)  core_us 187.3% (183.5–193.3)  p50 162.5% (159.6–171.4)  p99 849.4% (809.4–899.9)  mem 215.0% (208.1–215.0)
+h1:1up100:16:1     1 disturbed runs do not count
+h2:1up100:8:8      pitu-a71b@hyper          4742/s  209.9 us  p50 13.44 p99 18.43 ms    12.6 MiB  busy 100%, load 80%  failed 0  runs 16
+h2:1up100:8:8      pitu-a71b@pitu-http      5086/s  194.9 us  p50 12.42 p99 16.90 ms    10.0 MiB  busy 100%, load 84%  failed 0  runs 16  rps 106.3% (104.6–108.4)  core_us 93.5% (91.6–95.9)  p50 93.1% (92.1–96.0)  p99 93.7% (89.2–100.0)  mem 78.8% (75.6–80.3)
+h2:1up100:8:8      nginx                    2592/s  383.7 us  p50 22.40 p99 66.56 ms    14.3 MiB  busy 100%, load 52%  failed 0  runs 16  rps 54.8% (51.8–56.0)  core_us 182.3% (178.6–193.7)  p50 166.8% (160.0–179.2)  p99 360.8% (352.6–376.8)  mem 113.1% (109.6–115.4)
+h2:1up100:8:8      3 disturbed runs do not count
+h2:1:1000:1        pitu-a71b@hyper          9937/s  100.4 us  p50 99.33 p99 120.83 ms    60.2 MiB  busy 100%, load 50%  failed 0  runs 16
+h2:1:1000:1        pitu-a71b@pitu-http     13090/s   76.2 us  p50 74.75 p99 89.60 ms    33.7 MiB  busy 100%, load 58%  failed 0  runs 16  rps 136.6% (126.1–141.6)  core_us 73.4% (70.6–79.1)  p50 72.9% (70.4–78.9)  p99 74.1% (71.7–77.7)  mem 56.3% (47.1–58.4)
+h2:1:1000:1        nginx                   11914/s   83.9 us  p50 51.20 p99 65.79 ms    51.9 MiB  busy 100%, load 66%  failed 0  runs 16  rps 117.5% (111.4–131.2)  core_us 85.0% (76.5–90.3)  p50 49.1% (32.5–68.9)  p99 55.7% (38.7–63.0)  mem 84.8% (72.2–89.9)
+h2:1:1000:1        1 disturbed runs do not count
+DONE

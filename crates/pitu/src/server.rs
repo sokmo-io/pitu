@@ -624,7 +624,6 @@ fn upload(
         body,
         left: site.limits.body_bytes(),
         pace: Pace::default(),
-        waiting_since: None,
         alarm: Alarm::default(),
         transfer: Arc::default(),
         watch: Arc::clone(watch),
@@ -692,6 +691,8 @@ struct Transfer {
 struct Progress {
     since: Instant,
     stage: Stage,
+    /// Since when Pitu waits for the client.
+    waiting: Option<Instant>,
 }
 
 /// How long this side may take, and whose fault it is after that. An open body has
@@ -710,6 +711,7 @@ impl Default for Transfer {
         let progress = Progress {
             since: Instant::now(),
             stage: Stage::Sending,
+            waiting: None,
         };
         Self {
             progress: Mutex::new(progress),
@@ -729,12 +731,23 @@ impl Transfer {
         *self.progress() = Progress {
             since: Instant::now(),
             stage: Stage::Sending,
+            waiting: None,
         };
     }
 
-    /// The application would take more, and the client has not sent it.
-    fn starved(&self) {
-        self.progress().stage = Stage::Receiving;
+    /// The application would take more, and the client has not sent it. Returns since
+    /// when.
+    fn starved(&self) -> Instant {
+        let mut progress = self.progress();
+        progress.stage = Stage::Receiving;
+        *progress.waiting.get_or_insert_with(Instant::now)
+    }
+
+    /// The application does not take what is there, so nobody waits for the client.
+    fn held(&self) {
+        let mut progress = self.progress();
+        progress.stage = Stage::Sending;
+        progress.waiting = None;
     }
 
     /// The request is complete, or was cut off.
@@ -742,6 +755,7 @@ impl Transfer {
         *self.progress() = Progress {
             since: Instant::now(),
             stage: Stage::Sent,
+            waiting: None,
         };
         self.done.notify_one();
     }
@@ -753,7 +767,7 @@ impl Transfer {
     /// Wait until the request is complete or cut off, or nothing moved for `idle`.
     async fn settled(&self, idle: Duration) {
         loop {
-            let Progress { since, stage } = *self.progress();
+            let Progress { since, stage, .. } = *self.progress();
             let deadline = since + idle;
             if stage == Stage::Sent || Instant::now() >= deadline {
                 return;
@@ -768,7 +782,7 @@ impl Transfer {
     /// Wait until one side takes too long.
     async fn overdue(&self, limits: &Limits) -> Failure {
         loop {
-            let Progress { since, stage } = *self.progress();
+            let Progress { since, stage, .. } = *self.progress();
             let (limit, failure) = overdue(stage, limits);
             let deadline = since + limit;
             if Instant::now() >= deadline {
@@ -788,8 +802,6 @@ struct Upload<B> {
     /// Bytes that may still follow.
     left: u64,
     pace: Pace,
-    /// Since when Pitu waits for the client.
-    waiting_since: Option<Instant>,
     alarm: Alarm,
     transfer: Arc<Transfer>,
     watch: Arc<Watch>,
@@ -812,10 +824,7 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let this = self.get_mut();
         let Poll::Ready(frame) = poll_data(&mut this.body, cx) else {
-            let since = *this.waiting_since.get_or_insert_with(|| {
-                this.transfer.starved();
-                Instant::now()
-            });
+            let since = this.transfer.starved();
             ready!(this.alarm.poll(cx, since + this.pace.credit()));
             return Poll::Ready(Some(Err(this.cut(Cut::TooSlow))));
         };
@@ -825,7 +834,7 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
             None => return Poll::Ready(None),
         };
         let bytes = frame.data_ref().map_or(0, Bytes::len);
-        let waited = this.waiting_since.take();
+        let waited = this.transfer.progress().waiting.take();
         this.pace.arrived(
             waited.map_or(Duration::ZERO, |since| since.elapsed()),
             bytes,
@@ -1130,7 +1139,6 @@ mod tests {
             body,
             left: limit,
             pace: Pace::default(),
-            waiting_since: None,
             alarm: Alarm::default(),
             transfer: Arc::default(),
             watch: Arc::new(Watch::new(&Settings::default())),
@@ -1186,6 +1194,44 @@ mod tests {
             assert!(body.frame().await.unwrap().is_ok());
         }
         assert_eq!(body.transfer.cut(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bytes_that_wait_for_a_slow_application_are_not_held_against_the_client() {
+        // The first part arrives after a second. The application reads it after 40,
+        // and has the time of the client to wait for the second one from there.
+        for (second, expected) in [(45, None), (59, None), (65, Some(Cut::TooSlow))] {
+            let body = Trickle {
+                next: Box::pin(sleep(SECOND)),
+                ..Trickle::new(100, SECOND * (second - 1), 2)
+            };
+            let body = upload(body, u64::MAX);
+            let transfer = Arc::clone(&body.transfer);
+            let (near, mut far) = tokio::io::duplex(64);
+            let request = Request::post("/").header("host", "a");
+            let request = request.header("content-length", 200).body(body).unwrap();
+            let connection = pitu_http::Connection::new(near);
+            let mut exchange = connection
+                .send(request, pitu_http::Settings::default())
+                .unwrap();
+            let sending = poll_fn(|cx| {
+                exchange::advance(&mut exchange, &transfer, cx, |exchange, cx| {
+                    exchange.poll_upload(cx)
+                })
+            });
+            let start = Instant::now();
+            let reading = async {
+                sleep(SECOND * 40).await;
+                tokio::io::copy(&mut far, &mut tokio::io::sink()).await
+            };
+            tokio::select! {
+                sent = sending => assert_eq!(sent.is_ok(), expected.is_none()),
+                _ = reading => unreachable!("the connection is open"),
+            }
+            assert_eq!(transfer.cut(), expected);
+            // One of its 20 seconds went into the first part, which earned 0.2 back.
+            assert_eq!(start.elapsed().as_secs(), u64::from(second.min(59)));
+        }
     }
 
     #[tokio::test(start_paused = true)]

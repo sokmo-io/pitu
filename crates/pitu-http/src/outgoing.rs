@@ -15,14 +15,22 @@ use tokio::io::AsyncWrite;
 
 use crate::Error;
 
-/// Parts of a body with a length leave together if they are there already, up to
-/// this many and until they have this many bytes. Each write is a system call and
-/// wakes the application, and HTTP/2 delivers an upload in parts of 16 KiB.
+/// Parts of a body with a length leave together, up to this many and until they
+/// have this many bytes. Each write is a system call and can wake the application,
+/// and an upload arrives in parts of 16 KiB.
 const PARTS: usize = 8;
 const TOGETHER: usize = 64 * 1024;
 const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
 const CHUNK_END: &[u8] = b"\r\n";
 const CHUNK_END_AND_LAST: &[u8] = b"\r\n0\r\n\r\n";
+
+/// When the parts of a body leave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    Now,
+    /// After one more look at the body, when other tasks had a turn.
+    NextTurn,
+}
 
 /// Parts of a body that nobody sent, because the connection was of no use. They
 /// travel in the extensions of the request that the caller gets back.
@@ -43,6 +51,7 @@ pub(crate) struct Outgoing<B> {
     body: Option<B>,
     /// Bytes that the body still has to deliver. `None` stands for chunks.
     left: Option<u64>,
+    leaving: Leaving,
     /// Why the body ends too early. The parts before that leave first.
     broken: Option<Error>,
     /// The last chunk is written or among the bytes that go out next.
@@ -101,6 +110,7 @@ impl<B> Outgoing<B> {
             tail: b"",
             body: Some(body),
             left: left.map(|left| left.saturating_sub(ready)),
+            leaving: Leaving::Now,
             broken: None,
             ended: false,
             unflushed: false,
@@ -110,7 +120,7 @@ impl<B> Outgoing<B> {
 
     /// Bytes wait for the application to take them.
     pub fn is_blocked(&self) -> bool {
-        self.has_bytes() || self.unflushed
+        (self.has_bytes() && self.leaving == Leaving::Now) || self.unflushed
     }
 
     /// Nothing is left to do, because everything was sent or the rest was given up.
@@ -215,6 +225,10 @@ where
     }
 
     /// Get what the body has by now. Only for when no bytes are left.
+    ///
+    /// Over HTTP/1.1 the next part is read only after somebody took the one before.
+    /// So as long as each look brings a part, there is another look, in the next turn
+    /// of this task. Nothing ever waits for the client.
     pub fn poll_parts(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
         if let Some(error) = self.broken.take() {
             return Poll::Ready(Err(error));
@@ -222,13 +236,16 @@ where
         if self.left.is_none() {
             return self.poll_chunk(cx);
         }
-        let mut size = 0;
+        self.leaving = Leaving::Now;
+        let mut size: usize = self.parts.iter().map(Bytes::len).sum();
+        let mut news = false;
         while self.left != Some(0) && size < TOGETHER && self.parts.len() < PARTS {
             match self.poll_part(cx) {
                 Poll::Ready(Ok(Some(part))) if part.is_empty() => break,
                 Poll::Ready(Ok(Some(part))) => {
                     size += part.len();
                     self.parts.push_back(part);
+                    news = true;
                 }
                 Poll::Ready(Ok(None)) => break,
                 // What came before it still leaves.
@@ -237,6 +254,12 @@ where
                     break;
                 }
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                // The head does not wait, so that the application can start.
+                Poll::Pending if news && self.written == self.framing.len() => {
+                    self.leaving = Leaving::NextTurn;
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 Poll::Pending if size > 0 => break,
                 Poll::Pending => return Poll::Pending,
             }

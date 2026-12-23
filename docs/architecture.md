@@ -15,7 +15,7 @@ flowchart LR
     route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-The client [`pitu-http`](rfcs/0003-pitu-http.md) works with [a setting](configuration.md#the-client-for-applications), and hyper stays the default: [measured](rfcs/0003-pitu-http.md#result-for-part-1), `pitu-http` is faster and smaller in most cases, but slower with uploads over HTTP/1.1.
+The client [`pitu-http`](rfcs/0003-pitu-http.md) works with [a setting](configuration.md#the-client-for-applications), and hyper is still the default: [measured](rfcs/0003-pitu-http.md#result-for-part-1), `pitu-http` is faster or level and needs less memory under load, but one case missed the limit.
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
