@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [request, config, certificate, answer, chunked, exchange]
+        target: [request, config, certificate, records, handshake, answer, chunked, exchange]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

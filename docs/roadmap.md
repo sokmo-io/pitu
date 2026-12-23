@@ -47,7 +47,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] Moving a server from Caddy to Pitu and back ([#30](https://github.com/sokmo-io/pitu/issues/30))
 - [ ] Wildcard hosts, DNS-01 and uploaded certificates ([#31](https://github.com/sokmo-io/pitu/issues/31))
 - [ ] Files from the public directory ([#32](https://github.com/sokmo-io/pitu/issues/32))
-- [ ] PHP sites through PHP-FPM, built in ([#39](https://github.com/sokmo-io/pitu/issues/39))
+- [ ] PHP sites through PHP-FPM, built in ([#39](https://github.com/sokmo-io/pitu/issues/39)). [What nginx and Apache reach](research/engine-prototypes.md#php-behind-nginx-and-apache) is measured
 - [ ] Active health checks and a status page ([#33](https://github.com/sokmo-io/pitu/issues/33))
 - [ ] Custom redirects ([#34](https://github.com/sokmo-io/pitu/issues/34))
 - [ ] Load balancers and Unix sockets ([#35](https://github.com/sokmo-io/pitu/issues/35))
@@ -58,9 +58,11 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 
 ## Phase 3: Beyond Caddy
 
-- [ ] Faster than nginx at proxying ([#9](https://github.com/sokmo-io/pitu/issues/9)). [So far](research/engine-prototypes.md#https-against-nginx-and-apache) with few connections, not with 1,000 over HTTP/2. A quiet HTTP/1.1 connection [needs less memory](research/engine-prototypes.md#quiet-connections-give-their-memory-back) than in nginx, one over HTTP/2 still needs more
+- [ ] Faster than nginx at proxying ([#9](https://github.com/sokmo-io/pitu/issues/9)). [So far](research/engine-prototypes.md#https-against-nginx-and-apache) with few connections, not with 1,000 over HTTP/2. A quiet HTTP/1.1 connection [needs less memory](research/engine-prototypes.md#quiet-connections-give-their-memory-back) than in nginx. Busy connections need more, up to eight times as much with large answers
 - [ ] `pitu-http`, an engine of our own that takes over from hyper [one part at a time](rfcs/0003-pitu-http.md), first the client that talks to the application ([#71](https://github.com/sokmo-io/pitu/issues/71))
-- [ ] Apache in the benchmarks, and a Benchmarks page on the website ([#68](https://github.com/sokmo-io/pitu/issues/68))
+- [ ] Apache in the benchmarks, and a Benchmarks page on the website ([#68](https://github.com/sokmo-io/pitu/issues/68)). The [common run](research/engine-prototypes.md#four-servers-in-one-run) of nginx, Pitu, Apache and Caddy is done, the page is not
+- [x] Memory goes back to the system after a load ([#70](https://github.com/sokmo-io/pitu/issues/70))
+- [x] Fuzz targets for TLS handshakes and records ([#73](https://github.com/sokmo-io/pitu/issues/73))
 - [ ] What nginx cannot do, or charges for ([#27](https://github.com/sokmo-io/pitu/issues/27))
 - [ ] Cached public responses, cleared by tag ([#51](https://github.com/sokmo-io/pitu/issues/51))
 - [ ] Numbers and controls for each site ([#38](https://github.com/sokmo-io/pitu/issues/38))

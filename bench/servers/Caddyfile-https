@@ -1,0 +1,29 @@
+# Caddy as a TLS proxy for one application, for the HTTPS comparison.
+# Settings that differ from Caddy's defaults say why.
+{
+	admin unix//run/pitu-bench/caddy.sock
+	# The certificate is the one of the other servers.
+	auto_https off
+	persist_config off
+	skip_install_trust
+	servers {
+		# No server here has HTTP/3 yet.
+		protocols h1 h2
+	}
+}
+
+https://example.com:8443 {
+	bind 127.0.0.1
+	tls /run/pitu-bench/certs/example.com.crt /run/pitu-bench/certs/example.com.key {
+		curves x25519 secp256r1
+	}
+	reverse_proxy 127.0.0.1:8001 {
+		# Caddy sets the other forwarding headers itself.
+		header_up X-Forwarded-Port 8443
+		# The default keeps 32 connections, and opens one for most requests here.
+		transport http {
+			keepalive_idle_conns_per_host 1024
+			keepalive 60s
+		}
+	}
+}

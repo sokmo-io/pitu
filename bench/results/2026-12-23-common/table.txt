@@ -1,0 +1,36 @@
+h1:1:16:1      nginx             14730/s (12806–15498)    67.4 us  p50    1.07  p99    1.58  p99.9    3.42 ms    12.2 MiB  failed 0  runs 5
+h1:1:16:1      apache             4165/s (3876–4810)   239.2 us  p50    3.49  p99    9.09  p99.9   16.13 ms    17.0 MiB  failed 0  runs 5  rps 29% (28–31)  core_us 345% (322–355)  mem 140% (139–143)
+h1:1:16:1      caddy              3513/s (3325–3706)   283.2 us  p50    3.84  p99   14.46  p99.9   18.69 ms    33.6 MiB  failed 0  runs 5  rps 24% (23–28)  core_us 416% (359–439)  mem 276% (274–278)
+h1:1:16:1      pitu-now          16606/s (16306–17769)    59.2 us  p50    0.94  p99    1.60  p99.9    2.66 ms     6.7 MiB  failed 0  runs 5  rps 115% (107–133)  core_us 86% (76–92)  mem 55% (55–56)
+h1:1:1000:1    nginx              9096/s (8460–9830)   109.9 us  p50   51.71  p99   73.73  p99.9 7012.35 ms    28.4 MiB  failed 0  runs 5
+h1:1:1000:1    apache             3312/s (3166–3784)   299.9 us  p50   72.70  p99 4521.98  p99.9 7667.71 ms   137.1 MiB  failed 0  runs 5  rps 38% (34–42)  core_us 263% (236–295)  mem 477% (389–604)
+h1:1:1000:1    caddy              3064/s (2854–3469)   324.6 us  p50  311.30  p99  430.08  p99.9  446.46 ms   166.1 MiB  failed 0  runs 5  rps 35% (31–38)  core_us 285% (263–320)  mem 596% (565–612)
+h1:1:1000:1    pitu-now           9936/s (8404–10435)   100.5 us  p50  100.35  p99  124.93  p99.9  130.05 ms    58.5 MiB  failed 0  runs 5  rps 113% (89–121)  core_us 88% (83–111)  mem 206% (197–222)
+h1:100:16:1    nginx              3107/s (2805–3373)   321.3 us  p50    4.86  p99    8.32  p99.9    9.86 ms    13.4 MiB  failed 0  runs 5
+h1:100:16:1    apache             1518/s (1300–1802)   658.8 us  p50    7.62  p99   34.30  p99.9   57.34 ms    16.9 MiB  failed 0  runs 5  rps 47% (43–58)  core_us 211% (173–229)  mem 125% (124–130)
+h1:100:16:1    caddy              1826/s (1750–1847)   544.9 us  p50    7.74  p99   21.25  p99.9   26.37 ms    33.7 MiB  failed 0  runs 5  rps 59% (52–66)  core_us 169% (153–192)  mem 251% (246–257)
+h1:100:16:1    pitu-now           4267/s (4171–4743)   221.1 us  p50    3.65  p99    5.63  p99.9    7.94 ms    11.0 MiB  failed 0  runs 5  rps 144% (131–149)  core_us 66% (63–72)  mem 82% (81–83)
+h1:100:1000:1  nginx              2856/s (2735–3144)   347.7 us  p50   96.26  p99  176.13  p99.9 7733.25 ms    28.0 MiB  failed 0  runs 5
+h1:100:1000:1  apache             1241/s (1093–1401)   804.6 us  p50   66.56  p99 5832.70  p99.9 8126.46 ms   169.2 MiB  failed 0  runs 5  rps 42% (38–51)  core_us 237% (197–259)  mem 516% (369–648)
+h1:100:1000:1  caddy              1672/s (1546–1854)   595.0 us  p50  606.21  p99  761.86  p99.9  778.24 ms   170.6 MiB  failed 0  runs 5  rps 59% (54–65)  core_us 170% (154–184)  mem 614% (509–655)
+h1:100:1000:1  pitu-now           3743/s (3617–4239)   266.0 us  p50  262.14  p99  311.30  p99.9  409.60 ms   215.4 MiB  failed 0  runs 5  rps 131% (126–144)  core_us 77% (70–79)  mem 747% (647–805)
+h2:1:8:8       nginx             14032/s (12716–14814)    71.1 us  p50    4.51  p99    6.21  p99.9    7.78 ms    12.9 MiB  failed 0  runs 4
+h2:1:8:8       apache             3342/s (3342–3342)   298.2 us  p50   17.41  p99   48.13  p99.9   66.56 ms    23.2 MiB  failed 0  runs 1  rps 24% (24–24)  core_us 418% (418–418)  mem 181% (181–181)
+h2:1:8:8       caddy              2246/s (1788–2704)   463.2 us  p50   26.37  p99   69.63  p99.9   85.50 ms    37.2 MiB  failed 0  runs 2  rps 16% (13–19)  core_us 652% (517–788)  mem 289% (289–290)
+h2:1:8:8       pitu-now          17365/s (16246–20141)    57.6 us  p50    3.65  p99    5.25  p99.9    9.98 ms     9.6 MiB  failed 0  runs 3  rps 131% (117–144)  core_us 77% (69–85)  mem 75% (75–76)
+h2:1:1000:1    nginx              8634/s (8489–9041)   115.2 us  p50   53.25  p99   69.63  p99.9   79.87 ms    40.6 MiB  failed 0  runs 4
+h2:1:1000:1    apache             2538/s (2538–2538)   392.7 us  p50  110.59  p99  704.51  p99.9 1081.34 ms   140.0 MiB  failed 0  runs 1  rps 28% (28–28)  core_us 357% (357–357)  mem 346% (346–346)
+h2:1:1000:1    caddy              2442/s (2261–2623)   409.6 us  p50  401.41  p99  532.48  p99.9  546.82 ms   170.7 MiB  failed 0  runs 2  rps 28% (26–29)  core_us 363% (346–381)  mem 433% (430–435)
+h2:1:1000:1    pitu-now           7538/s (6182–7920)   131.5 us  p50  131.07  p99  165.89  p99.9  176.13 ms    62.0 MiB  failed 0  runs 5  rps 87% (72–90)  core_us 114% (110–139)  mem 152% (152–163)
+h2:100:8:8     nginx              2073/s (1989–2180)   478.3 us  p50   31.23  p99   44.03  p99.9   46.59 ms    16.7 MiB  failed 0  runs 5
+h2:100:8:8     apache              982/s (982–982)  1008.5 us  p50   62.98  p99  123.90  p99.9  149.50 ms    34.3 MiB  failed 0  runs 1  rps 49% (49–49)  core_us 205% (205–205)  mem 204% (204–204)
+h2:100:8:8     caddy              1178/s (1150–1226)   843.8 us  p50   52.22  p99   94.21  p99.9  109.57 ms    44.6 MiB  failed 0  runs 4  rps 58% (53–61)  core_us 173% (165–188)  mem 269% (265–290)
+h2:100:8:8     pitu-now           2914/s (2849–3075)   338.5 us  p50   21.50  p99   30.21  p99.9   36.86 ms    15.7 MiB  failed 0  runs 3  rps 141% (141–143)  core_us 71% (70–71)  mem 96% (94–99)
+h2:100:1000:1  nginx              2580/s (2435–2870)   386.0 us  p50   95.74  p99  167.94  p99.9  180.22 ms    31.4 MiB  failed 0  runs 4
+h2:100:1000:1  apache              726/s (717–768)  1369.0 us  p50  362.50  p99 1548.29  p99.9 1933.31 ms   193.7 MiB  failed 0  runs 4  rps 28% (25–31)  core_us 353% (327–394)  mem 596% (540–632)
+h2:100:1000:1  caddy              1056/s (954–1157)   952.6 us  p50  954.37  p99 1155.07  p99.9 1179.65 ms   207.9 MiB  failed 0  runs 2  rps 39% (38–40)  core_us 255% (248–262)  mem 657% (619–694)
+h2:100:1000:1  pitu-now           2725/s (2555–3008)   366.0 us  p50  358.40  p99  415.74  p99.9  419.84 ms   127.5 MiB  failed 0  runs 4  rps 105% (105–106)  core_us 95% (95–96)  mem 406% (394–419)
+all cells      apache           rps 35%  core_us 289%  mem 275%
+all cells      caddy            rps 36%  core_us 278%  mem 392%
+all cells      pitu-now         rps 119%  core_us 83%  mem 154%
+164 runs were repeated because the host was busy

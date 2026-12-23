@@ -1,0 +1,5 @@
+full:h2:100:1000:1   pitu-now             before    5.5 MiB (private 0.9)  during  127.3 (private 122.5, sockets 32)  after   11.2   124.7 KiB for each connection  2493/s p50 397.3 p99 479.2 ms  failed 0
+full:h2:100:1000:1   pitu-now             before    5.5 MiB (private 0.9)  during  140.4 (private 135.6, sockets 28)  after   11.4   138.2 KiB for each connection  2364/s p50 417.8 p99 557.1 ms  failed 0
+full:h2:100:1000:1   pitu-now             before    5.5 MiB (private 0.9)  during  139.2 (private 134.4, sockets 28)  after   11.9   136.9 KiB for each connection  2473/s p50 397.3 p99 495.6 ms  failed 0
+full:h2:100:1000:1   pitu-now             before    5.5 MiB (private 0.9)  during  130.8 (private 125.9, sockets 33)  after   11.7   128.3 KiB for each connection  2463/s p50 401.4 p99 483.3 ms  failed 0
+full:h2:100:1000:1   pitu-now             before    5.5 MiB (private 0.9)  during  126.6 (private 121.8, sockets 34)  after   11.2   124.1 KiB for each connection  2526/s p50 393.2 p99 491.5 ms  failed 0

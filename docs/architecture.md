@@ -148,6 +148,13 @@ more. Pitu holds little memory for them.
   headers, and hyper offers no way to take it out and put it back. So hyper stays, with
   its buffers. The [measurement](research/engine-prototypes.md#quiet-connections-give-their-memory-back)
   says where they are.
+- **After many clients.** The allocator of glibc keeps the memory of a wave of clients when
+  they are gone, because a few small blocks between the holes are still in use. On Linux
+  with glibc, the `pitu` program therefore uses
+  [jemalloc](https://github.com/jemalloc/jemalloc), which
+  [gives it back](research/engine-prototypes.md#a-minute-after-large-answers) within
+  seconds. The time comes from [`.cargo/config.toml`](../.cargo/config.toml) when Pitu is
+  built, and `_RJEM_MALLOC_CONF` changes it for one process.
 
 All limits go on while a connection rests. `idle_seconds` counts from the end of the last
 answer, a part of a TLS record is not a request and buys no time, and the first byte of a

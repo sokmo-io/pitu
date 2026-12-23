@@ -98,12 +98,12 @@ Raw output is in [`results/`](results), and the [comparison](../docs/research/en
 
 ## HTTPS on one small server
 
-[`https/`](https) compares Pitu itself with nginx and Apache httpd as an HTTPS proxy, on one Linux machine with two processors. The web server has one processor to itself. The application and the load share the other, and do so little for each request that the web server is the one that is busy. That gives up the network and more than one processor for a comparison that anyone can repeat in minutes.
+[`https/`](https) compares Pitu itself with nginx, Apache httpd and Caddy as an HTTPS proxy, on one Linux machine with two processors. The web server has one processor to itself. The application and the load share the other, and do so little for each request that the web server is the one that is busy. That gives up the network and more than one processor for a comparison that anyone can repeat in minutes.
 
-The load tool is a program of this crate, `https-load`. It sends the headers of a browser, and the application answers with those of a Laravel page. Copy it with `https/*` and `servers/*-https.*` to one directory on the server, together with builds of Pitu named `pitu-<name>`. nginx comes from nginx.org and Apache from Ubuntu's `apache2` package, with neither running as a service. Then, as root:
+The load tool is a program of this crate, `https-load`. It sends the headers of a browser, and the application answers with those of a Laravel page. Copy it with `https/*` and `servers/*-https.*` to one directory on the server, together with builds of Pitu named `pitu-<name>`. nginx comes from nginx.org, Caddy from its own packages and Apache from Ubuntu's `apache2` package, with none of them running as a service on port 8443. Apache can also stay out of the system: unpack `apache2-bin`, `apache2-data`, `libapr1t64` and `libaprutil1t64` with `dpkg-deb -x` into a folder `apache` beside the scripts. Then, as root:
 
 ```sh
-python3 run.py results.jsonl 5 3 6 nginx,pitu-main,apache h1:1:16:1,h2:1:1000:1
+python3 run.py results.jsonl 5 3 6 nginx,pitu-main,apache,caddy h1:1:16:1,h2:1:1000:1
 python3 report.py results.jsonl nginx
 ```
 
@@ -117,11 +117,28 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 | `memory.py` | Memory of all processes: quiet, busy and slow connections, 400 sites, and one minute after the load |
 | `waves.py` | Whether memory grows when the same clients come again and again |
 | `reload.py` | Latency and lost requests while the configuration changes ten times |
+| `holes.py` | What the allocator holds a minute after a load, and what a trim leaves |
 | `connect.py` | Processor time of a new connection with one request |
 | `profile.sh` | Processor time by function, and system calls (needs `perf`) |
 
 - `core_us` is all the time that the server's processor was busy for each request, also with network packets. It is the best measure here, because it does not depend on how fast the load is.
 - A run is repeated if the host gave more than 1.5% of the server's processor to other machines.
-- [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
+- [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf), [`Caddyfile-https`](servers/Caddyfile-https) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
 
-The [results](../docs/research/engine-prototypes.md#https-against-nginx-and-apache) of 23 December 2026 have their raw output in [`results/2026-12-23-https`](results/2026-12-23-https). The [second round](../docs/research/engine-prototypes.md#quiet-connections-give-their-memory-back) of that day is in [`results/2026-12-23-quiet`](results/2026-12-23-quiet).
+### PHP behind nginx and Apache
+
+The servers `nginx-php` and `apache-php` answer from PHP-FPM in place of the application. Both have a front controller, as Laravel has, and open a connection to PHP-FPM for each request, which is the default of both. [`index.php`](https/index.php) sends the same page as the application of `https-load`, without a framework. The scripts start PHP-FPM 8.5 with [`php-fpm.conf`](servers/php-fpm.conf): 8 processes on the processor of the application.
+
+The [first run](../docs/research/engine-prototypes.md#php-behind-nginx-and-apache) used these cells, at a fixed rate that both answer easily and then at full load:
+
+```sh
+python3 run.py php.jsonl 4 3 6 nginx-php,apache-php h1:1:16:1:500,h2:1:8:8:500,h1:1:16:1,h2:1:8:8,h1:100:16:1,h2:100:8:8
+python3 memory.py php-memory.jsonl nginx-php,apache-php sites:1,idle:h1:1000,idle:h2:1000
+```
+
+- At full load, look at `core_busy`. Below 95, PHP was the limit and not the web server. `core_us` at the fixed rate is the fair comparison.
+- PHP-FPM is a service of its own, so its memory is not in the numbers.
+- Pitu joins when it speaks to PHP-FPM ([issue 39](https://github.com/sokmo-io/pitu/issues/39)). Until then its row would be another application, so there is none.
+- Still open: a Laravel page in place of `index.php`, connections to PHP-FPM that stay open, and static files beside PHP.
+
+The [results](../docs/research/engine-prototypes.md#https-against-nginx-and-apache) of 23 December 2026 have their raw output in [`results/2026-12-23-https`](results/2026-12-23-https). The [second round](../docs/research/engine-prototypes.md#quiet-connections-give-their-memory-back) of that day is in [`results/2026-12-23-quiet`](results/2026-12-23-quiet), the [third](../docs/research/engine-prototypes.md#a-minute-after-large-answers) in [`results/2026-12-23-memory`](results/2026-12-23-memory), and the [common run](../docs/research/engine-prototypes.md#four-servers-in-one-run) with Caddy in [`results/2026-12-23-common`](results/2026-12-23-common).

@@ -28,13 +28,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The option `--listen-https`, beside `--listen`.
 - Automatic certificates over ACME HTTP-01, turned on with an [`[acme]` table](docs/configuration.md#automatic-certificates). Pitu renews when the issuer suggests it or with a third of the lifetime left, and an open order survives a restart. Your own files win.
 - A `status.json` and a log line that report a failed renewal while there is time to act.
-- Property tests and fuzz targets for requests and configurations, run in CI.
+- Property tests and fuzz targets for requests, configurations, certificates, TLS handshakes and the TLS records after them, run in CI.
 - The crate `pitu-http` with an HTTP/1.1 client for the application, the first part of [our own engine](docs/rfcs/0003-pitu-http.md). Pitu does not use it unless you ask for it.
 - A temporary setting [`application_client`](docs/configuration.md#the-client-for-applications) to test `pitu-http`, which also passes WebSockets. hyper stays the default.
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).
 - nginx, TLS handshakes, 1,000 connections and 20 sites in the benchmark runner, and [scripts](bench/README.md#two-machines) to run it on two Linux machines. The first [Linux results](docs/research/engine-prototypes.md#linux-results) put hyper ahead of Pingora and Caddy but behind nginx, and show a memory problem with busy HTTP/2 connections.
-- A [comparison over HTTPS](docs/research/engine-prototypes.md#https-against-nginx-and-apache) of Pitu, nginx and Apache httpd: speed, latency, memory and reloads, with the [scripts](bench/README.md#https-on-one-small-server) to repeat it.
+- A [comparison over HTTPS](docs/research/engine-prototypes.md#https-against-nginx-and-apache) of Pitu, nginx and Apache httpd: speed, latency, memory and reloads, with the [scripts](bench/README.md#https-on-one-small-server) to repeat it. A [second one](docs/research/engine-prototypes.md#four-servers-in-one-run) adds Caddy, and PHP behind nginx and Apache.
 
 ### Changed
 
@@ -46,6 +46,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fewer memory allocations for the headers of each request.
 - Small HTTP/2 answers that are ready together leave in one write. With 8 connections and 8 requests open on each, Pitu answers 27% more requests than before.
 - A quiet HTTPS connection needs about two thirds less memory over HTTP/1.1, which is less than in nginx, and a fifth less over HTTP/2. After 250 ms without a request, an HTTP/1.1 connection gives its buffers back until the next one arrives, and TLS uses one set of buffers for each core.
+- On Linux, Pitu gives its memory back within seconds when many clients leave. A minute after 1,000 HTTP/2 clients with large answers it holds 11 MiB, and more than 100 before. With 1,000 busy HTTP/2 connections and small answers it also answers 12% more requests. The allocator is now jemalloc, and the build needs `make`.
 - Release builds optimize the whole program as one unit.
 
 ### Fixed

@@ -1,0 +1,6 @@
+slow:h1:200    nginx          during > after, MiB: 31 > 30  31 > 30  31 > 30  31 > 30  31 > 30   30 s later 30
+slow:h1:200    pitu-main      during > after, MiB: 52 > 33  58 > 33  58 > 44  56 > 44  58 > 55   30 s later 55
+slow:h1:200    pitu-now       during > after, MiB: 50 > 9  58 > 7  57 > 7  61 > 7  51 > 10   30 s later 8
+slow:h2:200    nginx          during > after, MiB: 33 > 32  33 > 32  33 > 32  33 > 32  33 > 32   30 s later 32
+slow:h2:200    pitu-main      during > after, MiB: 67 > 65  69 > 36  68 > 41  67 > 46  67 > 40   30 s later 28
+slow:h2:200    pitu-now       during > after, MiB: 63 > 8  68 > 8  69 > 8  68 > 9  68 > 9   30 s later 8

@@ -2,7 +2,7 @@
 
 This guide serves an application through Pitu on your own machine. **Do not use Pitu in production yet:** it writes no access logs yet.
 
-You need Rust 1.85 or newer, on Linux or macOS.
+You need Rust 1.85 or newer, on Linux or macOS. Linux also needs a C compiler and `make`, for example from the package `build-essential`.
 
 ## 1. Build it
 

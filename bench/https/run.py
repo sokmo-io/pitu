@@ -1,14 +1,16 @@
 """Measure one web server at a time: run.py <out.jsonl> <rounds> <warm-up s> <time s> <servers> <cells>
 
 The web server has processor 0. The application and the load share processor 1.
-A server is nginx, nginx-log, nginx-unix, apache, apache-log or pitu-<name>, which
-is the file of that name in this directory. A cell is <h1|h2>:<KB>:<connections>:<requests
+A server is nginx, nginx-log, nginx-unix, apache, apache-log, caddy or pitu-<name>,
+which is the file of that name in this directory. nginx-php and apache-php run
+index.php with PHP-FPM in place of the application. A cell is <h1|h2>:<KB>:<connections>:<requests
 at once on each>[:<requests per second>].
 """
 import json, os, socket, subprocess, sys, time
 
 HERE, STATE = os.path.dirname(os.path.abspath(__file__)), "/run/pitu-bench"
-WEB, APP = "pitu-bench-web", "pitu-bench-app"
+WEB, APP, PHP = "pitu-bench-web", "pitu-bench-app", "pitu-bench-php"
+PHP_FPM = "/usr/sbin/php-fpm8.5"
 CERTIFICATE = "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30"
 
 
@@ -55,6 +57,17 @@ def prepare():
     sh(f"chmod 666 {STATE}/app.sock")
 
 
+def prepare_php():
+    """Start PHP-FPM on the processor of the application."""
+    if sh(f"systemctl is-active {PHP}").stdout.strip() == "active":
+        return
+    os.makedirs(f"{STATE}/public", exist_ok=True)
+    save("public/index.php", configuration("index.php"))
+    unit(PHP, 1, f"{PHP_FPM} --fpm-config {save('php-fpm.conf', configuration('php-fpm.conf'))}")
+    while not os.path.exists(f"{STATE}/php.sock"):
+        time.sleep(0.05)
+
+
 def stop():
     sh(f"systemctl stop {WEB}; systemctl reset-failed {WEB}")
 
@@ -78,11 +91,28 @@ def command(server, port=8443, pitu="pitu-https.toml"):
             text = text.replace("access_log off;", f"access_log {STATE}/access.log combined buffer=64k flush=1s;")
         if variant == "unix":
             text = text.replace("server 127.0.0.1:8001;", f"server unix:{STATE}/app.sock;")
+        if variant == "php":
+            prepare_php()
+            text = text.replace("location / { proxy_pass http://app; }", configuration("nginx-php.conf"))
         return f"/usr/sbin/nginx -c {save(f'nginx-{port}.conf', text)}"
     if kind == "apache":
         if variant == "log":
             save("extra-httpd.conf", f"CustomLog {STATE}/access.log combined\nBufferedLogs On\n")
-        return f"/usr/sbin/apache2 -f {HERE}/httpd-https.conf -DFOREGROUND"
+        # Ubuntu's packages, installed or unpacked in this directory.
+        root = f"{HERE}/apache" if os.path.exists(f"{HERE}/apache/usr/sbin/apache2") else ""
+        text = configuration("httpd-https.conf")
+        if variant == "php":
+            prepare_php()
+            proxy = text[text.index("    # Connections to the application"):text.index("</VirtualHost>")]
+            text = text.replace(proxy, configuration("httpd-php-site.conf"))
+            text = text.replace("ServerLimit 16", configuration("httpd-php.conf") + "ServerLimit 16")
+        text = text.replace("/usr/lib/apache2", f"{root}/usr/lib/apache2")
+        return (f"/usr/bin/env LD_LIBRARY_PATH={root}/usr/lib/x86_64-linux-gnu {root}/usr/sbin/apache2 "
+                f"-f {save('httpd.conf', text)} -DFOREGROUND")
+    if kind == "caddy":
+        config = save("Caddyfile", configuration("Caddyfile-https"))
+        # Its files go to the directory of the run, not to those of an installed Caddy.
+        return f"/usr/bin/env HOME={STATE} XDG_DATA_HOME={STATE} XDG_CONFIG_HOME={STATE} /usr/bin/caddy run --adapter caddyfile --config {config}"
     build, *variables = server.split("+")
     text = configuration(pitu).replace("8443", str(port)).replace("8080", str(port + 1000))
     config = save(f"pitu-{port}.toml", text)

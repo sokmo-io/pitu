@@ -15,6 +15,13 @@ def reload(server, number):
             file.write(f"# change {number}\n")
         assert sh(f"/usr/sbin/nginx -s reload -c {config}").returncode == 0
         return
+    if server.startswith("caddy"):
+        config = f"{STATE}/Caddyfile"
+        with open(config, "a") as file:
+            file.write(f"https://change{number}.example.com:8443 {{\n\tbind 127.0.0.1\n\ttls {STATE}/certs/example.com.crt {STATE}/certs/example.com.key\n}}\n")
+        r = sh(f"/usr/bin/caddy reload --adapter caddyfile --config {config} --address unix/{STATE}/caddy.sock")
+        assert r.returncode == 0, r.stderr
+        return
     if server.startswith("apache"):
         save("extra-httpd.conf", f"# change {number}\n")
         process, way = open(f"{STATE}/httpd.pid").read(), signal.SIGUSR1

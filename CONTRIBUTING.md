@@ -7,7 +7,8 @@ Use [private reporting](SECURITY.md) for security issues.
 ## Build and test
 
 Use stable Rust with rustfmt and Clippy. The minimum supported Rust version
-is 1.85. The `--workspace` commands also build the experimental
+is 1.85. On Linux, the build also needs a C compiler and `make` for jemalloc.
+The `--workspace` commands also build the experimental
 [bench crate](bench/README.md), which needs CMake for Pingora. From the
 repository root, run
 
@@ -37,11 +38,12 @@ mkdir -p fuzz/corpus/request
 cargo +nightly fuzz run request fuzz/corpus/request fuzz/seeds/request -- -max_total_time=60
 ```
 
-The other targets are `config` and `certificate`. They use the checks in
-`crates/pitu/tests/invariants`. `answer`, `chunked` and `exchange` test
-`pitu-http`, with the checks in `crates/pitu-http/tests/client/invariants.rs`.
-When fuzzing finds a problem, add the input as a
-test case with the fix.
+The other targets are `config`, `certificate`, `records` and `handshake`. The
+last two are TLS clients that seal whatever they want with the right keys. All
+of them use the checks in `crates/pitu/tests/invariants`. `answer`, `chunked` and
+`exchange` test `pitu-http`, with the checks in
+`crates/pitu-http/tests/client/invariants.rs`. When fuzzing finds a problem, add
+the input as a test case with the fix.
 
 ## Propose a change
 
