@@ -9,6 +9,8 @@
 //! - [`Connection`] sends one request, and [`Exchange`] is that request on its
 //!   way together with its answer. The task that polls it does all the work.
 //! - [`Idle`] keeps the connections that can serve another request.
+//! - [`http2`] and [`http3`] have the first parts for visitors, which nothing uses
+//!   yet, and [`fields`] what both share.
 //!
 //! ```
 //! use bytes::Bytes;
@@ -46,6 +48,9 @@ pub mod chunked;
 mod connection;
 mod error;
 mod exchange;
+pub mod fields;
+pub mod http2;
+pub mod http3;
 mod idle;
 mod outgoing;
 mod room;

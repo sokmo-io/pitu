@@ -78,5 +78,40 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "http3_request"
+path = "fuzz_targets/http3_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http3_one_way"
+path = "fuzz_targets/http3_one_way.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "qpack"
+path = "fuzz_targets/qpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hpack"
+path = "fuzz_targets/hpack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "frames"
+path = "fuzz_targets/frames.rs"
+test = false
+doc = false
+bench = false
+
 # Separate from the main workspace, because fuzzing needs a nightly compiler.
 [workspace]

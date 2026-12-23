@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [request, config, certificate, records, handshake, answer, chunked, exchange]
+        target: [request, config, certificate, records, handshake, answer, chunked, exchange, hpack, frames, http3_request, http3_one_way, qpack]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -71,6 +71,14 @@ jobs:
           cargo +nightly fuzz run ${{ matrix.target }}
           fuzz/corpus/${{ matrix.target }} fuzz/seeds/${{ matrix.target }}
           -- -max_total_time=60 -max_len=2048
+
+  http3-proof:
+    name: HTTP/3 proof
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --manifest-path http3-proof/Cargo.toml
 
   deny:
     name: Dependency policy
@@ -89,3 +97,8 @@ jobs:
           command: check
           manifest-path: fuzz/Cargo.toml
           arguments: --all-features --config fuzz/deny.toml
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          manifest-path: http3-proof/Cargo.toml
+          arguments: --all-features --config http3-proof/deny.toml

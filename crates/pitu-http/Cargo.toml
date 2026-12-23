@@ -19,6 +19,7 @@ memchr = "2"
 tokio = { version = "1", features = ["time"] }
 
 [dev-dependencies]
+h2 = "0.4"
 http-body-util = "0.1"
 httparse = "1"
 hyper = { version = "1", features = ["client", "http1"] }
@@ -27,6 +28,10 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "test-uti
 
 [[bench]]
 name = "head"
+harness = false
+
+[[bench]]
+name = "http2"
 harness = false
 
 [lints]
