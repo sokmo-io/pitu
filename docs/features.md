@@ -98,6 +98,8 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | FastCGI | Connect to PHP-FPM if Sokmo needs direct PHP support alongside HTTP upstreams. | Should | 3 | Caddy offers `php_fastcgi`. Traefik, Envoy, Pingora and Pingap lack a built-in equivalent [K]. |
 | Circuit breaker | Pause requests after repeated failures and send a trial request before reopening. | Could | 4 | Envoy and Traefik have circuit breakers. |
 | Weighted releases | Send a chosen share of new traffic to a candidate. | Could | 4 | Traefik uses weighted services [K]. |
+| Copied requests | Send copies of real `GET` requests to a new release before the switch and compare the answers. Off by default. | Should | 3 | nginx has `mirror`, without a comparison. |
+| Several applications | Share the visitors of a site between applications on one or more servers, with draining and a slow start. | Could | 4 | nginx has several methods, `least_time` among them since 1.31.0. Slow start is part of its paid edition. |
 | Sticky sessions | Keep a client on one instance when a site has several. | Could | 4 | HAProxy uses stick tables [K]. nginx has `sticky` since 1.29.6. |
 
 ## Static files and caching
@@ -125,11 +127,15 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | Staging authentication | Protect a site with basic authentication and Argon2 or bcrypt hashes. Exempt ACME challenges and the health probe. | Must | 1 | Caddy, nginx and Apache support basic authentication. |
 | Sensitive paths | Block `.env`, `.git`, `storage/logs`, `composer.json`, `composer.lock` and `.DS_Store`. Deny PHP files on Rust and Go sites. | Must | 1 | Other servers need site rules for Laravel's sensitive files. |
 | Request size | Limit body, header and URI sizes per site. Start with a 64 MB body limit and align PHP upload limits where applicable. | Must | 1 | nginx uses `client_max_body_size` [K]. |
+| Rate limits that only count | Log and count whom a new limit would refuse, and refuse nobody. | Should | 1 | nginx has `limit_req_dry_run`. |
+| Blocks for a time | Block an address or network until a given time, changed over the local socket and kept after a restart. | Should | 3 | nginx changes such a list while it runs only in its paid edition. |
 | Slow requests | Allow 10 s for headers, enforce a minimum body rate and expire idle keep-alive connections. | Must | 1 | Apache has `mod_reqtimeout` and HAProxy has `timeout http-request` [K]. |
 | Trusted proxies | Trust forwarded details only from configured peers. Use the Cloudflare ranges refreshed by the agent and accept `CF-Connecting-IP` only from those addresses when enabled. | Must | 1 | Caddy has `trusted_proxies` and a Cloudflare plugin [K]. |
 | Site connection limits | Allow a site to set a tighter concurrent connection limit per IP within the server cap. | Should | 2 | nginx has `limit_conn` [K]. |
 | Origin firewall | Let the agent restrict ports 80 and 443 to Cloudflare ranges on a dedicated origin. | Should | 2 | A host firewall can apply the same restriction in front of nginx. |
 | Web application firewall | Evaluate an optional OWASP Core Rule Set integration. Coraza has no direct Rust binding [K]. | Could | 4 | Traefik Proxy uses Coraza through WebAssembly. Native support requires Hub. |
+| Sign-in with an account | Ask for an account before a staging site or a dashboard opens. Who knows the accounts is not decided. | Could | 4 | nginx has OpenID Connect in its paid edition. |
+| Rules by country | Allow or deny by the country of an address. Needs a database that is kept current. | Could | 4 | nginx reads GeoIP databases. |
 | Scanner and bot controls | Match user agents, log JA4 fingerprints and temporarily block repeated probes for missing sensitive files. | Could | 4 | Pingap offers user-agent rules and JA4 logging. |
 
 ## Laravel

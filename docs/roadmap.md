@@ -67,11 +67,15 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] A second certificate issuer ([#41](https://github.com/sokmo-io/pitu/issues/41))
 - [ ] Memory limits under any load ([#42](https://github.com/sokmo-io/pitu/issues/42))
 - [ ] The reload benchmark with open WebSockets ([#43](https://github.com/sokmo-io/pitu/issues/43))
+- [ ] Trying a new release with real requests ([#77](https://github.com/sokmo-io/pitu/issues/77))
+- [ ] Tests from the security fixes of nginx ([#76](https://github.com/sokmo-io/pitu/issues/76))
 - [ ] An outside review ([#44](https://github.com/sokmo-io/pitu/issues/44))
 
 ## Phase 4: Stable
 
 - [ ] Pitu 1.0, recommended by Sokmo beside Caddy and nginx ([#45](https://github.com/sokmo-io/pitu/issues/45))
+- [ ] Several applications behind one site ([#78](https://github.com/sokmo-io/pitu/issues/78))
+- [ ] Sign-in before a staging site or a dashboard, still to be decided ([#79](https://github.com/sokmo-io/pitu/issues/79))
 - [ ] Options that can come later ([#46](https://github.com/sokmo-io/pitu/issues/46))
 
 ## Suggest something
