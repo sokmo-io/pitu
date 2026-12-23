@@ -64,6 +64,11 @@ pub struct Head {
 pub struct Reason(HeaderValue);
 
 impl Reason {
+    /// Any value of a header can be a reason, because both allow the same characters.
+    pub fn new(text: HeaderValue) -> Self {
+        Self(text)
+    }
+
     /// The text. It has no control characters except tabs.
     pub fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()

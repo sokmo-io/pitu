@@ -7,7 +7,7 @@ use std::task::{Context, Poll, ready};
 use bytes::{Buf, Bytes};
 use http::header;
 use http::response::Parts;
-use http::{Method, StatusCode, Version};
+use http::{HeaderValue, Method, StatusCode, Version};
 use tokio::io::AsyncWrite;
 
 use super::Error;
@@ -72,10 +72,13 @@ pub(super) struct Outgoing {
 
 impl Outgoing {
     /// The short answer to a request that was refused.
-    pub(super) fn refuse(status: StatusCode) -> Self {
+    pub(super) fn refuse(status: StatusCode, date: Option<HeaderValue>) -> Self {
         let mut outgoing = Self::with(Framing::Empty);
         outgoing.ended = true;
         status_line(&mut outgoing.head, status, None);
+        if let Some(date) = date {
+            line(&mut outgoing.head, "date", date.as_bytes());
+        }
         let rest = b"connection: close\r\ncontent-length: 0\r\n\r\n";
         outgoing.head.extend_from_slice(rest);
         outgoing
@@ -178,6 +181,11 @@ impl Outgoing {
     /// Whether there are bytes to write.
     pub(super) fn has_more(&self) -> bool {
         self.waiting() > 0 || !self.part.is_empty() || !self.tail.is_empty()
+    }
+
+    /// Whether every part of the body is here, and maybe still on its way.
+    pub(super) fn is_complete(&self) -> bool {
+        self.ended
     }
 
     /// Whether the whole answer left.

@@ -1,5 +1,38 @@
 //! Dates as seconds since 1970, without a calendar library.
 
+use std::cell::RefCell;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use http::HeaderValue;
+
+/// The last second that a header can name, in the year 9999.
+const LAST: u64 = 253_402_300_799;
+
+thread_local! {
+    /// The text of the current second.
+    static NOW: RefCell<(u64, HeaderValue)> =
+        const { RefCell::new((0, HeaderValue::from_static("Thu, 01 Jan 1970 00:00:00 GMT"))) };
+}
+
+/// The time now, for a Date header. Each core writes it once a second.
+pub(crate) fn now() -> HeaderValue {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    at(since.unwrap_or_default().as_secs().min(LAST))
+}
+
+fn at(second: u64) -> HeaderValue {
+    NOW.with_borrow_mut(|(written, text)| {
+        if *written != second {
+            let date = httpdate::fmt_http_date(UNIX_EPOCH + Duration::from_secs(second));
+            // A date has nothing that a header does not allow.
+            if let Ok(date) = HeaderValue::try_from(date) {
+                (*written, *text) = (second, date);
+            }
+        }
+        text.clone()
+    })
+}
+
 /// The seconds of a date in UTC. Dates before 1970 count as 1970.
 ///
 /// Returns nothing for a date that does not exist. A leap second counts as the
@@ -111,6 +144,22 @@ mod tests {
         ] {
             assert_eq!(rfc3339(text), Some(expected), "{text}");
         }
+    }
+
+    #[test]
+    fn a_header_names_the_second() {
+        for (second, expected) in [
+            (0, "Thu, 01 Jan 1970 00:00:00 GMT"),
+            (1_797_897_600, "Tue, 22 Dec 2026 00:00:00 GMT"),
+            (1_797_897_600, "Tue, 22 Dec 2026 00:00:00 GMT"),
+            (1_797_897_601, "Tue, 22 Dec 2026 00:00:01 GMT"),
+            // The clock can go back.
+            (951_827_401, "Tue, 29 Feb 2000 12:30:01 GMT"),
+            (LAST, "Fri, 31 Dec 9999 23:59:59 GMT"),
+        ] {
+            assert_eq!(at(second), expected, "{second}");
+        }
+        assert_ne!(now(), at(0));
     }
 
     #[test]

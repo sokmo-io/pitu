@@ -1,0 +1,176 @@
+//! Visitors over HTTP/1.1 through [`pitu_http`], which `visitor_engine` turns on.
+//!
+//! One task serves a connection. A quiet one has no buffer, so nothing has to be taken
+//! back from the engine as with hyper.
+
+use std::future::poll_fn;
+use std::pin::{Pin, pin};
+use std::sync::{Arc, PoisonError};
+use std::task::{Context, Poll};
+
+use http::{Request, Response, StatusCode, header};
+use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::ext::ReasonPhrase;
+use pitu_http::answer::Reason;
+use pitu_http::request::Limits;
+use pitu_http::visitor::{self, Connection, Error, Next};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::sync::watch;
+
+use super::{Agreed, BoxError, Facts, Gateway, Origin, Reply, amount};
+use crate::dates;
+use crate::early::Early;
+use crate::request::MOST_HEADERS;
+use crate::watch::{Alarm, Observe, Watch, Watched};
+
+/// The body of a request, from the engine that read it.
+pub(super) enum Arriving {
+    Hyper(Incoming),
+    Own(visitor::Upload),
+}
+
+impl Body for Arriving {
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
+        match self.get_mut() {
+            Self::Hyper(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+            Self::Own(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        match self {
+            Self::Hyper(body) => body.is_end_stream(),
+            Self::Own(body) => body.is_end_stream(),
+        }
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        match self {
+            Self::Hyper(body) => body.size_hint(),
+            Self::Own(body) => body.size_hint(),
+        }
+    }
+}
+
+impl Gateway {
+    /// Serve HTTP/1.1, with or without TLS, until the connection ends or a limit on
+    /// time passes.
+    pub(super) async fn visitor<S: AsyncRead + AsyncWrite + Unpin>(
+        self: Arc<Self>,
+        stream: S,
+        origin: &Origin,
+        mut stopping: watch::Receiver<bool>,
+    ) {
+        let watch = Arc::new(Watch::new(self.view.current().server()));
+        let socket = Watched::new(stream, Arc::clone(&watch));
+        let connection = Connection::new(socket, self.head_limits()).dated(dates::now);
+        let goodbye = connection.goodbye();
+        let agreed = Agreed::default();
+        let mut stop = pin!(async {
+            let _ = stopping.wait_for(|&stop| stop).await;
+        });
+        let mut stopped = false;
+        let mut alarm = Alarm::default();
+        let socket = {
+            let mut serving = pin!(self.requests(connection, origin, &watch, &agreed));
+            poll_fn(|cx| {
+                if !stopped && stop.as_mut().poll(cx).is_ready() {
+                    stopped = true;
+                    goodbye.say();
+                }
+                if let Poll::Ready(socket) = serving.as_mut().poll(cx) {
+                    return Poll::Ready(socket);
+                }
+                match watch.deadline() {
+                    Some(deadline) => alarm.poll(cx, deadline).map(|()| None),
+                    None => Poll::Pending,
+                }
+            })
+            .await
+        };
+        let tunnel = agreed.into_inner().unwrap_or_else(PoisonError::into_inner);
+        if let (Some(socket), Some(tunnel)) = (socket, tunnel) {
+            // On the heap, because few connections ever need that memory.
+            Box::pin(tunnel.run(socket, watch)).await;
+        }
+    }
+
+    /// Answer one request after the other. Returns the socket if a WebSocket follows.
+    async fn requests<S: AsyncRead + AsyncWrite + Unpin>(
+        self: &Arc<Self>,
+        mut connection: Connection<Watched<S, Watch>>,
+        origin: &Origin,
+        watch: &Arc<Watch>,
+        agreed: &Agreed,
+    ) -> Option<Early<S>> {
+        loop {
+            connection.arrival().await.ok()?;
+            // A reload can have changed them while the connection was quiet.
+            connection.limit(self.head_limits());
+            let head = match connection.head().await {
+                Ok(Some(head)) => head,
+                Ok(None) | Err(Error::Refused(_)) => break,
+                Err(_) => return None,
+            };
+            let application = |request: Request<visitor::Upload>| async move {
+                let facts = Facts {
+                    peer: origin.peer(),
+                    many: false,
+                    agreed: Some(agreed),
+                };
+                let request = request.map(Arriving::Own);
+                finish(self.answer(request, facts, Arc::clone(watch)).await)
+            };
+            // On the heap, so that a quiet connection does not keep room for it.
+            let answered = Box::pin(connection.answer(head, application)).await;
+            if !connection.is_quiet() {
+                // The next request came with this one, so its time runs already.
+                watch.received(&[]);
+            }
+            match answered {
+                // A chunked body does not know that its last part was the last.
+                Ok(Next::Request) => watch.body_ended(),
+                Ok(Next::Close) => break,
+                Ok(Next::Tunnel) => {
+                    let (socket, unread) = connection.into_tunnel();
+                    return Some(Early::new(socket.into_socket(), unread.into()));
+                }
+                Err(Error::Answer(_)) => {
+                    connection.refuse(StatusCode::BAD_GATEWAY).await.ok()?;
+                    break;
+                }
+                Err(_) => return None,
+            }
+        }
+        // The socket waits for a visitor who may still be sending.
+        let (mut socket, _) = connection.into_tunnel();
+        let _ = socket.shutdown().await;
+        None
+    }
+
+    fn head_limits(&self) -> Limits {
+        Limits {
+            head_bytes: amount(self.view.current().server().header_kib) << 10,
+            headers: MOST_HEADERS,
+        }
+    }
+}
+
+/// Add what hyper adds to an answer on its own.
+fn finish(mut response: Response<Reply>) -> Response<Reply> {
+    if let Some(reason) = response.extensions_mut().remove::<ReasonPhrase>() {
+        // Both allow the same characters.
+        if let Ok(reason) = reason.as_bytes().try_into() {
+            response.extensions_mut().insert(Reason::new(reason));
+        }
+    }
+    let date = response.headers_mut().entry(header::DATE);
+    date.or_insert_with(dates::now);
+    response
+}

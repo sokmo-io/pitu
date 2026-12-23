@@ -1,6 +1,6 @@
 //! Reads the head of a request and decides where its body ends.
 //!
-//! Pitu does not use this yet. [RFC 0007] has every rule with its paragraph in the
+//! The [visitor](crate::visitor) side uses it. [RFC 0007] has every rule with its paragraph in the
 //! standard, and the answer that a visitor gets.
 //!
 //! What a stranger sends is refused when it has more than one reading. Otherwise the

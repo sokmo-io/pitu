@@ -7,6 +7,7 @@ use std::pin::{Pin, pin};
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
+use http::Request;
 use hyper::rt::Executor;
 use hyper::server::conn::http2;
 use hyper::service::service_fn;
@@ -15,7 +16,7 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
-use super::{Gateway, Origin, amount, seconds};
+use super::{Arriving, Facts, Gateway, Origin, amount, seconds};
 use crate::batch::Batch;
 use crate::config::Server;
 use crate::records::Records;
@@ -110,7 +111,13 @@ impl Gateway {
             let origin = origin.clone();
             async move {
                 let watch = REQUEST.with(Arc::clone);
-                Ok::<_, Infallible>(gateway.answer(request, &origin.peer(), watch, None).await)
+                let facts = Facts {
+                    peer: origin.peer(),
+                    many: true,
+                    agreed: None,
+                };
+                let request = Request::map(request, Arriving::Hyper);
+                Ok::<_, Infallible>(gateway.answer(request, facts, watch).await)
             }
         });
         let socket = Batch::new(Watched::new(stream, Arc::clone(&streams)));

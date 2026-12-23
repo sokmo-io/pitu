@@ -35,14 +35,19 @@ pub enum ApplicationClient {
     PituHttp,
 }
 
-impl ApplicationClient {
-    #[allow(
-        clippy::trivially_copy_pass_by_ref,
-        reason = "serde passes a reference"
-    )]
-    fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
+/// The code that reads the requests of visitors over HTTP/1.1.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum VisitorEngine {
+    /// The library that Pitu has used from the start.
+    #[default]
+    Hyper,
+    /// Pitu's own, which is new.
+    PituHttp,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
 }
 
 /// Settings of the `[server]` table.
@@ -70,8 +75,11 @@ pub struct Server {
     #[serde(deserialize_with = "number")]
     pub idle_seconds: u32,
     /// For tests, until one of the two is gone. See RFC 0003.
-    #[serde(skip_serializing_if = "ApplicationClient::is_default")]
+    #[serde(skip_serializing_if = "is_default")]
     pub application_client: ApplicationClient,
+    /// The same for the other side. HTTP/2 stays with hyper. See RFC 0007.
+    #[serde(skip_serializing_if = "is_default")]
+    pub visitor_engine: VisitorEngine,
 }
 
 impl Default for Server {
@@ -84,6 +92,7 @@ impl Default for Server {
             header_kib: 32,
             idle_seconds: 60,
             application_client: ApplicationClient::default(),
+            visitor_engine: VisitorEngine::default(),
         }
     }
 }

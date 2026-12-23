@@ -10,8 +10,8 @@
 //!   way together with its answer. The task that polls it does all the work.
 //! - [`Idle`] keeps the connections that can serve another request.
 //!
-//! The other parts are for the connections of visitors, and Pitu does not use them
-//! yet.
+//! The other parts are for the connections of visitors. Pitu uses the first two with
+//! `visitor_engine = "pitu-http"`, and the others not yet.
 //!
 //! - [`request`] reads what a visitor sends over HTTP/1.1, and refuses what is unclear.
 //! - [`visitor`] is such a connection, which passes requests on and writes the answers.

@@ -6,7 +6,7 @@ use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use crate::support::{
-    App, Bystander, PATIENCE, Proxy, Wire, eventually, file, free_port, get, site, write_config,
+    App, Bystander, PATIENCE, Proxy, Wire, eventually, file, free_port, get, is_own_visitor, site, write_config,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -230,9 +230,9 @@ fn a_client_that_leaves_with_a_body_gives_its_place_back() {
     let config = beside(&working, free_port(), "restart_wait_seconds = 3");
     let proxy = Proxy::serve(&config, PATIENCE);
     let bystander = Bystander::asking(&proxy, "other");
-    // Pitu does not read the rest of a body before the application is back.
+    // With hyper, Pitu does not read the rest of a body before the application is back.
     // The end of the connection is behind it, so Pitu sees it after the wait.
-    for (length, at_once) in [(4, true), (9, false)] {
+    for (length, at_once) in [(4, true), (9, is_own_visitor())] {
         let mut client: Wire = proxy.connect();
         let start = Instant::now();
         client.send(format!(

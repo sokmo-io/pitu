@@ -14,4 +14,5 @@ mod shutdown;
 mod streaming;
 mod support;
 mod tls;
+mod visitors;
 mod waiting;
