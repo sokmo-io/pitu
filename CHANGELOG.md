@@ -29,6 +29,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Automatic certificates over ACME HTTP-01, turned on with an [`[acme]` table](docs/configuration.md#automatic-certificates). Pitu renews when the issuer suggests it or with a third of the lifetime left, and an open order survives a restart. Your own files win.
 - A `status.json` and a log line that report a failed renewal while there is time to act.
 - Property tests and fuzz targets for requests and configurations, run in CI.
+- The crate `pitu-http` with an HTTP/1.1 client for the application, the first part of [our own engine](docs/rfcs/0003-pitu-http.md). Pitu does not use it yet.
 - Per-site request, status and byte counters and a latency histogram.
 - Experimental data path prototypes on hyper and Pingora in the unpublished `bench` crate, with shared integration tests and a [local benchmark runner](bench/README.md).
 - nginx, TLS handshakes, 1,000 connections and 20 sites in the benchmark runner, and [scripts](bench/README.md#two-machines) to run it on two Linux machines. The first [Linux results](docs/research/engine-prototypes.md#linux-results) put hyper ahead of Pingora and Caddy but behind nginx, and show a memory problem with busy HTTP/2 connections.
