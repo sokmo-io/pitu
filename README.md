@@ -75,28 +75,33 @@ Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the na
 
 ## Measured so far
 
-Pitu against nginx 1.30.9 as an HTTPS proxy, on 23 December 2026. Each has one processor of a small shared server (2 vCPU, 4 GB, Ubuntu). The last column is an experiment and **not part of Pitu yet**: the same Pitu with the first part of [`pitu-http`](#pitu-http).
+Four web servers as an HTTPS proxy in front of the same application, one after the other on the same machine, on 23 December 2026. Each has one processor of a small shared server (2 vCPU, 4 GB, Ubuntu 26.04).
 
-| Requests a second, 1 KB answers | nginx | Pitu today | With our own client |
-| --- | ---: | ---: | ---: |
-| HTTP/1.1, 16 connections | 16,186 | **18,944** | 18,411 |
-| HTTP/2, 8 connections with 8 requests each | 16,395 | 19,024 | **24,480** |
-| HTTP/2, 1,000 busy connections | 9,358 | 7,315 | **9,851** |
+| Requests a second | nginx 1.30 | Pitu | Apache 2.4 | Caddy 2.11 |
+| --- | ---: | ---: | ---: | ---: |
+| HTTP/1.1, 1 KB, 16 connections | 14,730 | **16,606** | 4,165 | 3,513 |
+| HTTP/1.1, 100 KB, 1,000 connections | 2,856 | **3,743** | 1,241 | 1,672 |
+| HTTP/2, 1 KB, 8 connections with 8 requests each | 14,391 | **16,494** | 3,342 | 2,618 |
+| HTTP/2, 1 KB, 1,000 busy connections | **8,598** | 7,813 | 2,439 | 2,261 |
+| All eight cases, compared with nginx | 100% | **117%** | 34% | 37% |
 
-| Memory in MiB | nginx | Pitu today | With our own client |
-| --- | ---: | ---: | ---: |
-| 400 sites, no connection | 33.2 | **5.8** | **5.8** |
-| 5,000 quiet HTTP/1.1 connections | 82.5 | 54.4 | **52.4** |
-| 5,000 quiet HTTP/2 connections | **109.6** | 149.0 | 141.3 |
-| HTTP/2, 1,000 busy connections | 49.8 | 69.1 | **41.6** |
+| Memory in MiB | nginx 1.30 | Pitu | Apache 2.4 | Caddy 2.11 |
+| --- | ---: | ---: | ---: | ---: |
+| 1 site, no connection | 11.1 | **5.5** | 10.3 | 27.1 |
+| 1,000 quiet HTTP/1.1 connections | 33.4 | **14.7** | 125.2 | 67.7 |
+| 1,000 quiet HTTP/2 connections | 38.8 | **31.3** | 208.3 | 74.8 |
+| HTTP/2, 1 KB, 1,000 busy connections | **57.2** | 65.1 | 255.4 | 174.2 |
+| One minute later | 57.2 | **10.1** | 230.1 | 174.2 |
 
-Over all 12 speed cases Pitu reaches 108% of nginx, and the experiment 118%. Ten reloads under load closed 1,000 connections in nginx and none in Pitu.
+Ten reloads under load closed no connection in Pitu, and 1,000 or more in each of the others. No server lost a request for good.
 
-**Where Pitu is behind:** with 1,000 busy HTTP/2 connections, in memory for quiet HTTP/2 connections and slow clients, and with 100 KB answers over HTTP/2 (91% of nginx). Pitu also does less than nginx today, for example it writes no access log. Runs on a shared server differ by 10% to 40%, so small differences mean nothing. [All cases, ranges and the method](docs/research/engine-prototypes.md#https-against-nginx-and-apache) are public, with Apache beside them, and so is the [raw output](bench/results).
+**Where Pitu is behind nginx:** with 1,000 busy HTTP/2 connections and small answers, and in memory while many connections are busy. The largest distance is 1,000 HTTP/1.1 clients that load 100 KB: 215 MiB against 28. With 1,000 connections nginx also answers most visitors sooner, but lets a few wait much longer. Pitu does less than the others today: it writes no access log, so the log was off in all four. It cannot run PHP yet. Runs on a shared server differ by 10% to 40%, so small differences mean nothing.
+
+[All cases, ranges and the method](docs/research/engine-prototypes.md#four-servers-in-one-run) are public, and so is the [raw output](bench/results/2026-12-23-common).
 
 ## pitu-http
 
-Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, and [RFC 0002](docs/rfcs/0002-engine.md) explains that choice. A proxy needs only part of what hyper does. With 1,000 busy HTTP/2 connections, half of the memory goes into the client that talks to the application. So we build an engine of our own, `pitu-http`, as a crate in this repository.
+Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, and [RFC 0002](docs/rfcs/0002-engine.md) explains that choice. A proxy needs only part of what hyper does. With 1,000 busy HTTP/2 connections, half of the memory goes into the client that talks to the application. A first prototype of our own client answered about 30% more requests in that case, with 40% less memory ([measured earlier](docs/research/engine-prototypes.md#quiet-connections-give-their-memory-back), on another server). So we build an engine of our own, `pitu-http`, as a crate in this repository.
 
 | Part | What it does | State |
 | --- | --- | --- |
