@@ -123,6 +123,20 @@ impl Drop for Upload {
 pub(super) struct Feed(Shared);
 
 impl Feed {
+    /// Wait until the application drops the upload.
+    pub(super) fn poll_dropped(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let mut dropped = Poll::Pending;
+        with(&self.0, |slot| {
+            if slot.dropped {
+                dropped = Poll::Ready(());
+            } else {
+                slot.connection = Some(cx.waker().clone());
+            }
+            None
+        });
+        dropped
+    }
+
     /// Wait until the application took the part before and asks for the next one.
     pub(super) fn poll_wanted(&self, cx: &mut Context<'_>) -> Poll<()> {
         let mut wanted = Poll::Pending;

@@ -48,6 +48,11 @@ fn unused_connections_do_not_hold_up_the_stop() {
     let proxy = Proxy::start(app.port);
     let mut idle = proxy.connect();
     assert_eq!(idle.ask(get("/")).0, 200);
+    // Nobody knows the length of this upload before its last chunk.
+    let mut chunked = proxy.connect();
+    let upload = "POST / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n\
+                  5\r\nhello\r\n0\r\n\r\n";
+    assert_eq!(chunked.ask(upload), (200, "hello".into()));
     let mut fresh = proxy.connect();
     // Answered after the server accepted the connection above.
     assert_eq!(proxy.connect().ask(get("/")).0, 200);
@@ -56,6 +61,7 @@ fn unused_connections_do_not_hold_up_the_stop() {
     assert_eq!(proxy.stop().join().unwrap(), 0);
     assert!(start.elapsed() < Duration::from_secs(2));
     idle.assert_closed();
+    chunked.assert_closed();
     fresh.assert_closed();
 }
 

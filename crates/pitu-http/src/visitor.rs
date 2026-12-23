@@ -1,6 +1,7 @@
 //! The connection of a visitor over HTTP/1.1.
 //!
-//! Pitu does not use it yet. [RFC 0007] has the design.
+//! Pitu uses it with `visitor_engine = "pitu-http"`, and hyper is the default.
+//! [RFC 0007] has the design.
 //!
 //! ```
 //! use bytes::Bytes;
@@ -41,7 +42,7 @@ use std::task::{Context, Poll, Waker, ready};
 use std::{fmt, io};
 
 use bytes::{Buf, Bytes, BytesMut};
-use http::{Request, Response};
+use http::{HeaderValue, Request, Response, StatusCode};
 use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -56,6 +57,9 @@ const PART: usize = 64 * 1024;
 /// How much of an upload that nobody wanted is read so that the connection can go
 /// on. Only what is there already counts.
 const UNWANTED: usize = 64 * 1024;
+/// How much of an upload is read before the application asks for it. Without a look
+/// at the stream nobody would notice that the visitor left.
+const AHEAD: usize = 4 * 1024;
 
 /// Why a connection ended before its time.
 #[derive(Debug)]
@@ -68,7 +72,8 @@ pub enum Error {
     Left,
     /// The connection failed.
     Io(io::Error),
-    /// The answer cannot be written without a second reading. Nothing was sent.
+    /// The answer cannot be written without a second reading. Nothing was sent, so
+    /// [`Connection::refuse`] can still say so.
     Answer(&'static str),
     /// The body of the answer failed, or is not as long as it announces.
     Body(Box<dyn StdError + Send + Sync>),
@@ -155,6 +160,7 @@ pub struct Connection<S> {
     /// Bytes from the visitor that nobody looked at yet.
     unread: BytesMut,
     goodbye: Goodbye,
+    date: Option<fn() -> HeaderValue>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
@@ -166,7 +172,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             reader: Reader::default(),
             unread: BytesMut::new(),
             goodbye: Goodbye::default(),
+            date: None,
         }
+    }
+
+    /// Put a Date header into each answer that the application does not see. The
+    /// application adds its own, because only the caller has a clock.
+    #[must_use]
+    pub fn dated(mut self, date: fn() -> HeaderValue) -> Self {
+        self.date = Some(date);
+        self
+    }
+
+    /// Change the limits for the heads that follow.
+    pub fn limit(&mut self, limits: Limits) {
+        self.limits = limits;
     }
 
     /// See [`Goodbye`].
@@ -180,6 +200,23 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         self.unread.is_empty()
     }
 
+    /// Wait for a reason to call [`head`](Self::head): a first byte, the end of the
+    /// connection, or [`Goodbye`]. Whatever [`limit`](Self::limit) says after this
+    /// counts for the request that begins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when the connection failed.
+    pub async fn arrival(&mut self) -> Result<(), Error> {
+        poll_fn(|cx| {
+            if self.unread.is_empty() && self.poll_fill(cx)?.is_pending() {
+                return self.goodbye.poll_said(cx).map(Ok);
+            }
+            Poll::Ready(Ok(()))
+        })
+        .await
+    }
+
     /// Wait for the next request. `None` means that the visitor is done, or that
     /// [`Goodbye`] was said and no byte of a request is there.
     ///
@@ -191,13 +228,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         match poll_fn(|cx| self.poll_head(cx)).await {
             Err(Error::Refused(refusal)) => {
                 if let Some(status) = status(refusal) {
-                    let mut outgoing = Outgoing::refuse(status);
-                    poll_fn(|cx| outgoing.poll_write(&mut self.io, cx)).await?;
+                    self.refuse(status).await?;
                 }
                 Err(Error::Refused(refusal))
             }
             result => result,
         }
+    }
+
+    /// Give a short answer that is the last one. Only where none has begun.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when the connection failed.
+    pub async fn refuse(&mut self, status: StatusCode) -> Result<(), Error> {
+        let mut outgoing = Outgoing::refuse(status, self.date.map(|date| date()));
+        poll_fn(|cx| outgoing.poll_write(&mut self.io, cx)).await
     }
 
     fn poll_head(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Head>, Error>> {
@@ -226,8 +272,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
 
     /// Read what is there behind the bytes that nobody looked at yet.
     fn poll_fill(&mut self, cx: &mut Context<'_>) -> Poll<Result<usize, Error>> {
+        self.poll_fill_up_to(cx, PART)
+    }
+
+    fn poll_fill_up_to(&mut self, cx: &mut Context<'_>, most: usize) -> Poll<Result<usize, Error>> {
         let unread = &mut self.unread;
-        let read = room::poll_read(&mut self.io, cx, PART, |bytes| {
+        let read = room::poll_read(&mut self.io, cx, most, |bytes| {
             unread.extend_from_slice(bytes);
             bytes.len()
         });
@@ -237,8 +287,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     /// Let the application answer this request, and write what it says. All of it
     /// happens in the task that polls this.
     ///
-    /// The answer may start before the upload ends. The application stops the upload
-    /// when it drops it.
+    /// The answer may start before the upload ends, and even end before it. The
+    /// application stops the upload when it drops it. The body of the answer is dropped
+    /// when its last part was taken, and not when the visitor has it.
     ///
     /// # Errors
     ///
@@ -268,7 +319,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         };
         // A visitor who never hears the word to go on may send its body or not.
         let word = incoming.end_word();
-        keep = keep && word.is_some() && !incoming.is_broken();
+        let certain = word.is_some();
+        keep = keep && certain && !incoming.is_broken();
         keep = keep && !self.goodbye.is_said();
         let (parts, body) = response.into_parts();
         let (mut outgoing, stays) = Outgoing::new(&parts, body.size_hint().exact(), &asked, keep)?;
@@ -279,9 +331,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                 "nobody asked to switch, or the request goes on",
             ));
         }
-        self.write(&mut outgoing, pin!(body), &mut incoming).await?;
+        self.write(&mut outgoing, pin!(Some(body)), &mut incoming)
+            .await?;
         if is_tunnel {
             return Ok(Next::Tunnel);
+        }
+        if certain {
+            poll_fn(|cx| self.poll_rest(cx, &mut incoming)).await?;
         }
         let ended = stays && poll_fn(|cx| Poll::Ready(self.skip(cx, &mut incoming))).await;
         Ok(if ended && !self.goodbye.is_said() {
@@ -294,7 +350,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     async fn write<B>(
         &mut self,
         outgoing: &mut Outgoing,
-        mut body: Pin<&mut B>,
+        mut body: Pin<&mut Option<B>>,
         incoming: &mut Incoming,
     ) -> Result<(), Error>
     where
@@ -306,7 +362,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             loop {
                 let mut waits = false;
                 while failed.is_none() && outgoing.has_room() {
-                    let Poll::Ready(frame) = body.as_mut().poll_frame(cx) else {
+                    let Some(open) = body.as_mut().as_pin_mut() else {
+                        break;
+                    };
+                    let Poll::Ready(frame) = open.poll_frame(cx) else {
                         waits = true;
                         break;
                     };
@@ -314,13 +373,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
                         None => outgoing.end(),
                         // Trailers are dropped, as in the other direction.
                         Some(Ok(frame)) => match frame.into_data() {
-                            Ok(data) => outgoing.add(data, body.is_end_stream()),
+                            Ok(data) => {
+                                let is_last = Option::as_ref(&body).is_some_and(B::is_end_stream);
+                                outgoing.add(data, is_last)
+                            }
                             Err(_) => Ok(()),
                         },
                         Some(Err(error)) => Err(Error::Body(error.into())),
                     };
                     // What came before still leaves.
                     failed = added.err();
+                }
+                if outgoing.is_complete() {
+                    // A slow visitor must not hold up whoever made it.
+                    body.set(None);
                 }
                 let written = outgoing.poll_write(&mut self.io, cx)?;
                 if written.is_ready() {
@@ -352,7 +418,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             }
             return Poll::Pending;
         }
-        ready!(incoming.poll_wanted(cx));
+        if incoming.poll_wanted(cx).is_pending() {
+            // A little of what is there, and no more until somebody wants it.
+            while !incoming.is_broken()
+                && (self.unread.len() < AHEAD || incoming.is_rest(self.unread.len()))
+            {
+                if ready!(self.poll_fill_up_to(cx, AHEAD))? == 0 {
+                    return Poll::Ready(Err(Error::Left));
+                }
+            }
+            return Poll::Pending;
+        }
         if self.unread.is_empty() {
             ready!(incoming.poll_word(&mut self.io, cx))?;
         } else {
@@ -367,6 +443,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         });
         let more = ready!(read.map_err(Error::Io))?;
         Poll::Ready(if more { Ok(()) } else { Err(Error::Left) })
+    }
+
+    /// The application can have answered already and still read the upload. Ready when
+    /// it has all of it or wants no more.
+    fn poll_rest(
+        &mut self,
+        cx: &mut Context<'_>,
+        incoming: &mut Incoming,
+    ) -> Poll<Result<(), Error>> {
+        while !incoming.is_end() && incoming.poll_unwanted(cx).is_pending() {
+            ready!(self.poll_upload(cx, incoming))?;
+        }
+        Poll::Ready(Ok(()))
     }
 
     /// Whether the request is over, if need be without the rest of an upload that
@@ -427,7 +516,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         .await
     }
 
-    /// The stream after a 101, and what the visitor sent behind its request.
+    /// The stream, and what the visitor sent behind its last request. After a 101 both
+    /// belong to the other protocol.
     pub fn into_tunnel(self) -> (S, Bytes) {
         (self.io, self.unread.freeze())
     }

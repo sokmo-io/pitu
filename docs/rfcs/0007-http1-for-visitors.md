@@ -1,6 +1,6 @@
 # RFC 0007 — HTTP/1.1 for visitors
 
-**Draft**, 24 December 2026 · Part 2 of [RFC 0003](0003-pitu-http.md) · Issue: [#100](https://github.com/sokmo-io/pitu/issues/100) · Code: [`request`](../../crates/pitu-http/src/request.rs), [`visitor`](../../crates/pitu-http/src/visitor.rs), not used by Pitu yet
+**Draft**, 24 December 2026 · Part 2 of [RFC 0003](0003-pitu-http.md) · Issue: [#100](https://github.com/sokmo-io/pitu/issues/100) · Code: [`request`](../../crates/pitu-http/src/request.rs), [`visitor`](../../crates/pitu-http/src/visitor.rs), used by Pitu with [`visitor_engine`](../configuration.md#the-engine-for-visitors)
 
 ## Problem
 
@@ -66,7 +66,7 @@ What both need from here, and where it is:
 | A goodbye that wakes a quiet connection | `visitor::Goodbye`. HTTP/1.1 closes, the others send GOAWAY |
 | The application does not learn whether the connection stays open | It is not in the request or the call. A `Connection` header of the answer is only read for `close` |
 
-Two things have to change **in Pitu**, before HTTP/3 and best together with step 3: today "many requests at once" means "the version is HTTP/2" in [`server.rs`](../../crates/pitu/src/server.rs), and the address of the visitor belongs to the connection.
+Two things changed **in Pitu** with step 3. Each request comes with its facts, `Facts` in [`server.rs`](../../crates/pitu/src/server.rs): the address of the visitor, the names of the certificate, and whether the connection can have other requests open at the same time. That was "the version is HTTP/2" before, which would have been wrong for HTTP/3.
 
 **Open for all three:** how the application's side of a tunnel gets the two directions. For HTTP/1.1 the connection itself becomes the tunnel, so [`into_tunnel`](../../crates/pitu-http/src/visitor.rs) returns it. For the others it is one stream of many. The proposal is that the answer brings a function that the engine calls with the two directions when the head has left. It is decided with the first of the two that needs it.
 
@@ -91,7 +91,7 @@ The connection works over any `AsyncRead + AsyncWrite`: a socket, TLS, or a test
 | Room to read into | The core, shared by all of its connections | 64 KiB | Always, once for each core |
 | Unread bytes: a head that is not complete, or the next request | The connection | What arrived, at most `header_kib` + 64 KiB | Until they are read |
 | Head of a request | The request. Its header values point into the piece of memory that was read with it | What was read at once, at most 64 KiB | As long as the request or its first part of an upload |
-| One part of an upload | The place between connection and application | At most 64 KiB | Until the application takes it. The next one is read after that |
+| One part of an upload | The place between connection and application | At most 64 KiB | Until the application takes it. The next one is read when the application asks for it. Only up to 4 KiB are read before that, to [notice a visitor who leaves](#what-happens-around-an-answer) |
 | Answer: head and small parts | The call | 16 KiB + 4 KiB, and the head | Until they are written |
 | Answer: a part above 4 KiB | Whoever made it. It is not copied | Its size | Until it is written |
 
@@ -104,7 +104,7 @@ A quiet connection keeps **no buffer**. What is left is the stream, the limits, 
 | | Measured | Target |
 | --- | --- | --- |
 | Pitu over TLS, 5,000 quiet HTTP/1.1 connections, Linux | [10.3 KiB](../research/engine-prototypes.md) each. nginx: 14.7 KiB | At most 10.3 KiB, in the same measurement |
-| Share of the engine: `Connection` without its stream | 88 bytes, and one small allocation for the goodbye | At most 256 bytes. [A test](../../crates/pitu-http/tests/visitor/connection.rs) checks it |
+| Share of the engine: `Connection` without its stream | 96 bytes, and one small allocation for the goodbye | At most 256 bytes. [A test](../../crates/pitu-http/tests/visitor/connection.rs) checks it |
 | Whole process without TLS and limits, macOS, [first look](#first-look-at-speed-and-memory) | 1.4 KiB each. hyper alone: 19.6 KiB | At most 2 KiB |
 
 Most of the 10.3 KiB is TLS and the task of the connection, so this part of the engine alone will not lower it much. The gain is during a request: hyper holds two buffers of 8 KiB each while it works.
@@ -199,8 +199,9 @@ Pitu on hyper answers some of these cases in another way today. The list of diff
 | Request | Today | With this engine |
 | --- | --- | --- |
 | A length together with `Transfer-Encoding: chunked` | Read as chunks, answered, connection closed. The RFC allows it | 400. The RFC allows it too, and nginx does it |
+| A visitor ends its side of the connection in the middle of a body, and still listens | 400 | The connection closes without an answer, as for a visitor who left |
 
-RFC 0003 says that every test of Pitu passes without a change. For this row that is not possible together with the rule that nothing unclear is accepted. **Decided on 24 December 2026: 400.** [Architecture](../architecture.md) already says so, and a program that sends both by accident has an error to fix. The five rows of [`raw.rs`](../../crates/pitu/tests/server/raw.rs) get another expectation for this engine in step 3, and hyper keeps the old one. The rest of that file expects what this table says.
+RFC 0003 says that every test of Pitu passes without a change. For the first row that is not possible together with the rule that nothing unclear is accepted. **Decided on 24 December 2026: 400.** [Architecture](../architecture.md) already says so, and a program that sends both by accident has an error to fix. The five rows of [`raw.rs`](../../crates/pitu/tests/server/raw.rs) get another expectation for this engine in step 3, and hyper keeps the old one. The rest of that file expects what this table says.
 
 ## What happens around an answer
 
@@ -215,18 +216,21 @@ Tests here are in [`connection.rs`](../../crates/pitu-http/tests/visitor/connect
 | Another expectation | Ignored, as today | 9110, 10.1.1: may be 417 | `continue_and_upgrades` |
 | **Requests that do not wait** | Answered one after the other, in order. The next one is read when the answer before it has left | 9.3.2 | `requests_that_do_not_wait_…`, `generated_requests_get_one_answer_each` |
 | **An answer before the upload ends** | It goes out at once, beside the upload | 9.3 | `upload_and_answer_can_go_on_…` |
+| … and Pitu still reads the upload | It goes on after the answer until its end, or until Pitu drops it. The next request waits | 9.3 | `an_upload_goes_on_after_the_answer_…` |
 | … and Pitu does not want the rest | Up to 64 KiB that arrived already are skipped, and the connection goes on. Otherwise it closes | 9.3 | `an_early_answer_…` |
 | **Close** | Close the sending side, then read and forget until the visitor closes too. Otherwise the system can take the answer back. Pitu limits this to 5 seconds, as today | 9.6 | `a_visitor_who_is_still_sending_hears_the_answer` |
 | **Upgrade** | 101 only if the request offered it in HTTP/1.1, and only after its last byte. Bytes behind the request go to the tunnel | 9110, 7.8 | `a_tunnel_needs_a_question_…` |
 | **HEAD, 304** | No body. The length that GET would have may be there | 9110, 8.6, 9.3.2 | `the_answer_has_the_form_…` |
 | **204**, and 2xx to CONNECT | No body and no length | 9110, 8.6 | the same |
 | A body with a known length | `Content-Length` | 6.2 | the same |
+| Pitu has given the last part of the body | The engine drops the body at once, so a slow visitor does not hold the connection to the application | | `the_body_is_dropped_before_…` |
 | A body without one | Chunks. In HTTP/1.0 the end of the connection | 7.1, 6.3 | the same |
-| `Content-Length` and the body differ | Known before: nothing leaves. Found on the way: never a byte too many, and the connection closes | 6.3 | `an_answer_with_two_readings_never_leaves` |
+| `Content-Length` and the body differ | Known before: nothing of it leaves, and Pitu answers 502. Found on the way: never a byte too many, and the connection closes | 6.3 | `an_answer_with_two_readings_never_leaves` |
 | Keeping the connection | HTTP/1.1 unless `close` is there. HTTP/1.0 only with `keep-alive`. `close` wins over everything | 9.3, 9.6 | `whether_another_request_follows` |
 | The visitor closes its sending side while Pitu works | It left, and the work stops. This is what Pitu does today. The RFC says that it need not mean that | 9.6 | `the_work_stops_…` |
+| The same while nobody reads the upload | The engine looks for the end by reading a little ahead, up to 4 KiB. If more than that is waiting, the end is behind it, and Pitu sees it when it reads on or a limit on time passes | | `a_visitor_who_leaves_is_noticed_…` |
 
-Some answers need a `Date` header (RFC 9110, section 6.6.1). hyper adds it today when the application did not. That rule is the same for all versions, so it moves to Pitu and not into this engine.
+Some answers need a `Date` header (RFC 9110, section 6.6.1). hyper adds it today when the application did not. That rule is the same for all versions, so it is in Pitu and not in this engine. For the answers that the engine gives itself, Pitu passes it a function that tells the date.
 
 ## Limits
 
@@ -236,7 +240,7 @@ Some answers need a `Date` header (RFC 9110, section 6.6.1). hyper adds it today
 | Headers | 100 | Engine | the same |
 | Method, target | 32, and 65,534 bytes | Engine | `the_request_line`, `the_limits_of_a_head` |
 | Size line, extensions, trailers | 64 bytes, 8 KiB, 8 KiB and 100 lines | Engine | `the_chunks` |
-| Upload in memory | One part, 64 KiB | Engine | `an_application_that_does_not_read_…` |
+| Upload in memory | One part, 64 KiB, and up to 4 KiB of the next | Engine | `an_application_that_does_not_read_…` |
 | Answer in memory | 20 KiB, or one part of the application | Engine | `a_visitor_who_does_not_read_…` |
 | Upload that nobody wants | 64 KiB, only what is there | Engine | `an_early_answer_…` |
 | Size and pace of an upload | Per site, 500 bytes a second | Pitu, in the body | Pitu's own tests, unchanged |
@@ -313,7 +317,7 @@ RFC 0003 asks for all of this before the part ships, and nothing of it changes: 
 
 1. This design and the reader with its tests. **Done.**
 2. The connection over any stream, tested with visitors that break the rules, not used by Pitu. **Done.**
-3. A setting `visitor_engine`, hyper by default. The gateway calls either engine, and every test runs with both. The one row that differs is [a length with chunks](#what-changes-for-visitors).
+3. A setting [`visitor_engine`](../configuration.md#the-engine-for-visitors), hyper by default. The gateway calls either engine, and every test runs with both, and with both clients for applications. Three expectations differ: [the two above](#what-changes-for-visitors), and a visitor who leaves in the middle of an upload that nobody reads, which only this engine notices at once. **Done.**
 4. The full comparison of [RFC 0003](0003-pitu-http.md#when-a-part-is-kept), on Linux with TLS and nginx beside it.
 5. The review from outside, then the default.
 

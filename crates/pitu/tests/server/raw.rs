@@ -1,6 +1,6 @@
 //! Requests that two servers could read differently, sent as raw bytes.
 
-use crate::support::{App, Proxy, get, header};
+use crate::support::{App, Proxy, get, header, is_own_visitor};
 
 const HIDDEN: &str = "GET /hidden HTTP/1.1\r\nHost: example.com\r\n\r\n";
 
@@ -44,7 +44,14 @@ fn a_request_hidden_by_conflicting_lengths_never_reaches_the_application() {
             "POST /visible HTTP/1.1\r\nHost: example.com\r\n{headers}\r\n\r\n{body}{HIDDEN}"
         );
         // One response, and then the connection closes.
-        assert_eq!(statuses_until_closed(&proxy, &request), [200], "{headers}");
+        let statuses = statuses_until_closed(&proxy, &request);
+        if is_own_visitor() {
+            // RFC 9112, section 6.3, leaves the choice.
+            assert_eq!(statuses, [400], "{headers}");
+            assert_eq!(app.requests(), [""; 0], "{headers}");
+            continue;
+        }
+        assert_eq!(statuses, [200], "{headers}");
         assert_eq!(app.requests(), ["POST /visible"], "{headers}");
         // The application gets one length, so it cannot disagree with Pitu.
         let head = &app.heads()[0];
@@ -87,7 +94,7 @@ fn refused_requests_close_the_connection_and_reach_no_application() {
             501,
             format!("POST / HTTP/1.1\r\n{host}Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"),
         ),
-        // Refused by hyper before Pitu sees them.
+        // Refused by the engine before the rest of Pitu sees them.
         (
             400,
             format!("POST / HTTP/1.1\r\n{host}Content-Length: 1\r\nContent-Length: 2\r\n\r\nab"),

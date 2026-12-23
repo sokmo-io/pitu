@@ -63,6 +63,17 @@ impl Incoming {
         self.broken
     }
 
+    /// Whether this many bytes are all that is missing.
+    pub(super) fn is_rest(&self, bytes: usize) -> bool {
+        matches!(self.body, Body::Length(left) if left == bytes as u64)
+    }
+
+    /// Wait until nobody reads the upload any more.
+    pub(super) fn poll_unwanted(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let feed = self.feed.as_ref().filter(|_| !self.broken);
+        feed.map_or(Poll::Ready(()), |feed| feed.poll_dropped(cx))
+    }
+
     /// The answer begins, and nothing may come between its bytes. Returns what is left
     /// of a word that began, or `None` if the visitor never hears it.
     pub(super) fn end_word(&mut self) -> Option<&'static [u8]> {

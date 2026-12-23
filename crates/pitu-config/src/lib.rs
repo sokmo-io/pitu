@@ -21,7 +21,7 @@ use limits::{out_of_range, port};
 
 pub use acme::Acme;
 pub use error::{ConfigError, LoadError, Location};
-pub use limits::{ApplicationClient, Limits, Server};
+pub use limits::{ApplicationClient, Limits, Server, VisitorEngine};
 
 /// One complete configuration revision.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -447,6 +447,33 @@ mod tests {
             let location = Location {
                 line: 2,
                 column: 22,
+            };
+            assert_eq!(error.location(), Some(location), "{error}");
+        }
+    }
+
+    #[test]
+    fn hyper_reads_visitors_unless_the_file_says_so() {
+        let site = "[[sites]]\nhost = 'example.com'\nport = 8001";
+        let with =
+            |name: &str| Config::parse(&format!("[server]\nvisitor_engine = {name}\n{site}"));
+        let config = Config::parse(site).unwrap();
+        assert_eq!(config.server.visitor_engine, VisitorEngine::Hyper);
+        assert_eq!(with("'hyper'").unwrap(), config);
+        let text = toml::to_string(&config).unwrap();
+        assert!(!text.contains("visitor_engine"), "{text}");
+        let own = with("'pitu-http'").unwrap();
+        assert_eq!(own.server.visitor_engine, VisitorEngine::PituHttp);
+        // One setting does not change the other.
+        assert_eq!(own.server.application_client, ApplicationClient::Hyper);
+        let text = toml::to_string(&own).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), own);
+        assert!(config.check_reload(&own).is_ok() && own.check_reload(&config).is_ok());
+        for name in ["'Hyper'", "''", "'pitu_http'", "true"] {
+            let error = with(name).unwrap_err();
+            let location = Location {
+                line: 2,
+                column: 18,
             };
             assert_eq!(error.location(), Some(location), "{error}");
         }

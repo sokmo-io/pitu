@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use http::{Request, Response, StatusCode, Version};
 use http_body_util::Full;
-use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
+use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::ext::ReasonPhrase;
 use pitu_http::answer::Reason;
 use pitu_http::{Connection, Error, Idle, Settings, Stage};
@@ -25,14 +25,14 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep};
 
 use super::tunnel::Tunnel;
-use super::{Agreed, Answer, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Transfer, Upload};
+use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Transfer, Upload};
 use super::{amount, overdue, seconds};
 use crate::config::{ApplicationClient, Site};
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
 use crate::load::Taken;
 use crate::watch::Alarm;
 
-type Exchange = pitu_http::Exchange<Socket, Upload<Incoming>>;
+type Exchange = pitu_http::Exchange<Socket, Upload<Arriving>>;
 
 thread_local! {
     /// The unused connections of this core, by the port of the application. A task
@@ -96,7 +96,7 @@ impl Gateway {
     /// response. `agreed` is there if the client asks for a WebSocket.
     pub(super) async fn exchange(
         self: &Arc<Self>,
-        mut request: Request<Upload<Incoming>>,
+        mut request: Request<Upload<Arriving>>,
         site: &Site,
         many: bool,
         agreed: Option<&Agreed>,

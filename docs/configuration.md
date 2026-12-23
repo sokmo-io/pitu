@@ -82,6 +82,7 @@ max_connections = 10000
 | `header_kib` | 32 | 8 to 256 | Size of the request line and headers together. There can be at most 100 headers. | 431 |
 | `idle_seconds` | 60 | 1 to 600 | Time a connection stays open without a request | The connection closes |
 | `application_client` | `"hyper"` | `"hyper"` or `"pitu-http"` | The code that sends requests to the applications. Temporary, see [below](#the-client-for-applications). | |
+| `visitor_engine` | `"hyper"` | `"hyper"` or `"pitu-http"` | The code that reads the requests of visitors over HTTP/1.1. Temporary, see [below](#the-engine-for-visitors). | |
 
 **Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
 
@@ -107,6 +108,25 @@ Your sites should work the same with both. These are the differences on purpose:
 | After an answer to `HEAD`, or a 304, that names a length | The connection to the application is used again | The connection closes, because some applications send a body there by mistake |
 
 When Pitu stops, an open WebSocket closes only at the end of the time that open requests get.
+
+### The engine for visitors
+
+`visitor_engine` is **temporary and for tests**, like the setting above. `"pitu-http"` reads the requests of visitors over HTTP/1.1, with and without TLS, and writes the answers with Pitu's [own code](rfcs/0007-http1-for-visitors.md) in place of hyper. HTTP/2 stays with hyper. Do not use it on a server that matters: this code faces the internet, it is new, and nobody outside the project has reviewed it yet. Its speed and memory inside Pitu are not measured yet.
+
+To go back, remove the line or write `"hyper"`, and reload. An open connection keeps the engine that it started with.
+
+The two settings do not depend on each other. WebSockets work with both engines for visitors, and need `application_client = "pitu-http"`.
+
+All limits are the same with both. These are the differences on purpose:
+
+| | `"hyper"` | `"pitu-http"` |
+| --- | --- | --- |
+| A request with both `Content-Length` and `Transfer-Encoding` | Read as chunks, and the connection closes after the answer | 400 |
+| Lines that end in a line feed alone, a `#` in the address, or more than one empty line before a request | Accepted | 400 |
+| A visitor who leaves while Pitu waits for an application that restarts | Noticed at once, or after the wait if a part of the body is missing | Noticed at once, unless more than 4 KiB of the body wait to be read |
+| A visitor who stops sending in the middle of a body and still listens | 400 | The connection closes without an answer |
+
+[RFC 0007](rfcs/0007-http1-for-visitors.md#what-a-request-may-look-like) has the answer to every other malformed request.
 
 ## HTTPS
 
@@ -239,11 +259,12 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 
 - Connections stay open, and a request that has started keeps its application.
 - A request that waits for a restart keeps waiting for the port it started with.
-- New limits apply from the next request on a connection. `header_kib` applies to new connections.
+- New limits apply from the next request on a connection. `header_kib` applies to new connections, and to open ones over HTTP/1.1 at the latest after 250 ms without a request.
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
 - A new or changed site gets its certificate after the reload, without another signal.
 - If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked.
 - `application_client` counts from the next request on. Unused connections of the other one close within 35 seconds.
+- `visitor_engine` counts for new connections. An open one keeps its engine.
 - The addresses in `http` and `https` cannot change. Pitu refuses such a file and asks for a restart.
 - If anything is wrong in the file, nothing changes and the previous version stays active.
 

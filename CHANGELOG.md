@@ -33,7 +33,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A temporary setting [`application_client`](docs/configuration.md#the-client-for-applications) to test `pitu-http`, which also passes WebSockets. hyper stays the default for now ([measured](docs/rfcs/0003-pitu-http.md#result-for-part-1)).
 - With `application_client = "pitu-http"`, the parts of an upload with a known length leave together, up to 64 KiB. Uploads were 19% slower than with hyper over HTTP/2 and 5% slower over HTTP/1.1. Now they are 4% and 9% faster.
 - With `application_client = "pitu-http"`, time in which the application does not take an upload no longer counts against the visitor.
-- In `pitu-http`, a strict reader for the requests of visitors and a connection that answers them, compared with hyper and nginx and fuzzed. Pitu does not use them yet. The [draft](docs/rfcs/0007-http1-for-visitors.md) has every rule.
+- In `pitu-http`, a strict reader for the requests of visitors and a connection that answers them, compared with hyper and nginx and fuzzed. The [draft](docs/rfcs/0007-http1-for-visitors.md) has every rule.
+- A temporary setting [`visitor_engine`](docs/configuration.md#the-engine-for-visitors) to test `pitu-http` for visitors over HTTP/1.1, with and without TLS. hyper stays the default, and serves HTTP/2 in any case. With `"pitu-http"`, a request with both `Content-Length` and `Transfer-Encoding` gets 400.
 - Per-site request, status and byte counters and a latency histogram.
 - Header compression and frames of HTTP/2 in `pitu-http`, with tests and fuzz targets, and a [draft](docs/rfcs/0005-http2-for-visitors.md) of how it will serve visitors. Pitu does not use them yet.
 - The same for HTTP/3 above QUIC, with a [draft](docs/rfcs/0006-http3.md) and a [proof](http3-proof/README.md) that works with clients we did not write. The proof is not the server.
@@ -56,6 +57,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The end of a chunked request body counts as its end over HTTP/1.1. Before, such a connection kept the memory of the engine while it was unused, and a stop waited 5 seconds for it.
 - A connection to an application that stopped reading a request body ends with the request. Before, it stayed open until the application closed it, and an HTTP/1.1 client kept its connection too.
 
 ### Docs

@@ -19,19 +19,30 @@ use pitu::server::{Listeners, Server};
 use tokio::sync::oneshot;
 
 /// Whether requests reach the applications through `pitu-http` and not hyper. Each
-/// test runs in both programs, and asks for this only where the two differ on
-/// purpose.
+/// test runs in four programs, one for each pair of engines, and asks for this only
+/// where the two differ on purpose.
 pub fn is_own() -> bool {
-    env!("CARGO_CRATE_NAME") == "server_pitu_http"
+    env!("CARGO_CRATE_NAME").ends_with("_pitu_http")
 }
 
-/// A configuration with the client that this program tests.
-pub fn with_client(config: &str) -> String {
-    if !is_own() {
+/// The same for the engine that reads visitors over HTTP/1.1.
+pub fn is_own_visitor() -> bool {
+    env!("CARGO_CRATE_NAME").starts_with("server_visitor")
+}
+
+/// A configuration with the engines that this program tests.
+pub fn with_engines(config: &str) -> String {
+    let table = "[server]\n";
+    let mut own = table.to_owned();
+    if is_own() {
+        own += "application_client = 'pitu-http'\n";
+    }
+    if is_own_visitor() {
+        own += "visitor_engine = 'pitu-http'\n";
+    }
+    if own == table {
         return config.to_owned();
     }
-    let table = "[server]\n";
-    let own = format!("{table}application_client = 'pitu-http'\n");
     if config.contains(table) {
         return config.replacen(table, &own, 1);
     }
@@ -47,7 +58,7 @@ pub fn file(name: &str) -> PathBuf {
 
 /// Write a configuration for a reload.
 pub fn write_config(path: &Path, config: &str) {
-    fs::write(path, with_client(config)).unwrap();
+    fs::write(path, with_engines(config)).unwrap();
 }
 
 /// The server under test uses more than one core, whatever this machine has.
@@ -392,13 +403,13 @@ impl Proxy {
         config: &str,
         drain: Duration,
     ) -> Self {
-        let live = Live::new(Config::parse(&with_client(config)).unwrap()).unwrap();
+        let live = Live::new(Config::parse(&with_engines(config)).unwrap()).unwrap();
         Self::run(live, listeners, Vec::new(), cores, drain)
     }
 
     /// Serve with and without TLS, with the certificates in `folder`.
     pub fn secured(config: &str, folder: &Path, drain: Duration) -> Self {
-        let config = Config::parse(&with_client(config)).unwrap();
+        let config = Config::parse(&with_engines(config)).unwrap();
         let folder = Folder::new(folder.to_owned()).unwrap();
         let (live, _) = Live::with_certificates(config, folder).unwrap();
         let [http, https] = [(); 2].map(|()| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());

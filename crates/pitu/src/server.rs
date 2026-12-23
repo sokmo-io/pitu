@@ -4,11 +4,13 @@
 //! [`acme`](crate::acme) know the engine. They ask
 //! [`proxy::decide`] what to do with a request, move the bytes and apply the
 //! [`limits`]. One thread accepts all connections and applies the cap.
-//! [`Cores`] serve them. `secured` adds TLS and HTTP/2.
+//! [`Cores`] serve them. `secured` adds TLS and HTTP/2, and `visitor` is the other
+//! engine for HTTP/1.1.
 
 mod exchange;
 mod secured;
 mod tunnel;
+mod visitor;
 
 use std::convert::Infallible;
 use std::error::Error;
@@ -36,7 +38,7 @@ use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
-use crate::config::{ApplicationClient, Limits, Site};
+use crate::config::{ApplicationClient, Limits, Site, VisitorEngine};
 use crate::cores::Cores;
 use crate::early::Early;
 use crate::forwarding::{Peer, is_websocket, strip_hop_by_hop};
@@ -50,6 +52,7 @@ use crate::tls::Certificate;
 use crate::watch::{Alarm, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
 use tunnel::Tunnel;
+use visitor::Arriving;
 
 /// How long an unused connection to an application stays open.
 const IDLE_LIMIT: Duration = Duration::from_secs(30);
@@ -211,6 +214,15 @@ impl Origin {
     }
 }
 
+/// What an engine knows about one request besides its bytes.
+struct Facts<'a> {
+    peer: Peer<'a>,
+    /// The connection can have other requests open at the same time.
+    many: bool,
+    /// For the socket to an application, if the connection can become a WebSocket.
+    agreed: Option<&'a Agreed>,
+}
+
 /// Wait for a connection on any listener. `next` moves on with every
 /// connection, so that a busy address cannot starve the others.
 async fn accept(
@@ -290,8 +302,22 @@ impl Gateway {
         }
     }
 
-    /// Serve HTTP/1.1, with or without TLS.
+    /// Serve HTTP/1.1, with or without TLS, with the engine that the configuration
+    /// names now. The connection keeps it.
     async fn http1<S: AsyncRead + AsyncWrite + Unpin>(
+        self: Arc<Self>,
+        stream: S,
+        origin: &Origin,
+        stopping: watch::Receiver<bool>,
+    ) {
+        let engine = self.view.current().server().visitor_engine;
+        match engine {
+            VisitorEngine::Hyper => self.hyper(stream, origin, stopping).await,
+            VisitorEngine::PituHttp => self.visitor(stream, origin, stopping).await,
+        }
+    }
+
+    async fn hyper<S: AsyncRead + AsyncWrite + Unpin>(
         self: Arc<Self>,
         stream: S,
         origin: &Origin,
@@ -303,9 +329,13 @@ impl Gateway {
             let gateway = Arc::clone(&self);
             let watch = Arc::clone(&watch);
             async move {
-                let peer = origin.peer();
-                let answer = gateway.answer(request, &peer, watch, Some(agreed));
-                Ok::<_, Infallible>(answer.await)
+                let facts = Facts {
+                    peer: origin.peer(),
+                    many: false,
+                    agreed: Some(agreed),
+                };
+                let request = Request::map(request, Arriving::Hyper);
+                Ok::<_, Infallible>(gateway.answer(request, facts, watch).await)
             }
         });
         let mut stop = pin!(async {
@@ -380,11 +410,11 @@ impl Gateway {
 
     async fn answer(
         self: &Arc<Self>,
-        request: Request<Incoming>,
-        peer: &Peer<'_>,
+        request: Request<Arriving>,
+        facts: Facts<'_>,
         watch: Arc<Watch>,
-        agreed: Option<&Agreed>,
     ) -> Response<Reply> {
+        let Facts { peer, many, agreed } = facts;
         let revision = self.view.current();
         let server = revision.server();
         watch.asked(!request.body().is_end_stream(), server);
@@ -393,7 +423,6 @@ impl Gateway {
         let mut stream_idle = seconds(server.idle_seconds);
         let mut lease = None;
 
-        let many = request.version() == Version::HTTP_2;
         let (mut parts, body) = request.into_parts();
         let own = server.application_client == ApplicationClient::PituHttp;
         // Without a body, because what follows belongs to the WebSocket.
@@ -407,7 +436,7 @@ impl Gateway {
                 covers: &|host| certificates.find(host).is_some(),
                 challenges: self.view.live().challenges(),
             };
-            match proxy::decide(&revision, https, &mut parts, peer) {
+            match proxy::decide(&revision, https, &mut parts, &peer) {
                 Ok(Action::Challenge(answer)) => {
                     let mut response = status(StatusCode::OK);
                     let answer = Bytes::copy_from_slice(answer.as_bytes());
@@ -462,7 +491,7 @@ impl Gateway {
     /// head of its response.
     async fn forward(
         self: &Arc<Self>,
-        mut request: Request<Upload<Incoming>>,
+        mut request: Request<Upload<Arriving>>,
         site: &Site,
         many: bool,
     ) -> Result<(Response<Incoming>, Lease), Failure> {
@@ -598,10 +627,10 @@ enum End {
 
 /// Prepare a request for the application of a site.
 fn upload(
-    mut request: Request<Incoming>,
+    mut request: Request<Arriving>,
     site: &Site,
     watch: &Arc<Watch>,
-) -> Request<Upload<Incoming>> {
+) -> Request<Upload<Arriving>> {
     // The target of most requests is a path already.
     if request.uri().authority().is_some() || request.uri().scheme().is_some() {
         let path = request.uri().path_and_query().cloned();
@@ -831,7 +860,11 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
         let frame = match frame {
             Some(Ok(frame)) => frame,
             Some(Err(_)) => return Poll::Ready(Some(Err(this.cut(Cut::Unreadable)))),
-            None => return Poll::Ready(None),
+            None => {
+                // The end of a chunked body comes after its last part.
+                this.watch.body_ended();
+                return Poll::Ready(None);
+            }
         };
         let bytes = frame.data_ref().map_or(0, Bytes::len);
         let waited = this.transfer.progress().waiting.take();
@@ -872,7 +905,7 @@ impl<B> Drop for Upload<B> {
 /// The engine alone does not see to that. While an application does not read, the
 /// engine waits for the socket and never notices that nobody wants the answer.
 struct Application {
-    sender: client::SendRequest<Upload<Incoming>>,
+    sender: client::SendRequest<Upload<Arriving>>,
     task: Option<AbortHandle>,
 }
 

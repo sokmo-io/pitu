@@ -15,7 +15,7 @@ flowchart LR
     route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-The client [`pitu-http`](rfcs/0003-pitu-http.md) works with [a setting](configuration.md#the-client-for-applications), and hyper is still the default: [measured](rfcs/0003-pitu-http.md#result-for-part-1), `pitu-http` is faster or level and needs less memory under load, but one case missed the limit.
+The client [`pitu-http`](rfcs/0003-pitu-http.md) works with [a setting](configuration.md#the-client-for-applications), and hyper is still the default: [measured](rfcs/0003-pitu-http.md#result-for-part-1), `pitu-http` is faster or level and needs less memory under load, but one case missed the limit. The part of it that reads visitors over HTTP/1.1 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
@@ -147,7 +147,9 @@ more. Pitu holds little memory for them.
   Pitu therefore starts hyper when the first bytes arrive, and
   [takes the socket back](../crates/pitu/src/early.rs) when nothing happened for 250 ms
   after a complete answer. Bytes of a next request that are there already are kept. The
-  next bytes start hyper again.
+  next bytes start hyper again. With [`visitor_engine`](configuration.md#the-engine-for-visitors)
+  `= "pitu-http"` there is nothing to take back, because that engine has no buffer between
+  two requests.
 - **HTTP/2.** A connection has state that both sides share, such as the table of recent
   headers, and hyper offers no way to take it out and put it back. So hyper stays, with
   its buffers. The [measurement](research/engine-prototypes.md#quiet-connections-give-their-memory-back)

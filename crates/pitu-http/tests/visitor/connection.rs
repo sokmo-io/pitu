@@ -991,3 +991,203 @@ async fn generated_requests_get_one_answer_each() {
     }
     assert!(answers > all, "{answers} answers");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_visitor_who_leaves_is_noticed_although_nobody_reads_the_upload() {
+    let post = "POST / HTTP/1.1\r\nHost: a\r\n";
+    for rest in [
+        // A part of the body, all of it, and nothing yet.
+        "Content-Length: 5\r\n\r\nab",
+        "Content-Length: 2\r\n\r\nab",
+        "Content-Length: 5\r\n\r\n",
+        "Transfer-Encoding: chunked\r\n\r\n2\r\nab\r\n",
+        "Content-Length: 5\r\nExpect: 100-continue\r\n\r\n",
+    ] {
+        let (mut visitor, io) = duplex(1024);
+        visitor
+            .write_all(format!("{post}{rest}").as_bytes())
+            .await
+            .unwrap();
+        let leaving = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // Nobody asked for the body, so there is no word to go on.
+            let heard = timeout(Duration::from_secs(1), visitor.read(&mut [0])).await;
+            assert!(heard.is_err(), "{rest}");
+            drop(visitor);
+        };
+        let application = |request: Request<Upload>| async move {
+            let _upload = request.into_body();
+            pending().await
+        };
+        let both = async { tokio::join!(serve(io, application), leaving) };
+        let (result, ()) = timeout(Duration::from_secs(9), both).await.expect(rest);
+        assert!(matches!(result, Err(Error::Left)), "{result:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn little_is_read_of_an_upload_that_nobody_reads() {
+    let (mut visitor, io) = duplex(1024);
+    let application = |request: Request<Upload>| async move {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        text(request.into_body().collect().await.unwrap().to_bytes())
+    };
+    let talking = async {
+        let post =
+            "POST / HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 9000\r\n\r\n";
+        visitor.write_all(post.as_bytes()).await.unwrap();
+        let mut sent = 0;
+        let pause = Duration::from_millis(10);
+        while timeout(pause, visitor.write_all(&[b'x'; 100]))
+            .await
+            .is_ok()
+        {
+            sent += 100;
+        }
+        // What the connection took, and what fits into the stream.
+        assert!((4096..=4096 + 2 * 1024 + 100).contains(&sent), "{sent}");
+        // Every byte arrives in the end, also those of the write that was cut.
+        visitor.write_all(&vec![b'x'; 9000 - sent]).await.ok();
+        hear(&mut visitor, &"x".repeat(8900)).await;
+        drop(visitor);
+    };
+    let (_, ()) = tokio::join!(serve(io, application), talking);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_goes_on_after_the_answer_for_as_long_as_somebody_reads_it() {
+    // Until its end, until the reader has enough, and while the reader waits for more.
+    for (most, sent, gives_up, next) in [
+        (9000, 9000, false, true),
+        (300, 9000, false, false),
+        (9000, 300, true, false),
+    ] {
+        let (mut visitor, io) = duplex(100_000);
+        let read = Rc::new(Cell::new(0));
+        let (report, mut reports) = tokio::sync::mpsc::unbounded_channel();
+        let application = |request: Request<Upload>| {
+            let report = report.clone();
+            async move {
+                let is_post = request.method() == "POST";
+                let mut upload = request.into_body();
+                tokio::spawn(async move {
+                    let mut read = 0;
+                    let reading = async {
+                        while read < most {
+                            let Some(Ok(part)) = upload.frame().await else {
+                                break;
+                            };
+                            read += part.into_data().unwrap().len();
+                        }
+                    };
+                    // Drops the upload in the middle of a question.
+                    let limit = Duration::from_secs(if gives_up { 2 } else { 100 });
+                    let _ = timeout(limit, reading).await;
+                    drop(upload);
+                    if is_post {
+                        report.send(read).unwrap();
+                    }
+                });
+                text("early")
+            }
+        };
+        let talking = async {
+            let post = "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 9000\r\n\r\n";
+            visitor.write_all(post.as_bytes()).await.unwrap();
+            hear(&mut visitor, "early").await;
+            for _ in 0..sent / 100 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                visitor.write_all(&[b'x'; 100]).await.unwrap();
+            }
+            read.set(reports.recv().await.unwrap());
+            if next {
+                visitor.write_all(LAST.as_bytes()).await.unwrap();
+            }
+            let mut heard = String::new();
+            visitor.read_to_string(&mut heard).await.unwrap();
+            assert_eq!(heard.ends_with("early"), next, "{heard}");
+            drop(visitor);
+        };
+        let both = async { tokio::join!(serve(io, application), talking) };
+        timeout(Duration::from_secs(20), both)
+            .await
+            .expect("it ends")
+            .0
+            .unwrap();
+        assert!((most.min(sent)..=most.min(sent) + 8900).contains(&read.get()));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_body_is_dropped_before_a_slow_visitor_has_it() {
+    struct Noticed(Option<Bytes>, Rc<Cell<bool>>);
+
+    impl Body for Noticed {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            Poll::Ready(self.0.take().map(|part| Ok(Frame::data(part))))
+        }
+
+        fn is_end_stream(&self) -> bool {
+            self.0.is_none()
+        }
+    }
+
+    impl Drop for Noticed {
+        fn drop(&mut self) {
+            self.1.set(true);
+        }
+    }
+
+    let (mut visitor, io) = duplex(100);
+    visitor.write_all(LAST.as_bytes()).await.unwrap();
+    let mut connection = Connection::new(io, Limits::default());
+    let head = connection.head().await.unwrap().unwrap();
+    let dropped = Rc::new(Cell::new(false));
+    let body = Noticed(Some(vec![b'x'; 10_000].into()), Rc::clone(&dropped));
+    let answering = connection.answer(head, |_| async { Response::new(body) });
+    let talking = async {
+        hear(&mut visitor, "\r\n\r\n").await;
+        assert!(dropped.get());
+        hear(&mut visitor, &"x".repeat(10_000)).await;
+        visitor
+    };
+    let (next, _visitor) = tokio::join!(answering, talking);
+    assert_eq!(next.unwrap(), Next::Close);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_limit_counts_after_the_arrival_and_a_refusal_has_a_date() {
+    let (mut visitor, io) = duplex(1024);
+    let date = || http::HeaderValue::from_static("now");
+    let mut connection = Connection::new(io, Limits::default()).dated(date);
+    visitor.write_all(&GET.as_bytes()[..5]).await.unwrap();
+    connection.arrival().await.unwrap();
+    connection.limit(Limits {
+        head_bytes: 20,
+        headers: 1,
+    });
+    visitor.write_all(&GET.as_bytes()[5..]).await.unwrap();
+    let refused = connection.head().await;
+    assert!(matches!(
+        refused,
+        Err(Error::Refused(Refusal::HeadTooLarge))
+    ));
+    connection
+        .refuse(http::StatusCode::BAD_GATEWAY)
+        .await
+        .unwrap();
+    let rest = "connection: close\r\ncontent-length: 0\r\n\r\n";
+    let expected = format!(
+        "HTTP/1.1 431 Request Header Fields Too Large\r\ndate: now\r\n{rest}\
+         HTTP/1.1 502 Bad Gateway\r\ndate: now\r\n{rest}"
+    );
+    let mut heard = vec![0; expected.len()];
+    visitor.read_exact(&mut heard).await.unwrap();
+    assert_eq!(String::from_utf8(heard).unwrap(), expected);
+}
