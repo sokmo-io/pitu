@@ -120,14 +120,17 @@ fn a_visitor_who_reads_slowly_does_not_hold_the_application() {
     client.send(get("/"));
     let head = client.head().unwrap();
     assert_eq!(status(&head), 200);
-    // Until only the last part is left, which stays with Pitu.
+    // Until only the last part is left, which stays with Pitu and the sockets. How much room those
+    // have is up to the system, so the steps are small at the end.
     let mut read = 0;
-    while proxy.load.requests.count() > 0 && read < SIZE - (1 << 20) {
-        client.exactly(1 << 20).unwrap();
-        read += 1 << 20;
+    while proxy.load.requests.count() > 0 {
+        let left = SIZE - read;
+        assert!(left > 64 << 10, "the application waits for the visitor");
+        let step = if left > 1 << 20 { 1 << 20 } else { 32 << 10 };
+        client.exactly(step).unwrap();
+        read += step;
         sleep(Duration::from_millis(20));
     }
-    eventually("the request is over", || proxy.load.requests.count() == 0);
     assert_eq!(client.exactly(SIZE - read).unwrap().len(), SIZE - read);
     assert_eq!(client.ask("GET /bystander HTTP/1.1\r\nHost: example.com\r\n\r\n").0, 200);
     assert_eq!(app.connections(), 1);
