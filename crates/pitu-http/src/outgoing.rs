@@ -1,5 +1,6 @@
 //! A request on its way to the application.
 
+use std::collections::VecDeque;
 use std::error::Error as StdError;
 use std::io::{self, ErrorKind, IoSlice, Write};
 use std::pin::Pin;
@@ -14,9 +15,19 @@ use tokio::io::AsyncWrite;
 
 use crate::Error;
 
+/// Parts of a body with a length leave together if they are there already, up to
+/// this many and until they have this many bytes. Each write is a system call and
+/// wakes the application, and HTTP/2 delivers an upload in parts of 16 KiB.
+const PARTS: usize = 8;
+const TOGETHER: usize = 64 * 1024;
 const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
 const CHUNK_END: &[u8] = b"\r\n";
 const CHUNK_END_AND_LAST: &[u8] = b"\r\n0\r\n\r\n";
+
+/// Parts of a body that nobody sent, because the connection was of no use. They
+/// travel in the extensions of the request that the caller gets back.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Taken(VecDeque<Bytes>);
 
 /// The bytes that go out next, and the body that delivers the rest.
 #[derive(Debug)]
@@ -25,13 +36,15 @@ pub(crate) struct Outgoing<B> {
     framing: Vec<u8>,
     /// How much of `framing` left.
     written: usize,
-    part: Bytes,
-    /// What follows the part.
+    parts: VecDeque<Bytes>,
+    /// What follows the parts.
     tail: &'static [u8],
     /// Dropped as soon as the application has all of it.
     body: Option<B>,
     /// Bytes that the body still has to deliver. `None` stands for chunks.
     left: Option<u64>,
+    /// Why the body ends too early. The parts before that leave first.
+    broken: Option<Error>,
     /// The last chunk is written or among the bytes that go out next.
     ended: bool,
     unflushed: bool,
@@ -39,17 +52,20 @@ pub(crate) struct Outgoing<B> {
 }
 
 impl<B> Outgoing<B> {
-    /// Write the head. The body is not touched before all of the head left.
-    pub fn new(parts: &Parts, body: B) -> Result<Self, Error>
+    /// Write the head. The body is not touched before somebody asks for its parts.
+    pub fn new(parts: &mut Parts, body: B) -> Result<Self, Error>
     where
         B: Body,
     {
         let announced = check(parts)?;
+        let Taken(taken) = parts.extensions.remove().unwrap_or_default();
+        let ready = taken.iter().map(Bytes::len).sum::<usize>() as u64;
         let known = if body.is_end_stream() {
             Some(0)
         } else {
             body.size_hint().exact()
         };
+        let known = known.map(|rest| rest.saturating_add(ready));
         if announced.is_some() && known.is_some() && announced != known {
             return Err(Error::UploadLength);
         }
@@ -81,10 +97,11 @@ impl<B> Outgoing<B> {
         Ok(Self {
             framing,
             written: 0,
-            part: Bytes::new(),
+            parts: taken,
             tail: b"",
             body: Some(body),
-            left,
+            left: left.map(|left| left.saturating_sub(ready)),
+            broken: None,
             ended: false,
             unflushed: false,
             stopped: false,
@@ -110,20 +127,21 @@ impl<B> Outgoing<B> {
     pub fn stop(&mut self) {
         self.framing = Vec::new();
         self.written = 0;
-        self.part = Bytes::new();
+        self.parts = VecDeque::new();
         self.tail = b"";
         self.body = None;
         self.unflushed = false;
         self.stopped = true;
     }
 
-    /// The body, if there still is one.
-    pub fn into_body(self) -> Option<B> {
-        self.body
+    /// The body with the parts that it gave away already, if it is still whole.
+    pub fn into_body(self) -> Option<(B, Taken)> {
+        let body = self.body.filter(|_| self.broken.is_none())?;
+        Some((body, Taken(self.parts)))
     }
 
     pub fn has_bytes(&self) -> bool {
-        self.written < self.framing.len() || !self.part.is_empty() || !self.tail.is_empty()
+        self.written < self.framing.len() || !self.parts.is_empty() || !self.tail.is_empty()
     }
 
     /// Hand over some of the bytes, or see to it that they leave.
@@ -137,10 +155,15 @@ impl<B> Outgoing<B> {
             self.unflushed = false;
             return Poll::Ready(Ok(()));
         }
-        let framing = &self.framing[self.written..];
-        let slices = [framing, &self.part, self.tail].map(IoSlice::new);
+        let mut slices = [IoSlice::new(&[]); PARTS + 2];
+        slices[0] = IoSlice::new(&self.framing[self.written..]);
+        for (slice, part) in slices[1..].iter_mut().zip(&self.parts) {
+            *slice = IoSlice::new(part);
+        }
+        slices[1 + self.parts.len()] = IoSlice::new(self.tail);
         // A socket without vectored writes takes the first one that is not empty.
-        let taken = ready!(Pin::new(io).poll_write_vectored(cx, &slices))?;
+        let slices = &slices[..self.parts.len() + 2];
+        let taken = ready!(Pin::new(io).poll_write_vectored(cx, slices))?;
         if taken == 0 {
             return Poll::Ready(Err(ErrorKind::WriteZero.into()));
         }
@@ -149,20 +172,26 @@ impl<B> Outgoing<B> {
         Poll::Ready(Ok(()))
     }
 
-    fn advance(&mut self, taken: usize) {
+    fn advance(&mut self, mut taken: usize) {
         let framing = taken.min(self.framing.len() - self.written);
         self.written += framing;
-        let part = (taken - framing).min(self.part.len());
-        self.part.advance(part);
-        let tail = (taken - framing - part).min(self.tail.len());
-        self.tail = &self.tail[tail..];
+        taken -= framing;
+        while let Some(part) = self.parts.front_mut() {
+            if taken < part.len() {
+                part.advance(taken);
+                return;
+            }
+            taken -= part.len();
+            self.parts.pop_front();
+        }
+        self.tail = &self.tail[taken.min(self.tail.len())..];
         if self.has_bytes() {
             return;
         }
-        self.part = Bytes::new();
         if self.ended || self.left == Some(0) {
             self.framing = Vec::new();
             self.written = 0;
+            self.parts = VecDeque::new();
             // What the body has beyond its length must not reach the application.
             self.body = None;
         }
@@ -173,10 +202,52 @@ impl<B> Outgoing<B>
 where
     B: Body<Data = Bytes, Error: Into<Box<dyn StdError + Send + Sync>>> + Unpin,
 {
-    /// Get the next part of the body. Only for when no bytes are left.
-    pub fn poll_part(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+    /// Get what the body has by now, to send it together with the head.
+    pub fn join_head(&mut self, cx: &mut Context<'_>) {
+        let more = self.left.is_some_and(|left| left > 0);
+        if !more || !self.parts.is_empty() || self.broken.is_some() {
+            return;
+        }
+        // Without a part the head leaves alone.
+        if let Poll::Ready(Err(error)) = self.poll_parts(cx) {
+            self.broken = Some(error);
+        }
+    }
+
+    /// Get what the body has by now. Only for when no bytes are left.
+    pub fn poll_parts(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if let Some(error) = self.broken.take() {
+            return Poll::Ready(Err(error));
+        }
+        if self.left.is_none() {
+            return self.poll_chunk(cx);
+        }
+        let mut size = 0;
+        while self.left != Some(0) && size < TOGETHER && self.parts.len() < PARTS {
+            match self.poll_part(cx) {
+                Poll::Ready(Ok(Some(part))) if part.is_empty() => break,
+                Poll::Ready(Ok(Some(part))) => {
+                    size += part.len();
+                    self.parts.push_back(part);
+                }
+                Poll::Ready(Ok(None)) => break,
+                // What came before it still leaves.
+                Poll::Ready(Err(error)) if size > 0 => {
+                    self.broken = Some(error);
+                    break;
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending if size > 0 => break,
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    /// The next part of the body, or `None` after the last one.
+    fn poll_part(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Bytes>, Error>> {
         let Some(body) = &mut self.body else {
-            return Poll::Ready(Ok(()));
+            return Poll::Ready(Ok(None));
         };
         let frame = if body.is_end_stream() {
             None
@@ -187,33 +258,41 @@ where
             Some(Ok(frame)) => frame.into_data().unwrap_or_default(),
             Some(Err(error)) => return Poll::Ready(Err(Error::Upload(error.into()))),
             None if self.left.is_some() => return Poll::Ready(Err(Error::UploadLength)),
-            None => {
+            None => return Poll::Ready(Ok(None)),
+        };
+        if let Some(left) = &mut self.left {
+            let size = u64::try_from(part.len()).unwrap_or(u64::MAX);
+            *left = left.checked_sub(size).ok_or(Error::UploadLength)?;
+        }
+        Poll::Ready(Ok(Some(part)))
+    }
+
+    /// Get the next part of a body without a length, as a chunk.
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        let Some(part) = ready!(self.poll_part(cx))? else {
+            if self.body.is_some() {
                 self.tail = LAST_CHUNK;
                 self.ended = true;
-                return Poll::Ready(Ok(()));
             }
+            return Poll::Ready(Ok(()));
         };
         // As a chunk, nothing would mean the end.
         if part.is_empty() {
             return Poll::Ready(Ok(()));
         }
-        let size = u64::try_from(part.len()).unwrap_or(u64::MAX);
-        if let Some(left) = &mut self.left {
-            *left = left.checked_sub(size).ok_or(Error::UploadLength)?;
+        self.ended = self.body.as_ref().is_some_and(Body::is_end_stream);
+        self.tail = if self.ended {
+            CHUNK_END_AND_LAST
         } else {
-            self.ended = body.is_end_stream();
-            self.tail = if self.ended {
-                CHUNK_END_AND_LAST
-            } else {
-                CHUNK_END
-            };
-            // The head needed more room than a size ever does.
-            self.framing.clear();
-            self.framing.shrink_to(32);
-            self.written = 0;
-            let _ = write!(self.framing, "{size:x}\r\n");
-        }
-        self.part = part;
+            CHUNK_END
+        };
+        // The head needed more room than a size ever does.
+        self.framing.clear();
+        self.framing.shrink_to(32);
+        self.written = 0;
+        // Writing to a vector cannot fail.
+        let _ = write!(self.framing, "{:x}\r\n", part.len());
+        self.parts.push_back(part);
         Poll::Ready(Ok(()))
     }
 }

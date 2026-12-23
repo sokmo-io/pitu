@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::mem;
 use std::rc::Rc;
 
 use pitu_bench::Error;
@@ -9,24 +10,32 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::task::spawn_local;
 
+use crate::check;
+
 const SIZES: [usize; 4] = [1, 10, 100, 1024];
 const COOKIE: &[u8] = b"session=";
+/// Room for the head of a request.
+const REQUEST: usize = 16 * 1024;
+/// How much of an upload is read at once.
+const UPLOAD: usize = 64 * 1024;
 
 /// An answer that is ready, except for the start of its cookie.
 struct Answer {
     path: String,
     bytes: Vec<u8>,
     cookie: usize,
+    closes: bool,
 }
 
 impl Answer {
-    fn new(kilobytes: usize) -> Self {
+    fn new(kilobytes: usize, closes: bool) -> Self {
         let size = kilobytes * 1024;
         // The headers and the length of the cookie are those of a Laravel page.
+        let connection = if closes { "Connection: close\r\n" } else { "" };
         let mut bytes = format!(
             "HTTP/1.1 200 OK\r\nDate: Wed, 23 Dec 2026 00:00:00 GMT\r\n\
              Content-Type: text/html; charset=utf-8\r\nContent-Length: {size}\r\n\
-             Cache-Control: no-cache, private\r\nVary: X-Inertia\r\n\
+             Cache-Control: no-cache, private\r\nVary: X-Inertia\r\n{connection}\
              Set-Cookie: session=00000000{}; path=/; secure; httponly; samesite=lax\r\n\r\n",
             "eyJpdiI6Ik".repeat(16)
         )
@@ -35,9 +44,10 @@ impl Answer {
         let letters = b"abcdefghijklmnopqrstuvwxyz012345";
         bytes.extend((0..size).map(|index| letters[(index * 7 + index / 32) % letters.len()]));
         Self {
-            path: format!("/{kilobytes}k "),
+            path: format!("/{kilobytes}k{} ", if closes { "-close" } else { "" }),
             bytes,
             cookie: cookie.map_or(0, |start| start + COOKIE.len()),
+            closes,
         }
     }
 }
@@ -48,20 +58,47 @@ struct App {
 }
 
 impl App {
-    /// Answer requests without a body until the proxy closes the connection.
+    /// Answer requests until the proxy closes the connection.
     async fn connection(self: Rc<Self>, mut stream: impl AsyncRead + AsyncWrite + Unpin) {
-        let mut request = vec![0; 16 * 1024];
+        let mut request = vec![0; REQUEST];
+        let mut upload = Vec::new();
         let mut filled = 0;
         loop {
-            match stream.read(&mut request[filled..]).await {
-                Ok(0) | Err(_) => return,
-                Ok(read) => filled += read,
-            }
-            if !request[..filled].ends_with(b"\r\n\r\n") {
+            let Some(head) = check::head(&request[..filled]) else {
+                match stream.read(&mut request[filled..]).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => filled += read,
+                }
+                continue;
+            };
+            let end = mem::take(&mut filled);
+            // The method is GET, HEAD or POST.
+            let start = if request[0] == b'G' {
+                "GET ".len()
+            } else {
+                "POST ".len()
+            };
+            let target = &request[start..];
+            if target.starts_with(b"/check/") {
+                let next = check::answer(&mut stream, &request[..head], &request[head..end]);
+                let Some(next) = next.await else {
+                    return;
+                };
+                filled = next.len();
+                request.resize(filled.max(REQUEST), 0);
+                request[..filled].copy_from_slice(&next);
                 continue;
             }
-            filled = 0;
-            let target = &request["GET ".len()..];
+            let mut left = check::length(&request[..head]).saturating_sub(end - head);
+            if left > 0 {
+                upload.resize(UPLOAD, 0);
+            }
+            while left > 0 {
+                match stream.read(&mut upload).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => left = left.saturating_sub(read),
+                }
+            }
             let answer = |answer: &&Answer| target.starts_with(answer.path.as_bytes());
             let Some(answer) = self.answers.iter().find(answer) else {
                 return;
@@ -71,7 +108,7 @@ impl App {
             let mut bytes = answer.bytes.clone();
             let number = format!("{:08x}", self.count.get());
             bytes[answer.cookie..][..number.len()].copy_from_slice(number.as_bytes());
-            if stream.write_all(&bytes).await.is_err() {
+            if stream.write_all(&bytes).await.is_err() || answer.closes {
                 return;
             }
         }
@@ -81,7 +118,10 @@ impl App {
 /// Serve on `address`, and on a Unix socket if there is a path for one.
 pub async fn serve(address: &str, socket: Option<&String>) -> Result<(), Error> {
     let app = Rc::new(App {
-        answers: SIZES.map(Answer::new).into(),
+        answers: SIZES
+            .into_iter()
+            .flat_map(|size| [false, true].map(|closes| Answer::new(size, closes)))
+            .collect(),
         count: Cell::new(0),
     });
     if let Some(path) = socket {

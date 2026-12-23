@@ -56,7 +56,7 @@ flowchart LR
     route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-hyper talks to the application by default. `pitu-http` does it with [one setting](docs/configuration.md#the-client-for-applications), and becomes the default if the measurements say so. The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
+hyper talks to the application by default. `pitu-http` does it with [one setting](docs/configuration.md#the-client-for-applications), and becomes the default when no case is clearly slower. The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
 
 ## Status
 
@@ -105,11 +105,11 @@ Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, a
 
 | Part | What it does | State |
 | --- | --- | --- |
-| 1. Client | HTTP/1.1 from Pitu to the application | Works with [a setting](docs/configuration.md#the-client-for-applications), to be measured ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
+| 1. Client | HTTP/1.1 from Pitu to the application | Works with [a setting](docs/configuration.md#the-client-for-applications). [Measured](docs/rfcs/0003-pitu-http.md#result-for-part-1), not the default yet ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
 | 2. HTTP/1.1 server | Requests from visitors | Decided after part 1 is in use |
 | 3. HTTP/2 server | Frames, header compression and flow control | Decided after part 2 |
 
-A part stays only if it is measured to be worth it: at least 10% more requests or 20% less memory in its main case, and no other case clearly worse. hyper stays the default until then, and one setting goes back to it. Encryption stays with [rustls](https://github.com/rustls/rustls) and sockets with [tokio](https://tokio.rs). [RFC 0003](docs/rfcs/0003-pitu-http.md) has the design, the limits and the tests each part must pass.
+A part stays only if it is measured to be worth it: at least 10% more requests or 20% less memory in its main case, and no other case clearly worse. The client is worth it in its main case, with 27% more requests and 35% less memory, but uploads over HTTP/1.1 are 5% slower. So hyper stays the default. Encryption stays with [rustls](https://github.com/rustls/rustls) and sockets with [tokio](https://tokio.rs). [RFC 0003](docs/rfcs/0003-pitu-http.md) has the design, the limits and the tests each part must pass.
 
 ## Try it
 

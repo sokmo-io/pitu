@@ -59,7 +59,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 ## Phase 3: Beyond Caddy
 
 - [ ] Faster than nginx at proxying ([#9](https://github.com/sokmo-io/pitu/issues/9)). [So far](research/engine-prototypes.md#https-against-nginx-and-apache) with few connections, not with 1,000 over HTTP/2. A quiet HTTP/1.1 connection [needs less memory](research/engine-prototypes.md#quiet-connections-give-their-memory-back) than in nginx. Busy connections need more, up to eight times as much with large answers
-- [ ] `pitu-http`, an engine of our own that takes over from hyper [one part at a time](rfcs/0003-pitu-http.md), first the client that talks to the application ([#71](https://github.com/sokmo-io/pitu/issues/71))
+- [ ] `pitu-http`, an engine of our own that takes over from hyper [one part at a time](rfcs/0003-pitu-http.md), first the client that talks to the application ([#71](https://github.com/sokmo-io/pitu/issues/71)). [Measured](rfcs/0003-pitu-http.md#result-for-part-1): it is not the default yet, because uploads over HTTP/1.1 are 5% slower
 - [ ] Apache in the benchmarks, and a Benchmarks page on the website ([#68](https://github.com/sokmo-io/pitu/issues/68)). The [common run](research/engine-prototypes.md#four-servers-in-one-run) of nginx, Pitu, Apache and Caddy is done, the page is not
 - [x] Memory goes back to the system after a load ([#70](https://github.com/sokmo-io/pitu/issues/70))
 - [x] Fuzz targets for TLS handshakes and records ([#73](https://github.com/sokmo-io/pitu/issues/73))

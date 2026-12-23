@@ -23,6 +23,10 @@ const FRAME: usize = 9;
 /// The windows of a browser, for a connection and for a stream.
 const CONNECTION: u32 = 15 * 1024 * 1024;
 const STREAM: u32 = 6 * 1024 * 1024;
+/// The windows of a server that did not say anything yet.
+const WINDOWS: i64 = 65_535;
+/// The largest frame that every server takes.
+const PART: usize = 16 * 1024;
 /// How late a timer may be before the server is to blame.
 const TIMER: Duration = Duration::from_millis(2);
 
@@ -49,12 +53,14 @@ fn text(out: &mut Vec<u8>, text: &str) {
 
 /// The head of the first request and of all others. The first one puts its
 /// headers in the table of the connection, and the others refer to them.
-fn heads(path: &str) -> [Vec<u8>; 2] {
-    // GET and https.
-    let mut first = vec![0x82, 0x87];
+fn heads(path: &str, upload: usize) -> [Vec<u8>; 2] {
+    // GET or POST, and https.
+    let mut first = vec![if upload > 0 { 0x83 } else { 0x82 }, 0x87];
     let mut later = first.clone();
     let headers = [(":path", path), (":authority", HOST)];
-    let headers = headers.into_iter().chain(HEADERS);
+    let length = upload.to_string();
+    let length = (upload > 0).then_some(("content-length", length.as_str()));
+    let headers = headers.into_iter().chain(HEADERS).chain(length);
     // The newest entry has number 62.
     let newest_last = (0..headers.clone().count()).rev();
     for ((name, value), place) in headers.zip(newest_last) {
@@ -78,7 +84,7 @@ fn preface() -> Vec<u8> {
 /// The start of a connection with one request.
 pub fn request(path: &str) -> Vec<u8> {
     let mut out = preface();
-    let [first, _] = heads(path);
+    let [first, _] = heads(path, 0);
     frame(&mut out, HEAD, LAST | END_HEADERS, 1, &first);
     out
 }
@@ -89,6 +95,10 @@ struct Open {
     since: Instant,
     due: Instant,
     left: usize,
+    /// Bytes of the upload that did not leave yet.
+    unsent: usize,
+    /// How many of them the server allows.
+    window: i64,
 }
 
 struct Connection<'a> {
@@ -104,6 +114,9 @@ struct Connection<'a> {
     ends: Option<u32>,
     /// Bytes that the server may not send again yet.
     consumed: u32,
+    /// Bytes that the server allows on the connection, and at the start of a stream.
+    window: i64,
+    first_window: i64,
     /// The server takes no more requests.
     leaving: bool,
 }
@@ -119,19 +132,22 @@ pub async fn connection(
     let mut connection = Connection {
         client,
         slots,
-        heads: heads(&client.path),
+        heads: heads(&client.path, client.upload),
         next: 1,
         open: Vec::new(),
         out: preface(),
         skip: 0,
         ends: None,
         consumed: 0,
+        window: WINDOWS,
+        first_window: WINDOWS,
         leaving: false,
     };
     let mut buffer = vec![0; 64 * 1024];
     let mut filled = 0;
     let end = loop {
         connection.ask();
+        connection.upload();
         if !connection.out.is_empty() {
             let sent = stream.write_all(&connection.out).await;
             if sent.is_err() || stream.flush().await.is_err() {
@@ -177,19 +193,47 @@ impl Connection<'_> {
             }
             self.slots.pop_front();
             let head = &self.heads[usize::from(self.next > 1)];
-            frame(&mut self.out, HEAD, LAST | END_HEADERS, self.next, head);
+            let last = if self.client.upload > 0 { 0 } else { LAST };
+            frame(&mut self.out, HEAD, last | END_HEADERS, self.next, head);
             let late = paced && now - due >= TIMER;
             self.open.push(Open {
                 stream: self.next,
                 since: if late { due } else { now },
                 due,
                 left: self.client.size,
+                unsent: self.client.upload,
+                window: self.first_window,
             });
             self.next += 2;
         }
         if self.consumed > CONNECTION / 4 {
             let consumed = mem::take(&mut self.consumed).to_be_bytes();
             frame(&mut self.out, WINDOW, 0, 0, &consumed);
+        }
+    }
+
+    /// Write as much of the uploads as the server allows.
+    fn upload(&mut self) {
+        for open in &mut self.open {
+            while open.unsent > 0 {
+                let allowed = usize::try_from(open.window.min(self.window)).unwrap_or(0);
+                let size = open.unsent.min(allowed).min(PART);
+                if size == 0 {
+                    break;
+                }
+                open.unsent -= size;
+                let sent = i64::from(size as u32);
+                open.window -= sent;
+                self.window -= sent;
+                let last = if open.unsent == 0 { LAST } else { 0 };
+                frame(
+                    &mut self.out,
+                    DATA,
+                    last,
+                    open.stream,
+                    &[b'x'; PART][..size],
+                );
+            }
         }
     }
 
@@ -263,7 +307,26 @@ impl Connection<'_> {
                     self.client.seen.borrow_mut().fail(&reason);
                 }
             }
-            SETTINGS if !last => frame(&mut self.out, SETTINGS, LAST, 0, &[]),
+            SETTINGS if !last => {
+                for setting in body.chunks_exact(6) {
+                    if let [0, 4, size @ ..] = setting {
+                        let size = size.try_into().map_or(0, u32::from_be_bytes);
+                        let more = i64::from(size) - self.first_window;
+                        self.first_window += more;
+                        self.open.iter_mut().for_each(|open| open.window += more);
+                    }
+                }
+                frame(&mut self.out, SETTINGS, LAST, 0, &[]);
+            }
+            WINDOW => {
+                let more = body.first_chunk().copied().map(u32::from_be_bytes);
+                let more = i64::from(more.ok_or("a short window")?);
+                if stream == 0 {
+                    self.window += more;
+                } else if let Some(index) = self.find(stream) {
+                    self.open[index].window += more;
+                }
+            }
             PING if !last => frame(&mut self.out, PING, LAST, 0, body),
             GOAWAY => {
                 self.leaving = true;

@@ -1,0 +1,18 @@
+sites:1              pitu-a71@hyper       before    5.1 MiB (private 0.9)
+sites:1              pitu-a71@pitu-http   before    5.2 MiB (private 0.9)
+idle:h1:1000         pitu-a71@hyper       before    5.0 MiB (private 0.9)  during   14.7 (private 10.2, sockets 0)  after    8.2     9.9 KiB for each connection  closed 0
+idle:h1:1000         pitu-a71@pitu-http   before    5.1 MiB (private 0.9)  during   14.5 (private 9.8, sockets 0)  after    7.6     9.6 KiB for each connection  closed 0
+idle:h2:1000         pitu-a71@hyper       before    4.9 MiB (private 0.9)  during   31.2 (private 26.7, sockets 0)  after    8.8    26.9 KiB for each connection  closed 0
+idle:h2:1000         pitu-a71@pitu-http   before    5.0 MiB (private 0.9)  during   30.5 (private 25.8, sockets 0)  after    8.3    26.1 KiB for each connection  closed 0
+full:h2:1:1000:1     pitu-a71@hyper       before    5.2 MiB (private 0.9)  during   66.3 (private 61.8, sockets 3)  after    9.7    62.5 KiB for each connection  8617/s p50 114.7 p99 153.6 ms  failed 0  DISTURBED
+full:h2:1:1000:1     pitu-a71@hyper       before    5.2 MiB (private 0.9)  during   65.2 (private 60.5, sockets 3)  after   10.6    61.5 KiB for each connection  9021/s p50 108.5 p99 133.1 ms  failed 0
+full:h2:1:1000:1     pitu-a71@pitu-http   before    5.1 MiB (private 0.9)  during   39.1 (private 34.5, sockets 2)  after    8.4    34.9 KiB for each connection  11753/s p50 84.0 p99 111.6 ms  failed 0  DISTURBED
+full:h2:1:1000:1     pitu-a71@pitu-http   before    5.0 MiB (private 0.9)  during   39.5 (private 34.9, sockets 2)  after    9.7    35.4 KiB for each connection  12553/s p50 77.8 p99 98.3 ms  failed 0
+full:h2:100:1000:1   pitu-a71@hyper       before    5.2 MiB (private 0.9)  during  131.6 (private 126.9, sockets 29)  after   11.2   129.4 KiB for each connection  3336/s p50 294.9 p99 368.6 ms  failed 0
+full:h2:100:1000:1   pitu-a71@pitu-http   before    5.2 MiB (private 0.9)  during  109.2 (private 104.4, sockets 17)  after   10.2   106.5 KiB for each connection  3350/s p50 294.9 p99 344.1 ms  failed 0
+full:h1:1:1000:1     pitu-a71@hyper       before    5.2 MiB (private 0.9)  during   58.1 (private 53.4, sockets 2)  after    9.3    54.2 KiB for each connection  10817/s p50 89.1 p99 176.1 ms  failed 0  DISTURBED
+full:h1:1:1000:1     pitu-a71@hyper       before    5.0 MiB (private 0.9)  during   58.0 (private 53.4, sockets 2)  after    9.1    54.2 KiB for each connection  10857/s p50 91.1 p99 118.8 ms  failed 0
+full:h1:1:1000:1     pitu-a71@pitu-http   before    5.1 MiB (private 0.9)  during   28.6 (private 23.9, sockets 4)  after    8.6    24.1 KiB for each connection  13636/s p50 73.7 p99 82.9 ms  failed 0
+full:h1:100:1000:1   pitu-a71@hyper       before    5.2 MiB (private 0.9)  during  224.7 (private 219.9, sockets 21)  after   10.7   224.8 KiB for each connection  5325/s p50 188.4 p99 219.1 ms  failed 0
+full:h1:100:1000:1   pitu-a71@pitu-http   before    5.1 MiB (private 0.9)  during   32.4 (private 27.7, sockets 55)  after    8.6    28.0 KiB for each connection  5767/s p50 170.0 p99 223.2 ms  failed 0
+DONE

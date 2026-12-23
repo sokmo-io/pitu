@@ -107,13 +107,14 @@ python3 run.py results.jsonl 5 3 6 nginx,pitu-main,apache,caddy h1:1:16:1,h2:1:1
 python3 report.py results.jsonl nginx
 ```
 
-A cell is the protocol, the size of an answer in KB, the connections and the requests at once on each. A fifth number asks for a fixed rate of requests per second.
+A cell is the protocol, the size of an answer in KB, the connections and the requests at once on each. A fifth number asks for a fixed rate of requests per second. `1close` in place of the size is an answer of 1 KB after which the application closes its connection, and `1up100` an upload of 100 KB with an answer of 1 KB. `pitu-main@pitu-http` is the build `pitu-main` with that [`application_client`](../docs/configuration.md#the-client-for-applications).
 
 | Script | Measures |
 | --- | --- |
 | `run.py` | Each server alone, started again for each run |
 | `report.py` | Medians of `run.py`, and ratios of runs that are neighbours |
-| `duel.py` | Small differences between builds, which take turns every two seconds |
+| `duel.py` | Small differences between builds or settings, which take turns every few seconds (A B B A) |
+| `check.py` | Every byte of every answer and upload, while the configuration changes and clients leave |
 | `memory.py` | Memory of all processes: quiet, busy and slow connections, 400 sites, and one minute after the load |
 | `waves.py` | Whether memory grows when the same clients come again and again |
 | `reload.py` | Latency and lost requests while the configuration changes ten times |
@@ -124,6 +125,8 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 - `core_us` is all the time that the server's processor was busy for each request, also with network packets. It is the best measure here, because it does not depend on how fast the load is.
 - A run is repeated if the host gave more than 1.5% of the server's processor to other machines.
 - [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf), [`Caddyfile-https`](servers/Caddyfile-https) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
+
+The [comparison of the two clients](../docs/research/engine-prototypes.md#pitu-http-against-hyper) used `duel.py`, `check.py`, `memory.py` and `reload.py`. [`full.sh`](results/2026-12-23-pitu-http/full.sh) has the commands.
 
 ### PHP behind nginx and Apache
 

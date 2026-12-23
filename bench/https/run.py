@@ -2,9 +2,11 @@
 
 The web server has processor 0. The application and the load share processor 1.
 A server is nginx, nginx-log, nginx-unix, apache, apache-log, caddy or pitu-<name>,
-which is the file of that name in this directory. nginx-php and apache-php run
-index.php with PHP-FPM in place of the application. A cell is <h1|h2>:<KB>:<connections>:<requests
-at once on each>[:<requests per second>].
+which is the file of that name in this directory. pitu-<name>@<client> sets its
+application_client. nginx-php and apache-php run index.php with PHP-FPM in place
+of the application. A cell is <h1|h2>:<KB>:<connections>:<requests at once on
+each>[:<requests per second>]. 1close is an answer of 1 KB after which the
+application closes its connection, and 1up100 an upload of 100 KB before it.
 """
 import json, os, socket, subprocess, sys, time
 
@@ -114,7 +116,10 @@ def command(server, port=8443, pitu="pitu-https.toml"):
         # Its files go to the directory of the run, not to those of an installed Caddy.
         return f"/usr/bin/env HOME={STATE} XDG_DATA_HOME={STATE} XDG_CONFIG_HOME={STATE} /usr/bin/caddy run --adapter caddyfile --config {config}"
     build, *variables = server.split("+")
+    build, _, client = build.partition("@")
     text = configuration(pitu).replace("8443", str(port)).replace("8080", str(port + 1000))
+    if client:
+        text = text.replace("[server]\n", f'[server]\napplication_client = "{client}"\n')
     config = save(f"pitu-{port}.toml", text)
     return f"/usr/bin/env {' '.join(variables)} {HERE}/{build} --serve {config} --certificates {STATE}/certs"
 

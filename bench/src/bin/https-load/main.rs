@@ -10,6 +10,7 @@
 )]
 
 mod app;
+mod check;
 mod client;
 mod h1;
 mod h2;
@@ -25,9 +26,10 @@ use tokio::runtime;
 use tokio::task::LocalSet;
 
 const USAGE: &str = "usage: https-load app <address> [<unix socket>]
-       https-load load to=<address> [proto=h1|h2] [size=<KB>] [c=<connections>] [m=<requests at once>]
+       https-load load to=<address> [proto=h1|h2] [size=<KB>|<KB>close|<KB>up<KB>] [c=<connections>] [m=<requests at once>]
                        [rate=<per second>] [warm=<seconds>] [for=<seconds>] [group=<cgroup of the server>]
-       https-load hold to=<address> [proto=h1|h2] [n=<connections>] [size=<KB>] [slow=1]";
+       https-load hold to=<address> [proto=h1|h2] [n=<connections>] [size=<KB>] [slow=1]
+       https-load check to=<address> [proto=h1|h2] [c=<connections>] [m=<requests at once>] [for=<seconds>]";
 
 /// Options of the form `name=value`.
 struct Options(BTreeMap<String, String>);
@@ -64,6 +66,7 @@ fn main() -> Result<(), Error> {
                 app::serve(rest.first().ok_or(USAGE)?, rest.get(1)).await
             }
             Some((word, rest)) if word == "load" => load::run(&Options::new(rest)?).await,
+            Some((word, rest)) if word == "check" => check::run(&Options::new(rest)?).await,
             Some((word, rest)) if word == "hold" => hold::run(&Options::new(rest)?).await,
             _ => Err(USAGE.into()),
         }

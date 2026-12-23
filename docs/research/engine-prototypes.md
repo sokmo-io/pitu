@@ -14,6 +14,7 @@ Phase 0 asked whether Pitu should build on Cloudflare's Pingora or on hyper with
 - With 1,000 busy HTTP/2 connections the hyper prototype used 414 MiB. Pingora used 140 and the target is 50 MB. [The cause is known](#memory-grows-with-busy-http2-connections).
 - With hyper, Pitu writes more proxy code itself and answers for its security.
 - Pitu itself was compared [over HTTPS with nginx and Apache](#https-against-nginx-and-apache) a day later. It is ahead of nginx with few connections, and behind it with 1,000 busy HTTP/2 connections and in memory while many connections are busy. The [latest run](#four-servers-in-one-run) has Caddy too.
+- Pitu's own client for the application is faster and smaller than hyper's in most cases, but [not yet in all](#pitu-http-against-hyper), so hyper stays.
 
 ## What was built
 
@@ -744,6 +745,74 @@ A request is lost when the client gets no answer although it may send it again. 
 - Access logs are off everywhere, because Pitu has none yet.
 - Each server has the settings of an administrator who wants 1,000 connections, not more: see the reasons in the configurations. Another choice can move Apache and Caddy. Go's garbage collector, for example, has its default, which trades memory against speed.
 - This page belongs to Pitu. Repeat the run before you rely on it.
+
+### pitu-http against hyper
+
+Pitu's [own client](../rfcs/0003-pitu-http.md) for the application against hyper's, as step 5 of RFC 0003 asks. Both are the same program with another [`application_client`](../configuration.md#the-client-for-applications). 23 December 2026, on the server of the section above. The [raw output](../../bench/results/2026-12-23-pitu-http) has every run and the [plan](../../bench/results/2026-12-23-pitu-http/plan.md), which was written before the main run and after the trials.
+
+**hyper stays the default.** `pitu-http` does what it was made for: with 1,000 busy HTTP/2 connections it answers 27% more requests with 35% less memory. But an upload over HTTP/1.1 is 5% slower with a 15% higher p99, and the rule allows 3% and no higher p99.
+
+`pitu-http` in percent of hyper, the middle of 16 rounds. The brackets hold the middle of 95% of random samples.
+
+| Protocol | Case | Connections | hyper, requests/s | pitu-http, requests/s | Requests | p99 | Memory |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| HTTP/2 | 1 KB | 1,000 × 1 | 9,660 | 12,162 | **126.9** (121.1–135.7) | 80.8 (75.4–83.0) | **65.1** (46.7–75.1) |
+| HTTP/2 | 1 KB | 8 × 8 | 21,696 | 30,316 | 139.4 (133.2–146.0) | 81.0 (72.1–85.7) | 61.0 (60.5–61.8) |
+| HTTP/2 | 100 KB | 8 × 8 | 3,698 | 3,893 | 104.0 (100.9–109.7) | 101.8 (97.7–104.7) | 83.2 (81.6–88.1) |
+| HTTP/2 | 100 KB | 1,000 × 1 | 3,346 | 3,432 | 102.7 (100.1–103.9) | 98.8 (96.3–103.8) | 71.3 (63.8–75.8) |
+| HTTP/1.1 | 1 KB | 16 | 24,248 | 25,155 | 103.3 (98.2–107.1) | 96.4 (94.5–98.8) | 82.6 (82.6–82.6) |
+| HTTP/1.1 | 1 KB | 1,000 | 11,906 | 14,037 | 119.1 (113.6–123.4) | 80.0 (77.2–81.4) | 44.7 (41.2–49.5) |
+| HTTP/1.1 | 100 KB | 16 | 6,030 | 6,348 | 103.5 (99.2–107.2) | 99.1 (96.5–109.2) | 52.0 (51.1–52.9) |
+| HTTP/1.1 | 100 KB | 1,000 | 5,133 | 5,560 | 108.2 (103.3–112.8) | 94.1 (88.9–100.0) | 14.6 (13.8–15.1) |
+| HTTP/1.1 | Upload of 100 KB | 16 | 4,783 | 4,582 | **95.0** (90.9–99.6) | **115.3** (106.4–121.3) | 89.8 (88.1–91.5) |
+| HTTP/2 | Upload of 100 KB | 8 × 8 | 4,680 | 5,104 | 109.1 (104.0–112.0) | 90.2 (85.6–92.4) | 79.2 (77.0–81.1) |
+| HTTP/1.1 | The application closes each time | 16 | 7,672 | 7,792 | 102.1 (97.9–106.2) | 96.8 (93.6–101.1) | 93.0 (93.0–93.0) |
+| HTTP/2 | The application closes each time | 8 × 8 | 7,282 | 8,316 | 113.8 (109.3–119.2) | 94.7 (86.7–95.9) | 68.2 (67.2–69.2) |
+
+At a fixed rate, where p99 is the waiting time of a server that is not full:
+
+| Protocol | Case | Connections | Requests/s | hyper, p99 | pitu-http, p99 | p99 | Memory |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| HTTP/1.1 | 1 KB | 16 | 5,000 | 1.5 ms | 1.0 ms | 81.9 (57.9–95.7) | 93.2 (93.2–93.2) |
+| HTTP/2 | 1 KB | 1,000 × 1 | 4,000 | 1.4 ms | 2.5 ms | 115.5 (89.4–193.0) | 98.4 (71.8–121.0) |
+| HTTP/2 | 100 KB | 8 × 8 | 1,000 | 2.7 ms | 2.8 ms | 104.6 (55.5–105.9) | 105.1 (94.5–106.4) |
+| HTTP/1.1 | Upload of 100 KB | 16 | 1,500 | 1.9 ms | 1.8 ms | 84.1 (70.2–120.2) | 94.1 (92.2–96.0) |
+
+The last but one is 0.1 points over the limit for memory. That is 0.2 MiB, and the range goes to both sides.
+
+Memory of the whole process in MiB (PSS), one run for each number:
+
+| Case | hyper | pitu-http | A minute later, hyper | A minute later, pitu-http |
+| --- | --- | --- | --- | --- |
+| 1 site, no connection | 5.1 | 5.2 | | |
+| 1,000 quiet HTTP/1.1 connections | 14.7 | 14.5 | 8.2 | 7.6 |
+| 1,000 quiet HTTP/2 connections | 31.2 | 30.5 | 8.8 | 8.3 |
+| HTTP/2, 1 KB, 1,000 × 1, full load | 65.2 | **39.5** | 10.6 | 9.7 |
+| HTTP/2, 100 KB, 1,000 × 1, full load | 131.6 | **109.2** | 11.2 | 10.2 |
+| HTTP/1.1, 1 KB, 1,000, full load | 58.0 | **28.6** | 9.1 | 8.6 |
+| HTTP/1.1, 100 KB, 1,000, full load | 224.7 | **32.4** | 10.7 | 8.6 |
+
+**Reload under load.** 100 connections at 2,000 requests a second, with ten reloads and without, two runs each: no request was lost or sent again and no connection closed with either client. p99 was 0.6 to 1.2 ms over HTTP/1.1 and 2.4 to 2.5 ms over HTTP/2 with reloads, for both.
+
+**Every byte.** `check.py` sends requests with a number of their own and compares each byte of the answers and uploads, while Pitu reloads each second and some clients leave early. The application answers with a length, in chunks, until it closes, without a body, after a 103, or before the upload is over. 0 of 460,105 answers were wrong, 229,536 of them through `pitu-http`.
+
+#### What was changed for uploads
+
+In a first trial `pitu-http` was 19% slower with uploads over HTTP/2. An upload arrives in parts of 16 KB, and it wrote each part with its own system call: [70,000 writes in three seconds](../../bench/results/2026-12-23-pitu-http/profile-uploads.txt), hyper 22,000. Parts that are there already now leave together, up to 64 KiB, and the first ones together with the head. No part waits for the next one.
+
+That made uploads over HTTP/2 9% faster than hyper's. Over HTTP/1.1 it did not clearly help: 7% and 5% slower in two trials before, 5% after. There both clients make the same number of writes, and `pitu-http` reads less often, but more of its time goes into the kernel (63% against 59%). **Why is not known.**
+
+To let other requests go first before a request is written was tried too. It made small answers over HTTP/1.1 slower (97% of hyper in place of 101%), and was not kept.
+
+#### Trust in the comparison of the clients
+
+- One small, shared server without a network between the machines, and one processor for Pitu. Several cores are not measured.
+- 65 of the 603 runs do not count, because other machines took too much of a processor. Each was repeated, but four places in the runs at a fixed rate stayed without a good run.
+- A run lasts three seconds. That shows a difference between neighbours well, and rare waiting times badly: the ranges of p99 at a fixed rate are too wide to say more than "no clear difference".
+- With 100 KB over HTTP/1.1 the load tool was busy for 96% to 100% of its own processor, so the difference there may be larger.
+- The memory table has one run for each number. The memory in the first table comes from 16.
+- nginx did not run in this comparison, to have the time for more rounds. The rule compares Pitu with itself.
+- 16 cases, each with a limit on speed, memory and p99, will show some difference by chance. The upload is not one of those: it was slower in all four measurements.
 
 ### PHP behind nginx and Apache
 

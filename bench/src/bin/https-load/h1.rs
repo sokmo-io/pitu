@@ -7,13 +7,22 @@ use crate::client::{Client, HEADERS, HOST, Slots};
 
 const END: &[u8] = b"\r\n\r\n";
 
-pub fn request(path: &str) -> Vec<u8> {
-    let mut request = format!("GET {path} HTTP/1.1\r\nhost: {HOST}\r\n");
+/// A request, with a body if `upload` is not zero.
+pub fn request(path: &str, upload: usize) -> Vec<u8> {
+    let method = if upload > 0 { "POST" } else { "GET" };
+    let mut request = format!("{method} {path} HTTP/1.1\r\nhost: {HOST}\r\n");
     for (name, value) in HEADERS {
         request.extend([name, ": ", value, "\r\n"]);
     }
+    if upload > 0 {
+        request.push_str("content-length: ");
+        request.push_str(&upload.to_string());
+        request.push_str("\r\n");
+    }
     request.push_str("\r\n");
-    request.into_bytes()
+    let mut request = request.into_bytes();
+    request.resize(request.len() + upload, b'x');
+    request
 }
 
 /// Send one request after the other until the server closes the connection.
@@ -24,7 +33,7 @@ pub async fn connection(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     slots: &mut Slots,
 ) -> Result<(), String> {
-    let request = request(&client.path);
+    let request = request(&client.path, client.upload);
     let mut buffer = vec![0; 64 * 1024];
     let retried = || client.seen.borrow_mut().retried += 1;
     loop {
