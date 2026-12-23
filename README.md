@@ -47,13 +47,16 @@ These capabilities are part of the [design](docs/rfcs/0001-pitu.md). [Status](#s
 
 ```mermaid
 flowchart LR
-    client[Client] -->|HTTPS| pitu["Pitu<br/>TLS · routing · metrics"]
-    pitu -->|HTTP| app["Rust or Go site<br/>127.0.0.1:port"]
-    pitu -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
-    agent[Sokmo agent] -->|Configuration and release API| pitu
+    client[Visitor] -->|HTTPS| front
+    agent[Sokmo agent] -->|"Configuration<br/>and releases"| route
+    subgraph pitu [Pitu]
+        front["TLS and HTTP<br/>rustls · hyper"] --> route["Routing · limits<br/>metrics"] --> http["pitu-http<br/>our own client"]
+    end
+    http -->|HTTP| app["Rust or Go site<br/>127.0.0.1:port"]
+    route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
+`pitu-http` is written and tested, and comes into use once it has been measured in Pitu. Until then hyper talks to the application. The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
 
 ## Status
 
@@ -97,7 +100,7 @@ Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, a
 
 | Part | What it does | State |
 | --- | --- | --- |
-| 1. Client | HTTP/1.1 from Pitu to the application | In work ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
+| 1. Client | HTTP/1.1 from Pitu to the application | Written and tested, not in use yet ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
 | 2. HTTP/1.1 server | Requests from visitors | Decided after part 1 is in use |
 | 3. HTTP/2 server | Frames, header compression and flow control | Decided after part 2 |
 

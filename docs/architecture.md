@@ -6,10 +6,17 @@ starts releases and tells Pitu where to send requests.
 
 ```mermaid
 flowchart LR
-    client[Client] -->|HTTPS| pitu["Pitu<br/>TLS · routing · metrics"]
-    pitu -->|HTTP| app["Laravel site<br/>127.0.0.1:port"]
-    agent[Sokmo agent] -->|Configuration and release API| pitu
+    client[Visitor] -->|HTTPS| front
+    agent[Sokmo agent] -->|"Configuration<br/>and releases"| route
+    subgraph pitu [Pitu]
+        front["TLS and HTTP<br/>rustls · hyper"] --> route["Routing · limits<br/>metrics"] --> http["pitu-http<br/>our own client"]
+    end
+    http -->|HTTP| app["Rust or Go site<br/>127.0.0.1:port"]
+    route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
+
+The client [`pitu-http`](rfcs/0003-pitu-http.md) is written and tested, and comes into use once it has been measured in Pitu.
+Until then hyper talks to the application.
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
