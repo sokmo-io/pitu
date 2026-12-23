@@ -69,6 +69,19 @@ impl<S: AsyncWrite + Unpin> Batch<S> {
     }
 }
 
+impl<S> Gathered<S> {
+    /// Append `part`, for which there is room below [`MOST`].
+    fn add(&mut self, part: &[u8]) {
+        let size = self.bytes.len() + part.len();
+        if size > self.bytes.capacity() {
+            // A vector that grows by itself doubles, also to twice of what may wait.
+            let size = size.max(2 * self.bytes.capacity()).min(MOST);
+            self.bytes.reserve_exact(size - self.bytes.len());
+        }
+        self.bytes.extend_from_slice(part);
+    }
+}
+
 impl<S: AsyncWrite + Unpin> Gathered<S> {
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.sending = true;
@@ -128,8 +141,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Batch<S> {
         let before = gathered.bytes.len();
         for part in parts {
             let room = MOST - gathered.bytes.len();
-            let part = &part[..part.len().min(room)];
-            gathered.bytes.extend_from_slice(part);
+            gathered.add(&part[..part.len().min(room)]);
         }
         Poll::Ready(Ok(gathered.bytes.len() - before))
     }
@@ -286,6 +298,16 @@ mod tests {
         assert_eq!(write(&mut batch, &large).await, Some(MOST));
         assert_eq!(write(&mut batch, &large).await, None);
         assert_eq!(batch.gathered().bytes.len(), MOST);
+    }
+
+    #[tokio::test]
+    async fn no_more_memory_is_taken_than_may_wait() {
+        let mut batch = batch(0);
+        // Nearly full, and then a little more.
+        let large = vec![b'.'; MOST - 100];
+        assert_eq!(write(&mut batch, &large).await, Some(MOST - 100));
+        assert_eq!(write(&mut batch, &large).await, Some(100));
+        assert_eq!(batch.gathered().bytes.capacity(), MOST);
     }
 
     #[tokio::test]

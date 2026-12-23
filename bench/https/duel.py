@@ -3,11 +3,13 @@
 All of them wait on processor 0, each on a port of its own, and one at a time gets
 load for a moment. Runs that are seconds apart see the same machine, so the ratio
 to the first server shows a difference of 2%, which separate runs hide. The order
-turns around in each round (A B B A), so no server always comes first.
+turns around in each round (A B B A), so no server always comes first. A server
+starts again before each of its runs, so memory that one run leaves behind does not
+count in the next, and the rounds are separate samples for memory too.
 
 Show the results of a file again: duel.py <out.jsonl>
 """
-import json, random, statistics, sys
+import json, random, statistics, sys, time
 from collections import defaultdict
 
 from run import command, disturbed, group, load, opens, prepare, sh, stop, unit
@@ -27,10 +29,16 @@ def interval(values):
     return "%.1f%% (%.1f–%.1f)" % (statistics.median(values), medians[50], medians[1949])
 
 
+def start(index, server):
+    sh(f"systemctl stop {name(index)}; systemctl reset-failed {name(index)}")
+    unit(name(index), 0, command(server, PORT + index))
+    opens(PORT + index)
+
+
 def compare(cell, rounds, seconds, servers, file):
+    # All of them run from the start, because they share the memory of a program.
     for index, server in enumerate(servers):
-        unit(name(index), 0, command(server, PORT + index))
-        opens(PORT + index)
+        start(index, server)
     # Many connections need longer until all handshakes are over.
     warm = 2 if int(cell.split(":")[2]) > 100 else 0.6
     for r in range(rounds):
@@ -38,6 +46,8 @@ def compare(cell, rounds, seconds, servers, file):
         for index, server in order if r % 2 == 0 else order[::-1]:
             # A run that the host disturbed is repeated, and stays with a mark.
             for _ in range(5):
+                start(index, server)
+                time.sleep(0.3)
                 row = {"server": server, "cell": cell, "round": r + 1, **load(cell, warm, seconds, PORT + index, name(index))}
                 row["disturbed"] = disturbed(row)
                 file.write(json.dumps(row) + "\n")

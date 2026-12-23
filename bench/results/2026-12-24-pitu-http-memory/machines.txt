@@ -1,0 +1,19 @@
+# one machine, server and load
+The same server as in 2026-12-24-pitu-http-default.
+# the programs
+pitu-e1      The program of 2026-12-24-pitu-http-default
+pitu-m0      The tree that joins the engine for visitors, which is off. Before the change
+pitu-m1      The same with the change in batch.rs
+@hyper and @pitu-http are the same file with another application_client.
+# files
+parts-*          where.py: the memory by kind, each server alone and started again for each of 6 rounds
+allocator.txt    classes.py: what the allocator holds, by size. One run each, with a build that counts
+large-pieces-*   who.sh: who asks for pieces above 12 KiB, for three seconds, with a build that keeps its symbols
+memory-before    the case that missed the limit, 10 rounds, pitu-m0
+memory-after     the four cases at a fixed rate, 10 rounds, pitu-m1
+speed            six cases, 12 rounds of two seconds. Do not compare its memory: pitu-m0 runs once and counts
+                 all of its code, the two pitu-m1 share theirs
+speed-running    24 rounds of three seconds, the servers run through
+speed-restarted  the same with a start before each run
+check            every byte of the answers and their uploads, with a reload each second
+Lines with "disturbed": true do not count. Other machines took more than 1.5% of processor 0 or 3% of processor 1.

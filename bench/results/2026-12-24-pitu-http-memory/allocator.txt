@@ -1,0 +1,201 @@
+=== pitu-m0stats
+== hyper: 26 looks, 1000/s, mem 7.6
+   allocated      2011 KiB
+   active         2400 KiB
+   metadata       1258 KiB
+   resident       3604 KiB
+   mapped         4540 KiB
+   retained       2116 KiB
+   pactive        2400 KiB
+   pdirty           92 KiB
+   pmuzzy            0 KiB
+   arenas 2, dirty_decay 1000, tcache_max 32768
+   size: held now (middle) KiB, requests for it in the whole run
+          32 held       8  slabs      12  asked 486
+          48 held       7  slabs      12  asked 270
+          80 held      16  slabs      20  asked 300
+          96 held      15  slabs      24  asked 310
+         112 held      13  slabs      28  asked 288
+         160 held      17  slabs      40  asked 228
+         192 held      14  slabs      24  asked 495
+         224 held      26  slabs      56  asked 288
+         256 held      10  slabs      12  asked 63
+         320 held      21  slabs      40  asked 128
+         384 held      40  slabs      48  asked 514
+         448 held      29  slabs      56  asked 128
+         512 held       9  slabs      12  asked 26
+         640 held      31  slabs      40  asked 89
+         768 held      14  slabs      24  asked 32
+         896 held       9  slabs      28  asked 62
+        1024 held      10  slabs      12  asked 10
+        1280 held      54  slabs      60  asked 112
+        1536 held      36  slabs      48  asked 30
+        2048 held      40  slabs      40  asked 26
+        2560 held       5  slabs      20  asked 119
+        3072 held      33  slabs      36  asked 35
+        4096 held      36  slabs      36  asked 15
+        5120 held      10  slabs      20  asked 10
+        6144 held      72  slabs      72  asked 20
+        7168 held      91  slabs     112  asked 20
+        8192 held     168  slabs     168  asked 45
+       10240 held     100  slabs     100  asked 16
+       12288 held     144  slabs     144  asked 20
+       14336 held      28  slabs      28  asked 13
+       16384 held     176  slabs       0  asked 11
+       20480 held      20  slabs       0  asked 1
+       24576 held      48  slabs       0  asked 2
+       28672 held     112  slabs       0  asked 4
+       32768 held      64  slabs       0  asked 2
+       65536 held     320  slabs       0  asked 8559
+       81920 held      80  slabs       0  asked 1
+       98304 held      96  slabs       0  asked 1
+   tcache_bytes 776.515625
+== pitu-http: 34 looks, 1000/s, mem 7.7
+   allocated      2028 KiB
+   active         2452 KiB
+   metadata       1770 KiB
+   resident       4460 KiB
+   mapped         4884 KiB
+   retained       1772 KiB
+   pactive        2452 KiB
+   pdirty          352 KiB
+   pmuzzy            0 KiB
+   arenas 2, dirty_decay 1000, tcache_max 32768
+   size: held now (middle) KiB, requests for it in the whole run
+          32 held       8  slabs      12  asked 454
+          48 held       7  slabs      12  asked 268
+          80 held      16  slabs      20  asked 300
+          96 held      14  slabs      24  asked 318
+         112 held      12  slabs      28  asked 336
+         160 held      17  slabs      40  asked 228
+         192 held      14  slabs      24  asked 189
+         224 held      26  slabs      56  asked 264
+         256 held      10  slabs      16  asked 80
+         320 held      21  slabs      40  asked 128
+         384 held      40  slabs      48  asked 157
+         448 held      29  slabs      56  asked 128
+         512 held       7  slabs      12  asked 20
+         640 held      32  slabs      40  asked 323
+         768 held      14  slabs      24  asked 32
+         896 held       9  slabs      28  asked 62
+        1024 held      12  slabs      16  asked 20
+        1280 held      54  slabs      60  asked 107
+        1536 held      30  slabs      36  asked 20
+        2048 held      40  slabs      40  asked 26
+        2560 held       5  slabs      20  asked 10
+        3072 held      33  slabs      36  asked 43
+        4096 held      36  slabs      36  asked 17
+        5120 held      10  slabs      20  asked 10
+        6144 held      72  slabs      72  asked 20
+        7168 held      91  slabs     112  asked 20
+        8192 held     136  slabs     136  asked 29
+       12288 held     144  slabs     144  asked 20
+       16384 held     176  slabs       0  asked 11
+       20480 held      20  slabs       0  asked 1
+       28672 held     112  slabs       0  asked 4
+       32768 held     448  slabs       0  asked 11703
+       65536 held     192  slabs       0  asked 8633
+       81920 held      80  slabs       0  asked 1
+       98304 held      96  slabs       0  asked 1
+   tcache_bytes 1048.7109375
+=== pitu-m1stats
+== hyper: 26 looks, 1000/s, mem 7.5
+   allocated      1932 KiB
+   active         2316 KiB
+   metadata       1258 KiB
+   resident       3520 KiB
+   mapped         4456 KiB
+   retained       2200 KiB
+   pactive        2316 KiB
+   pdirty           86 KiB
+   pmuzzy            0 KiB
+   arenas 2, dirty_decay 1000, tcache_max 32768
+   size: held now (middle) KiB, requests for it in the whole run
+          32 held       8  slabs      12  asked 490
+          48 held       7  slabs      12  asked 272
+          80 held      16  slabs      20  asked 300
+          96 held      15  slabs      24  asked 310
+         112 held      13  slabs      28  asked 278
+         160 held      17  slabs      40  asked 228
+         192 held      14  slabs      24  asked 444
+         224 held      26  slabs      56  asked 288
+         256 held      10  slabs      12  asked 63
+         320 held      21  slabs      40  asked 128
+         384 held      40  slabs      48  asked 451
+         448 held      29  slabs      56  asked 128
+         512 held       9  slabs      12  asked 26
+         640 held      31  slabs      40  asked 89
+         768 held      14  slabs      24  asked 32
+         896 held       9  slabs      28  asked 62
+        1024 held      10  slabs      12  asked 10
+        1280 held      54  slabs      60  asked 102
+        1536 held      33  slabs      48  asked 30
+        2048 held      40  slabs      40  asked 26
+        2560 held       5  slabs      20  asked 100
+        3072 held      33  slabs      36  asked 44
+        4096 held      36  slabs      36  asked 15
+        5120 held      10  slabs      20  asked 10
+        6144 held      72  slabs      72  asked 20
+        7168 held      91  slabs     112  asked 20
+        8192 held     168  slabs     168  asked 51
+       10240 held      80  slabs      80  asked 14
+       12288 held     144  slabs     144  asked 20
+       14336 held      28  slabs      28  asked 10
+       16384 held     176  slabs       0  asked 11
+       20480 held      20  slabs       0  asked 1
+       24576 held      24  slabs       0  asked 1
+       28672 held     112  slabs       0  asked 4
+       32768 held      32  slabs       0  asked 1
+       65536 held     320  slabs       0  asked 8558
+       81920 held      80  slabs       0  asked 1
+       98304 held      96  slabs       0  asked 1
+   tcache_bytes 703.1484375
+== pitu-http: 32 looks, 1000/s, mem 7.2
+   allocated      1640 KiB
+   active         2032 KiB
+   metadata       1768 KiB
+   resident       3824 KiB
+   mapped         4252 KiB
+   retained       2404 KiB
+   pactive        2032 KiB
+   pdirty          168 KiB
+   pmuzzy            0 KiB
+   arenas 2, dirty_decay 1000, tcache_max 32768
+   size: held now (middle) KiB, requests for it in the whole run
+          32 held       8  slabs      12  asked 502
+          48 held       7  slabs      12  asked 272
+          80 held      16  slabs      20  asked 300
+          96 held      14  slabs      24  asked 322
+         112 held      12  slabs      28  asked 364
+         160 held      17  slabs      40  asked 228
+         192 held      14  slabs      24  asked 189
+         224 held      26  slabs      56  asked 300
+         256 held      10  slabs      16  asked 79
+         320 held      21  slabs      40  asked 128
+         384 held      40  slabs      48  asked 157
+         448 held      29  slabs      56  asked 128
+         512 held       7  slabs      12  asked 20
+         640 held      32  slabs      40  asked 323
+         768 held      14  slabs      24  asked 32
+         896 held       9  slabs      28  asked 62
+        1024 held      12  slabs      16  asked 20
+        1280 held      54  slabs      60  asked 107
+        1536 held      30  slabs      36  asked 20
+        2048 held      40  slabs      40  asked 26
+        2560 held       5  slabs      20  asked 10
+        3072 held      33  slabs      36  asked 55
+        3584 held       7  slabs      28  asked 10
+        4096 held      36  slabs      36  asked 17
+        5120 held      10  slabs      20  asked 10
+        6144 held      72  slabs      72  asked 20
+        7168 held      91  slabs     112  asked 20
+        8192 held     136  slabs     136  asked 29
+       12288 held     144  slabs     144  asked 20
+       16384 held     176  slabs       0  asked 11
+       20480 held      20  slabs       0  asked 1
+       28672 held     112  slabs       0  asked 4
+       32768 held      32  slabs       0  asked 1
+       65536 held     192  slabs       0  asked 8573
+       81920 held      80  slabs       0  asked 1
+       98304 held      96  slabs       0  asked 1
+   tcache_bytes 659.46875

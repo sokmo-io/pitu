@@ -14,7 +14,7 @@ Phase 0 asked whether Pitu should build on Cloudflare's Pingora or on hyper with
 - With 1,000 busy HTTP/2 connections the hyper prototype used 414 MiB. Pingora used 140 and the target is 50 MB. [The cause is known](#memory-grows-with-busy-http2-connections).
 - With hyper, Pitu writes more proxy code itself and answers for its security.
 - Pitu itself was compared [over HTTPS with nginx and Apache](#https-against-nginx-and-apache) a day later. It is ahead of nginx with few connections, and behind it with 1,000 busy HTTP/2 connections and in memory while many connections are busy. The [latest run](#four-servers-in-one-run) has Caddy too.
-- Pitu's own client for the application [answers more requests than hyper's in all 14 cases at full load](#the-run-that-decided), and needs less memory there. hyper is still the default, because one of 18 cases missed a limit: more memory with a few large answers a second.
+- Pitu's own client for the application [is within all limits](#the-second-deciding-run) against hyper's: clearly more requests in 10 of 14 cases at full load, about level in four, and less memory in all 18. A first run had missed one case.
 
 ## What was built
 
@@ -924,7 +924,7 @@ The first version collected 64 KiB. Over HTTP/1.1 that needed 105% to 107% of hy
 
 Less memory has a price here: an upload with a length over HTTP/1.1 may be somewhat slower than before, though the ranges overlap.
 
-#### The run that decided
+#### The first deciding run
 
 24 December 2026, with everything above in it. The [plan](../../bench/results/2026-12-24-pitu-http-default/plan.md) was written first: 18 cases, 16 rounds, the limits of the RFC, and no case measured again afterwards. In percent of hyper:
 
@@ -961,12 +961,90 @@ At a fixed rate:
 - At full load `pitu-http` answers more requests than hyper in all 14 cases. Only with 100 KB to 1,000 connections over HTTP/2 does the range contain 100. nginx answers fewer than `pitu-http` in all 14.
 - Three passes of `memory.py` with 1,000 connections at full load say the same about memory (hyper, `pitu-http`, middle of three): 63.9 and 38.4 MiB with 1 KB over HTTP/2, 130.0 and 109.2 MiB with 100 KB over HTTP/2, 57.8 and 28.7 MiB with 1 KB over HTTP/1.1, 220.8 and 31.5 MiB with 100 KB over HTTP/1.1. With 1,000 quiet connections, in one pass, both need about the same: 14.6 and 14.7 MiB over HTTP/1.1, 31.4 and 30.5 MiB over HTTP/2.
 - 0 of 414,171 answers were wrong, with a reload each second, 207,232 of them through `pitu-http`. 27 of 827 runs do not count.
-- The program did not have the [engine for visitors](../rfcs/0007-http1-for-visitors.md) yet, which joined Pitu on the same day behind a setting. The next full run measures both together.
+- The program did not have the [engine for visitors](../rfcs/0007-http1-for-visitors.md) yet, which joined Pitu on the same day behind a setting. The next run has it in the program, turned off. The two together are measured later.
 - The server was slower that evening than the evening before, for all three. Only ratios of neighbours can be compared between the runs.
+
+#### A few large answers over HTTP/2
+
+Why `pitu-http` needed more memory with 100 KB over HTTP/2 at 1,000 requests a second, the case that missed the limit. 24 December 2026, on the same server. The [raw output](../../bench/results/2026-12-24-pitu-http-memory) has every run.
+
+**Where the memory is.** Each program alone, started again for each of 6 rounds, in KiB, with the engine for visitors in the program and off:
+
+| Under this load | hyper | `pitu-http` before | hyper now | `pitu-http` now |
+| --- | --- | --- | --- | --- |
+| Heap | 1,940 | 2,349 | 1,839 | **1,630** |
+| Code and constants of the program | 5,340 | 5,384 | 5,290 | 5,328 |
+| Stacks | 18 | 20 | 18 | 20 |
+| Everything | 7,400 | 7,837 | 7,236 | **7,086** |
+
+So it was the heap. Both clients read an answer in the same two parts, 65,536 and 37,265 bytes. The difference was behind them, on the way to the visitor:
+
+- [`batch.rs`](../../crates/pitu/src/batch.rs) gathers the frames for one TLS record, and never holds more than 16 KiB. But it grew as every vector does, to twice its size. One that was nearly full became 28 to 32 KiB large for the last few bytes.
+- With `pitu-http` that happened 3,750 times in 3,122 answers, with hyper never. That is counted. Why is likely, but not proven: hyper hands over the start of an answer in other sizes, and then no record is left nearly full.
+- The allocator keeps freed pieces up to 32 KiB for the next request of that size. It held 448 KiB of this one size, against 64 KiB with hyper, and 352 KiB of freed pages that it had not given back yet, against 92 KiB.
+
+**The change:** the batch still doubles, but not beyond the 16 KiB that it may hold. After it the allocator holds one piece of 32 KiB, as with hyper, and 168 KiB of freed pages. In percent of hyper, both with the same program and started again before each of 10 runs:
+
+| Fixed rate | Memory before | Memory now | p99 now |
+| --- | --- | --- | --- |
+| HTTP/2, 100 KB, 8 × 8, 1,000 requests/s | 109.8 (107.3–113.3) | **94.7** (88.2–97.8) | 95.1 (41.2–111.1) |
+| HTTP/2, 1 KB, 1,000 × 1, 4,000 requests/s | | 86.0 (81.6–92.6) | 75.0 (55.3–85.6) |
+| HTTP/1.1, 1 KB, 16, 5,000 requests/s | | 93.3 (89.4–95.6) | 95.3 (83.3–103.6) |
+| HTTP/1.1, upload of 100 KB, 16, 1,500 requests/s | | 92.9 (89.9–94.9) | 91.2 (85.6–102.8) |
+
+It costs no speed. `pitu-http` now, in percent of `pitu-http` before, 24 rounds of three seconds:
+
+| HTTP/2, 100 KB, full load | Requests | p99 | Requests, started again before each run |
+| --- | --- | --- | --- |
+| 8 × 8 | 104.4 (101.6–109.8) | 95.5 (90.7–98.7) | 110.3 (102.2–114.1) |
+| 1,000 × 1 | 104.6 (100.7–108.5) | 92.8 (89.0–97.3) | 106.8 (101.1–109.9) |
+
+- Six cases ran before that with 12 rounds of two seconds: both of these, 100 KB over HTTP/1.1 and 1 KB over HTTP/2. No case shows a loss (101.0 to 109.1), but the ranges reach from 90 to 118. HTTP/1.1 does not go through the batch, so its 101.2 (94.0–107.9) and 102.3 (94.6–107.6) show how much is chance.
+- 0 of 182,306 answers were wrong, with a reload each second, 90,046 of them through `pitu-http`.
+- The 117% of the first deciding run was the same cause. A part of its size came from the method: two processes went through all rounds of a case, and hyper's happened to be small for most of them. With a start before each run it is 110%, which is outside too.
+- These are short duels to find a cause. They decide nothing. [The next section](#the-second-deciding-run) does.
+
+#### The second deciding run
+
+24 December 2026, after the change above. The first deciding run missed one of its 18 cases, so this is the second. Again the [plan](../../bench/results/2026-12-24-pitu-http-default-2/plan.md) was written first, with the same 18 cases, 16 rounds and limits, and no case was measured again afterwards. New is that every server starts again before each run. The program was built on the server. It has the [engine for visitors](../rfcs/0007-http1-for-visitors.md) in it, turned off. In percent of hyper:
+
+| Protocol | Case | Connections | Requests/s: hyper, pitu-http, nginx | Requests | p99 | Memory | nginx, requests |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| HTTP/2 | 1 KB | 1,000 × 1 | 9,102 · 12,052 · 11,728 | 131.7 (128.7–140.4) | 79.9 (73.1–84.4) | 58.0 (57.3–58.8) | 128 |
+| HTTP/2 | 1 KB | 8 × 8 | 23,514 · 31,798 · 20,956 | 140.4 (131.7–143.4) | 72.7 (69.2–75.9) | 62.4 (61.8–64.0) | 89 |
+| HTTP/2 | 100 KB | 8 × 8 | 3,804 · 4,088 · 2,686 | 105.6 (101.9–112.2) | 97.8 (91.9–102.2) | 81.3 (80.3–83.3) | 69 |
+| HTTP/2 | 100 KB | 1,000 × 1 | 3,359 · 3,832 · 2,764 | 115.5 (112.6–119.9) | 86.8 (82.1–93.7) | 73.3 (70.8–78.1) | 83 |
+| HTTP/1.1 | 1 KB | 16 | 22,708 · 23,647 · 22,052 | 106.9 (99.7–109.1) | 95.9 (90.0–100.0) | 93.5 (89.4–95.6) | 98 |
+| HTTP/1.1 | 1 KB | 1,000 | 10,554 · 13,524 · 12,988 | 128.4 (119.1–135.7) | 71.6 (69.6–75.9) | 46.4 (45.7–46.8) | 122 |
+| HTTP/1.1 | 100 KB | 16 | 5,877 · 5,853 · 4,520 | 99.1 (92.4–110.5) | 102.1 (98.5–108.1) | 60.7 (60.2–62.1) | 76 |
+| HTTP/1.1 | 100 KB | 1,000 | 5,033 · 5,376 · 3,020 | 108.8 (105.8–111.3) | 99.6 (95.3–107.3) | 14.7 (14.4–14.8) | 61 |
+| HTTP/1.1 | Upload of 100 KB | 16 | 4,348 · 4,928 · 2,316 | 110.6 (106.3–117.6) | 95.5 (88.1–97.2) | 83.6 (82.3–85.5) | 54 |
+| HTTP/2 | Upload of 100 KB | 8 × 8 | 4,938 · 5,068 · 2,643 | 105.1 (99.6–110.2) | 92.2 (88.2–98.6) | 78.6 (75.9–80.0) | 54 |
+| HTTP/1.1 | Upload of 100 KB, no length | 16 | 3,222 · 4,945 · 2,297 | 154.3 (145.8–173.6) | 69.5 (66.1–72.2) | 96.5 (93.2–98.2) | 72 |
+| HTTP/2 | Upload of 100 KB, no length | 8 × 8 | 4,434 · 4,482 · 2,282 | 107.5 (98.9–112.7) | 94.2 (90.5–96.6) | 77.6 (68.2–82.6) | 53 |
+| HTTP/1.1 | The application closes each time | 16 | 6,691 · 7,084 · 6,920 | 108.2 (102.6–110.4) | 97.5 (95.4–100.0) | 94.3 (92.1–95.3) | 103 |
+| HTTP/2 | The application closes each time | 8 × 8 | 6,917 · 7,817 · 7,021 | 113.4 (106.9–116.8) | 93.4 (89.9–99.4) | 66.9 (65.2–68.1) | 103 |
+
+At a fixed rate:
+
+| Protocol | Case | Connections | Requests/s | p99: hyper, pitu-http | p99 | Memory: hyper, pitu-http | Memory |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| HTTP/1.1 | 1 KB | 16 | 5,000 | 0.9, 0.8 ms | 92.7 (85.8–101.0) | 4.4, 4.0 MiB | 91.0 (90.9–93.2) |
+| HTTP/2 | 1 KB | 1,000 × 1 | 4,000 | 0.9, 0.8 ms | 90.5 (80.0–117.5) | 31.5, 29.9 MiB | 94.6 (92.1–96.4) |
+| HTTP/2 | 100 KB | 8 × 8 | 1,000 | 2.1, 1.6 ms | 98.4 (59.4–161.5) | 4.6, 4.3 MiB | 95.5 (92.5–95.7) |
+| HTTP/1.1 | Upload of 100 KB | 16 | 1,500 | 1.4, 1.3 ms | 91.9 (85.2–97.0) | 4.8, 4.5 MiB | 93.6 (91.7–93.8) |
+
+- **All 18 cases are within the limits.**
+- The case that missed the limit in the first run needs less memory than hyper now: 95.5% (92.5–95.7).
+- At full load `pitu-http` answers clearly more requests than hyper in 10 of 14 cases. In four the range contains 100, so they are about level: both uploads over HTTP/2, 1 KB over HTTP/1.1 with 16 connections, and 100 KB over HTTP/1.1 with 16 connections. The last one is the only one with a middle below 100: 99.1% (92.4–110.5), and its p99 is 102.1% (98.5–108.1).
+- The p99 of 100 KB over HTTP/2 at 1,000 requests a second says little. The middle is 98.4%, and the range reaches from 59 to 162.
+- nginx answers fewer requests than `pitu-http` in all 14 cases.
+- Three passes of `memory.py` with 1,000 connections at full load (hyper and `pitu-http`, middle of three): 66.0 and 40.6 MiB with 1 KB over HTTP/2, 133.8 and 105.3 MiB with 100 KB over HTTP/2, 58.8 and 29.9 MiB with 1 KB over HTTP/1.1, 221.2 and 33.9 MiB with 100 KB over HTTP/1.1. With 1,000 quiet connections, in one pass: 16.5 and 16.2 MiB over HTTP/1.1, 32.9 and 31.9 MiB over HTTP/2.
+- 0 of 435,274 answers were wrong, with a reload each second, 213,442 of them through `pitu-http`. 26 of 826 runs do not count, and each was repeated.
 
 #### Trust in the comparison of the clients
 
-- **The ranges of the memory are too narrow.** Both programs run through all rounds of a case without a restart. For speed the rounds are separate samples, for memory they are one pair of processes that is looked at 16 times. A next plan should start both again for each round where it decides about memory.
+- **The ranges of the memory are too narrow in all runs before the second deciding one.** Both programs ran through all rounds of a case without a restart. For speed the rounds are separate samples, for memory they are one pair of processes that is looked at 16 times. `duel.py` starts a server again before each run now.
 
 - One small, shared server without a network between the machines, and one processor for Pitu. Several cores are not measured.
 - 65 of the 603 runs do not count, because other machines took too much of a processor. Each was repeated, but four places in the runs at a fixed rate stayed without a good run.

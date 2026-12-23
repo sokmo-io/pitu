@@ -1,0 +1,83 @@
+Attached 6 probes
+
+
+@size[malloc, 64]: 1289
+@size[malloc, 12]: 1832
+@size[malloc, 60]: 1832
+@size[malloc, 36]: 3122
+@size[realloc, 28]: 3750
+@size[realloc, 12]: 5526
+@size[realloc, 16]: 12631
+@size[malloc, 16]: 16902
+@who[
+        _rjem_malloc+0
+        <alloc[446d15fa658b091b]::raw_vec::RawVecInner>::finish_grow+71
+        <alloc[446d15fa658b091b]::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc[446d15fa658b091b]::alloc::Global>+66
+        <bytes[4bf004c61b9116f2]::bytes_mut::BytesMut>::reserve_inner+579
+        <pitu[5899b4693a9ce25]::server::Gateway>::exchange::{closure#0}+24304
+        <pitu[5899b4693a9ce25]::server::Gateway>::answer::{closure#0}+5370
+        tokio[ebc5314b30a52467]::runtime::task::raw::poll::<tokio[ebc5314b30a52467]::task::task_local::TaskLocalFuture<alloc[446d15fa658b091b]::sync::Arc<pitu[5899b4693a9ce25]::watch::Watch>
+, 64]: 1289
+@who[
+        _rjem_malloc+0
+        <alloc[446d15fa658b091b]::raw_vec::RawVecInner>::finish_grow+71
+        <alloc[446d15fa658b091b]::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc[446d15fa658b091b]::alloc::Global>+66
+        <bytes[4bf004c61b9116f2]::bytes_mut::BytesMut>::reserve_inner+579
+        <pitu[5899b4693a9ce25]::server::Gateway>::exchange::{closure#0}+24304
+        <pitu[5899b4693a9ce25]::server::Gateway>::answer::{closure#0}+5370
+        tokio[ebc5314b30a52467]::runtime::task::raw::poll::<tokio[ebc5314b30a52467]::task::task_local::TaskLocalFuture<alloc[446d15fa658b091b]::sync::Arc<pitu[5899b4693a9ce25]::watch::Watch>
+, 60]: 1832
+@who[
+        _rjem_malloc+0
+        <rustls[57ae07e2d8d9475a]::msgs::message::outbound::PrefixedP…>::with_capacity+44
+        <rustls[57ae07e2d8d9475a]::crypto::aws_lc_rs::tls13::GcmMessa…>::encrypt+71
+        <pitu[5899b4693a9ce25]::records::Records<tokio[ebc5314b30a52467]::net::tcp::stream::TcpStream>>::seal+6666
+        <pitu[5899b4693a9ce25]::records::Records<tokio[ebc5314b30a52467]::net::tcp::stream::TcpStream> as tokio[ebc5314b30a52467]::io::async_write::AsyncWrite>::poll_write_vectored+606
+        <pitu[5899b4693a9ce25]::batch::Gathered<pitu[5899b4693a9ce25]::watch::Watched<alloc[446d15fa658b091b]::boxed::Box<pitu[5899b4693a9ce25]::records::Records<tokio[ebc5314b30a52467]::net
+        <pitu[5899b4693a9ce25]::server::Gateway>::http2::{closure#0}::{closure#1}+8377
+, 12]: 1832
+@who[
+        _rjem_malloc+0
+        <bytes[4bf004c61b9116f2]::bytes::Bytes>::copy_from_slice+34
+        <pitu[5899b4693a9ce25]::server::Reply as http_body[d1fc0cf66a…>::poll_frame+5646
+        tokio[ebc5314b30a52467]::runtime::task::raw::poll::<tokio[ebc5314b30a52467]::task::task_local::TaskLocalFuture<alloc[446d15fa658b091b]::sync::Arc<pitu[5899b4693a9ce25]::watch::Watch>
+        <tokio[ebc5314b30a52467]::runtime::scheduler::current_thread:…>::run_task+184
+        std[487760b4f280168c]::sys::backtrace::__rust_begin_short_backtrace::<<pitu[5899b4693a9ce25]::cores::Cores<pitu[5899b4693a9ce25]::server::Client>>::start<<pitu[5899b4693a9ce25]::serv
+        <std[487760b4f280168c]::thread::lifecycle::spawn_unchecked<<pitu[5899b4693a9ce25]::cores::Cores<pitu[5899b4693a9ce25]::server::Client>>::start<<pitu[5899b4693a9ce25]::server::Server>
+, 36]: 3122
+@who[
+        _rjem_realloc+0
+        <alloc[446d15fa658b091b]::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc[446d15fa658b091b]::alloc::Global>+82
+        <hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::batch::Batch<pitu[5899b4693a9ce25]::watch::Watched<alloc[
+        <h2[48355bec8d5dbc5b]::codec::framed_write::FramedWrite<hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::ba
+        <h2[48355bec8d5dbc5b]::proto::connection::Connection<hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::batch
+        <pitu[5899b4693a9ce25]::server::Gateway>::http2::{closure#0}::{closure#1}+11076
+        <pitu[5899b4693a9ce25]::server::Gateway>::secured::{closure#0}+4336
+, 28]: 3750
+@who[
+        _rjem_realloc+0
+        <alloc[446d15fa658b091b]::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc[446d15fa658b091b]::alloc::Global>+82
+        <hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::batch::Batch<pitu[5899b4693a9ce25]::watch::Watched<alloc[
+        <h2[48355bec8d5dbc5b]::codec::framed_write::FramedWrite<hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::ba
+        <h2[48355bec8d5dbc5b]::proto::connection::Connection<hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::batch
+        <pitu[5899b4693a9ce25]::server::Gateway>::http2::{closure#0}::{closure#1}+11076
+        <pitu[5899b4693a9ce25]::server::Gateway>::secured::{closure#0}+4336
+, 12]: 5526
+@who[
+        _rjem_realloc+0
+        <alloc[446d15fa658b091b]::raw_vec::RawVecInner<_>>::reserve::do_reserve_and_handle::<alloc[446d15fa658b091b]::alloc::Global>+82
+        <hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::batch::Batch<pitu[5899b4693a9ce25]::watch::Watched<alloc[
+        <h2[48355bec8d5dbc5b]::codec::framed_write::FramedWrite<hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::ba
+        <h2[48355bec8d5dbc5b]::proto::connection::Connection<hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::batch
+        <pitu[5899b4693a9ce25]::server::Gateway>::http2::{closure#0}::{closure#1}+11076
+        <pitu[5899b4693a9ce25]::server::Gateway>::secured::{closure#0}+4336
+, 16]: 12631
+@who[
+        _rjem_malloc+0
+        <rustls[57ae07e2d8d9475a]::msgs::message::outbound::PrefixedP…>::with_capacity+44
+        <rustls[57ae07e2d8d9475a]::crypto::aws_lc_rs::tls13::GcmMessa…>::encrypt+71
+        <pitu[5899b4693a9ce25]::records::Records<tokio[ebc5314b30a52467]::net::tcp::stream::TcpStream>>::seal+6666
+        <pitu[5899b4693a9ce25]::records::Records<tokio[ebc5314b30a52467]::net::tcp::stream::TcpStream> as tokio[ebc5314b30a52467]::io::async_write::AsyncWrite>::poll_write_vectored+606
+        <pitu[5899b4693a9ce25]::batch::Gathered<pitu[5899b4693a9ce25]::watch::Watched<alloc[446d15fa658b091b]::boxed::Box<pitu[5899b4693a9ce25]::records::Records<tokio[ebc5314b30a52467]::net
+        <hyper[eef562e7d36c4a9e]::common::io::compat::Compat<hyper_util[e63d768900fc46cf]::rt::tokio::TokioIo<pitu[5899b4693a9ce25]::batch::Batch<pitu[5899b4693a9ce25]::watch::Watched<alloc[
+, 16]: 16902
