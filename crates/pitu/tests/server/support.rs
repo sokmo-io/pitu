@@ -6,7 +6,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -70,6 +70,15 @@ impl Socket for TcpStream {
 /// One end of a connection.
 pub struct Wire<S = TcpStream>(BufReader<S>);
 
+/// macOS refuses an option when the other end has left. Reading tells that as well, so
+/// only the connection ends, and not the thread that accepts the others.
+fn set(option: io::Result<()>) {
+    match option {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
+        result => result.unwrap(),
+    }
+}
+
 impl From<TcpStream> for Wire {
     fn from(stream: TcpStream) -> Self {
         Self::new(stream)
@@ -88,8 +97,8 @@ impl Wire {
 
 impl<S: Socket> Wire<S> {
     pub fn new(stream: S) -> Self {
-        stream.tcp().set_nodelay(true).unwrap();
-        stream.tcp().set_read_timeout(Some(PATIENCE)).unwrap();
+        set(stream.tcp().set_nodelay(true));
+        set(stream.tcp().set_read_timeout(Some(PATIENCE)));
         Self(BufReader::new(stream))
     }
 
@@ -273,7 +282,7 @@ impl App {
                 accepted.fetch_add(1, Ordering::Relaxed);
                 let (seen, handler) = (Arc::clone(&seen), Arc::clone(&handler));
                 // Pitu keeps unused connections for longer than PATIENCE.
-                wire.stream().set_read_timeout(None).unwrap();
+                set(wire.stream().set_read_timeout(None));
                 thread::spawn(move || {
                     while let Some(head) = wire.head() {
                         seen.lock().unwrap().push(head.clone());
@@ -489,10 +498,19 @@ pub fn eventually(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// A port on which nothing listens.
+/// A port on which nothing listens, and another one for each call. Linux and macOS choose
+/// ports above these, so they never give one of them to somebody else.
 pub fn free_port() -> u16 {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    listener.local_addr().unwrap().port()
+    static GIVEN: AtomicU32 = AtomicU32::new(0);
+    // Two runs at the same time start at different places.
+    let start = std::process::id().wrapping_mul(127);
+    loop {
+        let next = start.wrapping_add(GIVEN.fetch_add(1, Ordering::Relaxed));
+        let port = u16::try_from(10_000 + next % 20_000).unwrap();
+        if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// Another client that must be served all the time, whatever a test does.
