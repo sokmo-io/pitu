@@ -588,6 +588,34 @@ fn a_silent_upload_is_cut_off_and_the_others_go_on() {
 }
 
 #[test]
+fn a_connection_to_an_application_that_stops_reading_ends_with_the_stream() {
+    let (finish, finished) = channel::<()>();
+    let finished = Mutex::new(finished);
+    let app = App::start(move |wire, head| {
+        if head.starts_with("GET") {
+            ok(wire);
+            return true;
+        }
+        let _ = finished.lock().unwrap().recv();
+        false
+    });
+    let (proxy, client, _certificates) = serve("stuck", &site(app.port, "stream_idle_seconds = 2"));
+    let body = vec![b'a'; 60 << 20];
+    let mut http2 = Http2::open(&client, &proxy);
+    let stuck = http2.start(&fields("POST", "/"));
+    http2.upload(stuck, &body);
+    assert_eq!(http2.answer(stuck).status, Some(504));
+    // The client is still there, and so is its connection.
+    assert_eq!(http2.status(&fields("GET", "/")), Some(200));
+    eventually("only the connection that answered is left", || {
+        proxy.load.upstreams.count() == 1
+    });
+    drop(http2);
+    proxy.assert_settles(1);
+    drop(finish);
+}
+
+#[test]
 fn a_client_that_does_not_read_stops_the_application() {
     const LARGE: usize = 256 << 20;
     let app = App::start(|wire, head| {

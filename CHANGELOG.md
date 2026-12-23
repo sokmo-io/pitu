@@ -45,6 +45,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A quiet HTTPS connection needs about two thirds less memory over HTTP/1.1, which is less than in nginx, and a fifth less over HTTP/2. After 250 ms without a request, an HTTP/1.1 connection gives its buffers back until the next one arrives, and TLS uses one set of buffers for each core.
 - Release builds optimize the whole program as one unit.
 
+### Fixed
+
+- A connection to an application that stopped reading a request body ends with the request. Before, it stayed open until the application closed it, and an HTTP/1.1 client kept its connection too.
+
 ### Docs
 
 - How [cores share the work](docs/architecture.md#cores), and why Pitu does not use `SO_REUSEPORT`.

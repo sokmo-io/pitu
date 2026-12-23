@@ -29,6 +29,7 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
+use tokio::task::AbortHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
 use crate::config::{Limits, Site};
@@ -248,7 +249,7 @@ struct Gateway {
     load: Arc<Load>,
     /// The unused connections of every core. A core uses only its own, but can
     /// close any of them to stay below the cap.
-    pools: Arc<[Pool<Route, client::SendRequest<Upload<Incoming>>>]>,
+    pools: Arc<[Pool<Route, Application>]>,
     /// The port for HTTPS, if there is one.
     https: Option<u16>,
     core: usize,
@@ -459,7 +460,7 @@ impl Gateway {
                 None => (self.connect(site, route).await?, false),
             };
             transfer.moved();
-            let sent = connection.try_send_request(request);
+            let sent = connection.sender.try_send_request(request);
             let answer = tokio::select! {
                 answer = sent => answer,
                 failure = transfer.overdue(&site.limits) => return Err(failure),
@@ -491,17 +492,16 @@ impl Gateway {
     }
 
     /// A connection that an earlier request left behind, if it still works.
-    async fn reuse(
-        &self,
-        site: &Site,
-        route: Route,
-    ) -> Option<client::SendRequest<Upload<Incoming>>> {
+    async fn reuse(&self, site: &Site, route: Route) -> Option<Application> {
         while let Some(mut connection) = self.pools[self.core].take(route) {
-            if connection.is_ready() {
+            if connection.sender.is_ready() {
                 return Some(connection);
             }
             // It becomes ready as soon as hyper has cleaned up.
-            let ready = timeout(seconds(site.limits.connect_seconds), connection.ready());
+            let ready = timeout(
+                seconds(site.limits.connect_seconds),
+                connection.sender.ready(),
+            );
             if let Ok(Ok(())) = ready.await {
                 return Some(connection);
             }
@@ -512,11 +512,7 @@ impl Gateway {
     /// Open a connection to the application, and wait for a while if nothing
     /// listens on its port. The request was not sent yet, so waiting is safe
     /// for every method.
-    async fn connect(
-        &self,
-        site: &Site,
-        route: Route,
-    ) -> Result<client::SendRequest<Upload<Incoming>>, Failure> {
+    async fn connect(&self, site: &Site, route: Route) -> Result<Application, Failure> {
         let limit = seconds(site.limits.restart_wait_seconds);
         let mut wait = None;
         let stream = loop {
@@ -551,11 +547,14 @@ impl Gateway {
             .handshake(TokioIo::new(stream))
             .await
             .map_err(|_| Failure::Broken)?;
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _ = connection.await;
             drop(place);
         });
-        Ok(sender)
+        Ok(Application {
+            sender,
+            task: Some(task.abort_handle()),
+        })
     }
 }
 
@@ -679,6 +678,21 @@ impl Transfer {
         self.cut.get().copied()
     }
 
+    /// Wait until the request is complete or cut off, or nothing moved for `idle`.
+    async fn settled(&self, idle: Duration) {
+        loop {
+            let Progress { since, stage } = *self.progress();
+            let deadline = since + idle;
+            if stage == Stage::Sent || Instant::now() >= deadline {
+                return;
+            }
+            tokio::select! {
+                () = sleep_until(deadline) => {}
+                () = self.done.notified() => {}
+            }
+        }
+    }
+
     /// Wait until one side takes too long. An open body has a limit on the
     /// time without a byte, and the answer has one after the last byte.
     async fn overdue(&self, limits: &Limits) -> Failure {
@@ -777,19 +791,56 @@ impl<B> Drop for Upload<B> {
     }
 }
 
+/// An open connection to an application. It ends when this is dropped.
+///
+/// The engine alone does not see to that. While an application does not read, the
+/// engine waits for the socket and never notices that nobody wants the answer.
+struct Application {
+    sender: client::SendRequest<Upload<Incoming>>,
+    task: Option<AbortHandle>,
+}
+
+impl Application {
+    /// Let the application read the rest of a request that it answered already,
+    /// for as long as it takes a part of it every `idle`.
+    fn finish(mut self, transfer: Arc<Transfer>, idle: Duration) {
+        let Some(task) = self.task.take() else {
+            return;
+        };
+        tokio::spawn(async move {
+            transfer.settled(idle).await;
+            // What the engine has in its buffers can still be on the way.
+            sleep(idle).await;
+            task.abort();
+        });
+    }
+}
+
+impl Drop for Application {
+    fn drop(&mut self) {
+        if let Some(task) = &self.task {
+            task.abort();
+        }
+    }
+}
+
 /// A connection to an application that is in use.
 struct Lease {
-    connection: client::SendRequest<Upload<Incoming>>,
+    connection: Application,
     route: Route,
     transfer: Arc<Transfer>,
     gateway: Arc<Gateway>,
 }
 
 impl Lease {
-    /// Keep the connection for another request.
-    fn give_back(self) {
-        // An application can answer before it read the whole request.
-        if self.transfer.progress().stage == Stage::Sent && self.transfer.cut().is_none() {
+    /// Keep the connection for another request. `idle` limits the time without a
+    /// byte.
+    fn give_back(self, idle: Duration) {
+        let stage = self.transfer.progress().stage;
+        if stage != Stage::Sent {
+            // An application can answer before it read the whole request.
+            self.connection.finish(self.transfer, idle);
+        } else if self.transfer.cut().is_none() {
             let now = Instant::now();
             let pool = &self.gateway.pools[self.gateway.core];
             pool.put(self.route, now, self.connection);
@@ -844,7 +895,7 @@ impl Drop for Reply {
         // A connection with half a response on it is of no use.
         if complete {
             if let Some(lease) = self.lease.take() {
-                lease.give_back();
+                lease.give_back(self.watch.result().1);
             }
         }
     }
