@@ -40,6 +40,11 @@ thread_local! {
     static UNUSED: RefCell<Option<Idle<u16, Socket>>> = const { RefCell::new(None) };
 }
 
+/// Up to this many client connections for each core, the requests over HTTP/1.1 let
+/// each other go first. With more, the application does not sleep, and a request that
+/// waits for hundreds of others has left the cache of the processor before its turn.
+const FEW_CLIENTS: usize = 128;
+
 /// Every core may keep this many unused connections, also where `max_connections` is
 /// lower than that for each core.
 const FEW: usize = 4;
@@ -110,6 +115,9 @@ impl Gateway {
             separate_values: many,
             ..Settings::default()
         };
+        // Over HTTP/2 the requests of a connection are together already.
+        let few = FEW_CLIENTS * self.load.cores.len();
+        let takes_turns = !many && self.load.connections.count() <= few;
         let transfer = Arc::clone(&request.body().transfer);
         let (mut exchange, head) = loop {
             let unused = with_unused(|unused| unused.take(&site.port)).flatten();
@@ -122,6 +130,9 @@ impl Gateway {
             let exchange = connection.send(request, settings);
             // On the heap, because every future on the way would keep room for it.
             let mut exchange = Box::new(exchange.map_err(|_| Failure::Broken)?);
+            if takes_turns {
+                others_first().await;
+            }
             let mut alarm = Alarm::default();
             let head = poll_fn(|cx| {
                 let head = advance(&mut exchange, &transfer, cx, |exchange, cx| {
@@ -147,6 +158,9 @@ impl Gateway {
             }
         };
 
+        if takes_turns {
+            others_first().await;
+        }
         let idle = seconds(site.limits.stream_idle_seconds);
         let mut response = head;
         strip_hop_by_hop(response.headers_mut());
@@ -337,6 +351,25 @@ impl Body for EarlyAnswer {
     }
 }
 
+/// Let the other tasks go first that are ready now.
+///
+/// Each write can wake the application or a client on another processor, which costs
+/// more than a turn. When the requests that arrived together are prepared first,
+/// their writes follow each other closely, and one wake-up serves several of them.
+/// `tokio::task::yield_now` also asks the kernel for news first, which takes longer.
+async fn others_first() {
+    let mut is_next = false;
+    poll_fn(|cx| {
+        if is_next {
+            return Poll::Ready(());
+        }
+        is_next = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+}
+
 /// Send the rest of a request, and hand over the answer as fast as the client takes
 /// it. An application may wait for the one before it goes on with the other.
 ///
@@ -417,4 +450,20 @@ async fn finish(exchange: &mut Exchange, transfer: &Transfer, idle: Duration) {
         alarm.poll(cx, transfer.progress().since + idle)
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn tasks_that_are_ready_go_first() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&order);
+        tokio::spawn(async move { seen.lock().unwrap().push("other") });
+        others_first().await;
+        assert_eq!(*order.lock().unwrap(), ["other"]);
+    }
 }

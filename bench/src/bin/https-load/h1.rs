@@ -1,5 +1,7 @@
 //! One HTTP/1.1 connection.
 
+use std::fmt::Write as _;
+
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, sleep_until};
 
@@ -7,12 +9,27 @@ use crate::client::{Client, HEADERS, HOST, Slots};
 
 const END: &[u8] = b"\r\n\r\n";
 
+/// The bytes in one chunk.
+const CHUNK: usize = 16 * 1024;
+
 /// A request, with a body if `upload` is not zero.
-pub fn request(path: &str, upload: usize) -> Vec<u8> {
+pub fn request(path: &str, upload: usize, announced: bool) -> Vec<u8> {
     let method = if upload > 0 { "POST" } else { "GET" };
     let mut request = format!("{method} {path} HTTP/1.1\r\nhost: {HOST}\r\n");
     for (name, value) in HEADERS {
         request.extend([name, ": ", value, "\r\n"]);
+    }
+    if upload > 0 && !announced {
+        request.push_str("transfer-encoding: chunked\r\n\r\n");
+        let mut left = upload;
+        while left > 0 {
+            let size = left.min(CHUNK);
+            // Writing to a string cannot fail.
+            let _ = write!(request, "{size:x}\r\n{}\r\n", "x".repeat(size));
+            left -= size;
+        }
+        request.push_str("0\r\n\r\n");
+        return request.into_bytes();
     }
     if upload > 0 {
         request.push_str("content-length: ");
@@ -33,7 +50,7 @@ pub async fn connection(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
     slots: &mut Slots,
 ) -> Result<(), String> {
-    let request = request(&client.path, client.upload);
+    let request = request(&client.path, client.upload, client.announced);
     let mut buffer = vec![0; 64 * 1024];
     let retried = || client.seen.borrow_mut().retried += 1;
     loop {

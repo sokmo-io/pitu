@@ -99,7 +99,19 @@ Measured on 23 December 2026, the same program with each value of `application_c
 | p99 not higher | No clear difference or lower. 100 KB over HTTP/2 at a fixed rate is on the edge: 6% higher, range 0% to 26% | Met |
 | 100 KB over HTTP/2 not slower | 2.6% and 3.5% faster | Met |
 
-**So hyper stays the default.** One case missed the limit by 0.6 points in the run that was to decide. The 40 rounds after it make chance likely, but a rule that is measured again until it fits is no rule. The next change of `pitu-http` that can make a request faster or slower brings the next full run, and that one decides.
+**So hyper stays the default.** One case missed the limit by 0.6 points in the run that was to decide. The 40 rounds after it made chance look likely, but a rule that is measured again until it fits is no rule. It was not chance: [two longer runs](../research/engine-prototypes.md#small-answers-over-http11) later gave the same code 97% and 96%. The next change of `pitu-http` that can make a request faster or slower brings the next full run, and that one decides.
+
+**The run that decided**, on 24 December 2026. [Small answers](../research/engine-prototypes.md#small-answers-over-http11) and [uploads without a length](../research/engine-prototypes.md#uploads-without-a-length) were improved before. The [plan](../../bench/results/2026-12-24-pitu-http-default/plan.md) said that this one run decides, and that no case is measured again. [All numbers](../research/engine-prototypes.md#the-run-that-decided):
+
+| What the rule asks | Measured | |
+| --- | --- | --- |
+| 10% more requests or 20% less memory in the main case | 35% more requests, 44% less memory | Met |
+| No other case more than 3% slower | All 13 others at full load answer more, by 2% to 53%. At a fixed rate both answer the same number | Met |
+| No other case with more than 5% more memory | 100 KB over HTTP/2 at 1,000 requests a second: **17% more**, 5.3 against 4.5 MiB. Every other case needs less | **Not met** |
+| p99 not higher | No clear difference or lower. The case above is on the edge: 100%, range 98% to 169% | Met |
+| 100 KB over HTTP/2 not slower | 5.8% and 5.9% faster | Met |
+
+**So hyper stays the default.** One of 18 cases is outside, and a limit that gives way when only little is missing is none. What is left to do is to need less memory when a few large answers are on their way. The next full run comes after that.
 
 In the first comparison nginx did not run beside the two, as the rule describes, because the time was used for more rounds. It does not change the decision, which compares Pitu with itself.
 
@@ -121,5 +133,5 @@ In the first comparison nginx did not run beside the two, as the rule describes,
 2. The parser for answers, with its tests and fuzz targets, without using it in Pitu. **Done.**
 3. The connection and the list of open connections, tested against an application that breaks the rules on purpose. **Done.**
 4. Pitu can use it with the setting [`application_client`](../configuration.md#the-client-for-applications). hyper is still the default. **Done.**
-5. The full comparison, and the decision with the rule above. **Measured twice, hyper stays the default for now.** See [the result](#result-for-part-1).
+5. The full comparison, and the decision with the rule above. **Measured three times, hyper stays the default for now.** See [the result](#result-for-part-1).
 6. The default changes. hyper stays available for two releases. **Waits** until every case is within the limits in one full run.

@@ -6,7 +6,8 @@ which is the file of that name in this directory. pitu-<name>@<client> sets its
 application_client. nginx-php and apache-php run index.php with PHP-FPM in place
 of the application. A cell is <h1|h2>:<KB>:<connections>:<requests at once on
 each>[:<requests per second>]. 1close is an answer of 1 KB after which the
-application closes its connection, and 1up100 an upload of 100 KB before it.
+application closes its connection, 1up100 an upload of 100 KB before it, and
+1chunk100 the same upload without a length.
 """
 import json, os, socket, subprocess, sys, time
 
