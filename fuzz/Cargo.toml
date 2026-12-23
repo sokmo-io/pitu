@@ -113,5 +113,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "visitor"
+path = "fuzz_targets/visitor.rs"
+test = false
+doc = false
+bench = false
+
 # Separate from the main workspace, because fuzzing needs a nightly compiler.
 [workspace]

@@ -20,6 +20,7 @@ pingora-core = { version = "0.9", features = ["rustls"] }
 pingora-http = "0.9"
 pingora-proxy = { version = "0.9", features = ["rustls"] }
 pitu = { path = "../crates/pitu", version = "0.0.2" }
+pitu-http = { path = "../crates/pitu-http", version = "0.0.2" }
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }

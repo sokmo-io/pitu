@@ -1,16 +1,22 @@
 //! The HTTP engine of Pitu.
 //!
-//! This first part is an HTTP/1.1 client for the connections to an application.
-//! Pitu uses it with `application_client = "pitu-http"`, and hyper is the
-//! default. [RFC 0003] has the plan and the rules.
+//! The first part is an HTTP/1.1 client for the connections to an application. Pitu
+//! uses it with `application_client = "pitu-http"`, and hyper is the default.
+//! [RFC 0003] has the plan and the rules.
 //!
 //! - [`answer`] and [`chunked`] read what an application sends. They get bytes
 //!   and decide, without a socket.
 //! - [`Connection`] sends one request, and [`Exchange`] is that request on its
 //!   way together with its answer. The task that polls it does all the work.
 //! - [`Idle`] keeps the connections that can serve another request.
-//! - [`http2`] and [`http3`] have the first parts for visitors, which nothing uses
-//!   yet, and [`fields`] what both share.
+//!
+//! The other parts are for the connections of visitors, and Pitu does not use them
+//! yet.
+//!
+//! - [`request`] reads what a visitor sends over HTTP/1.1, and refuses what is unclear.
+//! - [`visitor`] is such a connection, which passes requests on and writes the answers.
+//! - [`http2`] and [`http3`] have the first pieces for these versions, and [`fields`]
+//!   what both share.
 //!
 //! ```
 //! use bytes::Bytes;
@@ -52,8 +58,11 @@ pub mod fields;
 pub mod http2;
 pub mod http3;
 mod idle;
+mod lines;
 mod outgoing;
+pub mod request;
 mod room;
+pub mod visitor;
 
 pub use connection::Connection;
 pub use error::{Error, Refusal};
