@@ -1,0 +1,20 @@
+# one machine, server and load
+The same server as in 2026-12-23-common: 2 shared virtual processors (0: Pitu, 1: the application and the load), 3910 MiB,
+Ubuntu 26.04.1 LTS, kernel 7.0.0-48-generic, glibc 2.43. Its own nginx was running without visitors.
+# the program
+pitu-a71     Pitu with the change for uploads, sha256 59c81044a3dbb78f496298645475f73fabfc2896188266fbfe44401db761a691
+             pitu-a71@hyper and pitu-a71@pitu-http are this one file with another application_client
+pitu-now     Pitu before the change, only in the trials
+pitu-new     a first version of the change: the parts leave together, but not with the head. Only in the trials
+pitu-yield   pitu-new that lets other requests go first before it writes. Only in the trial, not kept
+All were built on a Mac for x86_64 with cargo-zigbuild. After the run, https-load got changes for clippy that do not change what it does.
+# files
+plan         how the rule is read, written after the trials and before the main run
+full.sh      what ran. The plan had three passes of memory.py and a run with nginx. They were cut for time before any memory result was there
+check        every byte of 460,105 answers and their uploads, with a reload each second
+duel         the main run, 16 rounds
+memory       one pass
+reload       two runs of each, with ten reloads and without
+trial-*      before the main run, and not part of the result: before the change (first), and while it was made (second, third)
+profile-uploads   system calls in 3 seconds with an upload of 100 KB, from bench/https/profile.sh
+Lines with "disturbed": true do not count. Other machines took more than 1.5% of processor 0 or 3% of processor 1.

@@ -17,10 +17,24 @@ const GROUP: &str = "/sys/fs/cgroup/system.slice/pitu-bench-web.service";
 /// The connections open one after the other over this time.
 const OPENING: Duration = Duration::from_millis(300);
 
+/// What a request asks for: the path, and the bytes of the answer and the upload.
+///
+/// `100` is an answer of 100 KB, `1close` one of 1 KB after which the application
+/// closes its connection, and `1up100` an upload of 100 KB with an answer of 1 KB.
+fn request(size: &str) -> Result<(String, usize, usize), Error> {
+    let (answer, upload) = size.split_once("up").unwrap_or((size, "0"));
+    let (answer, end) = match answer.strip_suffix("close") {
+        Some(answer) => (answer, "k-close"),
+        None => (answer, "k"),
+    };
+    let bytes = |text: &str| text.parse::<usize>().map(|kilobytes| kilobytes * 1024);
+    Ok((format!("/{answer}{end}"), bytes(answer)?, bytes(upload)?))
+}
+
 /// Print one line of JSON with the results.
 pub async fn run(options: &Options) -> Result<(), Error> {
     let h2 = options.text("proto", "h1") == "h2";
-    let size = options.number("size", 1.0)? as usize;
+    let (path, size, upload) = request(options.text("size", "1"))?;
     let connections = options.number("c", 16.0)? as u32;
     let slots = options.number("m", 1.0)? as u32;
     let slots = if h2 { slots } else { 1 };
@@ -33,8 +47,9 @@ pub async fn run(options: &Options) -> Result<(), Error> {
         address: options.text("to", "127.0.0.1:8443").to_owned(),
         h2,
         slots,
-        path: format!("/{size}k"),
-        size: size * 1024,
+        path,
+        size,
+        upload,
         interval: (rate > 0.0).then(|| Duration::from_secs_f64(clients / rate)),
         tls: connector(h2)?,
         seen: RefCell::new(Seen::default()),

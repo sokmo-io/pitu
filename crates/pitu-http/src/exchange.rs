@@ -81,8 +81,8 @@ where
     B: Body<Data = Bytes, Error: Into<Box<dyn StdError + Send + Sync>>> + Unpin,
 {
     pub(crate) fn new(io: S, request: Request<B>, settings: Settings) -> Result<Self, Error> {
-        let (parts, body) = request.into_parts();
-        let outgoing = Outgoing::new(&parts, body)?;
+        let (mut parts, body) = request.into_parts();
+        let outgoing = Outgoing::new(&mut parts, body)?;
         let asked = Asked::new(&parts.method, &parts.headers);
         // Whatever the application makes of an upgrade, this was the last request.
         let reusable = asked.protocols.is_empty() && !answer::has_option(&parts.headers, "close");
@@ -177,10 +177,12 @@ where
         }
     }
 
-    /// The request, if nothing of it left. Only then may it be sent again.
+    /// The request, if nothing of it left. Only then may it be sent again, and only
+    /// with [`Connection::send`]: its extensions hold what its body gave already.
     pub fn into_request(self) -> Option<Request<B>> {
-        let parts = self.unsent?;
-        let body = self.outgoing.into_body()?;
+        let mut parts = self.unsent?;
+        let (body, taken) = self.outgoing.into_body()?;
+        parts.extensions.insert(taken);
         Some(Request::from_parts(parts, body))
     }
 
@@ -214,14 +216,17 @@ where
                 return Poll::Ready(Ok(()));
             }
             if !self.outgoing.is_blocked() {
-                ready!(self.outgoing.poll_part(cx))?;
+                ready!(self.outgoing.poll_parts(cx))?;
                 continue;
             }
             // Right before the first byte, and again in every poll until it left.
             // tokio reports nothing on a socket once a task had its share of time,
             // but then it does not take the byte either.
-            if self.unsent.is_some() && !is_quiet(&mut self.io, cx) {
-                return Poll::Ready(Err(Error::Unsent));
+            if self.unsent.is_some() {
+                if !is_quiet(&mut self.io, cx) {
+                    return Poll::Ready(Err(Error::Unsent));
+                }
+                self.outgoing.join_head(cx);
             }
             match ready!(self.outgoing.poll_write(&mut self.io, cx)) {
                 Ok(()) => self.unsent = None,

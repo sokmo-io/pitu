@@ -32,6 +32,20 @@ def reload(server, number):
     os.kill(int(process), way)
 
 
+def measure(server, cell, reloads):
+    run.start(server)
+    row = {"server": server, "cell": cell, "reloads": reloads}
+    load = threading.Thread(target=lambda: row.update(run.load(cell, 2, 20)))
+    load.start()
+    time.sleep(2.5)
+    for number in range(reloads):
+        reload(server, number)
+        time.sleep(1.9)
+    load.join()
+    row["disturbed"] = run.disturbed(row)
+    return row
+
+
 if __name__ == "__main__":
     out, rounds, servers, cells = sys.argv[1:]
     run.prepare()
@@ -40,18 +54,15 @@ if __name__ == "__main__":
             for cell in cells.split(","):
                 for server in servers.split(","):
                     for reloads in (0, 10):
-                        run.start(server)
-                        row = {"server": server, "cell": cell, "round": r + 1, "reloads": reloads}
-                        load = threading.Thread(target=lambda: row.update(run.load(cell, 2, 20)))
-                        load.start()
-                        time.sleep(2.5)
-                        for number in range(reloads):
-                            reload(server, number)
-                            time.sleep(1.9)
-                        load.join()
-                        file.write(json.dumps(row) + "\n")
-                        file.flush()
-                        print(f"{cell:16} {server:16} {reloads:2} reloads  {row['rps']}/s  p50 {row['p50'] / 1000:.2f} p99 {row['p99'] / 1000:.2f} p99.9 {row['p999'] / 1000:.2f} ms  "
-                              f"failed {row['failed']}  sent again {row['retried']}  connections closed {row['reopened']}", flush=True)
+                        # A run that the host disturbed is repeated, and stays with a mark.
+                        for _ in range(4):
+                            row = measure(server, cell, reloads)
+                            row["round"] = r + 1
+                            file.write(json.dumps(row) + "\n")
+                            file.flush()
+                            print(f"{cell:16} {server:16} {reloads:2} reloads  {row['rps']}/s  p50 {row['p50'] / 1000:.2f} p99 {row['p99'] / 1000:.2f} p99.9 {row['p999'] / 1000:.2f} ms  "
+                                  f"failed {row['failed']}  sent again {row['retried']}  connections closed {row['reopened']}{'  DISTURBED' if row['disturbed'] else ''}", flush=True)
+                            if not row["disturbed"]:
+                                break
     run.stop()
     print("DONE")

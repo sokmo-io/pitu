@@ -75,6 +75,22 @@ The limits are set before measuring and are not moved afterwards. Pitu before, P
 
 For part 1 this also means that 100 KB answers over HTTP/2 may not be slower than today.
 
+## Result for part 1
+
+Measured on 23 December 2026, the same program with each value of `application_client`. The [research document](../research/engine-prototypes.md#pitu-http-against-hyper) has every number and the method.
+
+| What the rule asks | Measured | |
+| --- | --- | --- |
+| 10% more requests or 20% less memory with 1,000 busy HTTP/2 connections and 1 KB | 27% more requests, 35% less memory | Met |
+| No other case more than 3% slower | An upload of 100 KB over HTTP/1.1 is **5.0% slower**. The middle of every other case is 2% to 39% faster | **Not met** |
+| No other case with more than 5% more memory | 5.1% (0.2 MiB) with 100 KB at 1,000 requests a second, inside the noise. Every case at full load needs less | Not met, by 0.1 points |
+| p99 not higher | 15% higher in the same upload at full load, no clear difference in the others | **Not met** |
+| 100 KB over HTTP/2 not slower | 4.0% and 2.7% faster | Met |
+
+**So the default does not change.** The limits were set before the numbers and stay where they are. One fix took uploads over HTTP/2 from 19% slower to 9% faster. Over HTTP/1.1 it did not clearly help: 7% and 5% slower in two trials before, 5% after. What costs those 5% is not known yet ([#95](https://github.com/sokmo-io/pitu/issues/95)).
+
+nginx did not run beside the two, as the rule describes, because the time was used for more rounds. It does not change the decision, which compares Pitu with itself.
+
 ## Costs
 
 - More code to look after for years, and every mistake in it is ours.
@@ -93,5 +109,5 @@ For part 1 this also means that 100 KB answers over HTTP/2 may not be slower tha
 2. The parser for answers, with its tests and fuzz targets, without using it in Pitu. **Done.**
 3. The connection and the list of open connections, tested against an application that breaks the rules on purpose. **Done.**
 4. Pitu can use it with the setting [`application_client`](../configuration.md#the-client-for-applications). hyper is still the default. **Done.**
-5. The full comparison, and the decision with the rule above.
-6. The default changes. hyper stays available for two releases.
+5. The full comparison, and the decision with the rule above. **Measured, hyper stays the default for now.** See [the result](#result-for-part-1).
+6. The default changes. hyper stays available for two releases. **Waits** until every case is within the limits.

@@ -2,17 +2,20 @@
 //! application answers.
 
 use std::collections::VecDeque;
+use std::io::{self, IoSlice};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, Request};
-use http_body::{Body, Frame};
+use http_body::{Body, Frame, SizeHint};
 use pitu_http::{Connection, Error, Exchange, Settings, Stage};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufStream, DuplexStream, duplex};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufStream, DuplexStream, ReadBuf, duplex,
+};
 use tokio::time::timeout;
 
 use crate::invariants::{Step, Wire, run, script};
@@ -73,7 +76,7 @@ impl Body for Visitor {
     }
 }
 
-fn post<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+fn post<S: AsyncRead + AsyncWrite + Unpin>(
     io: S,
     length: Option<usize>,
     body: Visitor,
@@ -359,6 +362,155 @@ async fn an_upload_goes_on_while_nobody_has_room_for_the_answer() {
     .await
     .unwrap();
     drop(app.await.unwrap());
+}
+
+/// An application that never answers, and each write to it.
+#[derive(Debug, Default)]
+struct Writes {
+    seen: Arc<Mutex<Vec<Vec<u8>>>>,
+    /// It takes nothing at first, and is gone when somebody looks again.
+    leaves: bool,
+}
+
+impl AsyncRead for Writes {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        _: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.leaves && !self.seen.lock().unwrap().is_empty() {
+            return Poll::Ready(Ok(()));
+        }
+        Poll::Pending
+    }
+}
+
+impl AsyncWrite for Writes {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.poll_write_vectored(cx, &[IoSlice::new(bytes)])
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        parts: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let bytes: Vec<u8> = parts.iter().flat_map(|part| part.iter().copied()).collect();
+        let size = bytes.len();
+        self.seen.lock().unwrap().push(bytes);
+        if self.leaves {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        Poll::Ready(Ok(size))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn parts_that_are_there_leave_together_and_none_waits_for_the_next() {
+    const FRAME: &[u8] = &[b'x'; 16 * 1024];
+    let data = Part::Data(FRAME);
+    let small = Part::Data(b"ab");
+    for (parts, expected) in [
+        // 64 KiB with the head, and then the rest.
+        (
+            vec![data.clone(); 6],
+            vec![4 * FRAME.len(), 2 * FRAME.len()],
+        ),
+        // Eight parts at once, however small they are, and then the error.
+        (vec![small.clone(); 10], vec![16, 4]),
+        (vec![small, data, Part::Silence], vec![FRAME.len() + 2]),
+        (vec![Part::Silence], vec![0]),
+        (vec![Part::Break], vec![0]),
+    ] {
+        let app = Writes::default();
+        let seen = Arc::clone(&app.seen);
+        let mut exchange = post(app, Some(6 * FRAME.len()), Visitor::new(&parts));
+        let _ = run(exchange.head());
+        let seen = seen.lock().unwrap();
+        let head = seen[0].windows(4).position(|part| part == b"\r\n\r\n");
+        let mut sizes: Vec<usize> = seen.iter().map(Vec::len).collect();
+        sizes[0] -= head.unwrap() + 4;
+        assert_eq!(sizes, expected);
+    }
+}
+
+#[test]
+fn a_request_that_comes_back_still_has_the_parts_that_were_ready() {
+    let parts = [const { Part::Data(b"0123456789") }; 12];
+    for announced in [true, false] {
+        // It takes parts of the body from the visitor, and none of them leaves.
+        let gone = Writes {
+            leaves: true,
+            ..Writes::default()
+        };
+        let mut request = Request::post("/").header("host", "a");
+        if announced {
+            request = request.header("content-length", 120);
+        }
+        let body = Known(Visitor::new(&parts), 120);
+        let mut request = request.body(body).unwrap();
+        for _ in 0..2 {
+            let gone = Writes {
+                seen: Arc::default(),
+                ..gone
+            };
+            let mut exchange = Connection::new(gone)
+                .send(request, Settings::default())
+                .unwrap();
+            assert!(run(exchange.head()).unwrap().is_err());
+            request = exchange.into_request().unwrap();
+        }
+        let app = Writes::default();
+        let seen = Arc::clone(&app.seen);
+        let mut exchange = Connection::new(app)
+            .send(request, Settings::default())
+            .unwrap();
+        assert!(run(exchange.head()).is_none());
+        assert_eq!(exchange.stage(), Stage::Sent);
+        let seen = String::from_utf8(seen.lock().unwrap().concat()).unwrap();
+        let body = "0123456789".repeat(12);
+        assert_eq!(seen, format!("{HEAD}content-length: 120\r\n\r\n{body}"));
+    }
+}
+
+/// A body that knows how much is left.
+struct Known(Visitor, u64);
+
+impl Body for Known {
+    type Data = Bytes;
+    type Error = &'static str;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, &'static str>>> {
+        let frame = Pin::new(&mut self.0).poll_frame(cx);
+        if let Poll::Ready(Some(Ok(frame))) = &frame {
+            self.1 -= frame.data_ref().map_or(0, Bytes::len) as u64;
+        }
+        frame
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.1)
+    }
 }
 
 #[tokio::test]

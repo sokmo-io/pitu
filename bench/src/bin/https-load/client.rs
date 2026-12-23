@@ -155,6 +155,8 @@ pub struct Client {
     pub slots: u32,
     pub path: String,
     pub size: usize,
+    /// Bytes that each request sends to the application.
+    pub upload: usize,
     /// Time between two requests of a slot, or none to send the next at once.
     pub interval: Option<Duration>,
     pub tls: TlsConnector,

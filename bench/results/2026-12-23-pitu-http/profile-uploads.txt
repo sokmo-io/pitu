@@ -1,0 +1,32 @@
+# prof-hyper-h2_1up100_8_8
+== pitu-now@hyper h2:1up100:8:8
+"rps":4177
+   epoll_wait             1     
+   writev             22259     
+   recvfrom           71565     
+   sendto              5252     
+   epoll_wait          2500     
+# prof-pitu-http-h2_1up100_8_8
+== pitu-now@pitu-http h2:1up100:8:8
+"rps":3655
+   epoll_wait             1     
+   writev             69925     
+   recvfrom           59309     
+   sendto              4722     
+   epoll_wait          2348     
+# prof-hyper-h1up
+== pitu-now@hyper h1:1up100:16:1
+"rps":4152
+   epoll_wait             3     
+   writev             58823     
+   recvfrom           68540     
+   sendto              9745     
+   epoll_wait          5048     
+# prof-new-h1up
+== pitu-new@pitu-http h1:1up100:16:1
+"rps":4034
+   epoll_wait             1     
+   writev             57544     
+   recvfrom           57494     
+   sendto              8165     
+   epoll_wait          4111     

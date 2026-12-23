@@ -44,7 +44,7 @@ pub async fn run(options: &Options) -> Result<(), Error> {
         request: if h2 {
             h2::request(&path)
         } else {
-            h1::request(&path)
+            h1::request(&path, 0)
         },
         size: size * 1024,
         slow: options.text("slow", "0") == "1",

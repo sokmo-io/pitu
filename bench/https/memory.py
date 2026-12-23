@@ -95,7 +95,7 @@ def show(row):
     if "load" in row:
         load = row["load"]
         line += f"  {load['rps']}/s p50 {load['p50'] / 1000:.1f} p99 {load['p99'] / 1000:.1f} ms  failed {load['failed']}"
-    print(line, flush=True)
+    print(line + ("  DISTURBED" if row["disturbed"] else ""), flush=True)
 
 
 if __name__ == "__main__":
@@ -104,9 +104,14 @@ if __name__ == "__main__":
     with open(out, "a") as file:
         for words in cases.split(","):
             for server in servers.split(","):
-                row = case(server, words)
-                file.write(json.dumps(row) + "\n")
-                file.flush()
-                show(row)
+                # A run that the host disturbed is repeated, and stays with a mark.
+                for _ in range(4):
+                    row = case(server, words)
+                    row["disturbed"] = "load" in row and run.disturbed(row["load"])
+                    file.write(json.dumps(row) + "\n")
+                    file.flush()
+                    show(row)
+                    if not row["disturbed"]:
+                        break
     run.stop()
     print("DONE")
