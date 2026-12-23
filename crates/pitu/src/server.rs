@@ -831,7 +831,11 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
         let frame = match frame {
             Some(Ok(frame)) => frame,
             Some(Err(_)) => return Poll::Ready(Some(Err(this.cut(Cut::Unreadable)))),
-            None => return Poll::Ready(None),
+            None => {
+                // The end of a chunked body comes after its last part.
+                this.watch.body_ended();
+                return Poll::Ready(None);
+            }
         };
         let bytes = frame.data_ref().map_or(0, Bytes::len);
         let waited = this.transfer.progress().waiting.take();
