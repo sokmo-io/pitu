@@ -52,6 +52,8 @@ The second argument is `h1` or `h2`. Every command prints tab-separated values f
 
 nginx and Caddy join the comparison if they are on the path. Each runs with its own configuration and directory, away from any other copy on the machine. For them, `switch` means a configuration reload, which has no health check. The prototypes cannot reload their configuration, so S6 covers only nginx and Caddy.
 
+`cargo run --release -p pitu-bench --bin visitor` is a first look at the connection for visitors in `pitu-http` beside the server of hyper, without a proxy and TLS. It only shows a direction.
+
 A run checks itself:
 
 - `failed` counts requests without a complete 200 response, and each distinct error is printed. Outside `switch`, any failure ends the run with `INVALID` and an error status.

@@ -1,0 +1,301 @@
+//! The answer on its way to the visitor.
+
+use std::io::{self, ErrorKind, IoSlice, Write};
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+
+use bytes::{Buf, Bytes};
+use http::header;
+use http::response::Parts;
+use http::{Method, StatusCode, Version};
+use tokio::io::AsyncWrite;
+
+use super::Error;
+use super::form::{Extent, Form};
+use crate::answer::Reason;
+use crate::lines::has_option;
+use crate::request::Head;
+
+/// Parts up to this size are copied behind each other, so that they leave in one
+/// write. A larger one leaves from where it is.
+const SMALL: usize = 4 * 1024;
+/// With this many bytes a write is worth it, even if more could join them.
+const ENOUGH: usize = 16 * 1024;
+/// Room for the head of a usual answer.
+const HEAD: usize = 512;
+const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
+const CHUNK_END: &[u8] = b"\r\n";
+const CHUNK_END_AND_LAST: &[u8] = b"\r\n0\r\n\r\n";
+
+/// What the request says about the form of its answer.
+#[derive(Debug)]
+pub(super) struct Asked {
+    method: Method,
+    /// HTTP/1.0, which has no chunks.
+    old: bool,
+}
+
+impl Asked {
+    pub(super) fn new(head: &Head) -> Self {
+        Self {
+            method: head.request.method().clone(),
+            old: head.request.version() == Version::HTTP_10,
+        }
+    }
+}
+
+/// How the visitor sees where the answer ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Framing {
+    /// There is no body, whatever the headers say.
+    Empty,
+    /// So many bytes are left.
+    Length(u64),
+    Chunked,
+    /// The end of the connection.
+    Close,
+    /// Another protocol begins.
+    Tunnel,
+}
+
+/// Bytes on their way: `head`, then `part`, then `tail`.
+#[derive(Debug)]
+pub(super) struct Outgoing {
+    head: Vec<u8>,
+    written: usize,
+    part: Bytes,
+    tail: &'static [u8],
+    framing: Framing,
+    ended: bool,
+    unflushed: bool,
+}
+
+impl Outgoing {
+    /// The short answer to a request that was refused.
+    pub(super) fn refuse(status: StatusCode) -> Self {
+        let mut outgoing = Self::with(Framing::Empty);
+        outgoing.ended = true;
+        status_line(&mut outgoing.head, status, None);
+        let rest = b"connection: close\r\ncontent-length: 0\r\n\r\n";
+        outgoing.head.extend_from_slice(rest);
+        outgoing
+    }
+
+    fn with(framing: Framing) -> Self {
+        Self {
+            head: Vec::new(),
+            written: 0,
+            part: Bytes::new(),
+            tail: b"",
+            framing,
+            ended: false,
+            unflushed: true,
+        }
+    }
+
+    /// Write the head. `exact` is the length of the body if it is known. Also returns
+    /// whether the connection can go on after the answer.
+    pub(super) fn new(
+        answer: &Parts,
+        exact: Option<u64>,
+        asked: &Asked,
+        keep: bool,
+    ) -> Result<(Self, bool), Error> {
+        let (status, headers) = (answer.status, &answer.headers);
+        let is_switch = status == StatusCode::SWITCHING_PROTOCOLS;
+        let (framing, length) = if is_switch {
+            (Framing::Tunnel, None)
+        } else {
+            let form = Form::of(answer, exact, &asked.method)?;
+            let framing = match form.extent {
+                Extent::Nothing => Framing::Empty,
+                Extent::Length(length) => Framing::Length(length),
+                Extent::Unknown if asked.old => Framing::Close,
+                Extent::Unknown => Framing::Chunked,
+            };
+            (framing, form.length)
+        };
+        let stays = keep
+            && !matches!(framing, Framing::Close | Framing::Tunnel)
+            && !has_option(headers, "close");
+
+        let mut outgoing = Self::with(framing);
+        let head = &mut outgoing.head;
+        // A small body leaves with the head.
+        let small = exact.and_then(|exact| usize::try_from(exact).ok());
+        head.reserve(HEAD + small.filter(|&small| small <= SMALL).unwrap_or(0));
+        status_line(head, status, answer.extensions.get());
+        for (name, value) in headers {
+            // Where the answer ends and what happens then is decided here.
+            let is_ours = [
+                header::CONTENT_LENGTH,
+                header::TRANSFER_ENCODING,
+                header::CONNECTION,
+            ];
+            if !is_ours.contains(name) {
+                line(head, name.as_str(), value.as_bytes());
+            }
+        }
+        if is_switch {
+            line(head, "connection", b"upgrade");
+        } else if !stays {
+            line(head, "connection", b"close");
+        } else if asked.old {
+            line(head, "connection", b"keep-alive");
+        }
+        if let Some(length) = length {
+            line(head, "content-length", length.to_string().as_bytes());
+        } else if framing == Framing::Chunked {
+            line(head, "transfer-encoding", b"chunked");
+        }
+        head.extend_from_slice(b"\r\n");
+        outgoing.ended = matches!(
+            framing,
+            Framing::Empty | Framing::Length(0) | Framing::Tunnel
+        );
+        Ok((outgoing, stays))
+    }
+
+    pub(super) fn framing(&self) -> Framing {
+        self.framing
+    }
+
+    /// Whether another part of the body can join the bytes that wait.
+    pub(super) fn has_room(&self) -> bool {
+        !self.ended && self.part.is_empty() && self.waiting() < ENOUGH
+    }
+
+    /// Bytes in `head` that were not written.
+    fn waiting(&self) -> usize {
+        self.head.len() - self.written
+    }
+
+    /// Let `rest` leave before anything else.
+    pub(super) fn follow(&mut self, rest: &[u8]) {
+        self.head.splice(..0, rest.iter().copied());
+    }
+
+    /// Whether there are bytes to write.
+    pub(super) fn has_more(&self) -> bool {
+        self.waiting() > 0 || !self.part.is_empty() || !self.tail.is_empty()
+    }
+
+    /// Whether the whole answer left.
+    pub(super) fn is_end(&self) -> bool {
+        self.ended && !self.has_more() && !self.unflushed
+    }
+
+    /// Add a part of the body. `is_last` saves a write when it is known.
+    pub(super) fn add(&mut self, data: Bytes, is_last: bool) -> Result<(), Error> {
+        if data.is_empty() {
+            return if is_last { self.end() } else { Ok(()) };
+        }
+        match &mut self.framing {
+            Framing::Empty | Framing::Tunnel => {}
+            Framing::Close => self.put(data, b""),
+            Framing::Length(left) => {
+                let after = left.checked_sub(data.len() as u64);
+                *left = after.ok_or_else(|| Error::Body("it is longer than announced".into()))?;
+                self.ended = *left == 0;
+                self.put(data, b"");
+            }
+            Framing::Chunked => {
+                // Writing to memory does not fail.
+                let _ = write!(self.head, "{:x}\r\n", data.len());
+                self.ended = is_last;
+                self.put(
+                    data,
+                    if is_last {
+                        CHUNK_END_AND_LAST
+                    } else {
+                        CHUNK_END
+                    },
+                );
+            }
+        }
+        self.unflushed = true;
+        Ok(())
+    }
+
+    fn put(&mut self, data: Bytes, tail: &'static [u8]) {
+        if data.len() <= SMALL {
+            self.head.extend_from_slice(&data);
+            self.head.extend_from_slice(tail);
+        } else {
+            self.part = data;
+            self.tail = tail;
+        }
+    }
+
+    /// The body has no more parts.
+    pub(super) fn end(&mut self) -> Result<(), Error> {
+        if self.ended {
+            return Ok(());
+        }
+        match self.framing {
+            Framing::Length(_) => return Err(Error::Body("it is shorter than announced".into())),
+            Framing::Chunked => self.head.extend_from_slice(LAST_CHUNK),
+            Framing::Empty | Framing::Close | Framing::Tunnel => {}
+        }
+        self.ended = true;
+        self.unflushed = true;
+        Ok(())
+    }
+
+    /// Write everything that waits, and see to it that it leaves.
+    pub(super) fn poll_write<S: AsyncWrite + Unpin>(
+        &mut self,
+        io: &mut S,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), Error>> {
+        while self.has_more() {
+            let slices = [
+                IoSlice::new(&self.head[self.written..]),
+                IoSlice::new(&self.part),
+                IoSlice::new(self.tail),
+            ];
+            let first = slices.iter().position(|slice| !slice.is_empty());
+            let slices = &slices[first.unwrap_or(0)..];
+            let taken = Pin::new(&mut *io).poll_write_vectored(cx, slices);
+            let taken = ready!(taken.map_err(Error::Io))?;
+            if taken == 0 {
+                return Poll::Ready(Err(Error::Io(io::Error::from(ErrorKind::WriteZero))));
+            }
+            self.advance(taken);
+        }
+        if self.unflushed {
+            ready!(Pin::new(&mut *io).poll_flush(cx).map_err(Error::Io))?;
+            self.unflushed = false;
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    fn advance(&mut self, mut taken: usize) {
+        let head = taken.min(self.waiting());
+        self.written += head;
+        if self.waiting() == 0 {
+            self.head.clear();
+            self.written = 0;
+        }
+        taken -= head;
+        let part = taken.min(self.part.len());
+        self.part.advance(part);
+        self.tail = &self.tail[taken - part..];
+    }
+}
+
+fn status_line(head: &mut Vec<u8>, status: StatusCode, reason: Option<&Reason>) {
+    head.extend_from_slice(b"HTTP/1.1 ");
+    head.extend_from_slice(status.as_str().as_bytes());
+    head.push(b' ');
+    let usual = status.canonical_reason().unwrap_or_default().as_bytes();
+    head.extend_from_slice(reason.map_or(usual, Reason::as_bytes));
+    head.extend_from_slice(b"\r\n");
+}
+
+fn line(head: &mut Vec<u8>, name: &str, value: &[u8]) {
+    head.extend_from_slice(name.as_bytes());
+    head.extend_from_slice(b": ");
+    head.extend_from_slice(value);
+    head.extend_from_slice(b"\r\n");
+}

@@ -28,6 +28,9 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [RFC 0002](rfcs/0002-engine.md) | Why it is built on hyper |
 | [RFC 0003](rfcs/0003-pitu-http.md) | How an engine of our own takes over, one part at a time |
 | [RFC 0004](rfcs/0004-site-settings.md) · plan | The settings of a site |
+| [RFC 0005](rfcs/0005-http2-for-visitors.md) · draft | HTTP/2 for visitors in our own engine: memory, fairness and limits |
+| [RFC 0006](rfcs/0006-http3.md) · draft | HTTP/3: the library for QUIC, our own layer above it, and the limits |
+| [RFC 0007](rfcs/0007-http1-for-visitors.md) · draft | HTTP/1.1 for visitors: what a request may look like, and where the engine ends and Pitu begins |
 | [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
 | [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
 

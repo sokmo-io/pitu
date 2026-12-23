@@ -24,7 +24,8 @@ With the toolchain and dependencies cached, set `CARGO_NET_OFFLINE=true`
 to run these checks offline. The separate dependency policy job needs
 cargo-deny and a current advisory database. It runs `cargo deny check` for
 the shipped crates and `cargo deny --config bench/deny.toml check` for the
-whole workspace. The fuzz targets have their own policy in `fuzz/deny.toml`.
+whole workspace. The fuzz targets and the HTTP/3 proof have their own
+policies in `fuzz/deny.toml` and `http3-proof/deny.toml`.
 
 One test gets certificates from [Pebble](https://github.com/letsencrypt/pebble), the
 test server of Let's Encrypt. It needs Go, so `cargo test` skips it. Run it with
@@ -42,8 +43,16 @@ The other targets are `config`, `certificate`, `records` and `handshake`. The
 last two are TLS clients that seal whatever they want with the right keys. All
 of them use the checks in `crates/pitu/tests/invariants`. `answer`, `chunked` and
 `exchange` test `pitu-http`, with the checks in
-`crates/pitu-http/tests/client/invariants.rs`. When fuzzing finds a problem, add
-the input as a test case with the fix.
+`crates/pitu-http/tests/client/invariants.rs`. `visitor` tests how it reads requests over
+HTTP/1.1, with those in `crates/pitu-http/tests/visitor/invariants.rs`. `hpack` and
+`frames` test its HTTP/2 parts, with `crates/pitu-http/tests/http2/invariants.rs`.
+`http3_request`, `http3_one_way` and `qpack` test its HTTP/3 parts, with
+`crates/pitu-http/tests/http3/invariants.rs`.
+When fuzzing finds a problem, add the input as a test case with the fix.
+
+One test sends the same requests to nginx. It needs the program, so `cargo test`
+skips it. Run it with
+`PITU_NGINX=/usr/sbin/nginx cargo test -p pitu-http --test visitor -- --ignored nginx`.
 
 ## Propose a change
 

@@ -1552,6 +1552,7 @@ dependencies = [
  "pingora-http",
  "pingora-proxy",
  "pitu",
+ "pitu-http",
  "rcgen",
  "rustls",
  "tokio",
@@ -1571,6 +1572,7 @@ name = "pitu-http"
 version = "0.0.2"
 dependencies = [
  "bytes",
+ "h2",
  "http",
  "http-body",
  "http-body-util",

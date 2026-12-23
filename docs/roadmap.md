@@ -37,7 +37,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] Access rules and rate limits ([#20](https://github.com/sokmo-io/pitu/issues/20), [#21](https://github.com/sokmo-io/pitu/issues/21))
 - [ ] Response rules ([#22](https://github.com/sokmo-io/pitu/issues/22))
 - [ ] Maintenance mode ([#23](https://github.com/sokmo-io/pitu/issues/23))
-- [ ] HTTP/3 ([#24](https://github.com/sokmo-io/pitu/issues/24))
+- [ ] HTTP/3 ([#24](https://github.com/sokmo-io/pitu/issues/24), [design](rfcs/0006-http3.md))
 - [ ] Every parity check on a test server ([#25](https://github.com/sokmo-io/pitu/issues/25))
 
 ## Phase 2: Sokmo integration

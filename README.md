@@ -106,8 +106,9 @@ Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, a
 | Part | What it does | State |
 | --- | --- | --- |
 | 1. Client | HTTP/1.1 from Pitu to the application | Works with [a setting](docs/configuration.md#the-client-for-applications). [Measured](docs/rfcs/0003-pitu-http.md#result-for-part-1), not the default yet ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
-| 2. HTTP/1.1 server | Requests from visitors | Decided after part 1 is in use |
-| 3. HTTP/2 server | Frames, header compression and flow control | Decided after part 2 |
+| 2. HTTP/1.1 server | Requests from visitors | [Designed](docs/rfcs/0007-http1-for-visitors.md) and tested by itself, not in Pitu yet ([#100](https://github.com/sokmo-io/pitu/issues/100)) |
+| 3. HTTP/2 server | Frames, header compression and flow control | [Designed](docs/rfcs/0005-http2-for-visitors.md). Frames and headers are written ([#101](https://github.com/sokmo-io/pitu/issues/101)) |
+| 4. HTTP/3 server | The same over QUIC, with a library for QUIC itself | [Designed](docs/rfcs/0006-http3.md). Frames and headers are written ([#24](https://github.com/sokmo-io/pitu/issues/24)) |
 
 A part stays only if it is measured to be worth it: at least 10% more requests or 20% less memory in its main case, and no other case clearly worse. In its main case the client answers 31% more requests with 49% less memory, and the others are faster or about level. One of 16 cases [missed the limit](docs/rfcs/0003-pitu-http.md#result-for-part-1) by 0.6 points, so hyper stays the default for now. Encryption stays with [rustls](https://github.com/rustls/rustls) and sockets with [tokio](https://tokio.rs). [RFC 0003](docs/rfcs/0003-pitu-http.md) has the design, the limits and the tests each part must pass.
 
