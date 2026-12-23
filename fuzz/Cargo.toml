@@ -12,9 +12,13 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+bytes = "1"
 http = "1"
+http-body-util = "0.1"
 libfuzzer-sys = "0.4"
 pitu = { path = "../crates/pitu", version = "0.0.2" }
+pitu-http = { path = "../crates/pitu-http", version = "0.0.2" }
+tokio = "1"
 
 [[bin]]
 name = "request"
@@ -33,6 +37,27 @@ bench = false
 [[bin]]
 name = "certificate"
 path = "fuzz_targets/certificate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "answer"
+path = "fuzz_targets/answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunked"
+path = "fuzz_targets/chunked.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exchange"
+path = "fuzz_targets/exchange.rs"
 test = false
 doc = false
 bench = false
