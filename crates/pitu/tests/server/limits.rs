@@ -385,9 +385,52 @@ fn a_body_that_stands_still_is_blamed_on_the_right_side() {
         assert_eq!(reader.response().unwrap().0, 504);
     });
     drop((client, reader));
-    finish.send(()).unwrap();
     bystander.assert_served();
+    // The application still hangs.
     proxy.assert_settles(1);
+    drop(finish);
+}
+
+#[test]
+fn a_connection_to_an_application_that_stops_reading_ends_with_the_request() {
+    let (finish, finished) = channel::<()>();
+    let finished = Mutex::new(finished);
+    let app = App::start(move |wire, head| {
+        if head.contains("/early") {
+            wire.send("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n");
+        }
+        let _ = finished.lock().unwrap().recv();
+        false
+    });
+    let proxy = Proxy::with_limits(app.port, "stream_idle_seconds = 2");
+    let upload = |path: &str| {
+        let client = proxy.connect();
+        let head = post("Content-Length: 60000000").replacen('/', path, 1);
+        let mut stream = client.stream();
+        stream.set_write_timeout(Some(SECOND)).unwrap();
+        // More than all buffers on the way hold.
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&vec![b'a'; 60_000_000]);
+        client
+    };
+    let given_back = |what: &str| {
+        eventually(what, || proxy.load.upstreams.count() == 0);
+        proxy.assert_settles(0);
+    };
+    // Nobody answers it.
+    let mut client = upload("/never");
+    assert_eq!(client.response().unwrap().0, 504);
+    drop(client);
+    given_back("the connection after the 504");
+    // The client leaves first.
+    drop(upload("/never"));
+    given_back("the connection of a client that left");
+    // The answer came before the application read the request.
+    let mut client = upload("/early");
+    assert_eq!(client.response().unwrap().0, 202);
+    drop(client);
+    given_back("the connection after an early answer");
+    drop(finish);
 }
 
 #[test]

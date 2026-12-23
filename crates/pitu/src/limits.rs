@@ -23,6 +23,13 @@ pub const MAX_WAITING: usize = 1_000;
 /// destroy the answer before a client that is still sending could read it.
 pub const LINGER: Duration = Duration::from_secs(5);
 
+/// How long a connection is quiet before it gives up the memory of the engine.
+///
+/// Many clients that arrive together hold that memory at the same time, and the
+/// allocator keeps the holes that they leave. So this is short. Shorter still would
+/// start the engine again for most requests of a client that asks all the time.
+pub const REST: Duration = Duration::from_millis(250);
+
 /// Whether a request body arrives fast enough.
 ///
 /// Only time in which Pitu waits for the client counts, so an application that
@@ -156,6 +163,13 @@ impl Activity {
         Some(self.since + limit)
     }
 
+    /// When to give up the memory of the engine, if nothing happens before that.
+    /// Never while either side still has a part of a message.
+    pub fn rest(&self) -> Option<Instant> {
+        let quiet = self.phase == Phase::Idle && !self.blocked && !self.body_open;
+        quiet.then(|| self.since + REST)
+    }
+
     /// Bytes from the client arrived.
     pub fn received(&mut self, now: Instant) {
         match self.phase {
@@ -246,6 +260,31 @@ mod tests {
             pace.arrived(Duration::ZERO, bytes);
             assert_eq!(pace.credit(), RATE_GRACE);
         }
+    }
+
+    #[test]
+    fn a_connection_rests_only_between_two_requests() {
+        let (now, server) = (Instant::now(), Server::default());
+        let mut activity = Activity::new(now, &server);
+        assert_eq!(activity.rest(), Some(now + REST));
+        activity.received(now);
+        assert_eq!(activity.rest(), None);
+        activity.asked(now, true, &server);
+        assert_eq!(activity.rest(), None);
+        activity.answering(now, SECOND);
+        assert_eq!(activity.rest(), None);
+        activity.answered(now, true);
+        // The rest of the body can still arrive.
+        assert_eq!(activity.rest(), None);
+        activity.body_ended();
+        assert_eq!(activity.rest(), Some(now + REST));
+        // The client did not take the whole answer yet.
+        activity.blocked();
+        assert_eq!(activity.rest(), None);
+        activity.sent(now + SECOND);
+        assert_eq!(activity.rest(), Some(now + SECOND + REST));
+        activity.closing(now);
+        assert_eq!(activity.rest(), None);
     }
 
     /// Seconds until a client that sends one byte per `pause` is cut off.

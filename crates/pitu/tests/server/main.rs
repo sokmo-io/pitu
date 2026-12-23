@@ -11,6 +11,7 @@ mod http2;
 #[path = "../issue/mod.rs"]
 mod issue;
 mod limits;
+mod quiet;
 mod raw;
 mod secure;
 mod shutdown;

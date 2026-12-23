@@ -1,0 +1,53 @@
+sites:1              nginx                before   10.6 MiB (private 7.3)
+sites:1              pitu-before          before    4.1 MiB (private 0.6)
+sites:1              pitu-now             before    4.3 MiB (private 0.7)
+sites:1              pitu-client          before    4.2 MiB (private 0.7)
+sites:400            nginx                before   33.2 MiB (private 7.7)
+sites:400            pitu-before          before    5.5 MiB (private 2.0)
+sites:400            pitu-now             before    5.8 MiB (private 2.1)
+sites:400            pitu-client          before    5.8 MiB (private 2.1)
+idle:h1:1000         nginx                before   10.6 MiB (private 7.3)  during   25.5 (private 22.1, sockets 0)  after   25.5    15.3 KiB for each connection  closed 0
+idle:h1:1000         pitu-before          before    4.1 MiB (private 0.6)  during   32.2 (private 28.2, sockets 0)  after   32.3    28.8 KiB for each connection  closed 0
+idle:h1:1000         pitu-now             before    4.3 MiB (private 0.7)  during   22.4 (private 18.2, sockets 0)  after   22.4    18.5 KiB for each connection  closed 0
+idle:h1:1000         pitu-client          before    4.2 MiB (private 0.7)  during   20.8 (private 16.5, sockets 0)  after   20.8    16.9 KiB for each connection  closed 0
+idle:h1:5000         nginx                before   10.6 MiB (private 7.3)  during   82.5 (private 79.0, sockets 0)  after   82.5    14.7 KiB for each connection  closed 0
+idle:h1:5000         pitu-before          before    4.1 MiB (private 0.6)  during  139.3 (private 135.2, sockets 0)  after  139.4    27.7 KiB for each connection  closed 0
+idle:h1:5000         pitu-now             before    4.3 MiB (private 0.7)  during   54.4 (private 50.4, sockets 0)  after   54.5    10.3 KiB for each connection  closed 0
+idle:h1:5000         pitu-client          before    4.1 MiB (private 0.7)  during   52.4 (private 48.4, sockets 0)  after   52.4     9.9 KiB for each connection  closed 0
+idle:h2:1000         nginx                before   10.6 MiB (private 7.3)  during   30.9 (private 27.5, sockets 0)  after   30.9    20.8 KiB for each connection  closed 0
+idle:h2:1000         pitu-before          before    4.1 MiB (private 0.6)  during   38.9 (private 34.8, sockets 0)  after   38.9    35.7 KiB for each connection  closed 0
+idle:h2:1000         pitu-now             before    4.2 MiB (private 0.7)  during   34.4 (private 30.3, sockets 0)  after   34.4    30.9 KiB for each connection  closed 0
+idle:h2:1000         pitu-client          before    4.2 MiB (private 0.7)  during   32.3 (private 28.1, sockets 0)  after   32.3    28.8 KiB for each connection  closed 0
+idle:h2:5000         nginx                before   10.6 MiB (private 7.3)  during  109.6 (private 106.1, sockets 0)  after  109.6    20.3 KiB for each connection  closed 0
+idle:h2:5000         pitu-before          before    4.2 MiB (private 0.6)  during  171.9 (private 167.8, sockets 0)  after  171.9    34.3 KiB for each connection  closed 0
+idle:h2:5000         pitu-now             before    4.3 MiB (private 0.7)  during  149.0 (private 144.9, sockets 0)  after  149.0    29.6 KiB for each connection  closed 0
+idle:h2:5000         pitu-client          before    4.5 MiB (private 0.7)  during  141.3 (private 137.1, sockets 0)  after  141.3    28.0 KiB for each connection  closed 0
+slow:h1:200          nginx                before   10.6 MiB (private 7.3)  during   27.9 (private 24.5, sockets 262)  after   26.9    88.8 KiB for each connection  closed 0
+slow:h1:200          pitu-before          before    4.1 MiB (private 0.6)  during   52.3 (private 48.2, sockets 247)  after   48.6   246.6 KiB for each connection  closed 0
+slow:h1:200          pitu-now             before    4.2 MiB (private 0.7)  during   47.7 (private 43.7, sockets 250)  after   36.4   223.0 KiB for each connection  closed 0
+slow:h1:200          pitu-client          before    4.2 MiB (private 0.7)  during   27.4 (private 23.2, sockets 270)  after   23.0   118.7 KiB for each connection  closed 0
+slow:h2:200          nginx                before   10.6 MiB (private 7.3)  during   30.3 (private 26.9, sockets 260)  after   29.1   101.0 KiB for each connection  closed 0
+slow:h2:200          pitu-before          before    4.3 MiB (private 0.6)  during   67.2 (private 63.1, sockets 198)  after   64.9   322.5 KiB for each connection  closed 0
+slow:h2:200          pitu-now             before    4.2 MiB (private 0.7)  during   64.3 (private 60.3, sockets 205)  after   44.1   307.7 KiB for each connection  closed 0
+slow:h2:200          pitu-client          before    4.2 MiB (private 0.7)  during   52.7 (private 48.5, sockets 216)  after   30.8   248.2 KiB for each connection  closed 0
+full:h2:1:1000:1     nginx                before   10.6 MiB (private 7.3)  during   49.8 (private 46.4, sockets 4)  after   49.2    40.1 KiB for each connection  9151/s p50 81.9 p99 106.5 ms  failed 0
+full:h2:1:1000:1     pitu-before          before    4.1 MiB (private 0.6)  during   73.8 (private 69.8, sockets 0)  after   73.0    71.4 KiB for each connection  6052/s p50 159.7 p99 221.2 ms  failed 0
+full:h2:1:1000:1     pitu-now             before    4.3 MiB (private 0.7)  during   69.1 (private 64.9, sockets 0)  after   67.4    66.3 KiB for each connection  8021/s p50 122.9 p99 155.6 ms  failed 0
+full:h2:1:1000:1     pitu-client          before    4.3 MiB (private 0.7)  during   41.6 (private 37.4, sockets 1)  after   40.9    38.2 KiB for each connection  8684/s p50 113.7 p99 186.4 ms  failed 0
+full:h2:1:1000:1:5000 nginx                before   10.7 MiB (private 7.3)  during   36.1 (private 32.6, sockets 0)  after   36.1    26.0 KiB for each connection  5000/s p50 0.5 p99 1.1 ms  failed 0
+full:h2:1:1000:1:5000 pitu-before          before    4.2 MiB (private 0.6)  during   67.3 (private 63.2, sockets 0)  after   66.8    64.6 KiB for each connection  5000/s p50 0.6 p99 157.7 ms  failed 0
+full:h2:1:1000:1:5000 pitu-now             before    4.1 MiB (private 0.7)  during   54.4 (private 50.4, sockets 0)  after   51.3    51.5 KiB for each connection  5000/s p50 0.5 p99 2.8 ms  failed 0
+full:h2:1:1000:1:5000 pitu-client          before    4.0 MiB (private 0.7)  during   35.8 (private 31.9, sockets 1)  after   35.8    32.6 KiB for each connection  5000/s p50 0.5 p99 33.8 ms  failed 0
+full:h1:1:500:1      nginx                before   10.6 MiB (private 7.3)  during   21.8 (private 18.3, sockets 2)  after   21.8    22.8 KiB for each connection  12125/s p50 41.0 p99 53.8 ms  failed 0
+full:h1:1:500:1      pitu-before          before    4.2 MiB (private 0.6)  during   35.9 (private 31.8, sockets 1)  after   32.5    65.0 KiB for each connection  10596/s p50 46.1 p99 68.6 ms  failed 0
+full:h1:1:500:1      pitu-now             before    4.3 MiB (private 0.7)  during   35.4 (private 31.1, sockets 1)  after   32.3    63.7 KiB for each connection  10610/s p50 47.1 p99 65.5 ms  failed 0
+full:h1:1:500:1      pitu-client          before    4.4 MiB (private 0.7)  during   16.5 (private 12.4, sockets 2)  after   16.4    24.7 KiB for each connection  9336/s p50 51.2 p99 77.8 ms  failed 0
+full:h1:100:500:1    nginx                before   10.6 MiB (private 7.3)  during   21.5 (private 18.0, sockets 0)  after   21.5    22.2 KiB for each connection  2992/s p50 139.3 p99 184.3 ms  failed 0
+full:h1:100:500:1    pitu-before          before    4.2 MiB (private 0.6)  during  119.3 (private 115.1, sockets 13)  after   63.9   235.8 KiB for each connection  3369/s p50 149.5 p99 170.0 ms  failed 0
+full:h1:100:500:1    pitu-now             before    4.2 MiB (private 0.7)  during  119.8 (private 115.8, sockets 14)  after   59.6   236.7 KiB for each connection  4380/s p50 111.6 p99 145.4 ms  failed 0
+full:h1:100:500:1    pitu-client          before    4.1 MiB (private 0.7)  during   19.5 (private 15.3, sockets 35)  after   17.9    31.5 KiB for each connection  4704/s p50 105.5 p99 149.5 ms  failed 0
+full:h2:100:1000:1   nginx                before   10.6 MiB (private 7.3)  during   45.9 (private 42.5, sockets 0)  after   32.8    36.2 KiB for each connection  2606/s p50 145.4 p99 233.5 ms  failed 0
+full:h2:100:1000:1   pitu-before          before    4.2 MiB (private 0.6)  during  136.1 (private 132.0, sockets 0)  after   82.8   135.0 KiB for each connection  2784/s p50 352.3 p99 421.9 ms  failed 0
+full:h2:100:1000:1   pitu-now             before    4.3 MiB (private 0.7)  during  120.8 (private 116.5, sockets 32)  after  118.7   119.3 KiB for each connection  2564/s p50 389.1 p99 589.8 ms  failed 0
+full:h2:100:1000:1   pitu-client          before    4.1 MiB (private 0.7)  during   89.3 (private 85.2, sockets 15)  after   89.0    87.2 KiB for each connection  3093/s p50 311.3 p99 430.1 ms  failed 0
+DONE

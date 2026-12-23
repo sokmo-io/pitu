@@ -1,0 +1,9 @@
+idle:h1:1000         nginx                before   10.6 MiB (private 7.3)  during   25.6 (private 22.1, sockets 0)  after   25.6    15.3 KiB for each connection  closed 0
+idle:h1:1000         pitu-now             before    4.3 MiB (private 0.7)  during   28.3 (private 24.2, sockets 0)  after   28.4    24.6 KiB for each connection  closed 0
+idle:h1:1000         pitu-rest250         before    4.3 MiB (private 0.7)  during   21.7 (private 17.7, sockets 0)  after   21.8    17.9 KiB for each connection  closed 0
+idle:h1:1000         pitu-rest100         before    4.2 MiB (private 0.7)  during   18.9 (private 14.8, sockets 0)  after   18.9    15.0 KiB for each connection  closed 0
+idle:h1:5000         nginx                before   10.7 MiB (private 7.3)  during   82.6 (private 79.1, sockets 0)  after   82.6    14.7 KiB for each connection  closed 0
+idle:h1:5000         pitu-now             before    4.3 MiB (private 0.7)  during   79.6 (private 75.4, sockets 0)  after   79.6    15.4 KiB for each connection  closed 0
+idle:h1:5000         pitu-rest250         before    4.3 MiB (private 0.7)  during   52.6 (private 48.4, sockets 0)  after   52.6     9.9 KiB for each connection  closed 0
+idle:h1:5000         pitu-rest100         before    4.2 MiB (private 0.7)  during   47.3 (private 43.1, sockets 0)  after   47.3     8.8 KiB for each connection  closed 0
+DONE

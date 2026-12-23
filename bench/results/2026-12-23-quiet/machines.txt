@@ -1,0 +1,28 @@
+# one machine, server and load
+processor: shared virtual processors, no hardware counters
+processors: 2 (0: the web server, 1: the application and the load)
+memory: 3915 MiB
+system: Ubuntu 24.04.5 LTS, kernel 6.8.0-155-generic, glibc 2.39
+The same server as in 2026-12-23-https, with the same settings, files and certificate.
+# servers
+nginx 1.30.9 from nginx.org, OpenSSL 3.0.13
+pitu-before, pitu-base   Pitu at the end of 2026-12-23-https
+pitu-r1                  TLS with one set of buffers for each core
+pitu-r2                  r1, and a quiet HTTP/1.1 connection rests after 1 second
+pitu-r3                  r2, and the last part of an answer is encrypted without a copy
+pitu-rest250, -rest100   r3, and a connection rests after 250 or 100 ms
+pitu-now                 rest250, and two corrections for clients that break the rules of TLS
+pitu-own1, -own2         r2 and r3 with a prototype of an own HTTP/1.1 client to the application
+pitu-client              pitu-now with the same prototype. It is not part of Pitu.
+# files
+table                    every case, five rounds, in one session
+memory                   every memory case, in the same session
+changes-1, -2, -rest     builds that take turns every two seconds
+large                    the same for large answers
+latency                  the same at 2,000 requests a second. With 1,000 connections each one rests between two requests.
+memory-changes-*, -rest  memory of the single changes
+memory-waves             five times the same clients, against one process
+reload                   see bench/https/reload.py
+connect                  processor time of a new connection with one request
+profiles                 system calls and processor time by component
+heap                     what the memory of a connection consists of

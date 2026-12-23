@@ -42,8 +42,12 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Trailers after a body are dropped in both directions.
 - Fewer memory allocations for the headers of each request.
 - Small HTTP/2 answers that are ready together leave in one write. With 8 connections and 8 requests open on each, Pitu answers 27% more requests than before.
-- A quiet HTTPS connection needs 7% to 9% less memory.
+- A quiet HTTPS connection needs about two thirds less memory over HTTP/1.1, which is less than in nginx, and a fifth less over HTTP/2. After 250 ms without a request, an HTTP/1.1 connection gives its buffers back until the next one arrives, and TLS uses one set of buffers for each core.
 - Release builds optimize the whole program as one unit.
+
+### Fixed
+
+- A connection to an application that stopped reading a request body ends with the request. Before, it stayed open until the application closed it, and an HTTP/1.1 client kept its connection too.
 
 ### Docs
 
