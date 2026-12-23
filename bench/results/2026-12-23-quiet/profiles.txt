@@ -1,0 +1,68 @@
+HTTP/2, 1 KB, 1,000 connections with one request each. Processor time by component, from 8 seconds of
+perf, and system calls in 3 seconds. The builds have function names, and perf slows every server down.
+Parts of the C library without a name are assigned by address, so memory and copies there are estimates.
+pitu-nowsym is Pitu now, pitu-clientsym the prototype of an own client. "tokio" also has code of Pitu
+and hyper that the compiler put into the polling of a task.
+
+== nginx h2:1:1000:1
+   {'rps': 8595, 'core_us': 115.81, 'user_us': 56.3, 'system_us': 57.89, 'soft_us': 20.01, 'mem': 48.8}
+   calls in 3 s: {'write': 21208, 'writev': 20954, 'read': 42210, 'recvfrom': 20964, 'getsockopt': 20945, 'epoll_wait': 82, 'brk': 216, 'getpid': 716, 'accept4': 82, 'epoll_ctl': 105, 'connect': 23, 'setsockopt': 164, 'socket': 23, 'ioctl': 23}
+   sum 104.2%
+    44.7%  kernel: the rest
+    25.4%  nginx
+    10.7%  libcrypto.so.3
+     6.1%  kernel: firewall
+     5.9%  C library: memory
+     4.9%  libssl.so.3
+     3.2%  C library: copies
+     3.2%  C library: the rest
+== pitu-nowsym h2:1:1000:1
+   {'rps': 6433, 'core_us': 154.97, 'user_us': 89.02, 'system_us': 65.87, 'soft_us': 23.94, 'mem': 68.4}
+   calls in 3 s: {'epoll_wait': 1822, 'recvfrom': 31473, 'sendto': 15937, 'writev': 15940, 'madvise': 1, 'openat': 1, 'read': 1, 'close': 1}
+   sum 100.9%
+    35.7%  kernel: the rest
+    10.3%  pitu: h2
+    10.0%  C library: memory
+     9.4%  pitu: tokio
+     6.8%  pitu: pitu
+     5.8%  kernel: firewall
+     5.8%  C library: copies
+     2.8%  pitu: bytes
+     2.7%  pitu: std
+     2.5%  pitu: http
+     2.3%  pitu: hyper, client to the application
+     1.9%  C library: the rest
+     1.6%  pitu: encryption
+     1.2%  pitu: hyper
+     0.8%  pitu: rustls
+     0.5%  [vdso]
+     0.4%  pitu: slab
+     0.2%  pitu: httparse
+     0.1%  pitu: indexmap
+     0.1%  pitu: tokio_util
+     0.0%  pitu: want
+     0.0%  pitu: other
+== pitu-clientsym h2:1:1000:1
+   {'rps': 9088, 'core_us': 109.1, 'user_us': 58.97, 'system_us': 49.01, 'soft_us': 17.76, 'mem': 41.3}
+   calls in 3 s: {'epoll_wait': 1452, 'recvfrom': 44210, 'writev': 22056, 'sendto': 22147}
+   sum 101.1%
+    37.5%  kernel: the rest
+    12.2%  pitu: h2
+     9.1%  C library: memory
+     7.5%  pitu: pitu
+     6.6%  pitu: tokio
+     6.4%  kernel: firewall
+     6.0%  C library: copies
+     3.2%  pitu: std
+     2.7%  pitu: bytes
+     2.4%  pitu: http
+     2.1%  C library: the rest
+     2.0%  pitu: encryption
+     0.9%  pitu: hyper
+     0.9%  pitu: rustls
+     0.7%  [vdso]
+     0.6%  pitu: slab
+     0.3%  pitu: httparse
+     0.1%  pitu: tokio_util
+     0.1%  pitu: indexmap
+     0.0%  pitu: other

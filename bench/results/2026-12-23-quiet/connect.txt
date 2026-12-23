@@ -1,0 +1,4 @@
+h1 pitu-base       391 us for each connection (361–449)
+h1 pitu-r2         395 us for each connection (348–485)
+h1 nginx           760 us for each connection (677–848)
+DONE

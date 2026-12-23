@@ -117,10 +117,11 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 | `memory.py` | Memory of all processes: quiet, busy and slow connections, 400 sites, and one minute after the load |
 | `waves.py` | Whether memory grows when the same clients come again and again |
 | `reload.py` | Latency and lost requests while the configuration changes ten times |
+| `connect.py` | Processor time of a new connection with one request |
 | `profile.sh` | Processor time by function, and system calls (needs `perf`) |
 
 - `core_us` is all the time that the server's processor was busy for each request, also with network packets. It is the best measure here, because it does not depend on how fast the load is.
 - A run is repeated if the host gave more than 1.5% of the server's processor to other machines.
 - [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
 
-The [results](../docs/research/engine-prototypes.md#https-against-nginx-and-apache) of 23 December 2026 have their raw output in [`results/2026-12-23-https`](results/2026-12-23-https).
+The [results](../docs/research/engine-prototypes.md#https-against-nginx-and-apache) of 23 December 2026 have their raw output in [`results/2026-12-23-https`](results/2026-12-23-https). The [second round](../docs/research/engine-prototypes.md#quiet-connections-give-their-memory-back) of that day is in [`results/2026-12-23-quiet`](results/2026-12-23-quiet).

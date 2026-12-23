@@ -33,6 +33,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, tim
 
 use crate::config::{Limits, Site};
 use crate::cores::Cores;
+use crate::early::Early;
 use crate::forwarding::{Peer, strip_hop_by_hop};
 use crate::limits::{self, MAX_WAITING, Pace};
 use crate::live::{Live, View};
@@ -287,47 +288,74 @@ impl Gateway {
         origin: &Origin,
         mut stopping: watch::Receiver<bool>,
     ) {
-        let (watch, header_bytes) = {
-            let current = self.view.current();
-            let server = current.server();
-            (
-                Arc::new(Watch::new(server)),
-                amount(server.header_kib) << 10,
-            )
-        };
+        let watch = Arc::new(Watch::new(self.view.current().server()));
         let service = service_fn(|request| {
             let gateway = Arc::clone(&self);
             let watch = Arc::clone(&watch);
             async move { Ok::<_, Infallible>(gateway.answer(request, &origin.peer(), watch).await) }
         });
-        let socket = TokioIo::new(Watched::new(stream, Arc::clone(&watch)));
-        // hyper's own timer does not tell an unused connection from a slow
-        // head, so the watch replaces it. hyper accepts at most 100 headers.
-        let connection = http1::Builder::new()
-            .header_read_timeout(None)
-            .max_header_size(header_bytes)
-            .max_buf_size(header_bytes)
-            .serve_connection(socket, service);
-        let mut connection = pin!(connection);
         let mut stop = pin!(async {
             let _ = stopping.wait_for(|&stop| stop).await;
         });
         let mut stopped = false;
         let mut alarm = Alarm::default();
-        poll_fn(|cx| {
-            if !stopped && stop.as_mut().poll(cx).is_ready() {
-                stopped = true;
-                connection.as_mut().graceful_shutdown();
+        let mut early = Early::new(stream, Vec::new());
+        loop {
+            // hyper has buffers from the start, so it has to wait for a client
+            // that has something to say.
+            let speaks = poll_fn(|cx| {
+                if !stopped && stop.as_mut().poll(cx).is_ready() {
+                    stopped = true;
+                }
+                if stopped || early.poll_arrival(cx).is_ready() {
+                    return Poll::Ready(true);
+                }
+                match watch.deadline() {
+                    Some(deadline) => alarm.poll(cx, deadline).map(|()| false),
+                    None => Poll::Pending,
+                }
+            });
+            if !speaks.await {
+                return;
             }
-            if connection.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(());
+            let header_bytes = amount(self.view.current().server().header_kib) << 10;
+            let socket = TokioIo::new(Watched::new(early, Arc::clone(&watch)));
+            // hyper's own timer does not tell an unused connection from a slow
+            // head, so the watch replaces it. hyper accepts at most 100 headers.
+            let connection = http1::Builder::new()
+                .header_read_timeout(None)
+                .max_header_size(header_bytes)
+                .max_buf_size(header_bytes)
+                .serve_connection(socket, &service);
+            // On the heap, so that a quiet connection does not keep room for it.
+            let mut connection = Box::new(connection);
+            if stopped {
+                Pin::new(&mut *connection).graceful_shutdown();
             }
-            match watch.deadline() {
-                Some(deadline) => alarm.poll(cx, deadline),
-                None => Poll::Pending,
+            let rests = poll_fn(|cx| {
+                if !stopped && stop.as_mut().poll(cx).is_ready() {
+                    stopped = true;
+                    Pin::new(&mut *connection).graceful_shutdown();
+                }
+                if Pin::new(&mut *connection).poll(cx).is_ready() {
+                    return Poll::Ready(false);
+                }
+                let Some(deadline) = watch.deadline() else {
+                    return Poll::Pending;
+                };
+                let rest = watch.rest().filter(|&rest| !stopped && rest < deadline);
+                ready!(alarm.poll(cx, rest.unwrap_or(deadline)));
+                Poll::Ready(rest.is_some())
+            });
+            if !rests.await {
+                return;
             }
-        })
-        .await;
+            let parts = connection.into_parts();
+            let (socket, unread) = parts.io.into_inner().into_socket().into_parts();
+            // A part of the next request can be there already, right after the
+            // body of the last one.
+            early = Early::new(socket, [&parts.read_buf[..], &unread].concat());
+        }
     }
 
     async fn answer(

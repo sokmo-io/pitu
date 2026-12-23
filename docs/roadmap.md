@@ -57,7 +57,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 
 ## Phase 3: Beyond Caddy
 
-- [ ] Faster than nginx at proxying ([#9](https://github.com/sokmo-io/pitu/issues/9)). [So far](research/engine-prototypes.md#https-against-nginx-and-apache) with few connections, not with 1,000 over HTTP/2
+- [ ] Faster than nginx at proxying ([#9](https://github.com/sokmo-io/pitu/issues/9)). [So far](research/engine-prototypes.md#https-against-nginx-and-apache) with few connections, not with 1,000 over HTTP/2. A quiet HTTP/1.1 connection [needs less memory](research/engine-prototypes.md#quiet-connections-give-their-memory-back) than in nginx, one over HTTP/2 still needs more
 - [ ] Apache in the benchmarks, and a Benchmarks page on the website ([#68](https://github.com/sokmo-io/pitu/issues/68))
 - [ ] What nginx cannot do, or charges for ([#27](https://github.com/sokmo-io/pitu/issues/27))
 - [ ] Cached public responses, cleared by tag ([#51](https://github.com/sokmo-io/pitu/issues/51))

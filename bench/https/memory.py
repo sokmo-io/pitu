@@ -1,7 +1,7 @@
 """Memory of all processes of a server: memory.py <out.jsonl> <servers> <cases>
 
 sites:<n>                 nothing happens
-idle:<proto>:<n>          connections that wait after one answer
+idle:<proto>:<n>          connections that wait after one answer, three seconds later
 slow:<proto>:<n>          clients that take 4 KB of a 1 MB answer each second
 full:<cell of run.py>     busy connections, and one minute after them
 """
@@ -73,6 +73,8 @@ def case(server, words):
     else:
         ready, closed = client.stdout.readline().split()
         assert ready == "READY"
+        # Until the last connection is as quiet as the first.
+        time.sleep(0 if kind == "slow" else 3)
         row["closed"], row["during"] = int(closed), memory()
         client.kill()
         client.wait()

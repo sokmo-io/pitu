@@ -1,0 +1,13 @@
+idle:h1:5000         nginx                before   10.6 MiB (private 7.3)  during   82.5 (private 79.1, sockets 0)  after   82.5    14.7 KiB for each connection  closed 0
+idle:h1:5000         pitu-base            before    4.1 MiB (private 0.6)  during  139.0 (private 134.9, sockets 0)  after  139.0    27.6 KiB for each connection  closed 0
+idle:h1:5000         pitu-r1              before    4.3 MiB (private 0.7)  during  121.5 (private 117.4, sockets 0)  after  121.6    24.0 KiB for each connection  closed 0
+idle:h1:5000         pitu-r2              before    4.3 MiB (private 0.7)  during   78.4 (private 74.2, sockets 0)  after   78.4    15.2 KiB for each connection  closed 0
+idle:h2:5000         nginx                before   10.6 MiB (private 7.3)  during  109.5 (private 106.1, sockets 0)  after  109.5    20.3 KiB for each connection  closed 0
+idle:h2:5000         pitu-base            before    4.1 MiB (private 0.6)  during  171.5 (private 167.4, sockets 0)  after  171.5    34.3 KiB for each connection  closed 0
+idle:h2:5000         pitu-r1              before    4.2 MiB (private 0.7)  during  153.3 (private 149.3, sockets 0)  after  153.3    30.6 KiB for each connection  closed 0
+idle:h2:5000         pitu-r2              before    4.3 MiB (private 0.7)  during  149.6 (private 145.4, sockets 0)  after  149.6    29.7 KiB for each connection  closed 0
+full:h2:1:1000:1     nginx                before   10.6 MiB (private 7.3)  during   49.6 (private 46.2, sockets 4)  after   49.1    39.9 KiB for each connection  10111/s p50 81.9 p99 111.6 ms  failed 0
+full:h2:1:1000:1     pitu-base            before    4.3 MiB (private 0.6)  during   75.3 (private 71.1, sockets 0)  after   74.3    72.6 KiB for each connection  7179/s p50 137.2 p99 176.1 ms  failed 0
+full:h2:1:1000:1     pitu-r1              before    4.3 MiB (private 0.7)  during   70.9 (private 66.8, sockets 2)  after   65.9    68.2 KiB for each connection  7943/s p50 122.9 p99 163.8 ms  failed 0
+full:h2:1:1000:1     pitu-r2              before    4.0 MiB (private 0.7)  during   71.0 (private 67.0, sockets 3)  after   67.9    68.6 KiB for each connection  7868/s p50 126.0 p99 159.7 ms  failed 0
+DONE

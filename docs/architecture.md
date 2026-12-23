@@ -124,6 +124,30 @@ keeps the certificate that it started with.
   hours at most, and also after a reload. The keys are only in memory, so a restart
   of Pitu ends them. Early data (0-RTT) is off.
 
+### Memory of a quiet connection
+
+Most open connections of a site do nothing: a browser keeps them in case it needs
+more. Pitu holds little memory for them.
+
+- **TLS.** rustls can keep its buffers itself or use those of its caller. Pitu lends it
+  [one set for each core](../crates/pitu/src/records.rs), because a core works on one
+  connection at a time. A connection keeps only what is not finished: a part of a
+  record, text that nobody read yet and records that the client did not take yet.
+- **HTTP/1.1.** hyper allocates 16 KiB for each connection and keeps them until it closes.
+  Pitu therefore starts hyper when the first bytes arrive, and
+  [takes the socket back](../crates/pitu/src/early.rs) when nothing happened for 250 ms
+  after a complete answer. Bytes of a next request that are there already are kept. The
+  next bytes start hyper again.
+- **HTTP/2.** A connection has state that both sides share, such as the table of recent
+  headers, and hyper offers no way to take it out and put it back. So hyper stays, with
+  its buffers. The [measurement](research/engine-prototypes.md#quiet-connections-give-their-memory-back)
+  says where they are.
+
+All limits go on while a connection rests. `idle_seconds` counts from the end of the last
+answer, a part of a TLS record is not a request and buys no time, and the first byte of a
+request starts `header_seconds`. A rested connection sees a reload at its next request,
+also for the limits of its headers, and closes with a goodbye when Pitu stops.
+
 ### Names on a TLS connection
 
 The client checked the certificate for one name, but a request can state another.

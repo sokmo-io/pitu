@@ -70,6 +70,11 @@ impl Watch {
         self.activity().deadline()
     }
 
+    /// See [`Activity::rest`].
+    pub fn rest(&self) -> Option<Instant> {
+        self.activity().rest()
+    }
+
     /// See [`Activity::asked`].
     pub fn asked(&self, has_body: bool, server: &Server) {
         self.activity().asked(Instant::now(), has_body, server);
@@ -168,6 +173,11 @@ impl<S, W: Observe> Watched<S, W> {
             flushing: false,
             lingering: false,
         }
+    }
+
+    /// Stop to report what happens on the socket.
+    pub fn into_socket(self) -> S {
+        self.socket
     }
 
     fn report(&self, written: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {

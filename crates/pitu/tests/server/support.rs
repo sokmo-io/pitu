@@ -64,6 +64,10 @@ impl<S: Socket> Wire<S> {
         self.0.get_ref()
     }
 
+    pub fn socket_mut(&mut self) -> &mut S {
+        self.0.get_mut()
+    }
+
     pub fn stream(&self) -> &TcpStream {
         self.socket().tcp()
     }

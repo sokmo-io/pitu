@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::frames::{Http2, fields};
 use crate::secure::{Certificates, Client, connect};
@@ -436,6 +436,37 @@ fn memory(pitu: &Pitu) -> usize {
     let listed = Command::new("ps").args(["-o", "rss=", "-p", &id]).output();
     let listed = String::from_utf8(listed.unwrap().stdout).unwrap();
     listed.trim().parse().unwrap()
+}
+
+/// The clients come in waves. Memory that a quiet connection gave back serves the
+/// next wave, whether or not the allocator returns it to the system.
+#[test]
+fn quiet_connections_give_their_buffers_back() {
+    const WAVES: usize = 5;
+    const CONNECTIONS: usize = 150;
+    let app = App::echo("");
+    let certificates = Certificates::new("rest");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let (pitu, address) = secured("rest", app.port, &certificates);
+    let mut wires = Vec::new();
+    let mut wave = || {
+        for _ in 0..CONNECTIONS {
+            let mut wire = connect(&client.config(), address, "example.com").unwrap();
+            assert_eq!(wire.ask(get("/")).0, 200);
+            wires.push(wire);
+        }
+        thread::sleep(Duration::from_millis(1_500));
+    };
+    wave();
+    let before = memory(&pitu);
+    (1..WAVES).for_each(|_| wave());
+    let grown = memory(&pitu).saturating_sub(before);
+    let each = grown / (CONNECTIONS * (WAVES - 1));
+    println!("{each} KiB for each quiet connection");
+    assert!(each < 20, "{each} KiB for each quiet connection");
+    for wire in &mut wires {
+        assert_eq!(wire.ask(get("/")).0, 200);
+    }
 }
 
 /// Each response has another `Date`, as over many seconds of a busy site, and

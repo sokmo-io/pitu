@@ -11,16 +11,14 @@ use hyper::rt::Executor;
 use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use rustls::server::Acceptor;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
-use tokio_rustls::LazyConfigAcceptor;
-use tokio_rustls::server::TlsStream;
 
 use super::{Gateway, Origin, amount, seconds};
 use crate::batch::Batch;
 use crate::config::Server;
+use crate::records::Records;
 use crate::streams::{BODIES, BUFFER, MOST_OPEN, Open, Streams};
 use crate::tls::Certificate;
 use crate::watch::{Alarm, Watch, Watched};
@@ -68,7 +66,7 @@ impl Gateway {
             return;
         }
         origin.certificate = certificate;
-        if stream.get_ref().1.alpn_protocol() == Some(b"h2") {
+        if stream.protocol() == Some(b"h2") {
             self.http2(stream, &origin, stopping).await;
         } else {
             self.http1(stream, &origin, stopping).await;
@@ -80,29 +78,28 @@ impl Gateway {
     async fn handshake(
         &self,
         stream: TcpStream,
-    ) -> io::Result<(Box<TlsStream<TcpStream>>, Option<Arc<Certificate>>)> {
-        let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
-        let (certificate, settings) = {
+    ) -> io::Result<(Box<Records<TcpStream>>, Option<Arc<Certificate>>)> {
+        let mut chosen = None;
+        let stream = Records::accept(stream, |hello| {
             let revision = self.view.current();
             let certificates = revision.certificates();
-            let hello = start.client_hello();
             let certificate = hello.server_name().and_then(|name| certificates.find(name));
+            chosen = certificate.cloned();
             let settings = certificate.map_or_else(
                 || certificates.refusal(),
                 |certificate| Some(certificate.settings(hello.named_groups())),
             );
-            (certificate.cloned(), settings.cloned())
-        };
-        let settings = settings.ok_or(io::ErrorKind::ConnectionRefused)?;
+            settings.cloned()
+        });
         // The futures that pass it on would each keep room for all of it.
-        let stream = Box::new(start.into_stream(settings).await?);
-        Ok((stream, certificate))
+        let stream = Box::new(stream.await?);
+        Ok((stream, chosen))
     }
 
     /// Serve HTTP/2. Each request runs in a task of its own.
     async fn http2(
         self: Arc<Self>,
-        stream: Box<TlsStream<TcpStream>>,
+        stream: Box<Records<TcpStream>>,
         origin: &Origin,
         mut stopping: watch::Receiver<bool>,
     ) {
