@@ -6,13 +6,17 @@ that, so their ratio is steadier than the numbers.
 import json, statistics, sys
 from collections import defaultdict
 
-rows, repeated = defaultdict(dict), 0
+rows, repeated, before, last = defaultdict(dict), 0, 0, 0
 for line in open(sys.argv[1]):
     row = json.loads(line)
+    # run.py appends to its file and counts from 1 again. Those are other rounds, not better ones.
+    if row["round"] < last:
+        before += last
+    last = row["round"]
     if row["disturbed"]:
         repeated += 1
     else:
-        rows[row["cell"], row["server"]][row["round"]] = row
+        rows[row["cell"], row["server"]][before + row["round"]] = row
 base = sys.argv[2] if len(sys.argv) > 2 else next(iter(rows))[1]
 total = defaultdict(lambda: defaultdict(list))
 for (cell, server), runs in sorted(rows.items(), key=lambda item: (list(dict.fromkeys(c for c, _ in rows)).index(item[0][0]), item[0][1] != base, item[0][1])):
