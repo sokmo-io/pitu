@@ -1,0 +1,101 @@
+# One upload of 100 KB over HTTP/1.1, one connection, from strace. 19 is the visitor, the other one the application.
+
+## hyper
+236505 epoll_wait(15, [{events=EPOLLIN|EPOLLOUT, data=0x7fe8c24ccd80}], 1024, 176) = 1 <0.000020>
+236573 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000040>
+236690 writev(30, [{iov_base=.., iov_len=743}, {iov_base=.., iov_len=15809}], 2) = 16552 <0.000040>
+236782 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000023>
+236862 writev(30, [{iov_base=.., iov_len=16384}], 1) = 16384 <0.000087>
+237000 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000024>
+237091 writev(30, [{iov_base=.., iov_len=16384}], 1) = 16384 <0.000053>
+237198 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000022>
+237275 writev(30, [{iov_base=.., iov_len=16384}], 1) = 16384 <0.000064>
+237376 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000021>
+237451 writev(30, [{iov_base=.., iov_len=16384}], 1) = 16384 <0.000033>
+237529 recvfrom(19, .., 18437, 0, NULL, NULL) = 10944 <0.000017>
+237606 writev(30, [{iov_base=.., iov_len=21055}], 1) = 21055 <0.000087>
+237740 epoll_wait(15, [{events=EPOLLIN|EPOLLOUT, data=0x7fe8c2505b80}], 1024, 175) = 1 <0.000019>
+237812 recvfrom(30, .., 8192, 0, NULL, NULL) = 1423 <0.000020>
+237885 sendto(19, .., 1445, MSG_NOSIGNAL, NULL, 0) = 1445 <0.000213>
+
+## pitu-http
+766283 epoll_wait(15, [{events=EPOLLIN|EPOLLOUT, data=0x71acae709e80}], 1024, 171) = 1 <0.000014>
+766331 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000028>
+766419 writev(44, [{iov_base=.., iov_len=743}, {iov_base=.., iov_len=15809}, {iov_base=.., iov_len=0}], 3) = 16552 <0.000046>
+766502 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000016>
+766555 writev(44, [{iov_base=.., iov_len=0}, {iov_base=.., iov_len=16384}, {iov_base=.., iov_len=0}], 3) = 16384 <0.000028>
+766651 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000019>
+766737 writev(44, [{iov_base=.., iov_len=0}, {iov_base=.., iov_len=16384}, {iov_base=.., iov_len=0}], 3) = 16384 <0.000026>
+766798 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000013>
+766848 writev(44, [{iov_base=.., iov_len=0}, {iov_base=.., iov_len=16384}, {iov_base=.., iov_len=0}], 3) = 16384 <0.000025>
+766919 recvfrom(19, .., 18437, 0, NULL, NULL) = 18437 <0.000018>
+766975 writev(44, [{iov_base=.., iov_len=0}, {iov_base=.., iov_len=16384}, {iov_base=.., iov_len=0}], 3) = 16384 <0.000024>
+767031 recvfrom(19, .., 18437, 0, NULL, NULL) = 10944 <0.000014>
+767084 writev(44, [{iov_base=.., iov_len=0}, {iov_base=.., iov_len=21055}, {iov_base=.., iov_len=0}], 3) = 21055 <0.000075>
+767206 epoll_wait(15, [{events=EPOLLIN|EPOLLOUT, data=0x71acae709a80}], 1024, 170) = 1 <0.000015>
+767255 recvfrom(44, .., 65536, 0, NULL, NULL) = 1423 <0.000015>
+767311 sendto(19, .., 1445, MSG_NOSIGNAL, NULL, 0) = 1445 <0.000143>
+
+# 16 connections for 4 seconds, from bpftrace: who is woken by which call of Pitu, and how long the calls take (ns).
+# answers = uploads. 20 writev, 44 sendto, 45 recvfrom, 232 epoll_wait, 0 no call. The programs are in machines.txt.
+
+## hyper
+@answers: 16935
+@time[45]: { .count = 115195, .average = 4444, .total = 512020555 }
+@time[44]: { .count = 16458, .average = 12118, .total = 199444257 }
+@time[20]: { .count = 98734, .average = 15496, .total = 1530054100 }
+@time[232]: { .count = 4506, .average = 207344, .total = 934292634 }
+@waking[https-load, other, 0]: 55
+@waking[https-load, app, 0]: 332
+@waking[https-load, other, 44]: 2703
+@waking[https-load, app, 20]: 23799
+## pitu-http
+@answers: 18086
+@time[45]: { .count = 123572, .average = 4203, .total = 519437997 }
+@time[44]: { .count = 17652, .average = 11722, .total = 206930472 }
+@time[20]: { .count = 105920, .average = 15450, .total = 1636539928 }
+@time[232]: { .count = 3176, .average = 290995, .total = 924201107 }
+@waking[https-load, other, 0]: 62
+@waking[https-load, app, 0]: 1177
+@waking[https-load, other, 44]: 2996
+@waking[https-load, app, 20]: 40990
+## b-slices
+@answers: 17701
+@time[45]: { .count = 120722, .average = 4329, .total = 522664027 }
+@time[44]: { .count = 17235, .average = 12108, .total = 208687831 }
+@time[20]: { .count = 103487, .average = 15821, .total = 1637323199 }
+@time[232]: { .count = 3394, .average = 273824, .total = 929361537 }
+@waking[https-load, other, 0]: 25
+@waking[https-load, app, 0]: 818
+@waking[https-load, other, 44]: 3219
+@waking[https-load, app, 20]: 46901
+## b-turn
+@answers: 17245
+@time[45]: { .count = 118550, .average = 4406, .total = 522447113 }
+@time[44]: { .count = 16921, .average = 12462, .total = 210871913 }
+@time[232]: { .count = 3708, .average = 12601, .total = 46727669 }
+@time[20]: { .count = 101619, .average = 16153, .total = 1641499225 }
+@waking[https-load, other, 0]: 58
+@waking[https-load, app, 0]: 703
+@waking[https-load, other, 44]: 2994
+@waking[https-load, app, 20]: 43935
+## b-gather
+@answers: 21492
+@time[45]: { .count = 146611, .average = 3871, .total = 567585002 }
+@time[44]: { .count = 20876, .average = 10775, .total = 224939314 }
+@time[20]: { .count = 62632, .average = 21235, .total = 1330003744 }
+@time[232]: { .count = 9307, .average = 106872, .total = 994658029 }
+@waking[https-load, other, 0]: 35
+@waking[https-load, app, 0]: 547
+@waking[https-load, other, 44]: 2283
+@waking[https-load, app, 20]: 28339
+## a71c
+@answers: 21209
+@time[45]: { .count = 144760, .average = 3940, .total = 570428326 }
+@time[44]: { .count = 20674, .average = 11157, .total = 230664920 }
+@time[20]: { .count = 62013, .average = 21137, .total = 1310821193 }
+@time[232]: { .count = 6386, .average = 149034, .total = 951732708 }
+@waking[https-load, other, 0]: 25
+@waking[https-load, app, 0]: 119
+@waking[https-load, other, 44]: 2363
+@waking[https-load, app, 20]: 18717

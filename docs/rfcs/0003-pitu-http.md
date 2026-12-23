@@ -87,9 +87,21 @@ Measured on 23 December 2026, the same program with each value of `application_c
 | p99 not higher | 15% higher in the same upload at full load, no clear difference in the others | **Not met** |
 | 100 KB over HTTP/2 not slower | 4.0% and 2.7% faster | Met |
 
-**So the default does not change.** The limits were set before the numbers and stay where they are. One fix took uploads over HTTP/2 from 19% slower to 9% faster. Over HTTP/1.1 it did not clearly help: 7% and 5% slower in two trials before, 5% after. What costs those 5% is not known yet ([#95](https://github.com/sokmo-io/pitu/issues/95)).
+**So the default did not change after this run.** The limits were set before the numbers and stay where they are. One fix took uploads over HTTP/2 from 19% slower to 9% faster. Over HTTP/1.1 it did not clearly help: 7% and 5% slower in two trials before, 5% after. That was [#95](https://github.com/sokmo-io/pitu/issues/95).
 
-nginx did not run beside the two, as the rule describes, because the time was used for more rounds. It does not change the decision, which compares Pitu with itself.
+**Measured again** the same evening, after [an upload was traced](../research/engine-prototypes.md#why-uploads-over-http11-were-slower). Both clients wrote each part of 16 KB on its own. Now `pitu-http` lets parts leave together, and [all cases ran once more](../research/engine-prototypes.md#the-clients-again-with-nginx), with nginx beside the two.
+
+| What the rule asks | Measured again | |
+| --- | --- | --- |
+| 10% more requests or 20% less memory in the main case | 31% more requests, 49% less memory | Met |
+| No other case more than 3% slower | 1 KB over HTTP/1.1 with 16 connections: 3.6% slower in 10 rounds, 1.1% faster in 40 rounds after that. The upload over HTTP/1.1 is 9% faster | **Not met in the run itself**, met in the longer one |
+| No other case with more than 5% more memory | At most 3.5% more, at a fixed rate | Met |
+| p99 not higher | No clear difference or lower. 100 KB over HTTP/2 at a fixed rate is on the edge: 6% higher, range 0% to 26% | Met |
+| 100 KB over HTTP/2 not slower | 2.6% and 3.5% faster | Met |
+
+**So hyper stays the default.** One case missed the limit by 0.6 points in the run that was to decide. The 40 rounds after it make chance likely, but a rule that is measured again until it fits is no rule. The next change of `pitu-http` that can make a request faster or slower brings the next full run, and that one decides.
+
+In the first comparison nginx did not run beside the two, as the rule describes, because the time was used for more rounds. It does not change the decision, which compares Pitu with itself.
 
 ## Costs
 
@@ -109,5 +121,5 @@ nginx did not run beside the two, as the rule describes, because the time was us
 2. The parser for answers, with its tests and fuzz targets, without using it in Pitu. **Done.**
 3. The connection and the list of open connections, tested against an application that breaks the rules on purpose. **Done.**
 4. Pitu can use it with the setting [`application_client`](../configuration.md#the-client-for-applications). hyper is still the default. **Done.**
-5. The full comparison, and the decision with the rule above. **Measured, hyper stays the default for now.** See [the result](#result-for-part-1).
-6. The default changes. hyper stays available for two releases. **Waits** until every case is within the limits.
+5. The full comparison, and the decision with the rule above. **Measured twice, hyper stays the default for now.** See [the result](#result-for-part-1).
+6. The default changes. hyper stays available for two releases. **Waits** until every case is within the limits in one full run.

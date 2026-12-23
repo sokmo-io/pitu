@@ -1,0 +1,4 @@
+h1:1:16:1          pitu-a71c@hyper         23490/s   42.3 us  p50 0.68 p99 1.02 ms     4.4 MiB  busy 100%, load 85%  failed 0  runs 40
+h1:1:16:1          pitu-a71c@pitu-http     23576/s   41.9 us  p50 0.68 p99 0.99 ms     3.8 MiB  busy 99%, load 91%  failed 0  runs 40  rps 101.1% (98.2–103.9)  core_us 99.1% (95.9–101.3)  p50 100.0% (97.6–102.4)  p99 97.7% (94.5–100.0)  mem 86.4% (86.4–86.7)
+h1:1:16:1          2 disturbed runs do not count
+DONE

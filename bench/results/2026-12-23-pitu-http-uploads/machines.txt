@@ -1,0 +1,20 @@
+# one machine, server and load
+The same server as in 2026-12-23-pitu-http, with nginx 1.30.9 from nginx.org.
+# the programs
+pitu-a71     Pitu before this work, the program of 2026-12-23-pitu-http
+pitu-a71c    Pitu with the second change for uploads, sha256 8bc938428d3b622da32c03b0fb45487c545f43007fb97c347c4f97f25be2bcc3. Everything but first and trial
+pitu-a71b    The same change, written another way before clippy asked for it. Only in first
+pitu-b-slices, pitu-b-turn, pitu-b-gather   One idea each, only in trial and trace: no empty slices in a write, a turn for other requests before each write, and parts that leave together (what pitu-a71b does)
+@hyper and @pitu-http are the same file with another application_client.
+nginx        nginx-https.conf of bench/servers. It writes an upload above 16 KB to a file before it sends it on, which is its default
+# files
+plan         what was to be measured, with two additions and when they were made
+full.sh      what ran
+trace        one upload in system calls, and who wakes whom
+trial        the three ideas, 10 rounds
+first        both uploads and the main case, 16 rounds
+check        every byte of the answers and their uploads, with a reload each second
+duel         all 16 cases, 10 rounds
+memory       three passes, the first one also at rest
+more         1 KB over HTTP/1.1 with 16 connections once more, 40 rounds
+Lines with "disturbed": true do not count. Other machines took more than 1.5% of processor 0 or 3% of processor 1.
