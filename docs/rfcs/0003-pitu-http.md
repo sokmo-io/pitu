@@ -1,6 +1,6 @@
 # RFC 0003 — pitu-http, our own HTTP engine
 
-**Accepted for part 1** on 23 December 2026 by the project owner; parts 2 and 3 are decided when their turn comes · Changes [RFC 0002](0002-engine.md) step by step · First part: [issue 71](https://github.com/sokmo-io/pitu/issues/71) · Evidence: [engine prototypes](../research/engine-prototypes.md)
+**Accepted** on 23 December 2026 by the project owner, for all parts one after another until Pitu works [without hyper](https://github.com/sokmo-io/pitu/issues/102) · Drafts for the next parts: [HTTP/2](0005-http2-for-visitors.md), [HTTP/3](0006-http3.md) · Changes [RFC 0002](0002-engine.md) step by step · First part: [issue 71](https://github.com/sokmo-io/pitu/issues/71) · Evidence: [engine prototypes](../research/engine-prototypes.md)
 
 ## Problem
 
