@@ -22,7 +22,7 @@ use tokio::sync::oneshot;
 /// test runs in four programs, one for each pair of engines, and asks for this only
 /// where the two differ on purpose.
 pub fn is_own() -> bool {
-    env!("CARGO_CRATE_NAME").ends_with("_pitu_http")
+    !env!("CARGO_CRATE_NAME").ends_with("_hyper")
 }
 
 /// The same for the engine that reads visitors over HTTP/1.1.
@@ -33,21 +33,21 @@ pub fn is_own_visitor() -> bool {
 /// A configuration with the engines that this program tests.
 pub fn with_engines(config: &str) -> String {
     let table = "[server]\n";
-    let mut own = table.to_owned();
-    if is_own() {
-        own += "application_client = 'pitu-http'\n";
+    let mut other = table.to_owned();
+    if !is_own() {
+        other += "application_client = 'hyper'\n";
     }
     if is_own_visitor() {
-        own += "visitor_engine = 'pitu-http'\n";
+        other += "visitor_engine = 'pitu-http'\n";
     }
-    if own == table {
+    if other == table {
         return config.to_owned();
     }
     if config.contains(table) {
-        return config.replacen(table, &own, 1);
+        return config.replacen(table, &other, 1);
     }
     // At the end, so that positions in errors stay the same.
-    format!("{config}\n{own}")
+    format!("{config}\n{other}")
 }
 
 /// A place for a file that the other program does not use.

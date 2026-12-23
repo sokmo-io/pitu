@@ -15,7 +15,7 @@ flowchart LR
     route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-The client [`pitu-http`](rfcs/0003-pitu-http.md) works with [a setting](configuration.md#the-client-for-applications), and hyper is still the default: [measured](rfcs/0003-pitu-http.md#result-for-part-1), `pitu-http` is within all limits, and becomes the default next. The part of it that reads visitors over HTTP/1.1 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
+The client [`pitu-http`](rfcs/0003-pitu-http.md) is the default, because it is [measured](rfcs/0003-pitu-http.md#result-for-part-1) within all limits. For two releases, [a setting](configuration.md#the-client-for-applications) goes back to hyper. The part of it that reads visitors over HTTP/1.1 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
@@ -320,13 +320,13 @@ Slots are atomic numbers, so every limit is exact for the whole process. Each
 number has its own cache line, so two cores do not slow each other down by
 changing different ones.
 
-- **Connections to applications.** Each core keeps its own unused ones, at most
+- **Connections to applications with hyper.** Each core keeps its own unused ones, at most
   30 seconds. A quiet site can thus have one unused connection for each core in
   place of one. All together never pass `max_connections`. When a core needs a
   slot, Pitu closes the connection that has been unused for the longest time, on
   whichever core it is.
-- **Connections to applications with `pitu-http`.** With
-  [`application_client`](configuration.md#the-client-for-applications), a core never
+- **Connections to applications with `pitu-http`**, the default of
+  [`application_client`](configuration.md#the-client-for-applications). A core never
   looks at the connections of another one, so there is no lock. Each core keeps at
   most its share of `max_connections` and never less than 4. If all cores together
   have too many, a core does not keep the next one, and closes some of its own at its

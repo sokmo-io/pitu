@@ -426,22 +426,25 @@ mod tests {
     }
 
     #[test]
-    fn the_client_for_applications_is_hyper_unless_the_file_says_so() {
+    fn the_client_for_applications_is_our_own_unless_the_file_says_so() {
         let site = "[[sites]]\nhost = 'example.com'\nport = 8001";
         let with =
             |name: &str| Config::parse(&format!("[server]\napplication_client = {name}\n{site}"));
         let config = Config::parse(site).unwrap();
-        assert_eq!(config.server.application_client, ApplicationClient::Hyper);
-        assert_eq!(with("'hyper'").unwrap(), config);
+        assert_eq!(
+            config.server.application_client,
+            ApplicationClient::PituHttp
+        );
+        assert_eq!(with("'pitu-http'").unwrap(), config);
         // The key goes away again, so a file has it only if it matters.
         let text = toml::to_string(&config).unwrap();
         assert!(!text.contains("application_client"), "{text}");
-        let own = with("'pitu-http'").unwrap();
-        assert_eq!(own.server.application_client, ApplicationClient::PituHttp);
-        let text = toml::to_string(&own).unwrap();
-        assert_eq!(Config::parse(&text).unwrap(), own);
+        let hyper = with("'hyper'").unwrap();
+        assert_eq!(hyper.server.application_client, ApplicationClient::Hyper);
+        let text = toml::to_string(&hyper).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), hyper);
         // A reload can go there and back.
-        assert!(config.check_reload(&own).is_ok() && own.check_reload(&config).is_ok());
+        assert!(config.check_reload(&hyper).is_ok() && hyper.check_reload(&config).is_ok());
         for name in ["'Hyper'", "''", "'pitu_http'", "true"] {
             let error = with(name).unwrap_err();
             let location = Location {
@@ -465,7 +468,9 @@ mod tests {
         let own = with("'pitu-http'").unwrap();
         assert_eq!(own.server.visitor_engine, VisitorEngine::PituHttp);
         // One setting does not change the other.
-        assert_eq!(own.server.application_client, ApplicationClient::Hyper);
+        let both = with("'pitu-http'\napplication_client = 'hyper'").unwrap();
+        assert_eq!(both.server.application_client, ApplicationClient::Hyper);
+        assert_eq!(both.server.visitor_engine, VisitorEngine::PituHttp);
         let text = toml::to_string(&own).unwrap();
         assert_eq!(Config::parse(&text).unwrap(), own);
         assert!(config.check_reload(&own).is_ok() && own.check_reload(&config).is_ok());
