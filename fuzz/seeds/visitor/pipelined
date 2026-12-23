@@ -1,0 +1,11 @@
+ 
+GET / HTTP/1.1
+Host: example.com
+
+OPTIONS * HTTP/1.0
+Connection: keep-alive
+
+GET http://example.com/ HTTP/1.1
+Host: example.com
+Connection: close
+

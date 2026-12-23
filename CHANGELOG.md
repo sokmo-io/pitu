@@ -32,6 +32,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The crate `pitu-http` with an HTTP/1.1 client for the application, the first part of [our own engine](docs/rfcs/0003-pitu-http.md). Pitu does not use it unless you ask for it.
 - A temporary setting [`application_client`](docs/configuration.md#the-client-for-applications) to test `pitu-http`, which also passes WebSockets. hyper stays the default: [measured](docs/rfcs/0003-pitu-http.md#result-for-part-1), `pitu-http` is 5% slower with uploads over HTTP/1.1.
 - With `application_client = "pitu-http"`, the parts of an upload with a known length leave together when they are there already, up to 64 KiB. Uploads over HTTP/2 were 19% slower than with hyper and are 9% faster now.
+- In `pitu-http`, a strict reader for the requests of visitors and a connection that answers them, compared with hyper and nginx and fuzzed. Pitu does not use them yet. The [draft](docs/rfcs/0007-http1-for-visitors.md) has every rule.
 - Per-site request, status and byte counters and a latency histogram.
 - Header compression and frames of HTTP/2 in `pitu-http`, with tests and fuzz targets, and a [draft](docs/rfcs/0005-http2-for-visitors.md) of how it will serve visitors. Pitu does not use them yet.
 - The same for HTTP/3 above QUIC, with a [draft](docs/rfcs/0006-http3.md) and a [proof](http3-proof/README.md) that works with clients we did not write. The proof is not the server.

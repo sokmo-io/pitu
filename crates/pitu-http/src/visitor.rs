@@ -1,0 +1,434 @@
+//! The connection of a visitor over HTTP/1.1.
+//!
+//! Pitu does not use it yet. [RFC 0007] has the design.
+//!
+//! ```
+//! use bytes::Bytes;
+//! use http::{Request, Response};
+//! use http_body_util::Full;
+//! use pitu_http::request::Limits;
+//! use pitu_http::visitor::{Connection, Error, Next, Upload};
+//! use tokio::io::{AsyncRead, AsyncWrite};
+//!
+//! async fn serve<S: AsyncRead + AsyncWrite + Unpin>(io: S) -> Result<(), Error> {
+//!     let mut connection = Connection::new(io, Limits::default());
+//!     while let Some(head) = connection.head().await? {
+//!         let hello = |_: Request<Upload>| async { Response::new(Full::<Bytes>::from("hello")) };
+//!         if connection.answer(head, hello).await? != Next::Request {
+//!             break;
+//!         }
+//!     }
+//!     connection.close().await
+//! }
+//! ```
+//!
+//! Nothing here has a clock, as in the rest of the crate. The caller limits the time
+//! of each step, and [`Connection::head`] can be dropped and asked for again without
+//! losing a byte.
+//!
+//! [RFC 0007]: https://github.com/sokmo-io/pitu/blob/main/docs/rfcs/0007-http1-for-visitors.md
+
+mod form;
+mod incoming;
+mod outgoing;
+mod upload;
+
+use std::error::Error as StdError;
+use std::future::{Future, poll_fn};
+use std::pin::{Pin, pin};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker, ready};
+use std::{fmt, io};
+
+use bytes::{Buf, Bytes, BytesMut};
+use http::{Request, Response};
+use http_body::Body;
+use tokio::io::{AsyncRead, AsyncWrite};
+
+use crate::request::{Head, Limits, Reader, status};
+use crate::{Refusal, room};
+use incoming::Incoming;
+use outgoing::{Asked, Framing, Outgoing};
+pub use upload::Upload;
+
+/// The most bytes to read at once, and so the largest part of an upload.
+const PART: usize = 64 * 1024;
+/// How much of an upload that nobody wanted is read so that the connection can go
+/// on. Only what is there already counts.
+const UNWANTED: usize = 64 * 1024;
+
+/// Why a connection ended before its time.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// A request breaks a rule. The visitor heard the status that belongs to it, or
+    /// got the answer of the application.
+    Refused(Refusal),
+    /// The visitor left in the middle of a request or its answer.
+    Left,
+    /// The connection failed.
+    Io(io::Error),
+    /// The answer cannot be written without a second reading. Nothing was sent.
+    Answer(&'static str),
+    /// The body of the answer failed, or is not as long as it announces.
+    Body(Box<dyn StdError + Send + Sync>),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(refusal) => write!(f, "the request was refused: {refusal}"),
+            Self::Left => f.write_str("the visitor left"),
+            Self::Io(_) => f.write_str("the connection to the visitor failed"),
+            Self::Answer(reason) => write!(f, "the answer is invalid: {reason}"),
+            Self::Body(_) => f.write_str("the body of the answer failed"),
+        }
+    }
+}
+
+impl StdError for Error {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        match self {
+            Self::Refused(refusal) => Some(refusal),
+            Self::Io(error) => Some(error),
+            Self::Body(error) => Some(&**error),
+            _ => None,
+        }
+    }
+}
+
+/// What a connection is good for after an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// Another request.
+    Request,
+    /// Nothing but its end. See [`Connection::close`].
+    Close,
+    /// Another protocol. See [`Connection::into_tunnel`].
+    Tunnel,
+}
+
+/// Tells a connection to end after what it is doing. Any thread can.
+#[derive(Debug, Clone, Default)]
+pub struct Goodbye(Arc<Mutex<Farewell>>);
+
+#[derive(Debug, Default)]
+struct Farewell {
+    said: bool,
+    /// The connection, while it waits for a request.
+    waiting: Option<Waker>,
+}
+
+impl Goodbye {
+    /// A quiet connection ends now. An answer whose head was not written yet says that
+    /// it is the last one, and any other is followed by the end of the connection.
+    pub fn say(&self) {
+        let mut farewell = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        farewell.said = true;
+        let waiting = farewell.waiting.take();
+        drop(farewell);
+        if let Some(waiting) = waiting {
+            waiting.wake();
+        }
+    }
+
+    fn is_said(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).said
+    }
+
+    fn poll_said(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let mut farewell = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if farewell.said {
+            return Poll::Ready(());
+        }
+        farewell.waiting = Some(cx.waker().clone());
+        Poll::Pending
+    }
+}
+
+/// A connection between two answers. It has no buffer of its own then.
+#[derive(Debug)]
+pub struct Connection<S> {
+    io: S,
+    limits: Limits,
+    reader: Reader,
+    /// Bytes from the visitor that nobody looked at yet.
+    unread: BytesMut,
+    goodbye: Goodbye,
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
+    /// Any stream of bytes will do.
+    pub fn new(io: S, limits: Limits) -> Self {
+        Self {
+            io,
+            limits,
+            reader: Reader::default(),
+            unread: BytesMut::new(),
+            goodbye: Goodbye::default(),
+        }
+    }
+
+    /// See [`Goodbye`].
+    pub fn goodbye(&self) -> Goodbye {
+        self.goodbye.clone()
+    }
+
+    /// Whether no byte of the next request arrived. Then the connection can end
+    /// without a loss.
+    pub fn is_quiet(&self) -> bool {
+        self.unread.is_empty()
+    }
+
+    /// Wait for the next request. `None` means that the visitor is done, or that
+    /// [`Goodbye`] was said and no byte of a request is there.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Refused`] after the visitor heard about it. Every error is
+    /// the end of the connection, and [`close`](Self::close) lets the visitor hear it.
+    pub async fn head(&mut self) -> Result<Option<Head>, Error> {
+        match poll_fn(|cx| self.poll_head(cx)).await {
+            Err(Error::Refused(refusal)) => {
+                if let Some(status) = status(refusal) {
+                    let mut outgoing = Outgoing::refuse(status);
+                    poll_fn(|cx| outgoing.poll_write(&mut self.io, cx)).await?;
+                }
+                Err(Error::Refused(refusal))
+            }
+            result => result,
+        }
+    }
+
+    fn poll_head(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Head>, Error>> {
+        loop {
+            if !self.unread.is_empty() {
+                let head = self.reader.read(&mut self.unread, &self.limits);
+                if let Some(head) = head.map_err(Error::Refused)? {
+                    self.forget_empty();
+                    return Poll::Ready(Ok(Some(head)));
+                }
+            }
+            let Poll::Ready(read) = self.poll_fill(cx)? else {
+                // What arrived in time still gets its answer.
+                if self.unread.is_empty() {
+                    ready!(self.goodbye.poll_said(cx));
+                    return Poll::Ready(Ok(None));
+                }
+                return Poll::Pending;
+            };
+            if read == 0 {
+                let nothing = self.unread.is_empty();
+                return Poll::Ready(if nothing { Ok(None) } else { Err(Error::Left) });
+            }
+        }
+    }
+
+    /// Read what is there behind the bytes that nobody looked at yet.
+    fn poll_fill(&mut self, cx: &mut Context<'_>) -> Poll<Result<usize, Error>> {
+        let unread = &mut self.unread;
+        let read = room::poll_read(&mut self.io, cx, PART, |bytes| {
+            unread.extend_from_slice(bytes);
+            bytes.len()
+        });
+        read.map_err(Error::Io)
+    }
+
+    /// Let the application answer this request, and write what it says. All of it
+    /// happens in the task that polls this.
+    ///
+    /// The answer may start before the upload ends. The application stops the upload
+    /// when it drops it.
+    ///
+    /// # Errors
+    ///
+    /// Every error is the end of the connection.
+    pub async fn answer<A, F, B>(&mut self, head: Head, application: A) -> Result<Next, Error>
+    where
+        A: FnOnce(Request<Upload>) -> F,
+        F: Future<Output = Response<B>>,
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn StdError + Send + Sync>>,
+    {
+        let asked = Asked::new(&head);
+        let (mut incoming, upload) = Incoming::new(head.framing, head.expects_continue);
+        let request = head.request.map(|()| upload);
+        let (mut keep, upgrade) = (head.keep, head.upgrade);
+        let response = {
+            let mut answer = pin!(application(request));
+            poll_fn(|cx| {
+                loop {
+                    if let Poll::Ready(response) = answer.as_mut().poll(cx) {
+                        return Poll::Ready(Ok(response));
+                    }
+                    ready!(self.poll_upload(cx, &mut incoming))?;
+                }
+            })
+            .await?
+        };
+        // A visitor who never hears the word to go on may send its body or not.
+        let word = incoming.end_word();
+        keep = keep && word.is_some() && !incoming.is_broken();
+        keep = keep && !self.goodbye.is_said();
+        let (parts, body) = response.into_parts();
+        let (mut outgoing, stays) = Outgoing::new(&parts, body.size_hint().exact(), &asked, keep)?;
+        outgoing.follow(word.unwrap_or_default());
+        let is_tunnel = outgoing.framing() == Framing::Tunnel;
+        if is_tunnel && !(upgrade && incoming.is_end()) {
+            return Err(Error::Answer(
+                "nobody asked to switch, or the request goes on",
+            ));
+        }
+        self.write(&mut outgoing, pin!(body), &mut incoming).await?;
+        if is_tunnel {
+            return Ok(Next::Tunnel);
+        }
+        let ended = stays && poll_fn(|cx| Poll::Ready(self.skip(cx, &mut incoming))).await;
+        Ok(if ended && !self.goodbye.is_said() {
+            Next::Request
+        } else {
+            Next::Close
+        })
+    }
+
+    async fn write<B>(
+        &mut self,
+        outgoing: &mut Outgoing,
+        mut body: Pin<&mut B>,
+        incoming: &mut Incoming,
+    ) -> Result<(), Error>
+    where
+        B: Body<Data = Bytes>,
+        B::Error: Into<Box<dyn StdError + Send + Sync>>,
+    {
+        let mut failed = None;
+        poll_fn(|cx| {
+            loop {
+                let mut waits = false;
+                while failed.is_none() && outgoing.has_room() {
+                    let Poll::Ready(frame) = body.as_mut().poll_frame(cx) else {
+                        waits = true;
+                        break;
+                    };
+                    let added = match frame {
+                        None => outgoing.end(),
+                        // Trailers are dropped, as in the other direction.
+                        Some(Ok(frame)) => match frame.into_data() {
+                            Ok(data) => outgoing.add(data, body.is_end_stream()),
+                            Err(_) => Ok(()),
+                        },
+                        Some(Err(error)) => Err(Error::Body(error.into())),
+                    };
+                    // What came before still leaves.
+                    failed = added.err();
+                }
+                let written = outgoing.poll_write(&mut self.io, cx)?;
+                if written.is_ready() {
+                    if failed.is_some() || outgoing.is_end() {
+                        return Poll::Ready(failed.take().map_or(Ok(()), Err));
+                    }
+                    if !waits {
+                        continue;
+                    }
+                }
+                // The upload can go on beside the answer.
+                ready!(self.poll_upload(cx, incoming))?;
+            }
+        })
+        .await
+    }
+
+    /// Bring the upload one step further. It is only read when the application asks
+    /// for more. Without an upload this notices that the visitor leaves.
+    fn poll_upload(
+        &mut self,
+        cx: &mut Context<'_>,
+        incoming: &mut Incoming,
+    ) -> Poll<Result<(), Error>> {
+        if incoming.is_end() {
+            // The start of the next request says that the visitor is still there.
+            if self.unread.is_empty() && ready!(self.poll_fill(cx))? == 0 {
+                return Poll::Ready(Err(Error::Left));
+            }
+            return Poll::Pending;
+        }
+        ready!(incoming.poll_wanted(cx));
+        if self.unread.is_empty() {
+            ready!(incoming.poll_word(&mut self.io, cx))?;
+        } else {
+            self.take_unread(incoming);
+            return Poll::Ready(Ok(()));
+        }
+        let unread = &mut self.unread;
+        let read = room::poll_read(&mut self.io, cx, PART, |bytes| {
+            let left = incoming.take(bytes);
+            unread.extend_from_slice(&bytes[bytes.len() - left..]);
+            !bytes.is_empty()
+        });
+        let more = ready!(read.map_err(Error::Io))?;
+        Poll::Ready(if more { Ok(()) } else { Err(Error::Left) })
+    }
+
+    /// Whether the request is over, if need be without the rest of an upload that
+    /// nobody wanted.
+    fn skip(&mut self, cx: &mut Context<'_>, incoming: &mut Incoming) -> bool {
+        incoming.stop();
+        let mut skipped = 0;
+        while !incoming.is_end() && !incoming.is_broken() && skipped < UNWANTED {
+            if self.unread.is_empty() && !matches!(self.poll_fill(cx), Poll::Ready(Ok(1..))) {
+                return false;
+            }
+            skipped += self.take_unread(incoming);
+        }
+        incoming.is_end()
+    }
+
+    /// Returns how many bytes belonged to the upload.
+    fn take_unread(&mut self, incoming: &mut Incoming) -> usize {
+        let before = self.unread.len();
+        if !incoming.take_from(&mut self.unread) {
+            let left = incoming.take(&self.unread);
+            self.unread.advance(before - left);
+        }
+        let taken = before - self.unread.len();
+        self.forget_empty();
+        taken
+    }
+
+    /// What was read before holds this memory, and a quiet connection would do so too.
+    fn forget_empty(&mut self) {
+        if self.unread.is_empty() {
+            self.unread = BytesMut::new();
+        }
+    }
+
+    /// End the connection so that the last answer arrives. See RFC 9112, section
+    /// 9.6: bytes that nobody read would make the system take it back.
+    ///
+    /// This waits until the visitor is done too, so it needs a limit on time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Io`] when the connection failed.
+    pub async fn close(mut self) -> Result<(), Error> {
+        let shutdown = |cx: &mut Context<'_>| Pin::new(&mut self.io).poll_shutdown(cx);
+        poll_fn(shutdown).await.map_err(Error::Io)?;
+        poll_fn(|cx| {
+            // Not without a pause, or a fast visitor would hold up its core.
+            for _ in 0..16 {
+                let read = room::poll_read(&mut self.io, cx, PART, <[u8]>::len);
+                if ready!(read.map_err(Error::Io))? == 0 {
+                    return Poll::Ready(Ok(()));
+                }
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// The stream after a 101, and what the visitor sent behind its request.
+    pub fn into_tunnel(self) -> (S, Bytes) {
+        (self.io, self.unread.freeze())
+    }
+}

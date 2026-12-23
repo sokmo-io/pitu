@@ -43,11 +43,16 @@ The other targets are `config`, `certificate`, `records` and `handshake`. The
 last two are TLS clients that seal whatever they want with the right keys. All
 of them use the checks in `crates/pitu/tests/invariants`. `answer`, `chunked` and
 `exchange` test `pitu-http`, with the checks in
-`crates/pitu-http/tests/client/invariants.rs`, and `hpack` and `frames` test its
-HTTP/2 parts, with the checks in `crates/pitu-http/tests/http2/invariants.rs`.
+`crates/pitu-http/tests/client/invariants.rs`. `visitor` tests how it reads requests over
+HTTP/1.1, with those in `crates/pitu-http/tests/visitor/invariants.rs`. `hpack` and
+`frames` test its HTTP/2 parts, with `crates/pitu-http/tests/http2/invariants.rs`.
 `http3_request`, `http3_one_way` and `qpack` test its HTTP/3 parts, with
 `crates/pitu-http/tests/http3/invariants.rs`.
 When fuzzing finds a problem, add the input as a test case with the fix.
+
+One test sends the same requests to nginx. It needs the program, so `cargo test`
+skips it. Run it with
+`PITU_NGINX=/usr/sbin/nginx cargo test -p pitu-http --test visitor -- --ignored nginx`.
 
 ## Propose a change
 

@@ -64,10 +64,26 @@ impl From<Refusal> for Error {
     }
 }
 
-/// Which rule an answer breaks. The connection is of no use after that.
+/// Which rule a message breaks. The connection is of no use after that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Refusal {
+    /// The first line of a request is not a method, a target and a version with one
+    /// space between them.
+    RequestLine,
+    /// The method is longer than any that exists.
+    Method,
+    /// The target is not in the form that the method needs, has a character that no
+    /// address may have, or a fragment.
+    Target,
+    /// The target is longer than allowed.
+    TargetTooLong,
+    /// A version of HTTP that is not 1.0 or 1.1.
+    Version,
+    /// The first line of HTTP/2. Its client could not read an answer.
+    Preface,
+    /// HTTP/1.1 without a Host header, or any request with more than one.
+    Host,
     /// The first line is not one of HTTP/1.0 or HTTP/1.1.
     StatusLine,
     /// A line in the head does not end in a carriage return and a line feed.
@@ -83,8 +99,12 @@ pub enum Refusal {
     Length,
     /// A length together with a transfer coding.
     TwoFramings,
-    /// A transfer coding that is not `chunked` alone, or one in HTTP/1.0.
+    /// A transfer coding that is not `chunked` alone. In an answer also one in
+    /// HTTP/1.0.
     TransferCoding,
+    /// A transfer coding that does not say where a request ends, because `chunked`
+    /// is not the last one or there twice, or because HTTP/1.0 does not have it.
+    OpenCoding,
     /// The size of a chunk is not a number, or too large to count.
     ChunkSize,
     /// The size of a chunk is too long to write, or the extensions are.
@@ -105,6 +125,13 @@ pub enum Refusal {
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::RequestLine => "the request line is malformed",
+            Self::Method => "the method is too long",
+            Self::Target => "the target is malformed",
+            Self::TargetTooLong => "the target is too long",
+            Self::Version => "the version of HTTP is not supported",
+            Self::Preface => "HTTP/2 needs a connection with TLS",
+            Self::Host => "the request must have one Host header",
             Self::StatusLine => "the status line is malformed",
             Self::LineEnd => "a line does not end in CR LF",
             Self::HeaderLine => "a header is malformed",
@@ -113,6 +140,7 @@ impl fmt::Display for Refusal {
             Self::Length => "the length of the body is ambiguous",
             Self::TwoFramings => "the body has a length and a transfer coding",
             Self::TransferCoding => "the transfer coding is not supported",
+            Self::OpenCoding => "the transfer coding does not end the body",
             Self::ChunkSize => "the size of a chunk is malformed",
             Self::ChunkLine => "the lines between the chunks are too long",
             Self::ChunkEnd => "a chunk is longer than its size",

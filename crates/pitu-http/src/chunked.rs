@@ -1,13 +1,14 @@
 //! Reads a chunked body, however it is cut into parts.
 
 use crate::Refusal;
+use crate::lines::is_token;
 
 /// The most digits and spaces in the size of a chunk.
 pub const MOST_SIZE: usize = 64;
 /// The most bytes in the extensions of all chunks together. Nobody uses them.
 pub const MOST_EXTENSIONS: usize = 8 * 1024;
 /// The most bytes in the lines after the last chunk. They are dropped, because they
-/// arrive when every decision about the answer is made.
+/// arrive when every decision about the message is made.
 pub const MOST_TRAILER_BYTES: usize = 8 * 1024;
 /// The most lines after the last chunk.
 pub const MOST_TRAILERS: usize = 100;
@@ -158,9 +159,4 @@ impl Chunks {
 /// some programs.
 fn is_text(byte: u8) -> bool {
     byte == b'\t' || (byte >= b' ' && byte != 0x7f)
-}
-
-/// What the name of a header may have. See RFC 9110, section 5.6.2.
-fn is_token(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte)
 }

@@ -1552,6 +1552,7 @@ dependencies = [
  "pingora-http",
  "pingora-proxy",
  "pitu",
+ "pitu-http",
  "rcgen",
  "rustls",
  "tokio",
