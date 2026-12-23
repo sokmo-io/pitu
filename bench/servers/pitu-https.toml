@@ -1,0 +1,8 @@
+# Pitu as a TLS proxy for one application, for the HTTPS comparison.
+[server]
+http = ["127.0.0.1:8080"]
+https = ["127.0.0.1:8443"]
+
+[[sites]]
+host = "example.com"
+port = 8001

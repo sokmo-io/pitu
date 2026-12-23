@@ -13,6 +13,7 @@ Phase 0 asked whether Pitu should build on Cloudflare's Pingora or on hyper with
 - nginx is faster than both. hyper reached 83% of its throughput over HTTP/1.1 and 78% over HTTP/2, which misses the 90% target. It accepted 67% more new TLS connections than nginx.
 - With 1,000 busy HTTP/2 connections the hyper prototype used 414 MiB. Pingora used 140 and the target is 50 MB. [The cause is known](#memory-grows-with-busy-http2-connections).
 - With hyper, Pitu writes more proxy code itself and answers for its security.
+- Pitu itself was compared [over HTTPS with nginx and Apache](#https-against-nginx-and-apache) a day later. It is ahead of nginx with few connections, and behind it in memory and with 1,000 busy HTTP/2 connections.
 
 ## What was built
 
@@ -213,7 +214,7 @@ Not measured: `lean` alone, mimalloc without `inline`, new TLS connections, and 
 
 ### One runtime for each core
 
-After the experiment, Pitu itself got [one runtime for each core](../architecture.md#cores) and link-time optimisation ([issue 50](https://github.com/sokmo-io/pitu/issues/50)). This run compares it with Pitu before that change. It is not comparable with the tables above: **Pitu has no TLS yet, so everything here is plain HTTP/1.1.** It used another pair of machines, with Ubuntu 24.04, two processors for the server and four for the load, and `oha` with 64 connections. The runs were short: 7 to 9 seconds, twice. The [raw output](../../bench/results/2026-12-22-linux-cores) has both.
+After the experiment, Pitu itself got [one runtime for each core](../architecture.md#cores) and link-time optimisation ([issue 50](https://github.com/sokmo-io/pitu/issues/50)). This run compares it with Pitu before that change. It is not comparable with the tables above: **Pitu had no TLS then, so everything here is plain HTTP/1.1.** [HTTPS](#https-against-nginx-and-apache) was measured later. It used another pair of machines, with Ubuntu 24.04, two processors for the server and four for the load, and `oha` with 64 connections. The runs were short: 7 to 9 seconds, twice. The [raw output](../../bench/results/2026-12-22-linux-cores) has both.
 
 | Server | 1 KB (req/s) | New connections per second | p99 at 5,000 req/s (µs) | CPU per request (µs) |
 | --- | --- | --- | --- | --- |
@@ -265,6 +266,167 @@ For the main run both prototypes offer only X25519 and P-256, and nginx and Cadd
 - Caddy's high p99 at 5,000 requests a second is real for this server. `oha` saw it too. The rate takes 68% to 84% of the machine, which leaves the garbage collector little room.
 - Go chose AES-128 for Caddy. The others used AES-256.
 - The memory of quiet connections and cold start were measured with a client on the server.
+
+## HTTPS against nginx and Apache
+
+This compares Pitu itself, not a prototype, with nginx 1.30.9 and Apache httpd 2.4.58 as an HTTPS proxy in front of one application. It was measured on 23 December 2026 for [issue 9](https://github.com/sokmo-io/pitu/issues/9) and is the first part of [issue 68](https://github.com/sokmo-io/pitu/issues/68). The [raw output](../../bench/results/2026-12-23-https) has every run, and [`bench/https`](../../bench/README.md#https-on-one-small-server) repeats it.
+
+- **Over HTTP/1.1 with few connections, Pitu answers 24% to 42% more requests than nginx**, with a lower p99 and less memory.
+- **Over HTTP/2 with few connections, Pitu was behind nginx for small answers and is now about 10% ahead.** It is ahead at 10 KB and level at 100 KB.
+- **With 1,000 busy HTTP/2 connections nginx is ahead**, clearly so for small answers.
+- **With many connections nginx needs much less memory.** A quiet connection costs Pitu about twice as much.
+- **A reload costs Pitu nothing that can be measured.** nginx closes its connections, and its p99 rises to between 54 and 121 ms.
+- Apache is far behind both in speed and memory.
+
+### Method
+
+The server is small: two shared virtual processors and 4 GB. The web server has one processor to itself, and the application and the load share the other. So these numbers have no network in them and say nothing about more than one processor.
+
+All three use TLS 1.3 with the same cipher, key exchange and certificate, and keep their connections to the application. **None writes an access log, because Pitu has none yet** ([issue 18](https://github.com/sokmo-io/pitu/issues/18)). In a separate run a log cost nginx less than the noise and Apache up to 15%. The [configurations](../../bench/servers) say why a setting differs from its default. Two of them help nginx: one worker, because it has one processor, and buffers that hold a whole answer of 100 KB.
+
+The speed of a shared server changes from minute to minute. Runs of the same server usually differ by 10% to 40%. Three things make the comparison usable:
+
+- Runs in which the host took processor time away are repeated.
+- The tables compare each server with nginx in the same round and give the range of five rounds.
+- Small differences between builds come from servers that take turns every two seconds, in random order. For those, the range holds the median in 95% of random samples.
+
+### Speed
+
+Requests per second, the middle of five runs. "Connections" says how many there are and, for HTTP/2, how many requests are open on each. Apache ran in an earlier session with its own nginx runs, and its percentage refers to those.
+
+| Protocol | Answer | Connections | nginx | Pitu before | Pitu now | Pitu now, % of nginx | Apache | Apache, % of nginx |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| HTTP/1.1 | 1 KB | 16 | 15,945 | 20,150 | **21,599** | 125 (110–141) | 4,981 | 32 (27–36) |
+| HTTP/1.1 | 10 KB | 16 | 13,210 | 15,782 | **15,955** | 124 (108–130) | 3,783 | 33 (26–33) |
+| HTTP/1.1 | 100 KB | 16 | 3,765 | 5,053 | **5,339** | 142 (124–146) | 1,636 | 47 (47–48) |
+| HTTP/1.1 | 1 KB | 500 | 11,447 | 11,138 | 10,974 | 100 (88–124) | 4,178 | 39 (36–40) |
+| HTTP/1.1 | 10 KB | 500 | **9,967** | 9,241 | 9,202 | 92 (74–99) | 3,500 | 38 (34–38) |
+| HTTP/1.1 | 100 KB | 500 | 3,260 | 4,192 | **3,973** | 124 (115–131) | 1,454 | 47 (45–52) |
+| HTTP/2 | 1 KB | 8 × 8 | 16,819 | 14,834 | 18,424 | 110 (98–114) | 3,184 | 20 (19–23) |
+| HTTP/2 | 10 KB | 8 × 8 | 10,632 | 12,911 | **12,184** | 128 (103–134) | 2,723 | 28 (26–30) |
+| HTTP/2 | 100 KB | 8 × 8 | 3,423 | 3,001 | 3,220 | 93 (86–107) | 1,080 | 35 (34–36) |
+| HTTP/2 | 1 KB | 1,000 × 1 | 8,995 | 7,692 | 8,271 | 87 (79–108) | 2,357 | 25 (24–30) |
+| HTTP/2 | 10 KB | 1,000 × 1 | 7,419 | 6,761 | 7,164 | 94 (89–106) | 2,044 | 31 (25–34) |
+| HTTP/2 | 100 KB | 1,000 × 1 | 2,974 | 2,831 | 2,863 | 92 (86–102) | 783 | 29 (27–33) |
+
+Bold is ahead of the other outside the range. No request failed. Over all cases Pitu reaches 108% of nginx, and 105% before the changes.
+
+The servers that take turns show the change more clearly. Pitu before is 100%:
+
+| Case | Pitu now | nginx |
+| --- | --- | --- |
+| HTTP/1.1, 1 KB, 16 | 105.2 (99.3–109.4) | 86.9 (81.3–91.6) |
+| HTTP/1.1, 1 KB, 500 | 101.3 (84.9–109.9) | 95.3 (89.5–109.3) |
+| HTTP/2, 1 KB, 8 × 8 | **126.6** (119.9–128.7) | 113.1 (97.8–122.7) |
+| HTTP/2, 1 KB, 8 × 10 | **131.9** (124.1–145.8) | 113.2 (95.4–120.0) |
+| HTTP/2, 10 KB, 8 × 8 | 106.8 (96.7–111.0) | 83.5 (73.4–90.0) |
+| HTTP/2, 100 KB, 8 × 8 | 98.7 (90.1–116.8) | 101.3 (94.4–107.3) |
+| HTTP/2, 1 KB, 1,000 × 1 | 99.5 (96.4–111.3) | **133.6** (125.7–135.5) |
+
+**Only small answers on shared HTTP/2 connections became faster for certain.** That is a page with many small files or API calls. The other cases did not change outside the noise.
+
+### Latency
+
+At full load, in milliseconds. The p99 of Pitu before is within 1.3 ms of Pitu now with few connections.
+
+| Case | nginx p50 / p99 / p99.9 | Pitu now p50 / p99 / p99.9 |
+| --- | --- | --- |
+| HTTP/1.1, 1 KB, 16 | 0.99 / 1.39 / 1.90 | 0.74 / 1.14 / 1.41 |
+| HTTP/1.1, 100 KB, 16 | 4.16 / 5.95 / 6.72 | 2.94 / 4.48 / 5.50 |
+| HTTP/1.1, 1 KB, 500 | 41 / 57 / 3,998 | 44 / 63 / 68 |
+| HTTP/1.1, 100 KB, 500 | 78 / 127 / 7,012 | 127 / 145 / 150 |
+| HTTP/2, 1 KB, 8 × 8 | 3.87 / 5.18 / 6.02 | 3.42 / 5.25 / 6.14 |
+| HTTP/2, 1 KB, 1,000 × 1 | 51 / 69 / 79 | 119 / 152 / 154 |
+| HTTP/2, 100 KB, 1,000 × 1 | 83 / 119 / 147 | 348 / 434 / 438 |
+
+nginx serves some connections more often than others. Its median is therefore lower than the number of requests explains, and over HTTP/1.1 with 500 connections one request in a thousand waits for seconds. Pitu treats them alike, so all wait about the same. With 1,000 HTTP/2 connections nginx is better in every column.
+
+At a fixed 5,000 requests a second over 1,000 HTTP/2 connections, all versions have a p99 near 3 ms when they take turns. Single runs also gave Pitu 81 and 252 ms, which the shared server can explain but which is not proven. Apache does not reach that rate.
+
+### Memory
+
+All processes together in MiB, with shared pages counted once (PSS). These are single runs. Private memory is in the raw output.
+
+| Case | nginx | Pitu before | Pitu now | Apache |
+| --- | --- | --- | --- | --- |
+| 1 site, no connection | 10.7 | 4.2 | **4.1** | 9.9 |
+| 400 sites, no connection | 33.4 | 5.5 | **5.5** | 40.8 |
+| 1,000 quiet HTTP/1.1 connections | **25.7** | 34.9 | 32.2 | 116.7 |
+| 5,000 quiet HTTP/1.1 connections | **82.6** | 152.6 | 139.6 | 295.0 (closed 3,046) |
+| 1,000 quiet HTTP/2 connections | **31.0** | 41.5 | 39.0 | 199.6 |
+| 5,000 quiet HTTP/2 connections | **109.6** | 185.1 | 172.4 | 506.1 (closed 3,042) |
+| 200 slow HTTP/1.1 clients | **28.1** | 48.3 | 52.8 | 39.5 |
+| 200 slow HTTP/2 clients | **30.6** | 60.5 | 67.4 | 93.2 |
+| HTTP/2, 1 KB, 1,000 × 1, at 5,000 requests a second | **36.4** | 64.2 | 70.0 | 276.5 |
+| One minute later | **36.2** | 60.9 | 68.4 | 209.0 |
+| HTTP/2, 1 KB, 1,000 × 1, full load | **49.5** | 84.1 | 73.2 | 245.1 |
+| One minute later | **48.2** | 83.0 | 72.5 | 222.8 |
+| HTTP/1.1, 1 KB, 500, full load | **21.9** | 39.2 | 37.2 | 113.8 |
+| HTTP/1.1, 100 KB, 500, full load | **23.6** | 117.2 | 115.9 | 116.7 |
+| One minute later | **21.4** | 65.8 | 54.1 | 113.3 |
+| HTTP/2, 100 KB, 1,000 × 1, full load | **62.2** | 137.1 | 139.3 | 297.9 |
+| One minute later | **32.8** | 100.9 | 123.1 | 260.6 |
+
+A quiet connection costs this much, in KiB:
+
+| | nginx | Pitu before | Pitu now | Apache |
+| --- | --- | --- | --- | --- |
+| HTTP/1.1, 5,000 connections | 14.7 | 30.4 | 27.7 | 58.4 |
+| HTTP/2, 5,000 connections | 20.3 | 37.1 | 34.5 | 101.6 |
+
+- **Quiet connections became 7% to 9% cheaper, and still cost about twice as much as in nginx.** Pitu keeps the read and write buffers of a connection while nothing happens. nginx gives most of them back.
+- In the turns at full load with 1,000 HTTP/2 connections, Pitu now used 90 MiB and Pitu before 100. That is still above the target of 50 MB.
+- Slow clients and the fixed rate look worse than before in this table, but the sessions differ. In the same session 200 slow HTTP/2 clients took 67.4 MiB now and 67.6 before, and 200 slow HTTP/1.1 clients 52.8 and 48.4. The fixed rate was not repeated with Pitu before, so a small increase there is possible.
+- After slow or large answers the allocator does not always give memory back to the system. [Five waves](../../bench/results/2026-12-23-https/memory-waves.txt) of the same slow clients over HTTP/2 left 69 MiB with both versions. Over HTTP/1.1 it levels off at 57 MiB before and 65 now. It stops growing, so it is not a leak.
+
+### Reload under load
+
+100 connections at 2,000 requests a second, while the configuration changes ten times. Two runs for each protocol.
+
+| | nginx | Pitu before | Pitu now | Apache |
+| --- | --- | --- | --- | --- |
+| p99 without a reload, HTTP/1.1 (ms) | 0.49 and 2.18 | 0.53 and 1.58 | 1.57 and 2.08 | 13.7 and 27.7 |
+| p99 with ten reloads, HTTP/1.1 (ms) | 54 and 73 | 0.56 and 0.80 | **0.51 and 0.58** | 1,917 and 1,982 |
+| p99 without a reload, HTTP/2 (ms) | 0.51 and 0.56 | 0.66 and 1.14 | 2.72 and 26.1 | 80 and 211 |
+| p99 with ten reloads, HTTP/2 (ms) | 65 and 121 | 0.56 and 0.82 | **0.60 and 0.70** | 7,930 and 9,699 |
+| Connections closed in a run | 1,000 | 0 | **0** | 1,051 to 2,399 |
+| Requests sent again in a run | 115 to 174 | 0 | **0** | 195 to 477 |
+
+No server lost a request for good, because the client sends a request again when its connection closes before the answer. A client that may not do that, for example for an order form, sees an error. The high values without a reload are noise of the shared server: runs with ten reloads came out better.
+
+### What was tried
+
+One change at a time. Speed is in percent of Pitu before the changes.
+
+| Change | HTTP/2, 1 KB, 8 × 8 | HTTP/2, 1 KB, 1,000 × 1 | HTTP/1.1, 1 KB, 16 | Memory | Result |
+| --- | --- | --- | --- | --- | --- |
+| Smaller tasks for connections and requests | 102.3 (97.9–107.8) | 106.4 (98.5–109.7) | 101.9 (98.6–107.1) | About 10% less with 1,000 busy connections | **Kept** |
+| Header names and values prepared at startup | 102.0 (95.1–107.2) | 101.9 (95.4–104.0) | 100.1 (98.1–106.2) | Same | Thrown away |
+| Several small HTTP/2 answers in one write | **118.2** (112.5–124.2) | 96.5 (94.4–102.9) | 99.3 (96.2–112.4) | Same | **Kept** |
+| mimalloc, on top of both | 107.0 (102.1–113.6) | 116.7 (100.2–128.6) | 105.6 (91.3–112.5) | 10.1 against 4.1 MiB at rest, 53 against 36 KiB for a quiet HTTP/2 connection | Not kept |
+| mimalloc that gives memory back at once | 97.9 (92.1–107.0) | 99.9 (88.3–103.1) | 102.4 (84.4–111.3) | 9.9 MiB at rest, 51 KiB for a quiet HTTP/2 connection, 13 to 22 MiB when the clients are gone | Not kept |
+
+The mimalloc rows compare with the version that has both changes.
+
+- **Several answers in one write.** The HTTP/2 engine flushed each answer by itself, and each time cost a TLS record and a system call. Pitu now collects up to 16 KB, one TLS record, while it works through the open requests, and sends it right after that. It never waits for more. With ten requests open on a connection, a write for each read fell from 1.72 to 1.00. A limit of 48 KB was slower than 16 KB (112% against 118%). A slow client is still noticed: while the socket is full nothing more is collected, and the time limits still see when the client takes nothing.
+- **Smaller tasks.** The task of a request held the request twice and shrank from 5.1 to about 2.7 KB. The state of the handshake no longer stays with the connection. The speed gain is close to the noise (102.3% over all cases, 100.6–104.7), so memory is the reason to keep it.
+- **mimalloc is faster and needs more memory.** It gains most with many busy connections, but a quiet connection costs 26% more over HTTP/1.1 and 49% more over HTTP/2. That is the wrong direction for a small server.
+- **One arena for the system allocator** changed nothing outside the noise: 105.0 (98.1–106.9), 100.3 and 101.2%.
+- **Copied header values**, which Pitu had before, cost up to 5% of speed: 102.4 (99.6–105.5) and 105.1% (97.6–110.5) without them. They saved 8 to 11 MiB with 1,000 busy HTTP/2 connections and stop the [growth](#memory-grows-with-busy-http2-connections) of the prototype, so they stay.
+- **A Unix socket to the application** is the largest gain left: 121.5% (111.6–124.6), 112.4% and 111.8%. It helps nginx as much, so it does not change who is ahead. It is planned as a feature in [issue 35](https://github.com/sokmo-io/pitu/issues/35).
+- **Not built:** a coarser clock and a faster hash function. The profile gives them 0.5% to 1.4% and 0.3% of the time, which cannot be measured here.
+
+In the profile the kernel takes about half of the time with its firewall. For HTTP/2 the rest is spread over the HTTP/2 engine (9%), the allocator (8% to 10%), copies (7% to 8%), the runtime (7% to 9%), Pitu (5% to 6%), hyper (4%) and TLS (3% to 5%). No single place explains the distance to nginx with 1,000 connections.
+
+### Trust in this comparison
+
+- One shared virtual machine on one day, without a network between client and server. The [first runs](#linux-results) with two machines had a spread of 1% to 4%, and single numbers here have 10% to 40%. The first table cannot show a difference below about 10%.
+- One processor for each web server. How well they use several is not measured here.
+- Each memory number is one run.
+- New TLS connections, uploads, large files and compression are not measured.
+- The load shares a processor with the application and used at most 98% of it. The web server was the busy side: over 93% in every run of the tables.
+
+The next step that the memory numbers support is a quiet connection that gives its buffers back. A second one is the cost of each request with 1,000 busy HTTP/2 connections, where nginx is a third faster.
 
 ## Interim figures behind the decision
 
@@ -326,13 +488,13 @@ What they do not show:
 - **The macOS numbers did not carry over.** hyper's lead over Pingora is much larger on Linux, 65% against 29% over HTTP/1.1. Use the local runner to find problems and not to rank servers.
 - The prototypes are small. A finished server does more per request, so Pitu starts from a slower place than these numbers.
 - One application, one response of 1 KB, and one size of server. Large bodies, uploads, compression and slow clients are not measured.
-- WebSockets, HTTP/3 and configuration reload are not measured, because the prototypes lack them.
-- Apache and Traefik, which the [full comparison](../benchmarks.md#servers-compared) includes, are not measured.
+- WebSockets, HTTP/3 and configuration reload are not measured with the prototypes, because they lack them.
+- Traefik, which the [full comparison](../benchmarks.md#servers-compared) includes, is not measured. Apache is, but [only with Pitu itself](#https-against-nginx-and-apache).
 - The tests cover well-behaved clients. They do not cover slow clients, malformed requests, request smuggling or resource exhaustion.
 
 ## Next steps
 
-1. Fix the memory growth with busy HTTP/2 connections and measure S3 again.
-2. Close the gap to nginx, then pass it ([issue 9](https://github.com/sokmo-io/pitu/issues/9)).
+1. Let quiet connections give their buffers back. The growth with busy HTTP/2 connections is fixed in Pitu, but 1,000 of them still take more than the target.
+2. Pass nginx with many HTTP/2 connections too ([issue 9](https://github.com/sokmo-io/pitu/issues/9)).
 3. Add WebSocket passthrough and malformed-request tests on hyper.
 4. Try one QUIC listener that shares certificates, routing and release state with the TCP listener.

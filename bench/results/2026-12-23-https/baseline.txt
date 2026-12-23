@@ -1,0 +1,39 @@
+h1:1:16:1      nginx             15675/s (15471–16010)    63.8 us  p50    1.01  p99    1.36  p99.9    1.79 ms    11.6 MiB  failed 0  runs 5
+h1:1:16:1      apache             4981/s (4279–5659)   200.7 us  p50    3.01  p99    6.34  p99.9   11.65 ms    16.2 MiB  failed 0  runs 5  rps 32% (27–36)  core_us 315% (274–372)  mem 140% (137–141)
+h1:1:16:1      pitu-main         18832/s (16781–19765)    53.0 us  p50    0.84  p99    1.22  p99.9    1.98 ms     5.8 MiB  failed 0  runs 5  rps 120% (105–128)  core_us 83% (78–92)  mem 50% (49–51)
+h1:1:500:1     nginx             10559/s (9517–11834)    94.0 us  p50   45.57  p99   65.54  p99.9 3866.62 ms    21.3 MiB  failed 0  runs 5
+h1:1:500:1     apache             4178/s (3774–4480)   239.3 us  p50   92.16  p99 1024.00  p99.9 4587.52 ms   107.5 MiB  failed 0  runs 5  rps 39% (36–40)  core_us 259% (246–276)  mem 500% (437–572)
+h1:1:500:1     pitu-main         11178/s (10629–12332)    89.3 us  p50   44.29  p99   60.16  p99.9   67.58 ms    37.8 MiB  failed 0  runs 4  rps 102% (98–106)  core_us 98% (94–102)  mem 177% (175–181)
+h1:10:16:1     nginx             11856/s (11638–14143)    82.6 us  p50    1.30  p99    2.18  p99.9    3.97 ms    11.6 MiB  failed 0  runs 5
+h1:10:16:1     apache             3783/s (3577–4009)   263.0 us  p50    3.81  p99    9.47  p99.9   16.90 ms    16.4 MiB  failed 0  runs 5  rps 33% (26–33)  core_us 309% (303–379)  mem 141% (141–145)
+h1:10:16:1     pitu-main         15161/s (13623–15933)    65.6 us  p50    1.02  p99    3.23  p99.9    6.40 ms     6.4 MiB  failed 0  runs 5  rps 122% (112–133)  core_us 81% (76–87)  mem 55% (54–55)
+h1:10:500:1    nginx              9526/s (8588–9785)   105.1 us  p50   48.64  p99   62.98  p99.9 4718.59 ms    21.3 MiB  failed 0  runs 5
+h1:10:500:1    apache             3500/s (3176–3674)   285.7 us  p50   97.28  p99 2916.35  p99.9 7274.50 ms   112.3 MiB  failed 0  runs 5  rps 38% (34–38)  core_us 265% (261–290)  mem 522% (437–538)
+h1:10:500:1    pitu-main          8989/s (8650–9764)   110.7 us  p50   55.30  p99   73.73  p99.9   76.80 ms    45.1 MiB  failed 0  runs 5  rps 97% (91–101)  core_us 103% (99–109)  mem 213% (204–222)
+h1:100:16:1    nginx              3434/s (3267–3482)   291.1 us  p50    4.61  p99    6.53  p99.9   10.88 ms    11.8 MiB  failed 0  runs 5
+h1:100:16:1    apache             1636/s (1550–1680)   602.2 us  p50    6.53  p99   48.64  p99.9   72.70 ms    16.1 MiB  failed 0  runs 5  rps 47% (47–48)  core_us 209% (207–211)  mem 136% (132–138)
+h1:100:16:1    pitu-main          4572/s (4331–4839)   210.3 us  p50    3.39  p99    6.08  p99.9    9.60 ms     8.7 MiB  failed 0  runs 5  rps 137% (126–140)  core_us 71% (69–75)  mem 74% (71–75)
+h1:100:500:1   nginx              3075/s (2887–3248)   325.1 us  p50   87.04  p99  141.31  p99.9 7667.71 ms    18.5 MiB  failed 0  runs 5
+h1:100:500:1   apache             1454/s (1398–1607)   685.4 us  p50  204.80  p99 4784.13  p99.9 7798.78 ms   114.2 MiB  failed 0  runs 5  rps 47% (45–52)  core_us 214% (191–223)  mem 617% (579–638)
+h1:100:500:1   pitu-main          3830/s (3720–4298)   259.3 us  p50  126.98  p99  153.60  p99.9  161.79 ms   114.5 MiB  failed 0  runs 5  rps 129% (115–140)  core_us 77% (72–87)  mem 624% (565–638)
+h2:1:8:8       nginx             15623/s (14352–16122)    63.8 us  p50    4.03  p99    5.70  p99.9    9.34 ms    12.4 MiB  failed 0  runs 5
+h2:1:8:8       apache             3184/s (3095–3530)   311.0 us  p50   18.18  p99   49.66  p99.9   68.61 ms    21.4 MiB  failed 0  runs 5  rps 20% (19–23)  core_us 488% (436–518)  mem 174% (172–188)
+h2:1:8:8       pitu-main         13787/s (13208–15577)    72.2 us  p50    4.54  p99    6.72  p99.9    9.86 ms     8.8 MiB  failed 0  runs 5  rps 89% (85–98)  core_us 113% (103–117)  mem 71% (69–72)
+h2:1:1000:1    nginx              9343/s (8287–9615)   107.1 us  p50   50.69  p99   69.63  p99.9 7077.89 ms    35.6 MiB  failed 0  runs 5
+h2:1:1000:1    apache             2357/s (2211–2485)   422.8 us  p50  178.18  p99 4587.52  p99.9 6422.53 ms   169.4 MiB  failed 0  runs 5  rps 25% (24–30)  core_us 404% (336–422)  mem 501% (369–514)
+h2:1:1000:1    pitu-main          7310/s (6875–7658)   136.3 us  p50  135.17  p99  159.74  p99.9  163.84 ms    81.9 MiB  failed 0  runs 5  rps 80% (76–83)  core_us 125% (121–131)  mem 231% (228–242)
+h2:10:8:8      nginx              9728/s (9067–10242)   102.3 us  p50    6.46  p99    8.32  p99.9   13.44 ms    12.3 MiB  failed 0  runs 5
+h2:10:8:8      apache             2723/s (2586–2783)   364.0 us  p50   22.27  p99   55.30  p99.9   76.80 ms    25.1 MiB  failed 0  runs 5  rps 28% (26–30)  core_us 355% (334–379)  mem 202% (198–207)
+h2:10:8:8      pitu-main         11845/s (10148–12141)    84.3 us  p50    5.38  p99    7.36  p99.9    9.22 ms     9.3 MiB  failed 0  runs 5  rps 122% (109–131)  core_us 82% (77–90)  mem 76% (75–78)
+h2:10:1000:1   nginx              6747/s (6437–6931)   148.2 us  p50   57.34  p99   89.09  p99.9 7143.42 ms    32.4 MiB  failed 0  runs 5
+h2:10:1000:1   apache             2044/s (1710–2291)   484.3 us  p50  186.37  p99 4980.74  p99.9 7929.86 ms   213.2 MiB  failed 0  runs 5  rps 31% (25–34)  core_us 320% (293–406)  mem 664% (655–789)
+h2:10:1000:1   pitu-main          6838/s (6471–7054)   146.5 us  p50  145.41  p99  169.98  p99.9  180.22 ms    93.3 MiB  failed 0  runs 5  rps 99% (97–108)  core_us 101% (92–102)  mem 288% (277–299)
+h2:100:8:8     nginx              3096/s (3051–3164)   323.0 us  p50   20.22  p99   26.62  p99.9   31.74 ms    12.9 MiB  failed 0  runs 5
+h2:100:8:8     apache             1080/s (1051–1147)   916.2 us  p50   58.37  p99  102.40  p99.9  123.90 ms    35.3 MiB  failed 0  runs 5  rps 35% (34–36)  core_us 282% (274–293)  mem 273% (264–282)
+h2:100:8:8     pitu-main          3124/s (2954–3308)   319.6 us  p50   20.22  p99   26.88  p99.9   29.70 ms    12.8 MiB  failed 0  runs 5  rps 101% (96–105)  core_us 99% (95–103)  mem 98% (95–100)
+h2:100:1000:1  nginx              2709/s (2453–2995)   368.4 us  p50   91.14  p99  204.80  p99.9 7733.25 ms    25.8 MiB  failed 0  runs 5
+h2:100:1000:1  apache              783/s (738–880)  1274.5 us  p50  323.58  p99 7405.57  p99.9 7864.32 ms   168.4 MiB  failed 0  runs 5  rps 29% (27–33)  core_us 340% (302–373)  mem 624% (591–764)
+h2:100:1000:1  pitu-main          2689/s (2642–2761)   370.6 us  p50  364.54  p99  434.18  p99.9  442.37 ms   136.0 MiB  failed 0  runs 5  rps 99% (88–113)  core_us 101% (89–113)  mem 533% (477–540)
+all cells      apache           rps 33%  core_us 305%  mem 312%
+all cells      pitu-main        rps 107%  core_us 93%  mem 145%
+33 runs were repeated because the host was busy

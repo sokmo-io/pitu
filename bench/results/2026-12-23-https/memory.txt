@@ -1,0 +1,17 @@
+sites:1              pitu-final           before    4.1 MiB (private 0.6)
+sites:400            pitu-final           before    5.5 MiB (private 2.0)
+idle:h1:1000         pitu-final           before    4.1 MiB (private 0.6)  during   32.2 (private 28.2, sockets 0)  after   32.3    28.9 KiB for each connection  closed 0
+idle:h1:5000         pitu-final           before    4.1 MiB (private 0.6)  during  139.6 (private 135.5, sockets 0)  after  139.6    27.7 KiB for each connection  closed 0
+idle:h2:1000         pitu-final           before    4.2 MiB (private 0.6)  during   39.0 (private 34.8, sockets 0)  after   39.0    35.6 KiB for each connection  closed 0
+idle:h2:5000         pitu-final           before    4.2 MiB (private 0.6)  during  172.4 (private 168.3, sockets 0)  after  172.4    34.5 KiB for each connection  closed 0
+slow:h1:200          pitu-final           before    4.2 MiB (private 0.5)  during   52.8 (private 48.7, sockets 248)  after   51.6   249.0 KiB for each connection  closed 0
+slow:h2:200          pitu-final           before    4.1 MiB (private 0.6)  during   67.4 (private 63.3, sockets 202)  after   64.7   324.0 KiB for each connection  closed 0
+full:h2:1:1000:1:5000 pitu-final           before    4.1 MiB (private 0.5)  during   70.0 (private 65.9, sockets 0)  after   68.4    67.5 KiB for each connection  5000/s p50 1.0 p99 251.9 ms  failed 0
+full:h2:1:1000:1     pitu-final           before    4.1 MiB (private 0.5)  during   73.2 (private 69.1, sockets 3)  after   72.5    70.8 KiB for each connection  7467/s p50 135.2 p99 165.9 ms  failed 0
+full:h1:1:500:1      pitu-final           before    4.1 MiB (private 0.6)  during   37.2 (private 33.1, sockets 1)  after   32.3    67.8 KiB for each connection  11014/s p50 44.0 p99 85.0 ms  failed 0
+full:h1:100:500:1    pitu-final           before    4.1 MiB (private 0.6)  during  115.9 (private 111.8, sockets 14)  after   54.1   229.0 KiB for each connection  3771/s p50 133.1 p99 157.7 ms  failed 0
+full:h2:100:1000:1   pitu-final           before    4.2 MiB (private 0.6)  during  139.3 (private 135.2, sockets 39)  after  123.1   138.4 KiB for each connection  2772/s p50 352.3 p99 532.5 ms  failed 0
+slow:h1:200          pitu-main            before    4.1 MiB (private 0.6)  during   48.4 (private 44.4, sockets 252)  after   45.6   226.8 KiB for each connection  closed 0
+slow:h2:200          pitu-main            before    4.0 MiB (private 0.6)  during   67.6 (private 63.5, sockets 202)  after   37.7   325.3 KiB for each connection  closed 0
+full:h2:1:1000:1     pitu-main            before    4.0 MiB (private 0.6)  during   81.9 (private 78.0, sockets 3)  after   80.2    79.8 KiB for each connection  6992/s p50 141.3 p99 186.4 ms  failed 0
+full:h2:1:1000:1     pitu-nocopy          before    4.0 MiB (private 0.6)  during   89.8 (private 85.8, sockets 0)  after   89.8    87.8 KiB for each connection  7601/s p50 129.0 p99 186.4 ms  failed 0

@@ -1,0 +1,12 @@
+h1:1:16:1      nginx             15597/s (14015–17415)    63.9 us  p50    1.02  p99    1.47  p99.9    1.73 ms    11.6 MiB  failed 0  runs 3
+h1:1:16:1      apache             6040/s (5897–6182)   165.5 us  p50    2.46  p99    5.44  p99.9    6.98 ms    16.2 MiB  failed 0  runs 3  rps 39% (34–44)  core_us 259% (228–295)  mem 140% (139–141)
+h1:1:16:1      apache-log         5113/s (4987–5906)   195.6 us  p50    2.78  p99    7.10  p99.9   13.18 ms    16.2 MiB  failed 0  runs 3  rps 36% (29–38)  core_us 281% (265–341)  mem 140% (137–140)
+h1:1:16:1      nginx-log         17320/s (16799–17947)    57.6 us  p50    0.94  p99    1.41  p99.9    1.81 ms    11.6 MiB  failed 0  runs 3  rps 108% (103–124)  core_us 93% (81–97)  mem 100% (100–101)
+h2:1:8:8       nginx             16769/s (16208–17637)    59.5 us  p50    3.90  p99    5.25  p99.9    5.57 ms    12.4 MiB  failed 0  runs 3
+h2:1:8:8       apache             3471/s (3338–3647)   286.9 us  p50   16.38  p99   49.15  p99.9   62.98 ms    21.9 MiB  failed 0  runs 3  rps 20% (20–23)  core_us 503% (443–506)  mem 177% (177–180)
+h2:1:8:8       apache-log         3393/s (3015–3598)   294.7 us  p50   16.64  p99   52.22  p99.9   67.58 ms    21.9 MiB  failed 0  runs 3  rps 20% (18–21)  core_us 491% (478–556)  mem 178% (171–178)
+h2:1:8:8       nginx-log         16871/s (13676–17419)    59.3 us  p50    3.78  p99    5.31  p99.9    5.63 ms    12.4 MiB  failed 0  runs 3  rps 101% (78–107)  core_us 100% (93–129)  mem 100% (100–102)
+all cells      apache           rps 28%  core_us 361%  mem 157%
+all cells      apache-log       rps 27%  core_us 371%  mem 158%
+all cells      nginx-log        rps 104%  core_us 96%  mem 100%
+0 runs were repeated because the host was busy

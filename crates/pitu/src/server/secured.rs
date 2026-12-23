@@ -3,9 +3,9 @@
 use std::convert::Infallible;
 use std::future::poll_fn;
 use std::io;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::sync::Arc;
-use std::task::{Poll, ready};
+use std::task::{Context, Poll, ready};
 
 use hyper::rt::Executor;
 use hyper::server::conn::http2;
@@ -19,8 +19,9 @@ use tokio_rustls::LazyConfigAcceptor;
 use tokio_rustls::server::TlsStream;
 
 use super::{Gateway, Origin, amount, seconds};
+use crate::batch::Batch;
 use crate::config::Server;
-use crate::streams::{BODIES, BUFFER, MOST_OPEN, Streams};
+use crate::streams::{BODIES, BUFFER, MOST_OPEN, Open, Streams};
 use crate::tls::Certificate;
 use crate::watch::{Alarm, Watch, Watched};
 
@@ -56,7 +57,9 @@ impl Gateway {
             return;
         }
         // An error here belongs to the client, who hears about it through TLS.
-        let Ok(Ok((stream, certificate))) = timeout(limit, self.handshake(stream)).await else {
+        // On the heap, because the connection does not need that memory later.
+        let handshake = Box::pin(self.handshake(stream));
+        let Ok(Ok((stream, certificate))) = timeout(limit, handshake).await else {
             return;
         };
         // rustls refuses a handshake without one. If that ever changes, the
@@ -77,7 +80,7 @@ impl Gateway {
     async fn handshake(
         &self,
         stream: TcpStream,
-    ) -> io::Result<(TlsStream<TcpStream>, Option<Arc<Certificate>>)> {
+    ) -> io::Result<(Box<TlsStream<TcpStream>>, Option<Arc<Certificate>>)> {
         let start = LazyConfigAcceptor::new(Acceptor::default(), stream).await?;
         let (certificate, settings) = {
             let revision = self.view.current();
@@ -91,13 +94,15 @@ impl Gateway {
             (certificate.cloned(), settings.cloned())
         };
         let settings = settings.ok_or(io::ErrorKind::ConnectionRefused)?;
-        Ok((start.into_stream(settings).await?, certificate))
+        // The futures that pass it on would each keep room for all of it.
+        let stream = Box::new(start.into_stream(settings).await?);
+        Ok((stream, certificate))
     }
 
     /// Serve HTTP/2. Each request runs in a task of its own.
     async fn http2(
         self: Arc<Self>,
-        stream: TlsStream<TcpStream>,
+        stream: Box<TlsStream<TcpStream>>,
         origin: &Origin,
         mut stopping: watch::Receiver<bool>,
     ) {
@@ -111,7 +116,7 @@ impl Gateway {
                 Ok::<_, Infallible>(gateway.answer(request, &origin.peer(), watch).await)
             }
         });
-        let socket = TokioIo::new(Watched::new(stream, Arc::clone(&streams)));
+        let socket = Batch::new(Watched::new(stream, Arc::clone(&streams)));
         let tasks = Tasks {
             streams: Arc::clone(&streams),
             server: Arc::new(server.clone()),
@@ -124,7 +129,7 @@ impl Gateway {
             .max_header_list_size(server.header_kib << 10)
             .max_pending_accept_reset_streams(MOST_RESET_EARLY)
             .max_local_error_reset_streams(MOST_MALFORMED)
-            .serve_connection(socket, service);
+            .serve_connection(TokioIo::new(socket.clone()), service);
         let mut connection = pin!(connection);
         let mut stop = pin!(async {
             let _ = stopping.wait_for(|&stop| stop).await;
@@ -139,6 +144,10 @@ impl Gateway {
             }
             loop {
                 if connection.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(());
+                }
+                // Also after a poll that wrote nothing, so no byte is forgotten.
+                if let Poll::Ready(Err(_)) = socket.poll_send(cx) {
                     return Poll::Ready(());
                 }
                 let Some(deadline) = streams.deadline(cx) else {
@@ -166,24 +175,40 @@ struct Tasks {
 impl<F: Future<Output = ()> + Send + 'static> Executor<F> for Tasks {
     fn execute(&self, request: F) {
         let watch = Arc::new(Watch::of_request(&self.server));
-        let open = self.streams.open(Arc::clone(&watch));
-        let limits = Arc::clone(&watch);
-        let task = async move {
-            // Dropped after the request, which reports its result first.
-            let _open = open;
-            let mut request = pin!(request);
-            let mut alarm = Alarm::default();
-            poll_fn(|cx| {
-                if request.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(());
-                }
-                match limits.deadline() {
-                    Some(deadline) => alarm.poll(cx, deadline),
-                    None => Poll::Pending,
-                }
-            })
-            .await;
+        let task = Task {
+            request,
+            _open: self.streams.open(Arc::clone(&watch)),
+            watch: Arc::clone(&watch),
+            alarm: Alarm::default(),
         };
         tokio::spawn(REQUEST.scope(watch, task));
+    }
+}
+
+pin_project_lite::pin_project! {
+    /// One request and its limits. An `async` block would do the same, but it
+    /// holds the request twice, and that is most of the memory of a request.
+    struct Task<F> {
+        #[pin]
+        request: F,
+        // Dropped after the request, which reports its result first.
+        _open: Open,
+        watch: Arc<Watch>,
+        alarm: Alarm,
+    }
+}
+
+impl<F: Future<Output = ()>> Future for Task<F> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let this = self.project();
+        if this.request.poll(cx).is_ready() {
+            return Poll::Ready(());
+        }
+        match this.watch.deadline() {
+            Some(deadline) => this.alarm.poll(cx, deadline),
+            None => Poll::Pending,
+        }
     }
 }
