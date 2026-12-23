@@ -1,0 +1,22 @@
+The duels before the deciding run. Show one again with: python3 duel.py <file>
+Each build is a state of the code on the way, and +X=Y switches one idea on in it.
+
+trial-1-ideas          15 rounds, 1 KB, HTTP/1.1, 16 connections
+                       T=t a turn before the request is written   T=a one timer for each connection
+                       T=s a plain write for a head alone         T=w an answer that is there leaves as one piece
+                       A 16th round is left out: another measurement ran at the same time by mistake.
+trial-2-yield          12 rounds. pitu-yield lets others go first with tokio's yield_now
+trial-3-turns          40 rounds. T=u is a turn before the answer
+trial-4-turns-again    40 rounds. pitu-t2 is the code before, pitu-c1 the finished code
+trial-5-other-cases    10 rounds. The same two in seven other cases. It showed the loss with 1,000 connections
+trial-6-limited-turns  10 rounds. N is how many requests may let others go first at once
+trial-7-connections    12 rounds. 16 to 256 connections without turns (N=0) and with them (N=9999)
+trial-8-chunks         10 rounds. TC is how many KiB of an upload without a length leave together
+trial-9-uploads        10 rounds. The same, TK for uploads with a length
+trial-10-enough        14 rounds. TT is from how many KiB on an upload does not wait for more: 64, and 32
+                       The last round of the last case is left out: the application was stopped too early.
+
+The memory of builds with different names cannot be compared in these files. It is PSS, which
+splits what processes of the same file share, and some builds ran twice and others once.
+
+counts.txt             Signals between the processors, packets and processor time for each request

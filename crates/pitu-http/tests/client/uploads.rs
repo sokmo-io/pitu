@@ -446,15 +446,21 @@ fn parts_that_are_there_leave_together_and_none_waits_for_the_next() {
             vec![FRAME.len() + 2],
         ),
         (vec![Part::Silence], vec![0]),
-        // One part in each turn, as over HTTP/1.1. The first leaves with the head, and
-        // a turn without a part is the end of the others' patience.
+        // One part in each turn, as over HTTP/1.1. The first leaves with the head, two
+        // are enough for a write, and a turn without a part ends the wait.
         (
             [&[&data; 5][..], &[&data, &Part::Turn], &[&data]]
                 .concat()
                 .into_iter()
                 .flat_map(|part| [part.clone(), Part::Turn])
                 .collect(),
-            vec![FRAME.len(), 4 * FRAME.len(), FRAME.len(), FRAME.len()],
+            vec![
+                FRAME.len(),
+                2 * FRAME.len(),
+                2 * FRAME.len(),
+                FRAME.len(),
+                FRAME.len(),
+            ],
         ),
         (vec![Part::Break], vec![0]),
     ] {
@@ -471,9 +477,81 @@ fn parts_that_are_there_leave_together_and_none_waits_for_the_next() {
 }
 
 #[test]
+fn parts_without_a_length_leave_together_as_one_chunk() {
+    const FRAME: &[u8] = &[b'x'; 16 * 1024];
+    let data = Part::Data(FRAME);
+    let small = Part::Data(b"ab");
+    // The size of the chunk in each write, or 0 for none, and whether the body ends.
+    for (parts, expected) in [
+        (
+            vec![data.clone(); 6],
+            vec![(4 * FRAME.len(), false), (2 * FRAME.len(), true)],
+        ),
+        (vec![small.clone(); 10], vec![(16, false), (4, true)]),
+        (vec![], vec![(0, true)]),
+        // Nothing waits for a visitor who is silent.
+        (vec![small.clone(), Part::Silence], vec![(2, false)]),
+        (vec![Part::Silence], vec![(0, false)]),
+        // One part in each turn, as over HTTP/1.1.
+        (
+            [&[&data; 5][..], &[&small, &Part::Turn], &[&small]]
+                .concat()
+                .into_iter()
+                .flat_map(|part| [part.clone(), Part::Turn])
+                .collect(),
+            vec![
+                (FRAME.len(), false),
+                (2 * FRAME.len(), false),
+                (2 * FRAME.len(), false),
+                (2, false),
+                (2, true),
+            ],
+        ),
+        // What came before the end of the visitor leaves, and nothing looks complete.
+        (vec![small, Part::Break], vec![(2, false)]),
+    ] {
+        let app = Writes::default();
+        let seen = Arc::clone(&app.seen);
+        let mut exchange = post(app, None, Visitor::new(&parts));
+        let _ = run(exchange.head());
+        let mut seen = seen.lock().unwrap().clone();
+        let head = seen[0].windows(4).position(|part| part == b"\r\n\r\n");
+        seen[0].drain(..head.unwrap() + 4);
+        let written: Vec<_> = seen.iter().map(|write| chunk(write)).collect();
+        assert_eq!(written, expected);
+    }
+}
+
+/// The size of the only chunk in a write, and whether the end follows it.
+fn chunk(write: &[u8]) -> (usize, bool) {
+    let last = b"0\r\n\r\n";
+    let (write, ends) = match write.strip_suffix(last) {
+        Some(rest) if rest.is_empty() || rest.ends_with(b"\r\n") => (rest, true),
+        _ => (write, false),
+    };
+    if write.is_empty() {
+        return (0, ends);
+    }
+    let line = write.windows(2).position(|part| part == b"\r\n").unwrap();
+    let size = usize::from_str_radix(std::str::from_utf8(&write[..line]).unwrap(), 16).unwrap();
+    assert_eq!(write.len(), line + 2 + size + 2);
+    assert!(write.ends_with(b"\r\n"));
+    (size, ends)
+}
+
+#[test]
 fn a_request_that_comes_back_still_has_the_parts_that_were_ready() {
     let parts = [const { Part::Data(b"0123456789") }; 12];
-    for announced in [true, false] {
+    let body = "0123456789".repeat(12);
+    let whole = format!("content-length: 120\r\n\r\n{body}");
+    let (first, second) = body.split_at(80);
+    let chunks =
+        format!("transfer-encoding: chunked\r\n\r\n50\r\n{first}\r\n28\r\n{second}\r\n0\r\n\r\n");
+    for (announced, known, expected) in [
+        (true, true, &whole),
+        (false, true, &whole),
+        (false, false, &chunks),
+    ] {
         // It takes parts of the body from the visitor, and none of them leaves.
         let gone = Writes {
             leaves: true,
@@ -483,7 +561,7 @@ fn a_request_that_comes_back_still_has_the_parts_that_were_ready() {
         if announced {
             request = request.header("content-length", 120);
         }
-        let body = Known(Visitor::new(&parts), 120);
+        let body = Known(Visitor::new(&parts), known.then_some(120));
         let mut request = request.body(body).unwrap();
         for _ in 0..2 {
             let gone = Writes {
@@ -504,13 +582,12 @@ fn a_request_that_comes_back_still_has_the_parts_that_were_ready() {
         assert!(run(exchange.head()).is_none());
         assert_eq!(exchange.stage(), Stage::Sent);
         let seen = String::from_utf8(seen.lock().unwrap().concat()).unwrap();
-        let body = "0123456789".repeat(12);
-        assert_eq!(seen, format!("{HEAD}content-length: 120\r\n\r\n{body}"));
+        assert_eq!(seen, format!("{HEAD}{expected}"));
     }
 }
 
-/// A body that knows how much is left.
-struct Known(Visitor, u64);
+/// A body that can know how much is left.
+struct Known(Visitor, Option<u64>);
 
 impl Body for Known {
     type Data = Bytes;
@@ -521,14 +598,14 @@ impl Body for Known {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, &'static str>>> {
         let frame = Pin::new(&mut self.0).poll_frame(cx);
-        if let Poll::Ready(Some(Ok(frame))) = &frame {
-            self.1 -= frame.data_ref().map_or(0, Bytes::len) as u64;
+        if let (Poll::Ready(Some(Ok(frame))), Some(left)) = (&frame, &mut self.1) {
+            *left -= frame.data_ref().map_or(0, Bytes::len) as u64;
         }
         frame
     }
 
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(self.1)
+        self.1.map_or_else(SizeHint::default, SizeHint::with_exact)
     }
 }
 
@@ -545,7 +622,8 @@ async fn neither_side_is_read_faster_than_the_other_one_takes_it() {
     let head = timeout(Duration::from_millis(20), exchange.head());
     assert!(head.await.is_err());
     assert_eq!(exchange.stage(), Stage::Sending);
-    assert!(taken.load(Ordering::Relaxed) <= PIECE.len());
+    // As many parts as may leave together.
+    assert!(taken.load(Ordering::Relaxed) <= 8 * PIECE.len());
 
     // And here nobody takes the answer.
     let (mut app, io) = duplex(100);

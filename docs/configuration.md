@@ -96,7 +96,7 @@ pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the sys
 
 ### The client for applications
 
-`application_client` is **temporary and for tests**. `"pitu-http"` sends the requests to your applications with Pitu's [own code](rfcs/0003-pitu-http.md) in place of the library hyper. To go back, remove the line or write `"hyper"`, and reload. The setting goes away when one of the two does. [Measured](research/engine-prototypes.md#pitu-http-against-hyper), `"pitu-http"` needs less memory under load and answers more requests or about as many. `"hyper"` stays the default, because [one case missed the limit](rfcs/0003-pitu-http.md#result-for-part-1).
+`application_client` is **temporary and for tests**. `"pitu-http"` sends the requests to your applications with Pitu's [own code](rfcs/0003-pitu-http.md) in place of the library hyper. To go back, remove the line or write `"hyper"`, and reload. The setting goes away when one of the two does. [Measured](research/engine-prototypes.md#the-run-that-decided), `"pitu-http"` answers more requests and needs less memory under load. `"hyper"` stays the default, because [one case missed the limit for memory](rfcs/0003-pitu-http.md#result-for-part-1).
 
 Your sites should work the same with both. These are the differences on purpose:
 

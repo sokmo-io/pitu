@@ -61,6 +61,12 @@ pub fn length(head: &[u8]) -> usize {
     length.unwrap_or(0)
 }
 
+/// The body of a request comes in chunks.
+pub fn is_chunked(head: &[u8]) -> bool {
+    let head = std::str::from_utf8(head).unwrap_or_default();
+    header(head, "transfer-encoding").is_some()
+}
+
 /// Numbers that look random and are the same on both sides (`SplitMix64`).
 fn mix(number: u64) -> u64 {
     let number = number.wrapping_add(0x9e37_79b9_7f4a_7c15);

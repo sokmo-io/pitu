@@ -123,6 +123,75 @@ fn an_answer_keeps_its_reason() {
 }
 
 #[test]
+fn an_interim_answer_stays_behind_and_the_final_one_arrives() {
+    let app = App::start(|wire, head| {
+        wire.send("HTTP/1.1 100 Continue\r\n\r\n");
+        let body = wire.body(head).unwrap().len();
+        wire.send("HTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\n");
+        // One arrives alone, and one in the same packet as the answer.
+        sleep(Duration::from_millis(50));
+        wire.send(format!(
+            "HTTP/1.1 103 Early Hints\r\nLink: </b.css>; rel=preload\r\n\r\n\
+             HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n{body}"
+        ));
+        true
+    });
+    let certificates = Certificates::new("interim");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let proxy = Proxy::secured(&site(app.port, ""), certificates.path(), PATIENCE);
+    let mut http1 = client.connect(&proxy, "example.com").unwrap();
+    let mut http2 = Http2::open(&client, &proxy);
+    for _ in 0..2 {
+        http1.send(request("POST /", "Content-Length: 3\r\n") + "abc");
+        let head = http1.head().unwrap();
+        assert_eq!((status(&head), header(&head, "link")), (200, None));
+        assert_eq!(http1.body(&head).unwrap(), b"3");
+
+        let stream = http2.start(&fields("POST", "/"));
+        http2.send(DATA, END, stream, "abc");
+        let answer = http2.answer(stream);
+        assert_eq!((answer.status, answer.heads), (Some(200), 1));
+        assert_eq!(answer.body, b"3");
+    }
+    // Interim answers do not speak against the connection.
+    assert!(app.connections() <= 2, "{}", app.connections());
+}
+
+#[test]
+fn an_answer_without_a_length_ends_with_its_connection() {
+    let app = App::start(|wire, head| {
+        let version = if head.starts_with("GET /old") {
+            "HTTP/1.0"
+        } else {
+            "HTTP/1.1"
+        };
+        wire.send(format!("{version} 200 OK\r\nX-Kept: yes\r\n\r\nabc"));
+        sleep(Duration::from_millis(20));
+        wire.send("def");
+        false
+    });
+    let certificates = Certificates::new("no-length");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let proxy = Proxy::secured(&site(app.port, ""), certificates.path(), PATIENCE);
+    let mut http1 = client.connect(&proxy, "example.com").unwrap();
+    let mut http2 = Http2::open(&client, &proxy);
+    for (round, path) in ["/new", "/old"].into_iter().enumerate() {
+        // The client learns where it ends, and its connection stays open.
+        http1.send(get(path));
+        let head = http1.head().unwrap();
+        assert_eq!(header(&head, "transfer-encoding"), Some("chunked"));
+        assert_eq!(header(&head, "x-kept"), Some("yes"));
+        assert_eq!(http1.body(&head).unwrap(), b"abcdef");
+
+        let stream = http2.get(&fields("GET", path));
+        let answer = http2.answer(stream);
+        assert_eq!((answer.status, answer.ended), (Some(200), true));
+        assert_eq!(answer.body, b"abcdef");
+        assert_eq!(app.connections(), 2 * (round + 1));
+    }
+}
+
+#[test]
 fn a_connection_is_used_again_unless_a_body_may_follow() {
     let app = App::start(|wire, head| {
         let status = if head.starts_with("GET /304") {

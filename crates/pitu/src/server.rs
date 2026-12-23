@@ -8,6 +8,7 @@
 //! engine for HTTP/1.1.
 
 mod exchange;
+mod reported;
 mod secured;
 mod tunnel;
 mod visitor;
@@ -51,6 +52,7 @@ use crate::streams;
 use crate::tls::Certificate;
 use crate::watch::{Alarm, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
+use reported::{Current, Reported};
 use tunnel::Tunnel;
 use visitor::Arriving;
 
@@ -506,6 +508,7 @@ impl Gateway {
                 None => (self.connect(site, route).await?, false),
             };
             transfer.moved();
+            connection.current.set(&transfer);
             let sent = connection.sender.try_send_request(request);
             let answer = tokio::select! {
                 answer = sent => answer,
@@ -595,8 +598,10 @@ impl Gateway {
         if route.many {
             builder.max_buf_size(ANSWER_BUFFER);
         }
+        let current = Current::default();
+        let socket = Reported::new(stream, current.clone());
         let (sender, connection) = builder
-            .handshake(TokioIo::new(stream))
+            .handshake(TokioIo::new(socket))
             .await
             .map_err(|_| Failure::Broken)?;
         let task = tokio::spawn(async move {
@@ -605,6 +610,7 @@ impl Gateway {
         });
         Ok(Application {
             sender,
+            current,
             task: Some(task.abort_handle()),
         })
     }
@@ -775,8 +781,11 @@ impl Transfer {
     /// The application does not take what is there, so nobody waits for the client.
     fn held(&self) {
         let mut progress = self.progress();
-        progress.stage = Stage::Sending;
-        progress.waiting = None;
+        // hyper can still hold the end of a request that is complete.
+        if progress.stage != Stage::Sent {
+            progress.stage = Stage::Sending;
+            progress.waiting = None;
+        }
     }
 
     /// The request is complete, or was cut off.
@@ -906,6 +915,8 @@ impl<B> Drop for Upload<B> {
 /// engine waits for the socket and never notices that nobody wants the answer.
 struct Application {
     sender: client::SendRequest<Upload<Arriving>>,
+    /// Tells the socket whose time it is.
+    current: Current,
     task: Option<AbortHandle>,
 }
 
@@ -1229,41 +1240,71 @@ mod tests {
         assert_eq!(body.transfer.cut(), None);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn bytes_that_wait_for_a_slow_application_are_not_held_against_the_client() {
-        // The first part arrives after a second. The application reads it after 40,
-        // and has the time of the client to wait for the second one from there.
-        for (second, expected) in [(45, None), (59, None), (65, Some(Cut::TooSlow))] {
-            let body = Trickle {
-                next: Box::pin(sleep(SECOND)),
-                ..Trickle::new(100, SECOND * (second - 1), 2)
-            };
-            let body = upload(body, u64::MAX);
-            let transfer = Arc::clone(&body.transfer);
-            let (near, mut far) = tokio::io::duplex(64);
-            let request = Request::post("/").header("host", "a");
-            let request = request.header("content-length", 200).body(body).unwrap();
+    /// Send a request through `pitu-http` or hyper until it is complete or cut off.
+    async fn send_through(
+        client: ApplicationClient,
+        near: tokio::io::DuplexStream,
+        request: Request<Upload<Trickle>>,
+    ) -> bool {
+        let transfer = Arc::clone(&request.body().transfer);
+        if client == ApplicationClient::PituHttp {
             let connection = pitu_http::Connection::new(near);
-            let mut exchange = connection
-                .send(request, pitu_http::Settings::default())
-                .unwrap();
+            let settings = pitu_http::Settings::default();
+            let mut exchange = connection.send(request, settings).unwrap();
             let sending = poll_fn(|cx| {
                 exchange::advance(&mut exchange, &transfer, cx, |exchange, cx| {
                     exchange.poll_upload(cx)
                 })
             });
-            let start = Instant::now();
-            let reading = async {
-                sleep(SECOND * 40).await;
-                tokio::io::copy(&mut far, &mut tokio::io::sink()).await
-            };
-            tokio::select! {
-                sent = sending => assert_eq!(sent.is_ok(), expected.is_none()),
-                _ = reading => unreachable!("the connection is open"),
+            return sending.await.is_ok();
+        }
+        let current = Current::default();
+        current.set(&transfer);
+        let socket = TokioIo::new(Reported::new(near, current));
+        let (mut sender, connection) = client::handshake(socket).await.unwrap();
+        tokio::select! {
+            _ = connection => {}
+            _ = sender.send_request(request) => {}
+            () = transfer.done.notified() => {}
+        }
+        transfer.cut().is_none()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bytes_that_wait_for_a_slow_application_are_not_held_against_the_client() {
+        // The first part arrives after a second. Of its 20 seconds the client has 19.2
+        // left then, and they start when the application has read that part.
+        for (reads, second, expected, end) in [
+            (0, 19, None, 19),
+            (0, 30, Some(Cut::TooSlow), 20),
+            (40, 45, None, 45),
+            (40, 59, None, 59),
+            (40, 65, Some(Cut::TooSlow), 59),
+        ] {
+            for client in [ApplicationClient::PituHttp, ApplicationClient::Hyper] {
+                let body = Trickle {
+                    next: Box::pin(sleep(SECOND)),
+                    ..Trickle::new(100, SECOND * (second - 1), 2)
+                };
+                let body = upload(body, u64::MAX);
+                let transfer = Arc::clone(&body.transfer);
+                let (near, mut far) = tokio::io::duplex(64);
+                let request = Request::post("/").header("host", "a");
+                let request = request.header("content-length", 200).body(body).unwrap();
+                let start = Instant::now();
+                let reading = async {
+                    sleep(SECOND * reads).await;
+                    tokio::io::copy(&mut far, &mut tokio::io::sink()).await
+                };
+                tokio::select! {
+                    sent = send_through(client, near, request) => {
+                        assert_eq!(sent, expected.is_none(), "{client:?}");
+                    }
+                    _ = reading => unreachable!("the connection is open"),
+                }
+                assert_eq!(transfer.cut(), expected, "{client:?}");
+                assert_eq!(start.elapsed().as_secs(), end, "{client:?}");
             }
-            assert_eq!(transfer.cut(), expected);
-            // One of its 20 seconds went into the first part, which earned 0.2 back.
-            assert_eq!(start.elapsed().as_secs(), u64::from(second.min(59)));
         }
     }
 

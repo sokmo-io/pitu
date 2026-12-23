@@ -157,6 +157,8 @@ pub struct Client {
     pub size: usize,
     /// Bytes that each request sends to the application.
     pub upload: usize,
+    /// The request says how many bytes that are.
+    pub announced: bool,
     /// Time between two requests of a slot, or none to send the next at once.
     pub interval: Option<Duration>,
     pub tls: TlsConnector,

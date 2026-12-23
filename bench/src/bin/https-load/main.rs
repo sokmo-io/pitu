@@ -26,7 +26,7 @@ use tokio::runtime;
 use tokio::task::LocalSet;
 
 const USAGE: &str = "usage: https-load app <address> [<unix socket>]
-       https-load load to=<address> [proto=h1|h2] [size=<KB>|<KB>close|<KB>up<KB>] [c=<connections>] [m=<requests at once>]
+       https-load load to=<address> [proto=h1|h2] [size=<KB>|<KB>close|<KB>up<KB>|<KB>chunk<KB>] [c=<connections>] [m=<requests at once>]
                        [rate=<per second>] [warm=<seconds>] [for=<seconds>] [group=<cgroup of the server>]
        https-load hold to=<address> [proto=h1|h2] [n=<connections>] [size=<KB>] [slow=1]
        https-load check to=<address> [proto=h1|h2] [c=<connections>] [m=<requests at once>] [for=<seconds>]";

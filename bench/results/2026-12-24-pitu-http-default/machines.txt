@@ -1,0 +1,15 @@
+# one machine, server and load
+The same server as in 2026-12-23-pitu-http, with nginx 1.30.9 from nginx.org.
+# the programs
+pitu-e1      Pitu with the changes for small answers and for uploads without a length,
+             sha256 2d3fd03e1b4b374a637d22abc01dd86466b6d1ebafde386d646552209760ddcb
+@hyper and @pitu-http are the same file with another application_client.
+nginx        nginx-https.conf of bench/servers. It writes an upload above 16 KB to a file before it sends it on, which is its default
+# files
+plan         what was to be measured, written before the run
+full.sh      what ran
+check        every byte of the answers and their uploads, with a reload each second
+duel         all 18 cases, 16 rounds. This decided
+memory       three passes, the first one also at rest
+trials.txt   the duels before that, which led to this program
+Lines with "disturbed": true do not count. Other machines took more than 1.5% of processor 0 or 3% of processor 1.

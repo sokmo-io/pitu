@@ -53,13 +53,13 @@ fn text(out: &mut Vec<u8>, text: &str) {
 
 /// The head of the first request and of all others. The first one puts its
 /// headers in the table of the connection, and the others refer to them.
-fn heads(path: &str, upload: usize) -> [Vec<u8>; 2] {
+fn heads(path: &str, upload: usize, announced: bool) -> [Vec<u8>; 2] {
     // GET or POST, and https.
     let mut first = vec![if upload > 0 { 0x83 } else { 0x82 }, 0x87];
     let mut later = first.clone();
     let headers = [(":path", path), (":authority", HOST)];
     let length = upload.to_string();
-    let length = (upload > 0).then_some(("content-length", length.as_str()));
+    let length = (upload > 0 && announced).then_some(("content-length", length.as_str()));
     let headers = headers.into_iter().chain(HEADERS).chain(length);
     // The newest entry has number 62.
     let newest_last = (0..headers.clone().count()).rev();
@@ -84,7 +84,7 @@ fn preface() -> Vec<u8> {
 /// The start of a connection with one request.
 pub fn request(path: &str) -> Vec<u8> {
     let mut out = preface();
-    let [first, _] = heads(path, 0);
+    let [first, _] = heads(path, 0, true);
     frame(&mut out, HEAD, LAST | END_HEADERS, 1, &first);
     out
 }
@@ -132,7 +132,7 @@ pub async fn connection(
     let mut connection = Connection {
         client,
         slots,
-        heads: heads(&client.path, client.upload),
+        heads: heads(&client.path, client.upload, client.announced),
         next: 1,
         open: Vec::new(),
         out: preface(),

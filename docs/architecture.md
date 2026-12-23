@@ -15,7 +15,7 @@ flowchart LR
     route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-The client [`pitu-http`](rfcs/0003-pitu-http.md) works with [a setting](configuration.md#the-client-for-applications), and hyper is still the default: [measured](rfcs/0003-pitu-http.md#result-for-part-1), `pitu-http` is faster or level and needs less memory under load, but one case missed the limit. The part of it that reads visitors over HTTP/1.1 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
+The client [`pitu-http`](rfcs/0003-pitu-http.md) works with [a setting](configuration.md#the-client-for-applications), and hyper is still the default: [measured](rfcs/0003-pitu-http.md#result-for-part-1), `pitu-http` answers more requests and needs less memory at full load, but one case missed the limit for memory. The part of it that reads visitors over HTTP/1.1 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
@@ -333,6 +333,12 @@ changing different ones.
   check every 5 seconds. Until then there can be more than `max_connections`. The
   same check closes connections that were unused for 30 seconds, that the application
   closed, and those to a port that no site has any more.
+- **Turns with `pitu-http`.** Requests over HTTP/1.1 let the others that are ready go
+  first, once before they are written to the application and once before the answer.
+  So requests that arrive together leave together, and
+  [one wake-up of the application serves several](research/engine-prototypes.md#small-answers-over-http11).
+  With more than 128 client connections for each core, and over HTTP/2, this would
+  only cost time, and nobody waits.
 - **Reload.** Pitu publishes the new revision and then a new version number. A core
   compares the number at every request, and a request keeps the revision that it
   started with. After a reload has finished, no core starts a request with the old

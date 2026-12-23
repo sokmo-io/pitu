@@ -18,6 +18,9 @@ const COOKIE: &[u8] = b"session=";
 const REQUEST: usize = 16 * 1024;
 /// How much of an upload is read at once.
 const UPLOAD: usize = 64 * 1024;
+/// The end of an upload in chunks. The load sends only the letter `x`, so nothing
+/// before the end looks like it.
+const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
 
 /// An answer that is ready, except for the start of its cookie.
 struct Answer {
@@ -89,6 +92,15 @@ impl App {
                 request[..filled].copy_from_slice(&next);
                 continue;
             }
+            if check::is_chunked(&request[..head]) {
+                upload.resize(UPLOAD, 0);
+                if to_last_chunk(&mut stream, &request[head..end], &mut upload)
+                    .await
+                    .is_none()
+                {
+                    return;
+                }
+            }
             let mut left = check::length(&request[..head]).saturating_sub(end - head);
             if left > 0 {
                 upload.resize(UPLOAD, 0);
@@ -113,6 +125,22 @@ impl App {
             }
         }
     }
+}
+
+/// Read an upload in chunks to its end. `None` if the connection ends before that.
+async fn to_last_chunk(
+    stream: &mut (impl AsyncRead + Unpin),
+    start: &[u8],
+    buffer: &mut [u8],
+) -> Option<()> {
+    // The last bytes so far, because the end can arrive in two parts.
+    let mut last = start[start.len().saturating_sub(LAST_CHUNK.len())..].to_vec();
+    while last != LAST_CHUNK {
+        let read = stream.read(buffer).await.ok().filter(|&read| read > 0)?;
+        last.extend(&buffer[read.saturating_sub(LAST_CHUNK.len())..read]);
+        last.drain(..last.len().saturating_sub(LAST_CHUNK.len()));
+    }
+    Some(())
 }
 
 /// Serve on `address`, and on a Unix socket if there is a path for one.

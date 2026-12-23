@@ -14,7 +14,7 @@ Phase 0 asked whether Pitu should build on Cloudflare's Pingora or on hyper with
 - With 1,000 busy HTTP/2 connections the hyper prototype used 414 MiB. Pingora used 140 and the target is 50 MB. [The cause is known](#memory-grows-with-busy-http2-connections).
 - With hyper, Pitu writes more proxy code itself and answers for its security.
 - Pitu itself was compared [over HTTPS with nginx and Apache](#https-against-nginx-and-apache) a day later. It is ahead of nginx with few connections, and behind it with 1,000 busy HTTP/2 connections and in memory while many connections are busy. The [latest run](#four-servers-in-one-run) has Caddy too.
-- Pitu's own client for the application [is faster than hyper's or level with it](#the-clients-again-with-nginx), and needs less memory under load. hyper is still the default.
+- Pitu's own client for the application [answers more requests than hyper's in all 14 cases at full load](#the-run-that-decided), and needs less memory there. hyper is still the default, because one of 18 cases missed a limit: more memory with a few large answers a second.
 
 ## What was built
 
@@ -822,14 +822,14 @@ With 16 connections one thing differed. Pitu's writes woke the application 2.0 t
 - **What helps is fewer writes.** Each takes about 15 µs and can wake the application. Over HTTP/1.1 only one part of 16 KB arrives in each turn of the task, so the first change, which joined parts that are there already, found nothing to join.
 - The finished change makes 2.9 writes for each upload, and they wake the application 0.9 times.
 - Now a part waits for one more turn, and for another one as long as each turn brings a part, up to 64 KiB. A turn without a new part ends that, so nothing waits for the visitor. The head and the first part leave at once.
-- **Why hyper wakes the application less often with the same number of writes is still not known.** Giving other requests a turn, as its second task does, did not change it.
+- Why hyper wakes the application less often with the same number of writes was not known at this point. [Small answers](#small-answers-over-http11) showed the reason later.
 - Before the change `pitu-http` had 95% of hyper's requests in one run and 100% in this one. The slower p99 was there in both.
 
 #### The time limit of an upload
 
 A visitor has 20 seconds in which nothing arrives, and time in which the application is slow to read should not count. It did count: `pitu-http` asks for more of the upload while it still holds bytes, and that started the clock. An application that read nothing for 20 seconds could cost a visitor the request. A test shows it, and the clock now stops while bytes wait for the application.
 
-The client of hyper has the same mistake, shown with the same test. It is not corrected there yet ([#98](https://github.com/sokmo-io/pitu/issues/98)).
+The client of hyper had the same mistake, shown with the same test. There Pitu does not see when bytes wait, because hyper owns the connection. So its socket now reports each write that the application did not take, and the clock stops in the same way ([#98](https://github.com/sokmo-io/pitu/issues/98)). One test runs both clients through the same five cases. A visitor who really sends nothing is still cut off after 20 seconds.
 
 #### The clients again, with nginx
 
@@ -869,7 +869,104 @@ One of the three passes with 100 KB over HTTP/2 took more than hyper. At rest bo
 
 22 of 716 runs do not count. What [limits the first comparison](#trust-in-the-comparison-of-the-clients) limits this one too, and 10 rounds are fewer than 16.
 
+#### Small answers over HTTP/1.1
+
+The case that missed the limit: 1 KB, HTTP/1.1, 16 connections. 24 December 2026, on the same server. The [raw output](../../bench/results/2026-12-24-pitu-http-default) has every run, and [`trials.txt`](../../bench/results/2026-12-24-pitu-http-default/trials.txt) says which file is which.
+
+**It was not chance.** Two more duels of 40 rounds gave the code of that day 97.4% (94.3–99.5) and 95.9% (94.1–99.8) of hyper's requests. The 101.1% of the 40 rounds above was the lucky number, not the 96.4%.
+
+Both clients make the same four system calls for a request: two reads, a write to the application and a write to the visitor. `pitu-http` needs 10% fewer instructions of its own (50,300 against 56,000 for each request). It lost that again in the kernel, because its writes woke the application more often. A wake-up is a signal from one processor to the other:
+
+| For each request | hyper | `pitu-http` before | Turn before the request | Turn before the answer | Both turns |
+| --- | --- | --- | --- | --- | --- |
+| Signals to the processor of the application | 0.33 | 0.57 | 0.48 | 0.46 | **0.33** |
+| Processor time in interrupts, µs | 9.7 | 11.2 | 10.8 | 10.6 | **9.6** |
+
+hyper hands a request to a second task, and an answer back to the first. So it first prepares all requests that arrived together, and then writes them one right after the other. The application wakes up once and finds several. `pitu-http` read, prepared and wrote one request at a time, and the application fell asleep in between.
+
+Now a request lets the others that are ready go first, once before it is written and once before it is answered. There is still no second task and no copy. With it, a request that is only a head leaves with a plain write and not with a list of buffers.
+
+| 1 KB, HTTP/1.1, 16 connections, 40 rounds, in percent | Requests, to hyper | Requests, to `pitu-http` before | p99, to before |
+| --- | --- | --- | --- |
+| Plain write alone | 98.0 (96.1–101.4) | 102.4 (98.9–106.9) | 98.4 (94.5–100.0) |
+| Both turns alone | 100.4 (97.3–104.8) | 103.9 (97.9–107.4) | 97.2 (94.7–100.0) |
+| **Both together** | **105.5** (102.9–108.1) | **109.4** (104.4–113.0) | 95.4 (92.6–97.5) |
+| Both together, again, at another place in the order | 103.1 (101.6–106.0) | 107.9 (103.2–110.4) | 98.8 (97.1–101.2) |
+
+- Each of the two changes alone is not proven: the range contains 100%. Only together they are clearly better, and only that was kept.
+- **With 1,000 connections the same turns cost a lot**: `pitu-http` had 86% (81.5–89.9) of its own requests without them over HTTP/2, and 87% (77.6–88.4) over HTTP/1.1. A request then waits behind hundreds of others, and what it needs has left the cache of the processor. The application has enough to do and does not sleep, so there is no signal to save.
+- To let only 16 or 32 requests wait at a time was no way out. They wait while all others pass them: with 32, p99 over HTTP/1.1 rose from 79% of hyper's to 111% (105–119).
+- Over HTTP/2 the requests of a connection arrive together anyway, and turns only cost: 140% of hyper's requests without, 122% to 132% with them (8 × 8).
+
+So requests take turns only over HTTP/1.1, and only while there are at most 128 client connections for each core. These 12 rounds chose the number:
+
+| 1 KB, HTTP/1.1, connections | 16 | 32 | 64 | 128 | 256 |
+| --- | --- | --- | --- | --- | --- |
+| Without turns, in percent of hyper | 103.2 | 105.0 | 108.8 | 112.6 | 113.5 |
+| With turns | **106.1** | **110.0** | **113.8** | **118.7** | 109.7 |
+
+A connection without a request counts too. A server with many quiet connections and a few busy ones therefore does not take turns, and works as before.
+
+Four other ideas were not kept: a turn only before the request (97.2% of hyper, 96.0–103.9), one timer for each connection in place of one for each request (96.0%, 90.3–98.6), an answer that arrived whole as one piece (97.3%, 95.9–108.9), and turns with `yield_now` of tokio, which also asks the kernel for news (97.6%, 96.3–101.4, with a p99 of 108.0%, 104.0–114.0). The first three had 15 rounds, the last one 12. An earlier trial of a turn before the request was not kept either. It had only one of the two turns.
+
+#### Uploads without a length
+
+An upload without a length goes to the application in chunks. `pitu-http` wrote each part as a chunk of its own, while [parts of an upload with a length](#why-uploads-over-http11-were-slower) already left together. Now both follow one rule, and the parts that leave together are one chunk.
+
+The first version collected 64 KiB. Over HTTP/1.1 that needed 105% to 107% of hyper's memory, because each further turn takes a part from the visitor that would not be in memory otherwise. To collect only 32 KiB helped there, and cost 5% to 7% over HTTP/2, where the parts are in memory already. So parts that are there leave together up to 64 KiB, and an upload waits for another turn only while it has less than 32 KiB:
+
+| Upload of 100 KB, 14 rounds, in percent of hyper | Requests, up to 64 KiB | Requests, now | Memory, up to 64 KiB | Memory, now |
+| --- | --- | --- | --- | --- |
+| HTTP/1.1, no length | 153.6 (143.7–159.9) | 150.2 (144.5–157.3) | 106.1 | **95.0** |
+| HTTP/1.1, with a length, 13 rounds | 117.2 (111.2–120.3) | 108.9 (98.6–116.7) | 98.1 | **83.0** |
+| HTTP/2, no length | 104.4 (99.9–109.0) | 99.2 (94.4–104.5) | 74.2 | 74.8 |
+| HTTP/2, with a length | 104.8 (94.7–108.7) | 107.1 (102.5–112.0) | 72.2 | 72.3 |
+
+Less memory has a price here: an upload with a length over HTTP/1.1 may be somewhat slower than before, though the ranges overlap.
+
+#### The run that decided
+
+24 December 2026, with everything above in it. The [plan](../../bench/results/2026-12-24-pitu-http-default/plan.md) was written first: 18 cases, 16 rounds, the limits of the RFC, and no case measured again afterwards. In percent of hyper:
+
+| Protocol | Case | Connections | Requests/s: hyper, pitu-http, nginx | Requests | p99 | Memory | nginx, requests |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| HTTP/2 | 1 KB | 1,000 × 1 | 9,058 · 12,434 · 10,872 | **134.8** (130.8–142.5) | 75.9 (71.3–79.5) | **55.9** | 121 |
+| HTTP/2 | 1 KB | 8 × 8 | 22,134 · 30,510 · 20,181 | 136.3 (131.3–140.3) | 73.5 (72.7–77.9) | 65.3 | 90 |
+| HTTP/2 | 100 KB | 8 × 8 | 3,840 · 3,998 · 2,842 | 105.8 (102.5–108.9) | 97.8 (94.4–101.2) | 79.7 | 74 |
+| HTTP/2 | 100 KB | 1,000 × 1 | 3,161 · 3,283 · 3,062 | 105.9 (99.6–111.4) | 100.0 (93.3–103.5) | 66.6 | 96 |
+| HTTP/1.1 | 1 KB | 16 | 20,542 · 21,626 · 18,818 | **105.4** (101.8–108.8) | 96.2 (94.7–102.1) | 95.3 | 91 |
+| HTTP/1.1 | 1 KB | 1,000 | 10,234 · 13,216 · 12,310 | 128.0 (125.0–139.0) | 69.4 (67.8–73.0) | 43.8 | 123 |
+| HTTP/1.1 | 100 KB | 16 | 5,491 · 5,666 · 4,269 | 105.2 (100.9–110.5) | 98.6 (92.6–110.6) | 63.3 | 81 |
+| HTTP/1.1 | 100 KB | 1,000 | 4,434 · 4,976 · 3,399 | 111.9 (109.6–119.8) | 93.2 (81.2–98.3) | 13.9 | 76 |
+| HTTP/1.1 | Upload of 100 KB | 16 | 4,134 · 4,412 · 2,102 | 110.3 (105.0–117.5) | 91.3 (88.9–101.1) | 80.0 | 51 |
+| HTTP/2 | Upload of 100 KB | 8 × 8 | 4,577 · 4,634 · 2,394 | 101.9 (100.6–106.8) | 94.7 (89.3–99.5) | 73.3 | 53 |
+| HTTP/1.1 | Upload of 100 KB, no length | 16 | 2,848 · 4,468 · 2,225 | **153.0** (147.7–160.1) | 69.8 (68.0–73.1) | 96.4 | 72 |
+| HTTP/2 | Upload of 100 KB, no length | 8 × 8 | 4,635 · 4,814 · 2,554 | 107.4 (102.4–112.3) | 96.0 (88.2–109.0) | 81.3 | 54 |
+| HTTP/1.1 | The application closes each time | 16 | 6,782 · 7,662 · 7,063 | 113.2 (110.1–114.1) | 94.0 (91.3–97.3) | 95.2 | 105 |
+| HTTP/2 | The application closes each time | 8 × 8 | 7,009 · 8,088 · 7,218 | 114.3 (110.3–118.0) | 97.9 (92.9–100.0) | 70.2 | 99 |
+
+At a fixed rate:
+
+| Protocol | Case | Connections | Requests/s | p99: hyper, pitu-http | p99 | Memory: hyper, pitu-http | Memory |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| HTTP/1.1 | 1 KB | 16 | 5,000 | 0.9, 0.9 ms | 89.3 (83.5–100.0) | 4.5, 4.0 MiB | 88.9 (87.8–90.9) |
+| HTTP/2 | 1 KB | 1,000 × 1 | 4,000 | 1.6, 0.9 ms | 64.8 (36.7–83.3) | 40.5, 32.8 MiB | 75.3 (62.4–100.0) |
+| HTTP/2 | 100 KB | 8 × 8 | 1,000 | 1.4, 2.4 ms | 100.0 (97.7–169.2) | 4.5, 5.3 MiB | **117.4** (113.0–118.7) |
+| HTTP/1.1 | Upload of 100 KB | 16 | 1,500 | 1.4, 1.3 ms | 90.7 (87.4–95.5) | 4.8, 4.5 MiB | 91.9 (89.8–93.8) |
+
+- **17 of 18 cases are within the limits, and one is not.** 100 KB over HTTP/2 at 1,000 requests a second takes 17% more memory, and 5% is the limit. That is 0.8 MiB. **So hyper stays the default.**
+- In all three runs `pitu-http` needs about the same there: 4.9 to 5.4 MiB. hyper moves between 4.1 and 5.7 MiB, also within one run, and was mostly low in this one. The two runs before had 105.1% and 103.1%.
+- The p99 of the same case is only just within its limit. Its middle ratio is exactly 100, but the range reaches to 169.
+- 1 KB over HTTP/1.1 with 16 connections, which missed the limit before, is 5.4% faster than hyper.
+- At full load `pitu-http` answers more requests than hyper in all 14 cases. Only with 100 KB to 1,000 connections over HTTP/2 does the range contain 100. nginx answers fewer than `pitu-http` in all 14.
+- Three passes of `memory.py` with 1,000 connections at full load say the same about memory (hyper, `pitu-http`, middle of three): 63.9 and 38.4 MiB with 1 KB over HTTP/2, 130.0 and 109.2 MiB with 100 KB over HTTP/2, 57.8 and 28.7 MiB with 1 KB over HTTP/1.1, 220.8 and 31.5 MiB with 100 KB over HTTP/1.1. With 1,000 quiet connections, in one pass, both need about the same: 14.6 and 14.7 MiB over HTTP/1.1, 31.4 and 30.5 MiB over HTTP/2.
+- 0 of 414,171 answers were wrong, with a reload each second, 207,232 of them through `pitu-http`. 27 of 827 runs do not count.
+- The program did not have the [engine for visitors](../rfcs/0007-http1-for-visitors.md) yet, which joined Pitu on the same day behind a setting. The next full run measures both together.
+- The server was slower that evening than the evening before, for all three. Only ratios of neighbours can be compared between the runs.
+
 #### Trust in the comparison of the clients
+
+- **The ranges of the memory are too narrow.** Both programs run through all rounds of a case without a restart. For speed the rounds are separate samples, for memory they are one pair of processes that is looked at 16 times. A next plan should start both again for each round where it decides about memory.
 
 - One small, shared server without a network between the machines, and one processor for Pitu. Several cores are not measured.
 - 65 of the 603 runs do not count, because other machines took too much of a processor. Each was repeated, but four places in the runs at a fixed rate stayed without a good run.

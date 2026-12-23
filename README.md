@@ -56,7 +56,7 @@ flowchart LR
     route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-hyper talks to the application by default. `pitu-http` does it with [one setting](docs/configuration.md#the-client-for-applications), and becomes the default when no case is clearly slower. The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
+hyper talks to the application by default. `pitu-http` does it with [one setting](docs/configuration.md#the-client-for-applications), and becomes the default when every case is within the [limits](docs/rfcs/0003-pitu-http.md#when-a-part-is-kept). The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
 
 ## Status
 
@@ -110,7 +110,7 @@ Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, a
 | 3. HTTP/2 server | Frames, header compression and flow control | [Designed](docs/rfcs/0005-http2-for-visitors.md). Frames and headers are written ([#101](https://github.com/sokmo-io/pitu/issues/101)) |
 | 4. HTTP/3 server | The same over QUIC, with a library for QUIC itself | [Designed](docs/rfcs/0006-http3.md). Frames and headers are written ([#24](https://github.com/sokmo-io/pitu/issues/24)) |
 
-A part stays only if it is measured to be worth it: at least 10% more requests or 20% less memory in its main case, and no other case clearly worse. In its main case the client answers 31% more requests with 49% less memory, and the others are faster or about level. One of 16 cases [missed the limit](docs/rfcs/0003-pitu-http.md#result-for-part-1) by 0.6 points, so hyper stays the default for now. Encryption stays with [rustls](https://github.com/rustls/rustls) and sockets with [tokio](https://tokio.rs). [RFC 0003](docs/rfcs/0003-pitu-http.md) has the design, the limits and the tests each part must pass.
+A part stays only if it is measured to be worth it: at least 10% more requests or 20% less memory in its main case, and no other case clearly worse. In its main case the client answers 35% more requests with 44% less memory, and it answers more than hyper in all other cases at full load. One of 18 cases [missed a limit](docs/rfcs/0003-pitu-http.md#result-for-part-1): it needs 0.8 MiB more memory with a few large answers a second. So hyper stays the default for now. Encryption stays with [rustls](https://github.com/rustls/rustls) and sockets with [tokio](https://tokio.rs). [RFC 0003](docs/rfcs/0003-pitu-http.md) has the design, the limits and the tests each part must pass.
 
 ## Try it
 
