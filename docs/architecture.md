@@ -72,9 +72,13 @@ does no input or output and does not depend on the engine.
 | A `Content-Length` above the limit of the site | 413 |
 
 Over HTTP/1.1 the connection closes after a refused request. Over HTTP/2 it stays
-open, because the frames show where a request ends. An engine may settle some of
-these cases before Pitu sees them. The plan records what hyper does over
-[HTTP/1.1](plans/phase-1.md#raw-socket-cases) and
+open, because the frames show where a request ends.
+
+The engine that reads the request settles some of these cases before Pitu sees
+them. hyper does so today: equal repeated lengths count as one, and with
+`Transfer-Encoding: chunked` it reads the chunks, drops the length and closes the
+connection after the answer. The application always gets one clear length. The
+plan records every case over [HTTP/1.1](plans/phase-1.md#raw-socket-cases) and
 [HTTP/2](plans/phase-1.md#http2-cases).
 
 For an accepted request, Pitu removes hop-by-hop headers and everything the
@@ -448,7 +452,7 @@ weight as busy ones.
   must verify port ownership before requesting a switch. Certificate keys are
   in `/var/lib/pitu/certs` and `/var/lib/pitu/acme`, outside site directories. Pitu refuses a key that other
   users can use, and no message contains any part of one.
-- **Rust code.** Both crates inherit `unsafe_code = "forbid"`. This covers
+- **Rust code.** Every crate inherits `unsafe_code = "forbid"`. This covers
   Pitu's own code. Dependencies need separate review and advisory checks.
 
 See [RFC 0001](rfcs/0001-pitu.md) for the alternatives, rollout criteria
