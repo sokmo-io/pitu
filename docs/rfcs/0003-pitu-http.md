@@ -101,7 +101,7 @@ Measured on 23 December 2026, the same program with each value of `application_c
 
 **So hyper stays the default.** One case missed the limit by 0.6 points in the run that was to decide. The 40 rounds after it made chance look likely, but a rule that is measured again until it fits is no rule. It was not chance: [two longer runs](../research/engine-prototypes.md#small-answers-over-http11) later gave the same code 97% and 96%. The next change of `pitu-http` that can make a request faster or slower brings the next full run, and that one decides.
 
-**The run that decided**, on 24 December 2026. [Small answers](../research/engine-prototypes.md#small-answers-over-http11) and [uploads without a length](../research/engine-prototypes.md#uploads-without-a-length) were improved before. The [plan](../../bench/results/2026-12-24-pitu-http-default/plan.md) said that this one run decides, and that no case is measured again. [All numbers](../research/engine-prototypes.md#the-run-that-decided):
+**The first deciding run**, on 24 December 2026. [Small answers](../research/engine-prototypes.md#small-answers-over-http11) and [uploads without a length](../research/engine-prototypes.md#uploads-without-a-length) were improved before. The [plan](../../bench/results/2026-12-24-pitu-http-default/plan.md) said that this one run decides, and that no case is measured again. [All numbers](../research/engine-prototypes.md#the-first-deciding-run):
 
 | What the rule asks | Measured | |
 | --- | --- | --- |
@@ -112,6 +112,18 @@ Measured on 23 December 2026, the same program with each value of `application_c
 | 100 KB over HTTP/2 not slower | 5.8% and 5.9% faster | Met |
 
 **So hyper stays the default.** One of 18 cases is outside, and a limit that gives way when only little is missing is none. What is left to do is to need less memory when a few large answers are on their way. The next full run comes after that.
+
+**The second deciding run**, later on the same day. The [cause](../research/engine-prototypes.md#a-few-large-answers-over-http2) was found and removed: a buffer on the way to the visitor grew to twice of what it may hold. The [plan](../../bench/results/2026-12-24-pitu-http-default-2/plan.md) has the same cases and limits, and every server starts again before each run. No case was measured again. [All numbers](../research/engine-prototypes.md#the-second-deciding-run):
+
+| What the rule asks | Measured | |
+| --- | --- | --- |
+| 10% more requests or 20% less memory in the main case | 32% more requests, 42% less memory | Met |
+| No other case more than 3% slower | 100 KB over HTTP/1.1 with 16 connections: 0.9% slower, range 7.6% slower to 10.5% faster. The other 12 at full load answer 5% to 54% more, three of them with a range that contains 100%. At a fixed rate both answer the same number | Met |
+| No other case with more than 5% more memory | Every case needs less, by 3.5% to 85% | Met |
+| p99 not higher | No clear difference or lower. The highest is 102.1% with a range of 98.5% to 108.1%, in the case above | Met |
+| 100 KB over HTTP/2 not slower | 5.6% and 15.5% faster | Met |
+
+**All 18 cases are within the limits, so `pitu-http` can become the default.** hyper stays available for two releases.
 
 In the first comparison nginx did not run beside the two, as the rule describes, because the time was used for more rounds. It does not change the decision, which compares Pitu with itself.
 
@@ -133,5 +145,5 @@ In the first comparison nginx did not run beside the two, as the rule describes,
 2. The parser for answers, with its tests and fuzz targets, without using it in Pitu. **Done.**
 3. The connection and the list of open connections, tested against an application that breaks the rules on purpose. **Done.**
 4. Pitu can use it with the setting [`application_client`](../configuration.md#the-client-for-applications). hyper is still the default. **Done.**
-5. The full comparison, and the decision with the rule above. **Measured three times, hyper stays the default for now.** See [the result](#result-for-part-1).
-6. The default changes. hyper stays available for two releases. **Waits** until every case is within the limits in one full run.
+5. The full comparison, and the decision with the rule above. **Done.** Four full runs: the first three missed a limit, the last one met all. See [the result](#result-for-part-1).
+6. The default changes. hyper stays available for two releases. **Next.**

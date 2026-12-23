@@ -115,7 +115,7 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 | --- | --- |
 | `run.py` | Each server alone, started again for each run |
 | `report.py` | Medians of `run.py`, and ratios of runs that are neighbours |
-| `duel.py` | Small differences between builds or settings, which take turns every few seconds (A B B A) |
+| `duel.py` | Small differences between builds or settings, which take turns every few seconds (A B B A) and start again before each run |
 | `check.py` | Every byte of every answer and upload, while the configuration changes and clients leave |
 | `memory.py` | Memory of all processes: quiet, busy and slow connections, 400 sites, and one minute after the load |
 | `waves.py` | Whether memory grows when the same clients come again and again |
@@ -128,7 +128,7 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 - A run is repeated if the host gave more than 1.5% of the server's processor to other machines.
 - [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf), [`Caddyfile-https`](servers/Caddyfile-https) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
 
-The [comparison of the two clients](../docs/research/engine-prototypes.md#pitu-http-against-hyper) used `duel.py`, `check.py`, `memory.py` and `reload.py`. [`full.sh`](results/2026-12-24-pitu-http-default/full.sh) has the commands of the last run.
+The [comparison of the two clients](../docs/research/engine-prototypes.md#pitu-http-against-hyper) used `duel.py`, `check.py`, `memory.py` and `reload.py`. [`full.sh`](results/2026-12-24-pitu-http-default-2/full.sh) has the commands of the last run.
 
 ### PHP behind nginx and Apache
 
