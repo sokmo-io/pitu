@@ -21,7 +21,7 @@ use limits::{out_of_range, port};
 
 pub use acme::Acme;
 pub use error::{ConfigError, LoadError, Location};
-pub use limits::{Limits, Server};
+pub use limits::{ApplicationClient, Limits, Server};
 
 /// One complete configuration revision.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -422,6 +422,33 @@ mod tests {
             assert!(error.message().starts_with("Site 2: the id"), "{error}");
             assert!(error.message().ends_with("by site 1."), "{error}");
             assert_eq!(error.location().unwrap().line, line, "{error}");
+        }
+    }
+
+    #[test]
+    fn the_client_for_applications_is_hyper_unless_the_file_says_so() {
+        let site = "[[sites]]\nhost = 'example.com'\nport = 8001";
+        let with =
+            |name: &str| Config::parse(&format!("[server]\napplication_client = {name}\n{site}"));
+        let config = Config::parse(site).unwrap();
+        assert_eq!(config.server.application_client, ApplicationClient::Hyper);
+        assert_eq!(with("'hyper'").unwrap(), config);
+        // The key goes away again, so a file has it only if it matters.
+        let text = toml::to_string(&config).unwrap();
+        assert!(!text.contains("application_client"), "{text}");
+        let own = with("'pitu-http'").unwrap();
+        assert_eq!(own.server.application_client, ApplicationClient::PituHttp);
+        let text = toml::to_string(&own).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), own);
+        // A reload can go there and back.
+        assert!(config.check_reload(&own).is_ok() && own.check_reload(&config).is_ok());
+        for name in ["'Hyper'", "''", "'pitu_http'", "true"] {
+            let error = with(name).unwrap_err();
+            let location = Location {
+                line: 2,
+                column: 22,
+            };
+            assert_eq!(error.location(), Some(location), "{error}");
         }
     }
 

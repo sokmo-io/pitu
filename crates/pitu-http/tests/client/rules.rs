@@ -671,6 +671,16 @@ fn a_request_is_written_in_one_way_only() {
             "GET /a?b=c HTTP/1.1\r\nhost: example.com\r\nx-a: 1\r\nx-a: 2\r\n\r\n",
         ),
         (
+            // A query without a path, as `http://example.com?a` has it.
+            {
+                let mut request = build("GET", "/", &[host], "");
+                let url: http::Uri = "http://example.com?a".parse().unwrap();
+                *request.uri_mut() = url.path_and_query().unwrap().clone().into();
+                request
+            },
+            "GET /?a HTTP/1.1\r\nhost: example.com\r\n\r\n",
+        ),
+        (
             build("OPTIONS", "*", &[host], ""),
             "OPTIONS * HTTP/1.1\r\nhost: example.com\r\n\r\n",
         ),
@@ -685,6 +695,14 @@ fn a_request_is_written_in_one_way_only() {
         (
             build("POST", "/", &[host, ("Content-Length", "0")], ""),
             "POST / HTTP/1.1\r\nhost: example.com\r\ncontent-length: 0\r\n\r\n",
+        ),
+        (
+            build("PATCH", "/", &[host], ""),
+            "PATCH / HTTP/1.1\r\nhost: example.com\r\ncontent-length: 0\r\n\r\n",
+        ),
+        (
+            build("DELETE", "/", &[host], ""),
+            "DELETE / HTTP/1.1\r\nhost: example.com\r\n\r\n",
         ),
     ] {
         let (heard, error) = send(request);

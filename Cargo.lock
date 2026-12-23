@@ -1527,6 +1527,7 @@ dependencies = [
  "hyper-util",
  "pin-project-lite",
  "pitu-config",
+ "pitu-http",
  "rlimit",
  "rustls",
  "rustls-native-certs 0.8.5",

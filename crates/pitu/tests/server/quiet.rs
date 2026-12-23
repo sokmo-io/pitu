@@ -1,7 +1,6 @@
 //! Connections that wait after an answer without the memory of the engine, and
 //! TLS records that arrive in any shape.
 
-use std::fs;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
@@ -12,7 +11,7 @@ use rustls::ClientConnection;
 use rustls::version::{TLS12, TLS13};
 
 use crate::secure::{Certificates, Client, Tls};
-use crate::support::{App, PATIENCE, Proxy, Wire, eventually, get, site};
+use crate::support::{App, PATIENCE, Proxy, Wire, eventually, get, site, write_config};
 
 const SECOND: Duration = Duration::from_secs(1);
 /// Longer than a connection waits before it gives its memory back.
@@ -182,7 +181,7 @@ fn a_quiet_connection_follows_a_reload() {
     sleep(QUIET);
     let file = certificates.path().join("next.toml");
     let next = format!("[server]\nheader_kib = 8\n{}", site(new.port, ""));
-    fs::write(&file, next).unwrap();
+    write_config(&file, &next);
     proxy.live.reload(&file).unwrap();
     assert_eq!(wire.ask(get("/new")).0, 200);
     assert_eq!(old.requests(), ["GET /old"]);

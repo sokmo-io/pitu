@@ -110,7 +110,7 @@ impl Gateway {
             let origin = origin.clone();
             async move {
                 let watch = REQUEST.with(Arc::clone);
-                Ok::<_, Infallible>(gateway.answer(request, &origin.peer(), watch).await)
+                Ok::<_, Infallible>(gateway.answer(request, &origin.peer(), watch, None).await)
             }
         });
         let socket = Batch::new(Watched::new(stream, Arc::clone(&streams)));

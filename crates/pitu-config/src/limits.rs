@@ -24,6 +24,27 @@ const LEAST_CORES: usize = 8;
 /// A key, its value and the values it may have.
 type Number = (&'static str, u32, RangeInclusive<u32>);
 
+/// The code that sends requests to the applications.
+#[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApplicationClient {
+    /// The library that Pitu has used from the start.
+    #[default]
+    Hyper,
+    /// Pitu's own, which is new.
+    PituHttp,
+}
+
+impl ApplicationClient {
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde passes a reference"
+    )]
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Settings of the `[server]` table.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
@@ -48,6 +69,9 @@ pub struct Server {
     /// Time a connection stays open without a request.
     #[serde(deserialize_with = "number")]
     pub idle_seconds: u32,
+    /// For tests, until one of the two is gone. See RFC 0003.
+    #[serde(skip_serializing_if = "ApplicationClient::is_default")]
+    pub application_client: ApplicationClient,
 }
 
 impl Default for Server {
@@ -59,6 +83,7 @@ impl Default for Server {
             header_seconds: 10,
             header_kib: 32,
             idle_seconds: 60,
+            application_client: ApplicationClient::default(),
         }
     }
 }

@@ -14,14 +14,14 @@ use rustls::{
 };
 
 use crate::issue::{KINDS, issue};
-use crate::support::{Proxy, Socket, Wire};
+use crate::support::{Proxy, Socket, Wire, file};
 
 /// A folder with certificates for one test.
 pub struct Certificates(PathBuf);
 
 impl Certificates {
     pub fn new(test: &str) -> Self {
-        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{test}-certs"));
+        let path = file(&format!("{test}-certs"));
         // Left over from an earlier run of the same test.
         let _ = fs::remove_dir_all(&path);
         fs::create_dir(&path).unwrap();

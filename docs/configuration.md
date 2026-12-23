@@ -81,6 +81,7 @@ max_connections = 10000
 | `header_seconds` | 10 | 1 to 60 | Time to finish the TLS handshake, and then to send the request line and headers, each from the first byte | The connection closes |
 | `header_kib` | 32 | 8 to 256 | Size of the request line and headers together. There can be at most 100 headers. | 431 |
 | `idle_seconds` | 60 | 1 to 600 | Time a connection stays open without a request | The connection closes |
+| `application_client` | `"hyper"` | `"hyper"` or `"pitu-http"` | The code that sends requests to the applications. Temporary, see [below](#the-client-for-applications). | |
 
 **Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
 
@@ -91,6 +92,21 @@ pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the sys
 `pitu --check` does not look at this, because it may run on another machine or as another user.
 
 **CPU cores.** Pitu uses every core that the system gives it, and all limits hold for the whole server. There is no key for this. To use fewer cores, set `CPUAffinity` or `CPUQuota` in systemd. [How cores share the work](architecture.md#cores) is in the architecture notes.
+
+### The client for applications
+
+`application_client` is **temporary and for tests**. `"pitu-http"` sends the requests to your applications with Pitu's [own code](rfcs/0003-pitu-http.md) in place of the library hyper. To go back, remove the line or write `"hyper"`, and reload. The setting goes away when one of the two does.
+
+Your sites should work the same with both. These are the differences on purpose:
+
+| | `"hyper"` | `"pitu-http"` |
+| --- | --- | --- |
+| WebSockets | Not yet: the application gets a normal request | Work, and close after `stream_idle_seconds` without a byte |
+| Unused connections to applications | `max_connections` for all cores together | An equal share of `max_connections` for each core, at least 4 |
+| Unused connections to a port that no site has any more | Close within 35 seconds | Close within 5 seconds after a reload |
+| After an answer to `HEAD`, or a 304, that names a length | The connection to the application is used again | The connection closes, because some applications send a body there by mistake |
+
+When Pitu stops, an open WebSocket closes only at the end of the time that open requests get.
 
 ## HTTPS
 
@@ -227,6 +243,7 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
 - A new or changed site gets its certificate after the reload, without another signal.
 - If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked.
+- `application_client` counts from the next request on. Unused connections of the other one close within 35 seconds.
 - The addresses in `http` and `https` cannot change. Pitu refuses such a file and asks for a restart.
 - If anything is wrong in the file, nothing changes and the previous version stays active.
 
