@@ -35,7 +35,7 @@ port = 8002
 ### Rules
 
 - A name belongs to one site. Aliases and the names in `redirect_from` count too, and upper and lower case are the same.
-- An `id` uses lower-case letters, digits, hyphens and dots. No two sites have the same one, also when it comes from `host`.
+- An `id` uses lower-case letters, digits, hyphens and dots, at most 245. A `host` that is longer needs one. No two sites have the same one, also when it comes from `host`.
 - A name uses letters, digits, hyphens and dots. Write an international name in its `xn--` form. IP addresses and wildcards are not accepted.
 - The application must be on the same machine. There is no setting for another address.
 - An unknown key is an error, so a spelling mistake never goes unnoticed.
@@ -76,13 +76,21 @@ max_connections = 10000
 | Key | Default | Range | Meaning | When it is reached |
 | --- | --- | --- | --- | --- |
 | `http` | `["[::]:80"]` | 1 to 16 addresses | Where Pitu listens without TLS. `[::]` also accepts IPv4. | |
-| `https` | `["[::]:443"]` | 1 to 16 addresses | Where Pitu listens with TLS. An address cannot be in both lists. | |
+| `https` | `["[::]:443"]` | 1 to 16 addresses | Where Pitu listens with TLS | |
 | `max_connections` | 10,000 | 1 to 1,000,000 | Client connections in total, and open requests in total | 503, and the connection closes. A connection above the cap on an `https` address closes without an answer. |
 | `header_seconds` | 10 | 1 to 60 | Time to finish the TLS handshake, and then to send the request line and headers, each from the first byte | The connection closes |
 | `header_kib` | 32 | 8 to 256 | Size of the request line and headers together. There can be at most 100 headers. | 431 |
 | `idle_seconds` | 60 | 1 to 600 | Time a connection stays open without a request | The connection closes |
 | `application_client` | `"pitu-http"` | `"pitu-http"` or `"hyper"` | The code that sends requests to the applications. Temporary, see [below](#the-client-for-applications). | |
 | `visitor_engine` | `"hyper"` | `"hyper"` or `"pitu-http"` | The code that reads the requests of visitors. Temporary, see [below](#the-engine-for-visitors). | |
+
+**Addresses.** Each address and port can be there once, in one of the two lists. `0.0.0.0` receives the connections for every IPv4 address and `[::]` those for every address, so Pitu refuses another address with the same port beside them. `[::]:80` is enough for IPv4 and IPv6, unless `net.ipv6.bindv6only` is 1 on a Linux system. Then it receives IPv6 only.
+
+A site cannot have a port on which Pitu itself receives connections for `127.0.0.1`, or it would send each request back to itself:
+
+```text
+pitu.toml:3:8: Site 1: "example.com" cannot use port 80, because Pitu itself listens on [::]:80. Write the port of the application.
+```
 
 **Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
 
@@ -262,7 +270,7 @@ A number outside its range is an error too, and the message names the range:
 pitu.toml:5:12: Site 1: body_mib must be from 1 to 10240.
 ```
 
-The check also looks at the [certificates](#https). It prints every problem with them as an error message, but the exit code stays 0, because the file is valid and the other sites work. A certificate that has expired, or is not valid yet, is one of them. The check does not contact applications or an issuer, and does not look at DNS. With `[acme]`, a site that has no certificate yet is not a problem.
+The check also looks at the [certificates](#https). It prints every problem with them as an error message, but the exit code stays 0, because the file is valid and the other sites work. A certificate that has expired, or is not valid yet, is one of them. So is a file for `directory_ca` that is missing or holds no certificate. The check does not contact applications or an issuer, and does not look at DNS. With `[acme]`, a site that has no certificate yet is not a problem.
 
 ## Reloading
 
@@ -296,7 +304,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 | `--listen <address>` | Serves plain HTTP on this address |
 | `--listen-https <address>` | Serves HTTPS on this address |
 
-With `--listen` or `--listen-https`, Pitu uses no address from the file. With only `--listen` there is no HTTPS, and Pitu reads and requests no certificates.
+With `--listen` or `--listen-https`, Pitu uses no address from the file. The same [rules](#server) hold for the addresses in use, at the start and with each reload. `--check` looks at those in the file. With only `--listen` there is no HTTPS, and Pitu reads and requests no certificates.
 
 | Exit code | Meaning |
 | --- | --- |

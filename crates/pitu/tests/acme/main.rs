@@ -355,6 +355,23 @@ fn an_issuer_can_refuse_nonces_forget_accounts_and_dislike_a_field() {
 }
 
 #[test]
+fn the_longest_id_can_be_saved() {
+    let setup = Setup::new("long-id");
+    let file = Path::new(env!("CARGO_TARGET_TMPDIR")).join("long-id-acme.toml");
+    setup.reload();
+    let text = fs::read_to_string(file).unwrap();
+    let with =
+        |length: usize| text.replace("id = 'shop'", &format!("id = '{}'", "a".repeat(length)));
+    // Its files could not be written, so nobody may choose it.
+    assert!(pitu::config::Config::parse(&with(246)).is_err());
+    setup.set_config(&with(245));
+    setup.reload();
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    assert!(setup.secured(SHOP).is_ok());
+}
+
+#[test]
 fn many_sites_share_one_account_and_a_new_site_needs_only_a_reload() {
     let setup = Setup::with_sites("many", 6);
     let _manager = setup.start();

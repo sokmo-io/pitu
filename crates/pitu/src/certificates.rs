@@ -24,7 +24,7 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::server::ParsedCertificate;
 use rustls::sign::CertifiedKey;
-use rustls::{Error, InconsistentKeys};
+use rustls::{Error, InconsistentKeys, RootCertStore};
 
 use crate::acme;
 use crate::config::{Config, Site};
@@ -75,6 +75,19 @@ impl Folder {
                 path: self.path.clone(),
                 fault: Fault::Unreadable(kind),
             });
+        }
+        let authorities_file = config
+            .acme
+            .as_ref()
+            .and_then(|acme| acme.directory_ca.as_ref());
+        if let Some(path) = authorities_file {
+            if let Err(fault) = authorities(path) {
+                problems.push(Problem {
+                    subject: Subject::Directory,
+                    path: path.clone(),
+                    fault,
+                });
+            }
         }
         for site in &config.sites {
             let read = missing.is_none();
@@ -291,6 +304,19 @@ pub(crate) fn chain(text: &[u8]) -> Result<Vec<CertificateDer<'static>>, Fault> 
     Ok(chain)
 }
 
+/// The authorities in the PEM file of the `directory_ca` setting. There is at least one.
+pub(crate) fn authorities(path: &Path) -> Result<RootCertStore, Fault> {
+    let text = read(path, false)?;
+    let found: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(&text).collect();
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(found.map_err(|_| Fault::NoCertificate)?);
+    if roots.is_empty() {
+        Err(Fault::NoCertificate)
+    } else {
+        Ok(roots)
+    }
+}
+
 fn private_key(text: &[u8]) -> Result<PrivateKeyDer<'static>, Fault> {
     let mut keys = PrivateKeyDer::pem_slice_iter(text);
     match (keys.next(), keys.next()) {
@@ -361,6 +387,8 @@ pub struct Problem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Subject {
     AllSites,
+    /// The file with the authority of a test issuer.
+    Directory,
     NoHttps(String),
     KeepsLast(String),
     Names(String, Vec<String>),
@@ -388,6 +416,9 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.subject {
             Subject::AllSites => f.write_str("No certificate was read")?,
+            Subject::Directory => {
+                f.write_str("No certificate can be requested: directory_ca")?;
+            }
             Subject::NoHttps(id) => write!(f, "Site {id} has no HTTPS")?,
             Subject::KeepsLast(id) => write!(f, "Site {id} keeps its last certificate")?,
             Subject::OutOfDate(id) => {

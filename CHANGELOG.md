@@ -66,6 +66,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The end of a chunked request body counts as its end over HTTP/1.1. Before, such a connection kept the memory of the engine while it was unused, and a stop waited 5 seconds for it.
 - A connection to an application that stopped reading a request body ends with the request. Before, it stayed open until the application closed it, and an HTTP/1.1 client kept its connection too.
 - A reload no longer replaces a valid certificate with one that has expired or is not valid yet. The site keeps the valid one, and the message says so. Before, browsers refused the site until the files were right ([#124](https://github.com/sokmo-io/pitu/issues/124)).
+- Pitu refuses a site with a port on which it listens itself, in the file and with `--listen` or `--listen-https`. Before, one request to such a site could take all connections of the server ([#127](https://github.com/sokmo-io/pitu/issues/127)).
+- `pitu --check` refuses two addresses of which one receives the connections for the other, such as `[::]:80` and `127.0.0.1:80`. Before, it called the file valid and Pitu could not start with it on Linux ([#142](https://github.com/sokmo-io/pitu/issues/142)).
+- The check reports a `directory_ca` that cannot be used.
+- An `id` has at most 245 characters. Pitu could not save a certificate for a longer one.
 
 ### Docs
 

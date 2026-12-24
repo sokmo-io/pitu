@@ -4,7 +4,7 @@
 //! these checks. Each function panics when an invariant is broken.
 
 use std::collections::HashSet;
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::LazyLock;
 
 use http::request::Parts;
@@ -321,11 +321,21 @@ pub fn check_config(input: &str) -> bool {
     assert!((1..=1_000_000).contains(&server.connections()));
     assert!((1..=16).contains(&server.http.len()));
     assert!((1..=16).contains(&server.https.len()));
-    assert!(
-        server
-            .https
-            .iter()
-            .all(|https| !server.http.contains(https))
-    );
+    // Each address can be opened, and no site gets its own requests back.
+    let addresses: Vec<_> = server.http.iter().chain(&server.https).collect();
+    for (index, address) in addresses.iter().enumerate() {
+        let same_port = |other: &&&SocketAddr| other.port() == address.port();
+        let takes_all = address.ip().is_unspecified() && address.is_ipv6();
+        let others = addresses[..index].iter().chain(&addresses[index + 1..]);
+        assert!(
+            others
+                .filter(same_port)
+                .all(|other| !takes_all && other != address)
+        );
+        let local = address.ip().to_canonical();
+        let receives = local.is_unspecified() && (local.is_ipv4() || takes_all)
+            || local == IpAddr::from(Ipv4Addr::LOCALHOST);
+        assert!(!receives || config.sites.iter().all(|site| site.port != address.port()));
+    }
     true
 }

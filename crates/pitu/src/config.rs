@@ -4,5 +4,5 @@
 
 pub use pitu_config::{
     Acme, ApplicationClient, Config, ConfigError, Limits, LoadError, Location, Server, Site,
-    VisitorEngine,
+    VisitorEngine, check_overlap,
 };

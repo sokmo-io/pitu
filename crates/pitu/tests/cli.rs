@@ -61,6 +61,31 @@ fn the_check_reports_certificates_and_still_succeeds() {
 }
 
 #[test]
+fn the_check_looks_at_the_authority_of_a_test_issuer() {
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-authority");
+    let _ = std::fs::create_dir(folder);
+    std::fs::write(format!("{folder}/broken.pem"), "nonsense").unwrap();
+    for (name, reason) in [
+        ("none.pem", "it does not exist"),
+        ("broken.pem", "there is no valid PEM certificate in it"),
+        ("", "this is not a file"),
+    ] {
+        let config = format!("{folder}/pitu.toml");
+        let content = format!(
+            "[acme]\nstorage = '{folder}/acme'\ndirectory_ca = '{folder}/{name}'\n\
+             [[sites]]\nhost = 'example.com'\nport = 8001\n"
+        );
+        std::fs::write(&config, content).unwrap();
+        let output = run(&["--check", &config, "--certificates", folder]);
+        // Certificates are no reason to refuse a file.
+        assert!(output.status.success());
+        let expected =
+            format!("No certificate can be requested: directory_ca: {folder}/{name}: {reason}\n");
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
+    }
+}
+
+#[test]
 fn options_need_a_value_and_appear_once() {
     let file = "../../examples/pitu.toml";
     for arguments in [
