@@ -10,18 +10,23 @@ mod limits;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Read};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use toml::de::DeTable;
 
-use limits::{out_of_range, port};
+use limits::{conflict, out_of_range, port, takes_in};
 
 pub use acme::Acme;
 pub use error::{ConfigError, LoadError, Location};
 pub use limits::{ApplicationClient, Limits, Server, VisitorEngine};
+
+/// Far more than a configuration needs. This only keeps a wrong file out of memory.
+const MOST_MIB: u64 = 16;
 
 /// One complete configuration revision.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -82,25 +87,59 @@ impl Site {
 }
 
 impl Config {
-    /// Read and validate a configuration file.
+    /// Read and validate a configuration file, with the addresses in it.
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be read or its content is invalid.
+    /// Returns an error if this is not a plain file of at most 16 MiB, if it cannot be
+    /// read or if its content is invalid.
     pub fn load(path: &Path) -> Result<Self, LoadError> {
-        let input = fs::read_to_string(path).map_err(|error| LoadError::read(path, error))?;
-        Self::parse(&input).map_err(|error| LoadError::config(path, error))
+        Self::load_from(path, false, None)
     }
 
-    /// Read and validate a complete TOML document.
+    /// The same for a server that listens on `open`, whatever addresses the file has.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this is not a plain file of at most 16 MiB, if it cannot be
+    /// read or if its content is invalid.
+    pub fn load_for(path: &Path, open: &[SocketAddr]) -> Result<Self, LoadError> {
+        Self::load_from(path, false, Some(open))
+    }
+
+    /// The same as [`Config::load`], but the text can also come from a pipe such as
+    /// `/dev/stdin`. This waits for whoever writes to it, so a server must not use it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there are more than 16 MiB, if they cannot be read or if the
+    /// content is invalid.
+    pub fn load_or_wait(path: &Path) -> Result<Self, LoadError> {
+        Self::load_from(path, true, None)
+    }
+
+    fn load_from(path: &Path, pipes: bool, open: Option<&[SocketAddr]>) -> Result<Self, LoadError> {
+        let input = read(path, pipes).map_err(|error| LoadError::read(path, error))?;
+        Self::parse_for(&input, open).map_err(|error| LoadError::config(path, error))
+    }
+
+    /// Read and validate a complete TOML document, with the addresses in it.
     ///
     /// # Errors
     ///
     /// Returns the first syntax or validation error, with its location.
     pub fn parse(input: &str) -> Result<Self, ConfigError> {
+        Self::parse_for(input, None)
+    }
+
+    fn parse_for(input: &str, open: Option<&[SocketAddr]>) -> Result<Self, ConfigError> {
         let config: Self =
             toml::from_str(input).map_err(|error| ConfigError::from_toml(input, &error))?;
-        match config.check() {
+        let checked = config.check().and_then(|()| match open {
+            Some(open) => config.check_ports(open),
+            None => config.check_addresses(),
+        });
+        match checked {
             Ok(()) => Ok(config),
             Err(invalid) => {
                 let location = invalid.key.locate(input);
@@ -109,7 +148,8 @@ impl Config {
         }
     }
 
-    /// Check every number and ensure every name has one unambiguous route.
+    /// Check every number and ensure every name has one unambiguous route. This does not
+    /// look at the addresses, because a server can have others.
     ///
     /// # Errors
     ///
@@ -142,6 +182,46 @@ impl Config {
                      the new ones."
                 );
                 return Err(ConfigError::new(message, None));
+            }
+        }
+        Ok(())
+    }
+
+    /// Check that no site points at a server that listens on `open`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error that names the site and the address.
+    pub fn check_open(&self, open: &[SocketAddr]) -> Result<(), ConfigError> {
+        self.check_ports(open)
+            .map_err(|invalid| ConfigError::new(invalid.message, None))
+    }
+
+    /// Whether the addresses in the file can be used.
+    fn check_addresses(&self) -> Result<(), Invalid> {
+        let Server { http, https, .. } = &self.server;
+        if let Some((key, problem)) = conflict(http, https) {
+            let message = format!("[server]: {problem}");
+            return Err(Invalid { key, message });
+        }
+        self.check_ports(&[&http[..], https].concat())
+    }
+
+    /// A site on a port of Pitu itself would get each request back, again and again,
+    /// until no connection is left for the other sites.
+    fn check_ports(&self, open: &[SocketAddr]) -> Result<(), Invalid> {
+        for (index, site) in self.sites.iter().enumerate() {
+            let application = SocketAddr::from((Ipv4Addr::LOCALHOST, site.port));
+            let mut open = open.iter();
+            if let Some(address) = open.find(|address| takes_in(**address, application)) {
+                let (number, host, port) = (index + 1, &site.host, site.port);
+                return Err(Invalid {
+                    key: Key::Site(index, Field::Port),
+                    message: format!(
+                        "Site {number}: {host:?} cannot use port {port}, because Pitu itself \
+                         listens on {address}. Write the port of the application."
+                    ),
+                });
             }
         }
         Ok(())
@@ -195,10 +275,17 @@ impl Config {
             let field = site.id.as_ref().map_or(Field::Host, |_| Field::Id);
             let id = site.id();
             if !valid_id(&id) {
-                let problem = format!(
-                    "{id:?} is not a valid id. Use 1 to {MAX_NAME} lower-case letters, digits, \
-                     hyphens and dots."
-                );
+                let problem = if site.id.is_some() {
+                    format!(
+                        "{id:?} is not a valid id. Use 1 to {MAX_ID} lower-case letters, \
+                         digits, hyphens and dots."
+                    )
+                } else {
+                    format!(
+                        "this host is too long to be the id of the site too. Set an id with at \
+                         most {MAX_ID} characters."
+                    )
+                };
                 return Err(invalid(field, problem));
             }
             if let Some(owner) = ids.insert(id.into_owned(), number) {
@@ -209,6 +296,53 @@ impl Config {
         }
         Ok(())
     }
+}
+
+/// Check that addresses which do not come from a file can be opened together.
+///
+/// # Errors
+///
+/// Returns an error that names the addresses.
+pub fn check_overlap(http: &[SocketAddr], https: &[SocketAddr]) -> Result<(), ConfigError> {
+    match conflict(http, https) {
+        Some((_, problem)) => Err(ConfigError::new(format!("Cannot listen: {problem}"), None)),
+        None => Ok(()),
+    }
+}
+
+/// Open a file for reading, but never wait for the other end of a pipe. Look at what was
+/// opened before you read from it, because another file can take the name at any time.
+///
+/// # Errors
+///
+/// Returns the error of the system.
+pub fn open_without_waiting(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    // This changes nothing for a plain file.
+    options.read(true).custom_flags(libc::O_NONBLOCK).open(path)
+}
+
+fn read(path: &Path, pipes: bool) -> io::Result<String> {
+    let file = if pipes {
+        File::open(path)?
+    } else {
+        let file = open_without_waiting(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "this is not a file",
+            ));
+        }
+        file
+    };
+    let most = MOST_MIB * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    let invalid = |problem: String| io::Error::new(ErrorKind::InvalidData, problem);
+    if u64::try_from(bytes.len()).map_or(true, |length| length > most) {
+        return Err(invalid(format!("the file is larger than {MOST_MIB} MiB")));
+    }
+    String::from_utf8(bytes).map_err(|_| invalid("the file is not valid UTF-8".into()))
 }
 
 /// A validation error and the key that caused it.
@@ -245,8 +379,12 @@ impl Key {
         let value = match *self {
             Self::Server(key) => document.get("server")?.get_ref().get(key)?,
             Self::Address(key, index) => {
-                let addresses = document.get("server")?.get_ref().get(key)?;
-                addresses.get_ref().get(index)?
+                let server = document.get("server")?;
+                match server.get_ref().get(key) {
+                    Some(addresses) => addresses.get_ref().get(index)?,
+                    // The default, which the file does not show.
+                    None => server,
+                }
             }
             Self::Acme(key) => document.get("acme")?.get_ref().get(key)?,
             Self::Sites => document.get("sites")?,
@@ -266,11 +404,14 @@ impl Key {
     }
 }
 
-/// The longest DNS name, and so the longest default id.
+/// The longest DNS name.
 const MAX_NAME: usize = 253;
+/// Pitu names files after the id. The longest is `.<id>.json.new`, and a file system
+/// allows 255 bytes.
+const MAX_ID: usize = 245;
 
 fn valid_id(id: &str) -> bool {
-    (1..=MAX_NAME).contains(&id.len())
+    (1..=MAX_ID).contains(&id.len())
         && id
             .bytes()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.'))
@@ -291,6 +432,8 @@ fn valid_host(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -405,7 +548,10 @@ mod tests {
         let named = Config::parse(&format!("{base}id = 'shop-1.eu'")).unwrap();
         assert_eq!(named.sites[0].id(), "shop-1.eu");
 
-        let long = "a".repeat(254);
+        // With its ending, the name of a file in the storage has at most 255 bytes.
+        let longest = "a".repeat(245);
+        assert!(Config::parse(&format!("{base}id = '{longest}'")).is_ok());
+        let long = "a".repeat(246);
         for id in ["", "Shop", "a b", "a_b", "a/b", "caf\u{e9}", "a\\nb", &long] {
             let error = Config::parse(&format!("{base}id = \"{id}\"")).unwrap_err();
             assert!(error.message().contains("not a valid id"), "{error}");
@@ -422,6 +568,55 @@ mod tests {
             assert!(error.message().starts_with("Site 2: the id"), "{error}");
             assert!(error.message().ends_with("by site 1."), "{error}");
             assert_eq!(error.location().unwrap().line, line, "{error}");
+        }
+    }
+
+    #[test]
+    fn a_host_that_is_too_long_for_an_id_needs_one() {
+        let site = |length: usize| {
+            let host = "abc.".repeat(63)[..length].to_owned();
+            format!("[[sites]]\nhost = '{host}'\nport = 1\n")
+        };
+        assert!(Config::parse(&site(245)).is_ok());
+        let error = Config::parse(&site(247)).unwrap_err();
+        assert!(error.message().contains("Set an id"), "{error}");
+        assert_eq!(error.location(), Some(Location { line: 2, column: 8 }));
+        assert!(Config::parse(&(site(247) + "id = 'shop'")).is_ok());
+    }
+
+    #[test]
+    fn a_site_cannot_have_a_port_of_pitu_itself() {
+        let sites = "[[sites]]\nhost = 'example.com'\nport = 8001\n\
+                     [[sites]]\nhost = 'shop.example.com'\nport = 8080\n";
+        for (address, receives) in [
+            ("127.0.0.1:8080", true),
+            ("0.0.0.0:8080", true),
+            ("[::]:8080", true),
+            ("[::ffff:127.0.0.1]:8080", true),
+            ("[::ffff:0.0.0.0]:8080", true),
+            // Nothing that is sent to 127.0.0.1 arrives there.
+            ("[::1]:8080", false),
+            ("127.0.0.2:8080", false),
+            ("203.0.113.1:8080", false),
+            ("[::]:8081", false),
+        ] {
+            for key in ["http", "https"] {
+                let input = format!("[server]\n{key} = ['{address}']\n{sites}");
+                let result = Config::parse(&input);
+                assert_eq!(result.is_err(), receives, "{input}");
+                let Err(error) = result else { continue };
+                assert_eq!(error.location(), Some(Location { line: 8, column: 8 }));
+                let expected = format!(
+                    "Site 2: \"shop.example.com\" cannot use port 8080, because Pitu itself \
+                     listens on {address}. Write the port of the application."
+                );
+                assert_eq!(error.message(), expected);
+            }
+        }
+        // The addresses that Pitu has without a table count too.
+        for (port, accepted) in [(80, false), (443, false), (81, true)] {
+            let input = format!("[[sites]]\nhost = 'example.com'\nport = {port}");
+            assert_eq!(Config::parse(&input).is_ok(), accepted, "{port}");
         }
     }
 
@@ -509,6 +704,33 @@ mod tests {
         let error = Config::load(Path::new("Cargo.toml")).unwrap_err();
         assert!(error.to_string().starts_with("Cargo.toml:"), "{error}");
         assert!(error.to_string().contains("`sites`"), "{error}");
+    }
+
+    #[test]
+    fn only_a_plain_file_of_a_limited_size_is_loaded() {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        let folder = std::env::temp_dir().join(format!("pitu-config-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("size.toml");
+        let site = "[[sites]]\nhost = 'example.com'\nport = 8001\n";
+        for (length, accepted) in [(LIMIT, true), (LIMIT + 1, false)] {
+            // A comment fills the rest.
+            let text = format!("{site}#{}", " ".repeat(length - site.len() - 1));
+            fs::write(&path, text).unwrap();
+            let result = Config::load(&path).map_err(|error| error.to_string());
+            assert_eq!(result.is_ok(), accepted, "{length}");
+            if let Err(error) = result {
+                assert!(
+                    error.ends_with(": the file is larger than 16 MiB"),
+                    "{error}"
+                );
+            }
+        }
+        for path in [&*folder, Path::new("/dev/null")] {
+            let error = Config::load(path).unwrap_err().to_string();
+            assert_eq!(error, format!("{}: this is not a file", path.display()));
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

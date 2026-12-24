@@ -11,7 +11,7 @@
 //! can quote a line, so they are never passed on.
 
 use std::fmt;
-use std::fs::{self, File, Metadata};
+use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -24,10 +24,10 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::server::ParsedCertificate;
 use rustls::sign::CertifiedKey;
-use rustls::{Error, InconsistentKeys};
+use rustls::{Error, InconsistentKeys, RootCertStore};
 
 use crate::acme;
-use crate::config::{Config, Site};
+use crate::config::{Config, Site, open_without_waiting};
 use crate::tls::{Certificate, Certificates, Handshakes, Names};
 use crate::x509::Facts;
 
@@ -75,6 +75,19 @@ impl Folder {
                 path: self.path.clone(),
                 fault: Fault::Unreadable(kind),
             });
+        }
+        let authorities_file = config
+            .acme
+            .as_ref()
+            .and_then(|acme| acme.directory_ca.as_ref());
+        if let Some(path) = authorities_file {
+            if let Err(fault) = authorities(path) {
+                problems.push(Problem {
+                    subject: Subject::Directory,
+                    path: path.clone(),
+                    fault,
+                });
+            }
         }
         for site in &config.sites {
             let read = missing.is_none();
@@ -257,21 +270,15 @@ impl Folder {
 /// Read a small file. A private one must not be open to other users.
 pub(crate) fn read(path: &Path, private: bool) -> Result<Vec<u8>, Fault> {
     let unreadable = |error: io::Error| Fault::Unreadable(error.kind());
-    let check = |metadata: Metadata| {
-        let mode = metadata.permissions().mode() & 0o777;
-        if !metadata.is_file() {
-            Err(Fault::NotAFile)
-        } else if private && mode & 0o077 != 0 {
-            Err(Fault::OpenToOthers(mode))
-        } else {
-            Ok(())
-        }
-    };
-    // Opening a pipe would wait for its other end, so look at it first.
-    check(fs::metadata(path).map_err(unreadable)?)?;
-    let file = File::open(path).map_err(unreadable)?;
-    // The name can belong to another file by now.
-    check(file.metadata().map_err(unreadable)?)?;
+    let file = open_without_waiting(path).map_err(unreadable)?;
+    let metadata = file.metadata().map_err(unreadable)?;
+    let mode = metadata.permissions().mode() & 0o777;
+    if !metadata.is_file() {
+        return Err(Fault::NotAFile);
+    }
+    if private && mode & 0o077 != 0 {
+        return Err(Fault::OpenToOthers(mode));
+    }
     let mut bytes = Vec::new();
     let mut start = file.take(MOST_BYTES + 1);
     start.read_to_end(&mut bytes).map_err(unreadable)?;
@@ -289,6 +296,19 @@ pub(crate) fn chain(text: &[u8]) -> Result<Vec<CertificateDer<'static>>, Fault> 
     let first = chain.first().ok_or(Fault::NoCertificate)?;
     ParsedCertificate::try_from(first).map_err(|_| Fault::NoCertificate)?;
     Ok(chain)
+}
+
+/// The authorities in the PEM file of the `directory_ca` setting. There is at least one.
+pub(crate) fn authorities(path: &Path) -> Result<RootCertStore, Fault> {
+    let text = read(path, false)?;
+    let found: Result<Vec<_>, _> = CertificateDer::pem_slice_iter(&text).collect();
+    let mut roots = RootCertStore::empty();
+    roots.add_parsable_certificates(found.map_err(|_| Fault::NoCertificate)?);
+    if roots.is_empty() {
+        Err(Fault::NoCertificate)
+    } else {
+        Ok(roots)
+    }
 }
 
 fn private_key(text: &[u8]) -> Result<PrivateKeyDer<'static>, Fault> {
@@ -361,6 +381,8 @@ pub struct Problem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Subject {
     AllSites,
+    /// The file with the authority of a test issuer.
+    Directory,
     NoHttps(String),
     KeepsLast(String),
     Names(String, Vec<String>),
@@ -388,6 +410,9 @@ impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.subject {
             Subject::AllSites => f.write_str("No certificate was read")?,
+            Subject::Directory => {
+                f.write_str("No certificate can be requested: directory_ca")?;
+            }
             Subject::NoHttps(id) => write!(f, "Site {id} has no HTTPS")?,
             Subject::KeepsLast(id) => write!(f, "Site {id} keeps its last certificate")?,
             Subject::OutOfDate(id) => {

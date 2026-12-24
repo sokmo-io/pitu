@@ -211,6 +211,63 @@ fn a_mistake_in_the_file_changes_nothing() {
 }
 
 #[test]
+fn a_pipe_as_the_file_does_not_hold_pitu_up() {
+    let app = App::echo("");
+    let mut pitu = Pitu::start("pipe.toml", app.port);
+    let pipe = file("pipe");
+    let _ = fs::remove_file(&pipe);
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    fs::rename(&pipe, &pitu.config).unwrap();
+    pitu.signal("-HUP");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(Wire::open(pitu.address).ask(get("/")).0, 200);
+    pitu.signal("-TERM");
+    let start = Instant::now();
+    while pitu.process.try_wait().unwrap().is_none() {
+        let time = start.elapsed();
+        assert!(time < Duration::from_secs(5), "it still runs after SIGTERM");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let message = pitu.message();
+    assert!(message.ends_with("pipe.toml: this is not a file"), "{message}");
+    assert_eq!(pitu.message(), "Keeping the previous configuration");
+}
+
+#[test]
+fn a_redirect_follows_the_order_of_the_addresses_after_a_reload() {
+    let app = App::echo("");
+    let [plain, first, second] = [(); 3].map(|()| free_port());
+    let revision = |ports: [u16; 2]| {
+        let [one, two] = ports.map(|port| format!("'127.0.0.1:{port}'"));
+        let server = format!("[server]\nhttp = ['127.0.0.1:{plain}']\nhttps = [{one}, {two}]\n");
+        server + &revision(app.port)
+    };
+    let certificates = Certificates::new("order");
+    certificates.issue("example.com", &["example.com"]);
+    let config = file("order.toml");
+    write(&config, &revision([first, second]));
+    let mut command = Command::new(BINARY);
+    command.arg("--serve").arg(&config);
+    command.arg("--certificates").arg(certificates.path());
+    let mut pitu = Pitu::launch(&mut command, config);
+    for _ in 0..2 {
+        assert!(pitu.message().starts_with("Listening on https://"));
+    }
+    let address = pitu.address;
+    let location = || {
+        let mut client = Wire::open(address);
+        client.send(get("/"));
+        let head = client.head().unwrap();
+        header(&head, "location").map(str::to_owned)
+    };
+    let expected = |port| Some(format!("https://example.com:{port}/"));
+    assert_eq!(location(), expected(first));
+    assert!(pitu.reload(&revision([second, first])).ends_with(": reloaded"));
+    assert_eq!(location(), expected(second));
+}
+
+#[test]
 fn termination_lets_an_open_request_finish() {
     for signal in ["-TERM", "-INT"] {
         let (release, released) = channel::<()>();
@@ -264,6 +321,143 @@ fn serving_needs_a_valid_file_and_a_free_address() {
         assert_eq!(output.status.code(), Some(code), "{arguments:?}");
         let error = String::from_utf8(output.stderr).unwrap();
         assert!(error.contains(message), "{error}");
+    }
+}
+
+/// Run the command with arguments that it must refuse, and return what it says.
+fn refused(arguments: &[&str]) -> String {
+    let mut command = Command::new(BINARY);
+    let mut process = command
+        .args(arguments)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    while process.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    // Without this, a command that serves would never end.
+    let _ = process.kill();
+    let output = process.wait_with_output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{arguments:?}: {error}");
+    error
+}
+
+#[test]
+fn no_way_to_start_lets_a_site_point_at_pitu() {
+    let port = free_port();
+    let config = file("own-port.toml");
+    let path = config.to_str().unwrap();
+    let expected = format!("\"example.com\" cannot use port {port}, because Pitu itself listens on ");
+    let own = |key: &str| format!("[server]\n{key} = ['0.0.0.0:{port}']\n{}", revision(port));
+    for key in ["http", "https"] {
+        write(&config, &own(key));
+        for command in ["--check", "--serve"] {
+            let error = refused(&[command, path]);
+            assert!(error.contains(&expected), "{error}");
+            // The other programs of this test write more lines before the site.
+            assert!(error.contains("own-port.toml:"), "{error}");
+            assert!(error.contains(":8: Site 1"), "{error}");
+        }
+    }
+    // The addresses of the options count in place of those in the file.
+    write(&config, &revision(port));
+    let address = format!("[::]:{port}");
+    for option in ["--listen", "--listen-https"] {
+        let error = refused(&["--serve", path, option, &address]);
+        assert!(error.contains(&(expected.clone() + &address)), "{error}");
+        assert!(error.contains("own-port.toml:"), "{error}");
+        assert!(error.contains(":8: Site 1"), "{error}");
+    }
+}
+
+#[test]
+fn a_start_looks_at_the_port_that_the_system_chose() {
+    use std::fmt::Write;
+    // One of them has the port, because these are all that a system usually chooses.
+    let mut sites = String::new();
+    for port in 32_768..=u16::MAX {
+        writeln!(sites, "[[sites]]\nhost = '{port}.example.com'\nport = {port}").unwrap();
+    }
+    let config = file("every-port.toml");
+    write(&config, &sites);
+    let error = refused(&["--serve", config.to_str().unwrap(), "--listen", "127.0.0.1:0"]);
+    assert!(error.contains("because Pitu itself listens on 127.0.0.1:"), "{error}");
+}
+
+#[test]
+fn a_reload_cannot_let_a_site_point_at_pitu() {
+    let app = App::echo("");
+    let port = free_port();
+    let config = file("reload-own-port.toml");
+    write(&config, &revision(app.port));
+    let mut command = Command::new(BINARY);
+    command.arg("--serve").arg(&config);
+    command.args(["--listen", &format!("127.0.0.1:{port}")]);
+    let mut pitu = Pitu::launch(&mut command, config);
+    let error = pitu.reload(&revision(port));
+    assert!(error.contains("cannot use port"), "{error}");
+    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    let mut client = Wire::open(pitu.address);
+    assert_eq!(client.ask(get("/")).0, 200);
+    assert!(pitu.reload(&revision(app.port)).ends_with(": reloaded"));
+}
+
+#[test]
+fn a_reload_knows_the_port_that_the_system_chose() {
+    let app = App::echo("");
+    let mut pitu = Pitu::start("chosen-port.toml", app.port);
+    let error = pitu.reload(&revision(pitu.address.port()));
+    assert!(error.contains("cannot use port"), "{error}");
+    assert!(error.contains(&pitu.address.to_string()), "{error}");
+    assert!(error.contains(":8: Site 1"), "{error}");
+    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    assert_eq!(Wire::open(pitu.address).ask(get("/")).0, 200);
+}
+
+#[test]
+fn addresses_that_the_options_replace_refuse_no_site() {
+    let app = App::echo("");
+    let port = app.port;
+    for (name, server, port) in [
+        ("replaced.toml", format!("[server]\nhttp = ['127.0.0.1:{port}']\n"), port),
+        ("replaced-overlap.toml", "[server]\nhttp = ['[::]:80', '0.0.0.0:80']\n".into(), port),
+        // Without a table, the file has the addresses [::]:80 and [::]:443.
+        ("replaced-default.toml", String::new(), 80),
+    ] {
+        let config = file(name);
+        let revision = server + &revision(port);
+        write(&config, &revision);
+        refused(&["--check", config.to_str().unwrap()]);
+        let mut command = Command::new(BINARY);
+        command.arg("--serve").arg(&config);
+        command.args(["--listen", "127.0.0.1:0"]);
+        let mut pitu = Pitu::launch(&mut command, config);
+        if port == app.port {
+            assert_eq!(Wire::open(pitu.address).ask(get("/")).0, 200);
+        }
+        assert!(pitu.reload(&revision).ends_with(": reloaded"));
+    }
+}
+
+#[test]
+fn the_addresses_of_the_options_cannot_overlap() {
+    let config = file("overlap.toml");
+    write(&config, &revision(8001));
+    let path = config.to_str().unwrap();
+    let port = free_port();
+    for (http, https, expected) in [
+        ("127.0.0.1", "127.0.0.1", "is also in http"),
+        ("127.0.0.1", "[::]", "also receives the connections for"),
+        ("0.0.0.0", "127.0.0.1", "also receives the connections for"),
+    ] {
+        let [http, https] = [http, https].map(|ip| format!("{ip}:{port}"));
+        let arguments = ["--serve", path, "--listen", &http, "--listen-https", &https];
+        let error = refused(&arguments);
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains(&http) && error.contains(&https), "{error}");
     }
 }
 

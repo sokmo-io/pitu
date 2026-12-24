@@ -1,5 +1,6 @@
 //! The configuration in use, and how a new revision replaces it.
 
+use std::net::SocketAddr;
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -62,6 +63,8 @@ pub struct Live {
     challenges: Challenges,
     open_files: u64,
     cores: usize,
+    /// Where this server listens, if it said so.
+    open: Option<Vec<SocketAddr>>,
 }
 
 impl Live {
@@ -109,6 +112,7 @@ impl Live {
             challenges: Challenges::default(),
             open_files: u64::MAX,
             cores: 1,
+            open: None,
         }
     }
 
@@ -118,6 +122,14 @@ impl Live {
     pub fn with_open_files(mut self, open_files: u64, cores: usize) -> Self {
         self.open_files = open_files;
         self.cores = cores;
+        self
+    }
+
+    /// Check later revisions against the addresses that are really open. They can come
+    /// from an option, and the system can have chosen the port.
+    #[must_use]
+    pub fn with_open_addresses(mut self, open: Vec<SocketAddr>) -> Self {
+        self.open = Some(open);
         self
     }
 
@@ -142,7 +154,10 @@ impl Live {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let invalid = |error| LoadError::config(path, error);
-        let mut config = Config::load(path)?;
+        let mut config = match &self.open {
+            Some(open) => Config::load_for(path, open)?,
+            None => Config::load(path)?,
+        };
         let current = self.current();
         current.config().check_reload(&config).map_err(invalid)?;
         let lowered = config

@@ -70,6 +70,24 @@ fn both_versions_of_tls_serve_http1_and_offer_http2() {
 }
 
 #[test]
+fn a_host_with_capital_letters_needs_one_redirect() {
+    let app = App::echo("");
+    let certificates = Certificates::new("capitals");
+    certificates.issue("example.com", NAMES);
+    let config = format!(
+        "[[sites]]\nhost = 'Example.com'\nredirect_from = ['www.example.com']\nport = {}\n",
+        app.port
+    );
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let mut client = proxy.connect();
+    client.send(ask("www.example.com"));
+    let head = client.head().unwrap();
+    let port = proxy.https.unwrap().port();
+    let expected = format!("https://example.com:{port}/");
+    assert_eq!(header(&head, "location"), Some(expected.as_str()));
+}
+
+#[test]
 fn a_name_without_a_certificate_gets_none() {
     let app = App::echo("");
     let certificates = Certificates::new("names");

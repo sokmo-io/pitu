@@ -1,6 +1,7 @@
 //! Exercise the installed command's output and exit codes.
 
-use std::process::{Command, Output};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pitu"))
@@ -58,6 +59,72 @@ fn the_check_reports_certificates_and_still_succeeds() {
         assert!(output.status.success());
         assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
     }
+}
+
+#[test]
+fn the_check_looks_at_the_authority_of_a_test_issuer() {
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-authority");
+    let _ = std::fs::create_dir(folder);
+    std::fs::write(format!("{folder}/broken.pem"), "nonsense").unwrap();
+    for (name, reason) in [
+        ("none.pem", "it does not exist"),
+        ("broken.pem", "there is no valid PEM certificate in it"),
+        ("", "this is not a file"),
+    ] {
+        let config = format!("{folder}/pitu.toml");
+        let content = format!(
+            "[acme]\nstorage = '{folder}/acme'\ndirectory_ca = '{folder}/{name}'\n\
+             [[sites]]\nhost = 'example.com'\nport = 8001\n"
+        );
+        std::fs::write(&config, content).unwrap();
+        let output = run(&["--check", &config, "--certificates", folder]);
+        // Certificates are no reason to refuse a file.
+        assert!(output.status.success());
+        let expected =
+            format!("No certificate can be requested: directory_ca: {folder}/{name}: {reason}\n");
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
+    }
+}
+
+/// Give the command a text on its standard input, and wait until it ends.
+fn run_with(args: &[&str], input: &str) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pitu"));
+    let command = command.args(args).stdin(Stdio::piped());
+    let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut process = command.spawn().unwrap();
+    // It can end without reading, which closes the pipe.
+    let _ = process.stdin.take().unwrap().write_all(input.as_bytes());
+    process.wait_with_output().unwrap()
+}
+
+#[test]
+fn only_the_check_reads_a_pipe() {
+    let site = "[[sites]]\nhost = 'example.com'\nport = 8001\n";
+    let output = run_with(&["--check", "/dev/stdin"], site);
+    assert!(output.status.success(), "{output:?}");
+    let output = run_with(
+        &["--check", "/dev/stdin"],
+        "[[sites]]\nhost = 'a b'\nport = 1\n",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("/dev/stdin:2:8: Site 1"), "{error}");
+    // A server reads its file again later, when nobody writes any more.
+    let output = run_with(&["--serve", "/dev/stdin", "--listen", "192.0.2.1:1"], site);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(error, "/dev/stdin: this is not a file\n");
+}
+
+#[test]
+fn a_pipe_is_read_up_to_a_limit() {
+    let output = run_with(
+        &["--check", "/dev/stdin"],
+        &" ".repeat(16 * 1024 * 1024 + 1),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(error, "/dev/stdin: the file is larger than 16 MiB\n");
 }
 
 #[test]

@@ -3,7 +3,7 @@
 //! Each number has one entry in a `numbers` table with its range. Validation,
 //! the error and its location all use that entry.
 
-use std::net::{Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -122,16 +122,8 @@ impl Server {
                 let problem = format!("{key} must list from 1 to 16 addresses.");
                 return Err(invalid(Key::Server(key), problem));
             }
-            for (index, address) in addresses.iter().enumerate() {
-                let problem = if address.port() == 0 {
-                    "choose a port between 1 and 65535.".into()
-                } else if addresses[..index].contains(address) {
-                    format!("the address {address} is repeated.")
-                } else if key == "https" && self.http.contains(address) {
-                    format!("the address {address} is also in http.")
-                } else {
-                    continue;
-                };
+            if let Some(index) = addresses.iter().position(|address| address.port() == 0) {
+                let problem = "choose a port between 1 and 65535.".into();
                 return Err(invalid(Key::Address(key, index), problem));
             }
         }
@@ -140,6 +132,54 @@ impl Server {
             None => Ok(()),
         }
     }
+}
+
+/// The first address that cannot be opened beside those before it, and why.
+pub(crate) fn conflict(http: &[SocketAddr], https: &[SocketAddr]) -> Option<(Key, String)> {
+    let mut seen: Vec<(&str, SocketAddr)> = Vec::with_capacity(http.len() + https.len());
+    for (key, addresses) in [("http", http), ("https", https)] {
+        for (index, &address) in addresses.iter().enumerate() {
+            let problem = seen.iter().find_map(|&(before, other)| {
+                let (wide, narrow) = if address == other && address.port() != 0 {
+                    return Some(if key == before {
+                        format!("the address {address} is repeated.")
+                    } else {
+                        format!("the address {address} is also in http.")
+                    });
+                } else if takes_in(address, other) {
+                    (address, other)
+                } else if takes_in(other, address) {
+                    (other, address)
+                } else {
+                    return None;
+                };
+                Some(format!(
+                    "{wide} also receives the connections for {narrow}. Keep one of the two, or \
+                     change a port."
+                ))
+            });
+            if let Some(problem) = problem {
+                return Some((Key::Address(key, index), problem));
+            }
+            seen.push((key, address));
+        }
+    }
+    None
+}
+
+/// Whether a listener on `address` receives the connections to `other`. Linux then
+/// refuses to open both.
+pub(crate) fn takes_in(address: SocketAddr, other: SocketAddr) -> bool {
+    // `[::ffff:127.0.0.1]` is 127.0.0.1 in another form. Only a link-local address is
+    // another one on another interface, which is not in `ip`.
+    let plain = |address: SocketAddr| match address.ip().to_canonical() {
+        IpAddr::V6(ip) if ip.is_unicast_link_local() => address,
+        ip => SocketAddr::from((ip, address.port())),
+    };
+    let (address, other) = (plain(address), plain(other));
+    let all = address.ip().is_unspecified() && (address.is_ipv6() || other.is_ipv4());
+    // With port 0, the system chooses a free one for each.
+    address.port() != 0 && address.port() == other.port() && (all || address == other)
 }
 
 /// How much and how long one request to a site may take.
@@ -261,6 +301,9 @@ pub(crate) fn port<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D:
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+    use std::net::{TcpListener, TcpStream};
+
     use super::*;
     use crate::Location;
 
@@ -391,7 +434,94 @@ mod tests {
         let expected = "line 2, column 22: [server]: the address [::]:80 is also in http.";
         assert_eq!(error.to_string(), expected);
         let other = document("server", "https = ['[::]:443', '127.0.0.1:80']");
-        assert!(Config::parse(&other).is_ok());
+        let error = Config::parse(&other).unwrap_err();
+        let expected = "line 2, column 22: [server]: [::]:80 also receives the connections for \
+                        127.0.0.1:80. Keep one of the two, or change a port.";
+        assert_eq!(error.to_string(), expected);
+    }
+
+    /// Two addresses with the same port, and whether one of them takes in the other.
+    const PAIRS: &[(&str, &str, bool)] = &[
+        ("127.0.0.1", "127.0.0.2", false),
+        ("127.0.0.1", "[::1]", false),
+        ("0.0.0.0", "[::1]", false),
+        ("[fe80::1%1]", "[fe80::1%2]", false),
+        ("0.0.0.0", "127.0.0.1", true),
+        ("[::]", "127.0.0.1", true),
+        ("[::]", "[::1]", true),
+        ("[::]", "0.0.0.0", true),
+        // Only a link-local address is another one on another interface.
+        ("[::1]", "[::1%1]", true),
+        ("[::%1]", "[::1]", true),
+        // An IPv4 address in the form of IPv6 is still that address.
+        ("[::ffff:127.0.0.1]", "127.0.0.1", true),
+        ("[::ffff:127.0.0.1]", "127.0.0.2", false),
+        ("[::ffff:0.0.0.0]", "127.0.0.1", true),
+        ("[::ffff:0.0.0.0]", "[::1]", false),
+        ("0.0.0.0", "[::ffff:127.0.0.1]", true),
+    ];
+
+    #[test]
+    fn an_address_that_another_one_takes_in_is_refused() {
+        for &(one, other, overlaps) in PAIRS {
+            for (one, other) in [(one, other), (other, one)] {
+                for (input, line) in [
+                    (format!("http = ['{one}:8080', '{other}:8080']"), 2),
+                    (
+                        format!("http = ['{one}:8080']\nhttps = ['{other}:8080']"),
+                        3,
+                    ),
+                ] {
+                    let config = Config::parse(&document("server", &input));
+                    assert_eq!(config.is_err(), overlaps, "{input}");
+                    let Err(error) = config else { continue };
+                    assert_eq!(error.location().unwrap().line, line, "{error}");
+                    assert!(error.message().contains("also receives"), "{error}");
+                    assert!(error.message().contains(":8080 "), "{error}");
+                    assert!(error.message().contains(":8080."), "{error}");
+                }
+                let input = format!("http = ['{one}:8080', '{other}:8081']");
+                assert!(Config::parse(&document("server", &input)).is_ok());
+            }
+        }
+        // Here the other address is the default, so its table is the place.
+        let error = Config::parse(&document("server", "http = ['0.0.0.0:443']")).unwrap_err();
+        assert_eq!(error.location().unwrap().line, 1, "{error}");
+        assert!(error.message().contains("[::]:443 also"), "{error}");
+    }
+
+    /// The system decides what overlaps, so ask it. A Mac opens some of the refused
+    /// pairs too. Linux opens none, unless it keeps IPv4 away from `[::]`.
+    #[test]
+    fn what_is_accepted_can_be_opened() {
+        let free = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let open = |ip: &str| TcpListener::bind(format!("{ip}:{port}"));
+        let both = open("[::]").is_ok_and(|_all| TcpStream::connect(("127.0.0.1", port)).is_ok());
+        let mixed = |one: &str, other: &str| one == "[::]" && !other.starts_with('[');
+        let mut tried = 0;
+        for &(one, other, overlaps) in PAIRS {
+            // Not every machine has every address.
+            if open(one).is_err() || open(other).is_err() {
+                continue;
+            }
+            tried += 1;
+            for (one, other) in [(one, other), (other, one)] {
+                let _first = open(one).unwrap();
+                let second = open(other);
+                if !overlaps {
+                    assert!(second.is_ok(), "{one} and {other}: {second:?}");
+                } else if cfg!(target_os = "linux")
+                    && (both || !mixed(one, other) && !mixed(other, one))
+                {
+                    let kind = second.map_err(|error| error.kind()).unwrap_err();
+                    assert_eq!(kind, ErrorKind::AddrInUse, "{one} and {other}");
+                }
+            }
+        }
+        assert!(tried > 0);
+        println!("{tried} of {} pairs", PAIRS.len());
     }
 
     #[test]

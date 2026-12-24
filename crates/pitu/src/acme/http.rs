@@ -17,8 +17,7 @@ use hyper::body::Bytes;
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use rustls::crypto::aws_lc_rs::default_provider;
-use rustls::pki_types::pem::PemObject;
-use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::pki_types::ServerName;
 use rustls::version::{TLS12, TLS13};
 use rustls::{ClientConfig, RootCertStore};
 use tokio::net::{TcpStream, lookup_host};
@@ -102,27 +101,23 @@ pub(super) struct Http(TlsConnector);
 impl Http {
     /// Trust the authorities of the system, or only those in a file.
     pub(super) fn new(authorities: Option<&Path>) -> Result<Self, Failure> {
-        let mut roots = RootCertStore::empty();
-        if let Some(path) = authorities {
-            let text = certificates::read(path, false);
-            let found: Option<Vec<_>> = text.ok().and_then(|text| {
-                let all: Result<_, _> = CertificateDer::pem_slice_iter(&text).collect();
-                all.ok()
-            });
-            roots.add_parsable_certificates(found.unwrap_or_default());
-            if roots.is_empty() {
+        let roots = if let Some(path) = authorities {
+            certificates::authorities(path).map_err(|_| {
                 let path = path.display();
-                let why = format!("directory_ca: {path}: there is no usable certificate");
-                return Err(Failure::new(why));
-            }
+                Failure::new(format!(
+                    "directory_ca: {path}: there is no usable certificate"
+                ))
+            })?
         } else {
+            let mut roots = RootCertStore::empty();
             roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
             if roots.is_empty() {
                 let why = "This system has no list of certificate authorities. Install the \
                            package ca-certificates";
                 return Err(Failure::new(why));
             }
-        }
+            roots
+        };
         let mut config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
             .with_protocol_versions(&[&TLS13, &TLS12])
             .map_err(|_| Failure::new("TLS could not start"))?

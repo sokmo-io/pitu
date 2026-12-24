@@ -130,17 +130,14 @@ impl Server {
         for listener in &listeners {
             ports.push(listener.local_addr()?.port());
         }
-        // Where plain requests are sent once their site has a certificate.
-        let secured = &ports[plain..];
-        let https = secured.iter().find(|&&port| port == 443);
-        let https = https.or(secured.first()).copied();
+        let https: Arc<[_]> = ports[plain..].into();
         let pools: Arc<[_]> = load.cores.iter().map(|_| Pool::default()).collect();
         let mut cores = Cores::start(&load.cores, drain, |core| {
             let gateway = Arc::new(Gateway {
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
                 pools: Arc::clone(&pools),
-                https,
+                https: Arc::clone(&https),
                 core,
             });
             move |client, stopping| Arc::clone(&gateway).connection(client, stopping)
@@ -249,6 +246,18 @@ async fn accept(
     .await
 }
 
+/// Where plain requests are sent once their site has a certificate: to 443, which an
+/// address does not have to name, or else to the first of the addresses in the file.
+/// `open` has the ports on which Pitu really listens, which can come from an option.
+fn redirect_port(file: &[SocketAddr], open: &[u16]) -> Option<u16> {
+    if open.contains(&443) {
+        return Some(443);
+    }
+    let mut listed = file.iter().map(SocketAddr::port);
+    let first = listed.find(|port| open.contains(port));
+    first.or(open.first().copied())
+}
+
 /// Answer a connection above the cap and close it, without ever waiting.
 fn turn_away(mut stream: net::TcpStream) -> io::Result<()> {
     stream.write_all(FULL)?;
@@ -277,8 +286,8 @@ struct Gateway {
     /// The unused connections of every core. A core uses only its own, but can
     /// close any of them to stay below the cap.
     pools: Arc<[Pool<Route, Application>]>,
-    /// The port for HTTPS, if there is one.
-    https: Option<u16>,
+    /// The ports for HTTPS.
+    https: Arc<[u16]>,
     core: usize,
 }
 
@@ -445,7 +454,11 @@ impl Gateway {
         } else {
             let certificates = revision.certificates();
             let https = Https {
-                port: self.https,
+                // Only a plain request can be sent there.
+                port: match peer.names {
+                    None => redirect_port(&server.https, &self.https),
+                    Some(_) => None,
+                },
                 covers: &|host| certificates.find(host).is_some(),
                 challenges: self.view.live().challenges(),
             };
@@ -1227,6 +1240,26 @@ mod tests {
             bytes += frame.data_ref().map_or(0, Bytes::len);
         }
         (bytes, upload.transfer.cut())
+    }
+
+    #[test]
+    fn a_redirect_goes_to_443_or_else_to_the_first_address_of_the_file() {
+        for (file, open, expected) in [
+            (&["[::]:443"][..], &[443][..], Some(443)),
+            (&["[::]:8443", "[::]:443"], &[8443, 443], Some(443)),
+            (&["[::]:8443", "[::]:9443"], &[8443, 9443], Some(8443)),
+            // The file has another order since a reload.
+            (&["[::]:9443", "[::]:8443"], &[8443, 9443], Some(9443)),
+            // An option replaced the addresses of the file.
+            (&["[::]:443"], &[8443], Some(8443)),
+            (&["[::]:443"], &[], None),
+        ] {
+            let file: Vec<_> = file
+                .iter()
+                .map(|address| address.parse().unwrap())
+                .collect();
+            assert_eq!(redirect_port(&file, open), expected, "{file:?} {open:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

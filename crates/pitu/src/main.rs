@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use pitu::acme::Manager;
 use pitu::certificates::{self, Folder, Problem};
-use pitu::config::{Config, LoadError};
+use pitu::config::{Config, LoadError, check_overlap};
 use pitu::cores;
 use pitu::live::{Live, Reloaded};
 use pitu::open_files;
@@ -138,7 +138,8 @@ fn print(text: &str) -> Result<(), Error> {
 
 /// A certificate that cannot be used is no error, because the other sites work.
 fn check(path: &Path, options: &Options) -> Result<(), Error> {
-    let config = Config::load(path)?;
+    // This command ends, so it can wait for a pipe.
+    let config = Config::load_or_wait(path)?;
     println!("{}: configuration is valid", path.display());
     let (_, problems) = options.folder()?.load(&config, &Certificates::default());
     report_problems(&problems);
@@ -161,16 +162,19 @@ fn report_lowered(lowered: Option<u32>, open_files: u64) {
 fn serve(path: &Path, options: &Options) -> Result<(), Error> {
     let open_files = open_files::raise()?;
     let cores = cores::count(open_files);
-    let mut config = Config::load(path)?;
-    let lowered = config
-        .fit_open_files(open_files, cores)
-        .map_err(|error| LoadError::config(path, error))?;
-    report_lowered(lowered, open_files);
-    let (http, https) = if options.listens() {
-        (Vec::from_iter(options.http), Vec::from_iter(options.https))
+    let (mut config, http, https) = if options.listens() {
+        let (http, https) = (Vec::from_iter(options.http), Vec::from_iter(options.https));
+        check_overlap(&http, &https)?;
+        let config = Config::load_for(path, &[&http[..], &https].concat())?;
+        (config, http, https)
     } else {
-        (config.server.http.clone(), config.server.https.clone())
+        let config = Config::load(path)?;
+        let (http, https) = (config.server.http.clone(), config.server.https.clone());
+        (config, http, https)
     };
+    let invalid = |error| LoadError::config(path, error);
+    let lowered = config.fit_open_files(open_files, cores).map_err(invalid)?;
+    report_lowered(lowered, open_files);
     let live = if https.is_empty() {
         Live::new(config)?
     } else {
@@ -178,7 +182,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         report_problems(&problems);
         live
     };
-    let live = Arc::new(live.with_open_files(open_files, cores));
+    let live = live.with_open_files(open_files, cores);
     // An issuer always asks over plain HTTP first.
     let automatic = !http.is_empty() && !https.is_empty();
     if live.current().config().acme.is_some() && !automatic {
@@ -197,6 +201,13 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
             http: bind(http).await?,
             https: bind(https).await?,
         };
+        let open = listeners.http.iter().chain(&listeners.https);
+        let open: Vec<_> = open
+            .map(TcpListener::local_addr)
+            .collect::<Result<_, _>>()?;
+        // The system can have chosen the port of a site.
+        live.current().config().check_open(&open).map_err(invalid)?;
+        let live = Arc::new(live.with_open_addresses(open));
         eprintln!("Experimental server, not for production.");
         for (scheme, listeners) in [("http", &listeners.http), ("https", &listeners.https)] {
             for listener in listeners {
