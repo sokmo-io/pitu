@@ -41,9 +41,10 @@ pub struct Frame {
 /// What became of a request.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Answer {
+    /// The status so far. The final one replaces an interim one, such as 100.
     pub status: Option<u16>,
     pub body: Vec<u8>,
-    /// How many blocks of headers arrived. A second one holds trailers.
+    /// How many blocks of headers arrived, with those of interim answers and trailers.
     pub heads: usize,
     /// The response was complete.
     pub ended: bool,
@@ -152,7 +153,9 @@ impl Http2 {
             HEADERS => {
                 assert_ne!(frame.flags & END_HEADERS, 0, "a head in several parts");
                 answer.heads += 1;
-                answer.status = answer.status.or_else(|| status(payload));
+                if answer.status.is_none_or(|status| status < 200) {
+                    answer.status = status(payload);
+                }
                 answer.ended = frame.flags & END != 0;
             }
             DATA => {
@@ -187,6 +190,14 @@ impl Http2 {
                 return self.answers.remove(&stream).unwrap();
             }
         }
+    }
+
+    /// Read until the first head of a response, which can be an interim one.
+    pub fn first_status(&mut self, stream: u32) -> Option<u16> {
+        while self.answers.entry(stream).or_default().heads == 0 {
+            self.frame().unwrap();
+        }
+        self.answers[&stream].status
     }
 
     /// The status of a complete response without a body to send.

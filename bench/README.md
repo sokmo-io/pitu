@@ -125,6 +125,7 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 | `profile.sh` | Processor time by function, and system calls (needs `perf`) |
 
 - `core_us` is all the time that the server's processor was busy for each request, also with network packets. It is the best measure here, because it does not depend on how fast the load is.
+- `connect.py`, `memory.py` and `waves.py` hold connections open. If the server closes one of them, the load tool ends with an error and the script stops, because the numbers would be those of fewer connections.
 - A run is repeated if the host gave more than 1.5% of the server's processor, or more than 3% of the load tool's, to other machines.
 - [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf), [`Caddyfile-https`](servers/Caddyfile-https) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
 

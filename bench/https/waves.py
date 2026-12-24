@@ -16,6 +16,8 @@ for case in sys.argv[1].split(","):
                                       shell=True, stdout=subprocess.PIPE, text=True)
             assert client.stdout.readline().startswith("READY")
             during = memory.memory()["pss"]
+            # It ends by itself when a connection closes.
+            assert client.poll() is None
             client.kill()
             client.wait()
             time.sleep(5)

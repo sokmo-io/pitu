@@ -4,7 +4,7 @@
 //! socket that takes a little, and an application with parts to give. The fuzz target
 //! `streams` and a seeded test share this. It panics when an invariant is broken.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use pitu_http::http2::Limits;
 use pitu_http::http2::frame::{PREFACE, Setting, write};
@@ -18,7 +18,7 @@ const MOST_WINDOW: i64 = (1 << 31) - 1;
 /// What the visitor knows about one stream.
 #[derive(Debug, Default)]
 struct Stream {
-    /// What the server may still send.
+    /// What the server may still send, besides the first window of every stream.
     window: i64,
     /// What the visitor may still send.
     upload: i64,
@@ -34,7 +34,10 @@ struct Visitor {
     streams: BTreeMap<u32, Stream>,
     window: i64,
     upload: i64,
+    /// The first window of a stream that the server confirmed last.
     first_window: i64,
+    /// What each `SETTINGS` without an answer says about it.
+    unconfirmed: VecDeque<Option<i64>>,
     next: u32,
     /// Both sides have the same header table, so a path arrives as it was sent.
     has_same_table: bool,
@@ -83,6 +86,7 @@ pub fn check(input: &[u8]) {
         window: 65_535,
         upload: 65_535,
         first_window: 65_535,
+        unconfirmed: VecDeque::new(),
         next: 1,
         has_same_table: true,
     };
@@ -92,7 +96,7 @@ pub fn check(input: &[u8]) {
     }
     if start % 8 != 0 {
         visitor.server.queue(PREFACE);
-        visitor.queue(|output| write::settings(output, &[]));
+        visitor.settings(None);
     }
     while let Some(step) = steps.next() {
         if visitor.server.ended.is_some() {
@@ -123,6 +127,22 @@ impl Visitor {
         self.server.queue(&bytes);
     }
 
+    fn settings(&mut self, first_window: Option<u32>) {
+        let settings: Vec<_> = first_window
+            .map(Setting::InitialWindowSize)
+            .into_iter()
+            .collect();
+        self.queue(|output| write::settings(output, &settings));
+        self.unconfirmed.push_back(first_window.map(i64::from));
+    }
+
+    /// The largest first window that the server may use now. A larger one can count
+    /// before its answer arrives, and a smaller one counts from its answer on.
+    fn most_first_window(&self) -> i64 {
+        let unconfirmed = self.unconfirmed.iter().copied().flatten();
+        unconfirmed.fold(self.first_window, i64::max)
+    }
+
     fn stream(&self, choice: usize) -> u32 {
         // One that exists, or one that does not.
         let count = usize::try_from(self.next / 2).unwrap() + 1;
@@ -136,7 +156,6 @@ impl Visitor {
             self.streams.insert(
                 id,
                 Stream {
-                    window: self.first_window,
                     upload: 65_536,
                     ..Stream::default()
                 },
@@ -171,7 +190,6 @@ impl Visitor {
                 self.streams.insert(
                     stream,
                     Stream {
-                        window: self.first_window,
                         upload: 65_536,
                         expected: (is_answer && self.has_same_table).then_some(size),
                         ..Stream::default()
@@ -201,15 +219,7 @@ impl Visitor {
             }
             60..66 => {
                 let size = steps.number().min(1 << 30);
-                self.queue(|output| write::settings(output, &[Setting::InitialWindowSize(size)]));
-                let change = i64::from(size) - self.first_window;
-                // The server can have sent for a larger window before it knew.
-                if change > 0 {
-                    self.first_window = size.into();
-                    self.streams
-                        .values_mut()
-                        .for_each(|stream| stream.window += change);
-                }
+                self.settings(Some(size));
             }
             66..72 => {
                 let id = self.stream(steps.byte());
@@ -300,10 +310,13 @@ impl Visitor {
                 assert!(size > 0 || is_end, "a frame that says nothing");
                 self.window -= size;
                 assert!(self.window >= 0, "more than the window of the connection");
+                let first_window = self.most_first_window();
                 let stream = self.streams.get_mut(&id).unwrap();
                 assert!(stream.has_head && !stream.is_over);
                 stream.window -= size;
-                assert!(stream.window >= 0, "more than the window of {id}");
+                // The end of an answer needs no window, also below zero.
+                let has_window = size == 0 || first_window + stream.window >= 0;
+                assert!(has_window, "more than the window of {id}");
                 stream.size += text.len();
                 stream.is_over = is_end;
                 if let Some(expected) = stream.expected.filter(|_| is_end) {
@@ -326,7 +339,12 @@ impl Visitor {
             Got::Goaway(last, _) => {
                 assert!(last < self.next.max(2) || last == (1 << 31) - 1);
             }
-            Got::Settings(_) | Got::SettingsAck | Got::Ping(_) | Got::PingAck(_) => {}
+            Got::SettingsAck => {
+                let confirmed = self.unconfirmed.pop_front();
+                let confirmed = confirmed.expect("an answer to settings that nobody sent");
+                self.first_window = confirmed.unwrap_or(self.first_window);
+            }
+            Got::Settings(_) | Got::Ping(_) | Got::PingAck(_) => {}
         }
     }
 }

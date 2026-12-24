@@ -76,6 +76,8 @@ def case(server, words):
         # Until the last connection is as quiet as the first.
         time.sleep(0 if kind == "slow" else 3)
         row["closed"], row["during"] = int(closed), memory()
+        # It ends by itself when a connection closes.
+        assert client.poll() is None
         client.kill()
         client.wait()
     time.sleep(60 if kind == "full" else 5)

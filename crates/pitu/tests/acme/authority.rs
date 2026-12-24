@@ -334,6 +334,11 @@ impl Server {
             }
             "finalize" => {
                 let request = decode(content["csr"].as_str().unwrap());
+                let mut wanted = state.orders[number(1)].names.clone();
+                wanted.sort();
+                if names(&request) != wanted {
+                    return problem(400, "badCSR", "It has other names than the order.");
+                }
                 self.issue(state, number(1), &request);
                 (200, Vec::new(), self.order(state, number(1)).to_string())
             }
@@ -439,10 +444,6 @@ impl Server {
         let dates =
             [now - 10, now - 10 + LIFETIME].map(|at| rfc3339(at).replace(['-', ':', 'T'], ""));
         let order = &state.orders[index];
-        for name in &order.names {
-            let name = name.as_bytes();
-            assert!(request.windows(name.len()).any(|part| part == name));
-        }
         let mut names: Vec<_> = order.names.iter().map(String::as_str).collect();
         if let Some(other) = state.faults.other_name {
             names = vec![other];
@@ -452,6 +453,56 @@ impl Server {
         let certificate = issue_for(&self.key, public, &names, dates, serial);
         state.orders[index].certificate = Some(certificate);
     }
+}
+
+/// The names in a request for a certificate, or in a certificate, in the order of the
+/// alphabet. See RFC 5280, section 4.2.1.6.
+fn names(der: &[u8]) -> Vec<String> {
+    const OTHER_NAMES: &[u8] = &[0x06, 0x03, 0x55, 0x1d, 0x11];
+    const CRITICAL: &[u8] = &[0x01, 0x01, 0xff];
+    let start = der.windows(OTHER_NAMES.len());
+    let start = start.into_iter().position(|part| part == OTHER_NAMES);
+    let rest = &der[start.expect("no names") + OTHER_NAMES.len()..];
+    let rest = rest.strip_prefix(CRITICAL).unwrap_or(rest);
+    let (extension, _) = value(0x04, rest);
+    let (mut list, _) = value(0x30, extension);
+    let mut names = Vec::new();
+    while !list.is_empty() {
+        let (name, rest) = value(0x82, list);
+        names.push(String::from_utf8(name.to_vec()).unwrap());
+        list = rest;
+    }
+    names.sort();
+    names
+}
+
+/// The content of the first value, which must have this type, and what follows it.
+fn value(kind: u8, der: &[u8]) -> (&[u8], &[u8]) {
+    assert_eq!(der[0], kind);
+    let (length, start) = match usize::from(der[1]) {
+        length @ 0..128 => (length, 2),
+        long => {
+            let end = 2 + (long & 0x7f);
+            let length = der[2..end].iter();
+            (
+                length.fold(0, |sum, &byte| sum << 8 | usize::from(byte)),
+                end,
+            )
+        }
+    };
+    der[start..].split_at(length)
+}
+
+#[test]
+fn a_name_is_not_found_inside_another_one() {
+    let names_of = |names: &[&str]| self::names(&issue(&KINDS[0], names).0);
+    assert_eq!(
+        names_of(&["www.shop.example.com"]),
+        ["www.shop.example.com"]
+    );
+    let many: Vec<_> = (100..120).map(|n| format!("shop{n}.example.com")).collect();
+    let all: Vec<_> = many.iter().map(String::as_str).collect();
+    assert_eq!(names_of(&all), many);
 }
 
 fn token(state: &State, order: usize, name: usize) -> String {
