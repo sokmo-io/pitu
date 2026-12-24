@@ -400,6 +400,46 @@ fn lengths_and_sizes_of_bodies_hold() {
 }
 
 #[test]
+fn a_body_above_the_limit_never_looks_complete() {
+    let (tell, told) = channel();
+    let tell = Mutex::new(tell);
+    let app = App::start(move |wire, head| {
+        // `None` stands for a body that ended too early.
+        let length = wire.body(head).ok().map(|body| body.len());
+        tell.lock().unwrap().send(length).unwrap();
+        if length.is_some() {
+            ok(wire);
+        }
+        length.is_some()
+    });
+    let (proxy, client, _certificates) = serve("cut-short", &site(app.port, "body_mib = 1"));
+    let mut found = Vec::new();
+    for together in [true, false] {
+        let mut http2 = Http2::open(&client, &proxy);
+        let stream = http2.start(&fields("POST", "/"));
+        http2.upload(stream, &vec![b'a'; (1 << 20) - 1_000]);
+        // The application has all of that, so the windows are open again.
+        sleep(SECOND / 2);
+        // The first one reaches the limit, and the second one is a byte too much.
+        let last = frame(DATA, 0, stream, &[b'a'; 1_000]);
+        let over = frame(DATA, END, stream, b"a");
+        if together {
+            http2.wire.send([last, over].concat());
+        } else {
+            http2.wire.send(last);
+            sleep(SECOND / 2);
+            http2.wire.send(over);
+        }
+        let status = http2.answer(stream).status;
+        // The visitor can have the answer before the application notices the end.
+        found.push((together, status, told.recv_timeout(PATIENCE).unwrap()));
+    }
+    // The status, and the length of a body that the application took for complete.
+    let expected = [(true, Some(413), None), (false, Some(413), None)];
+    assert_eq!(found, expected);
+}
+
+#[test]
 fn a_connection_has_a_limited_number_of_open_requests() {
     let (release, released) = channel::<()>();
     let released = Mutex::new(released);
