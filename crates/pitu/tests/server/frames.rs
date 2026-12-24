@@ -214,11 +214,15 @@ impl Http2 {
         }
     }
 
-    /// Read until the answer to a `PING`. False if the connection ends first.
+    /// Read until the answer to a `PING` of eight zeros. False if the connection ends
+    /// first.
     pub fn is_answered(&mut self) -> bool {
         loop {
             match self.frame() {
-                Ok(frame) if frame.kind == PING => return true,
+                Ok(frame) if frame.kind == PING && frame.flags & ACKNOWLEDGED != 0 => {
+                    assert_eq!(frame.payload, [0; 8]);
+                    return true;
+                }
                 Ok(_) => {}
                 Err(_) => return false,
             }

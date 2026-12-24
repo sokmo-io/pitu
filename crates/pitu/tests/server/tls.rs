@@ -319,6 +319,33 @@ fn a_silent_or_slow_handshake_ends_in_time() {
 }
 
 #[test]
+fn a_new_limit_for_the_handshake_counts_from_its_first_byte() {
+    let certificates = Certificates::new("new-handshake");
+    let client = certificates.issue("example.com", NAMES);
+    let next = certificates.path().join("next.toml");
+    for (old, new) in [(1, 5), (5, 1)] {
+        let config = |seconds| {
+            let site = site(free_port(), "");
+            format!("[server]\nheader_seconds = {seconds}\n{site}")
+        };
+        let folder = certificates.path();
+        let proxy = Proxy::secured_on_cores(1, &config(old), folder, PATIENCE);
+        let mut stream = TcpStream::connect(proxy.https.unwrap()).unwrap();
+        // A single core takes connections in turn. When it has answered a later one, it
+        // waits for the first byte of this one.
+        let mut later = client.connect(&proxy, "example.com").unwrap();
+        assert_eq!(later.ask(ask("example.com")).0, 502);
+        write_config(&next, &config(new));
+        proxy.live.reload(&next).unwrap();
+        let start = Instant::now();
+        stream.write_all(b"\x16\x03\x01\x02").unwrap();
+        Wire::from(stream).assert_closed();
+        let elapsed = start.elapsed().as_secs_f64();
+        assert!((elapsed - f64::from(new)).abs() < 1.5, "{old} {new} {elapsed}");
+    }
+}
+
+#[test]
 fn plain_http_on_the_tls_port_is_refused_and_costs_nothing() {
     let app = App::echo("");
     let (proxy, client, _certificates) = secured("plain", app.port);

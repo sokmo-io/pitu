@@ -71,6 +71,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The check reports a `directory_ca` that cannot be used.
 - An `id` has at most 245 characters. Pitu could not save a certificate for a longer one.
 - A pipe in place of the configuration file no longer holds up a reload, the renewal of certificates and the end of Pitu. A server reads only a plain file of at most 16 MiB, and `--check` still reads a pipe ([#130](https://github.com/sokmo-io/pitu/issues/130)).
+- After a reload, the new `header_seconds` counts from the next request, and the new `idle_seconds` at the latest after its answer, also on open HTTP/2 connections. Before, those kept the old limits until they closed, and over HTTP/1.1 `header_seconds` counted one request late ([#131](https://github.com/sokmo-io/pitu/issues/131)).
+- A request that begins together with the one before it has `header_seconds` to arrive, also with `visitor_engine = "hyper"`. Before, it could stay unfinished for `idle_seconds`.
+- With `visitor_engine = "pitu-http"`, the rest of an HTTP/2 frame that Pitu does not use, such as `PRIORITY`, has to arrive within `header_seconds` too.
+- With `visitor_engine = "hyper"`, each part of an HTTP/2 connection has its own `header_seconds`, however the bytes arrive. Before, a request could take over the time of the frame before it.
+- Over HTTP/2, a request whose headers are still arriving is no longer ended by `idle_seconds`. It has its `header_seconds`, from the moment that Pitu can tell it from other frames.
 - The redirect to HTTPS follows the order of the addresses in `https` after a reload. Port 443 still comes first, wherever it is in the list, and the guide says so now.
 - A visitor of `www.example.com` needs one redirect and not two when `host` has capital letters.
 

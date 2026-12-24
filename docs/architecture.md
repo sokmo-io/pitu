@@ -168,7 +168,10 @@ more. Pitu holds little memory for them.
 
 All limits go on while a connection rests. `idle_seconds` counts from the end of the last
 answer, a part of a TLS record is not a request and buys no time, and the first byte of a
-request starts `header_seconds`. A rested connection sees a reload at its next request,
+request starts `header_seconds`. Pitu looks up that limit only when a head did not arrive
+in one piece. A head whose first bytes came together with the request before it counts from
+the end of that answer, with the limit of then. With hyper that can start 250 ms later,
+when Pitu takes the bytes back. A rested connection sees a reload at its next request,
 also for the limits of its headers, and closes with a goodbye when Pitu stops.
 
 ### Names on a TLS connection
@@ -205,8 +208,8 @@ passes, only that request is reset. These limits are for the
 | Data held for one request | 64 KiB of its body, and 64 KiB of its response |
 | Request bodies held for the connection | 1 MiB |
 | Headers of a request | `header_kib` |
-| A head or another frame that is not complete, with no request open | `header_seconds` |
-| Time without an open request | `idle_seconds`. A `PING` does not count as use. |
+| A head or another frame that is not complete, with no request open | `header_seconds` from its first byte. Only a head may take longer than `idle_seconds`, and its fourth byte tells what it is. |
+| Time without an open request | `idle_seconds`, as it is when the last one ends. A `PING` does not count as use. |
 | Requests that the client drops in a row | 200. Each complete one earns one back. |
 | Requests that the client drops before Pitu has seen them | 20 |
 | Requests that break the rules of HTTP/2 | 100 |

@@ -46,6 +46,107 @@ fn trickle(client: &mut Wire, pause: Duration) -> Duration {
     panic!("still open after {PATIENCE:?}");
 }
 
+/// Give a running server another limit on the time for heads.
+fn reload_header_seconds(proxy: &Proxy, port: u16, seconds: u64) {
+    let next = file("next.toml");
+    let server = format!("[server]\nheader_seconds = {seconds}\n");
+    write_config(&next, &(server + &site(port, "")));
+    proxy.live.reload(&next).unwrap();
+}
+
+#[test]
+fn a_new_limit_for_heads_counts_from_the_next_one() {
+    let app = App::echo("");
+    let mut found = Vec::new();
+    for (old, new, begun) in [(1, 10, false), (10, 1, false), (2, 10, true), (10, 1, true)] {
+        let proxy = proxy(&format!("header_seconds = {old}"), app.port, "");
+        let mut client = proxy.connect();
+        assert_eq!(client.ask(get("/")).0, 200);
+        if begun {
+            client.send("GET / HT");
+            sleep(SECOND / 2);
+        }
+        reload_header_seconds(&proxy, app.port, new);
+        client.send(if begun { "TP/1.1\r\n" } else { "GET / HTTP/1.1\r\n" });
+        sleep(SECOND * 3);
+        let _ = client.try_send("Host: example.com\r\n\r\n");
+        found.push((old, new, begun, client.head().is_some()));
+    }
+    // The old limit, the new one, whether the head had begun, and whether 3 seconds
+    // were short enough for it.
+    let expected = [
+        (1, 10, false, true),
+        (10, 1, false, false),
+        (2, 10, true, false),
+        (10, 1, true, true),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_head_behind_an_open_request_keeps_the_limit_from_its_first_byte() {
+    let (arrived, arrivals) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, head| {
+        if head.starts_with("GET /slow ") {
+            arrived.send(()).unwrap();
+            released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        }
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        true
+    });
+    let mut found = Vec::new();
+    for (old, new) in [(1, 10), (10, 1)] {
+        let proxy = proxy(&format!("header_seconds = {old}"), app.port, "");
+        let mut client = proxy.connect();
+        client.send(get("/slow"));
+        arrivals.recv_timeout(PATIENCE).unwrap();
+        client.send("GET /next HT");
+        // If Pitu reads that later, it gets the new limit and the test fails.
+        sleep(SECOND / 2);
+        reload_header_seconds(&proxy, app.port, new);
+        release.send(()).unwrap();
+        assert_eq!(client.response().unwrap().0, 200);
+        sleep(SECOND * 3);
+        let _ = client.try_send("TP/1.1\r\nHost: example.com\r\n\r\n");
+        found.push((old, new, client.head().is_some()));
+    }
+    // The old limit, the new one, and whether 3 seconds were short enough.
+    assert_eq!(found, [(1, 10, false), (10, 1, true)]);
+}
+
+#[test]
+fn a_head_that_came_with_the_request_before_it_counts_from_the_answer() {
+    let (arrived, arrivals) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, head| {
+        if head.starts_with("GET /slow ") {
+            arrived.send(()).unwrap();
+            released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        }
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        true
+    });
+    let mut found = Vec::new();
+    for (old, new) in [(1, 10), (10, 1)] {
+        let proxy = proxy(&format!("header_seconds = {old}"), app.port, "");
+        let mut client = proxy.connect();
+        client.send(get("/slow") + "GET /next HT");
+        arrivals.recv_timeout(PATIENCE).unwrap();
+        sleep(SECOND * 2);
+        reload_header_seconds(&proxy, app.port, new);
+        release.send(()).unwrap();
+        assert_eq!(client.response().unwrap().0, 200);
+        sleep(SECOND * 3);
+        let _ = client.try_send("TP/1.1\r\nHost: example.com\r\n\r\n");
+        found.push((old, new, client.head().is_some()));
+    }
+    // The old limit, the new one, and whether 3 seconds were short enough.
+    assert_eq!(found, [(1, 10, true), (10, 1, false)]);
+}
+
 #[test]
 fn a_head_that_trickles_in_is_cut_off() {
     let app = App::echo("");

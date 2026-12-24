@@ -36,8 +36,10 @@ struct Frames {
     filled: usize,
     /// Bytes of the current frame that are still to come.
     left: usize,
-    /// The current frame belongs to a request body, which has limits of its own.
-    body: bool,
+    /// The type of the current frame.
+    kind: u8,
+    /// The current frame is a part of a request head.
+    is_head: bool,
     /// A request head continues in the next frame.
     head_open: bool,
 }
@@ -45,8 +47,12 @@ struct Frames {
 impl Frames {
     /// Length, type, flags and stream. See RFC 9113, section 4.1.
     const START: usize = 9;
+    /// The place of the type in it.
+    const TYPE: usize = 3;
     /// Every connection starts with these bytes. See RFC 9113, section 3.4.
     const PREFACE: usize = 24;
+    /// Stands for the preface, which is no frame.
+    const PREFACE_KIND: u8 = u8::MAX;
     const DATA: u8 = 0;
     const HEADERS: u8 = 1;
     const CONTINUATION: u8 = 9;
@@ -57,13 +63,17 @@ impl Frames {
             start: [0; Self::START],
             filled: 0,
             left: Self::PREFACE,
-            body: false,
+            kind: Self::PREFACE_KIND,
+            is_head: false,
             head_open: false,
         }
     }
 
-    fn read(&mut self, mut bytes: &[u8]) {
+    /// Returns whether the client was at the end of something before the last byte.
+    fn read(&mut self, mut bytes: &[u8]) -> bool {
+        let mut ended = false;
         while !bytes.is_empty() {
+            ended |= !self.halfway();
             if self.left > 0 {
                 let skipped = self.left.min(bytes.len());
                 self.left -= skipped;
@@ -75,20 +85,32 @@ impl Frames {
             self.filled += next.len();
             bytes = rest;
             if self.filled < Self::START {
-                return;
+                break;
             }
             self.filled = 0;
             let [high, middle, low, kind, flags, ..] = self.start;
             self.left = usize::from(high) << 16 | usize::from(middle) << 8 | usize::from(low);
-            self.body = kind == Self::DATA;
-            if matches!(kind, Self::HEADERS | Self::CONTINUATION) {
+            self.kind = kind;
+            // A `CONTINUATION` only goes on with a head that is open.
+            self.is_head = kind == Self::HEADERS || (kind == Self::CONTINUATION && self.head_open);
+            if self.is_head {
                 self.head_open = flags & Self::END_HEADERS == 0;
             }
         }
+        ended
     }
 
+    /// The rest of a request body does not count, because it has limits of its own.
     fn halfway(&self) -> bool {
-        self.head_open || self.filled > 0 || (self.left > 0 && !self.body)
+        self.head_open || self.filled > 0 || (self.left > 0 && self.kind != Self::DATA)
+    }
+
+    /// Whether it is certain that a request follows. The type of a frame is known
+    /// before the rest of its start.
+    fn in_head(&self) -> bool {
+        self.head_open
+            || (self.left > 0 && self.is_head)
+            || (self.filled > Self::TYPE && self.start[Self::TYPE] == Self::HEADERS)
     }
 }
 
@@ -98,6 +120,8 @@ struct Requests {
     frames: Frames,
     /// Since when the client is halfway through something.
     halfway: Option<Instant>,
+    /// That began, and `header` is still the limit of something earlier.
+    new_head: bool,
     open: usize,
     /// The last time a request ended, or a client that was behind took some
     /// bytes.
@@ -111,6 +135,8 @@ struct Requests {
     leaving: Option<Instant>,
     header: Duration,
     idle: Duration,
+    /// The last request ended, and `idle` is still the limit from before that.
+    new_quiet: bool,
 }
 
 impl Requests {
@@ -119,6 +145,7 @@ impl Requests {
         Self {
             frames: Frames::new(),
             halfway: None,
+            new_head: false,
             open: 0,
             since: now,
             blocked: None,
@@ -127,13 +154,20 @@ impl Requests {
             leaving: None,
             header: Duration::from_secs(server.header_seconds.into()),
             idle,
+            new_quiet: false,
         }
     }
 
     fn received(&mut self, now: Instant, bytes: &[u8]) {
-        self.frames.read(bytes);
+        // The time of a frame ends with it. What comes behind has its own, however the
+        // bytes arrive.
+        if self.frames.read(bytes) {
+            self.halfway = None;
+        }
         // The limit counts from the first byte, so more bytes buy no time.
-        self.halfway = self.frames.halfway().then(|| self.halfway.unwrap_or(now));
+        let since = self.halfway;
+        self.halfway = self.frames.halfway().then(|| since.unwrap_or(now));
+        self.new_head |= since.is_none() && self.halfway.is_some();
     }
 
     /// The client took some bytes. That only counts for one that was behind,
@@ -152,6 +186,7 @@ impl Requests {
     /// if it had no response.
     fn ended(&mut self, now: Instant, complete: bool, stream: Duration) {
         self.open = self.open.saturating_sub(1);
+        self.new_quiet = self.open == 0;
         self.since = now;
         if !stream.is_zero() {
             self.stream = stream;
@@ -175,11 +210,15 @@ impl Requests {
             None if self.credit == 0 => Some(self.since),
             // Each open request has its own limits.
             _ if self.open > 0 => None,
-            _ => Some(match (self.halfway, self.blocked) {
-                (Some(halfway), _) => halfway + self.header,
-                (None, Some(limit)) => self.since + limit,
-                (None, None) => self.since + self.idle,
-            }),
+            _ => {
+                let quiet = self.since + self.blocked.unwrap_or(self.idle);
+                Some(match self.halfway.map(|since| since + self.header) {
+                    Some(head) if self.frames.in_head() => head,
+                    // Pieces of other frames do not keep a connection open.
+                    Some(frame) => frame.min(quiet),
+                    None => quiet,
+                })
+            }
         }
     }
 }
@@ -206,14 +245,28 @@ impl Streams {
     }
 
     /// When to act on the connection. The task that asks is woken when a
-    /// request ends, because that can change the answer.
-    pub fn deadline(&self, cx: &Context<'_>) -> Option<Instant> {
+    /// request ends, because that can change the answer. A head or another frame
+    /// that began since the last call gets the `head_time`, and the time without a
+    /// request the `idle_time`. Without them, nobody asks for those.
+    pub fn deadline(
+        &self,
+        cx: &Context<'_>,
+        head_time: impl FnOnce() -> Duration,
+        idle_time: impl FnOnce() -> Duration,
+    ) -> Option<Instant> {
         let mut waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner);
         if !waker.as_ref().is_some_and(|old| old.will_wake(cx.waker())) {
             *waker = Some(cx.waker().clone());
         }
         drop(waker);
-        self.requests().deadline()
+        let mut requests = self.requests();
+        if std::mem::take(&mut requests.new_head) {
+            requests.header = head_time();
+        }
+        if requests.open == 0 && std::mem::take(&mut requests.new_quiet) {
+            requests.idle = idle_time();
+        }
+        requests.deadline()
     }
 
     /// Pitu asks the client to go. Returns whether it did so before.
@@ -325,13 +378,129 @@ mod tests {
             let bytes = [PREFACE.to_vec(), parts.concat()].concat();
             for size in [1, 2, 3, 7, 9, 10, bytes.len()] {
                 let mut frames = Frames::new();
-                bytes.chunks(size).for_each(|part| frames.read(part));
+                for part in bytes.chunks(size) {
+                    frames.read(part);
+                }
                 assert_eq!(frames.halfway(), halfway, "{name} in parts of {size}");
             }
         }
         let mut frames = Frames::new();
         frames.read(&PREFACE[..23]);
         assert!(frames.halfway());
+    }
+
+    /// Seconds until the deadline after these bytes, one part each second.
+    fn left(parts: &[&[u8]]) -> u64 {
+        let start = Instant::now();
+        let mut requests = started(start);
+        let mut now = start;
+        for part in parts {
+            now += SECOND;
+            requests.received(now, part);
+        }
+        (requests.deadline().unwrap() - start).as_secs()
+    }
+
+    #[tokio::test]
+    async fn each_frame_has_its_own_time_however_the_bytes_are_split() {
+        let ping = frame(8, 6, 0);
+        let (start, end) = ping.split_at(10);
+        let both = [end, start].concat();
+        // The second frame begins in the second or the third read.
+        assert_eq!(left(&[start, &both]), 2 + 10);
+        assert_eq!(left(&[start, end, start]), 3 + 10);
+        assert_eq!(left(&[start, &[end, &ping, start].concat()]), 2 + 10);
+        // One frame, and one head in several frames, get no more time.
+        assert_eq!(left(&[start, &end[..1], &end[1..2]]), 1 + 10);
+        let head = [frame(5, 1, 0), frame(5, 9, 0)].concat();
+        assert_eq!(left(&[&head[..3], &head[3..15], &head[15..]]), 1 + 10);
+        // The start of a head after a whole one.
+        let next = [&frame(5, 1, 4)[8..], &head[..3]].concat();
+        assert_eq!(left(&[&frame(5, 1, 4)[..8], &next]), 2 + 10);
+    }
+
+    #[tokio::test]
+    async fn pieces_of_frames_without_a_request_buy_no_time() {
+        let ping = frame(8, 6, 0);
+        let start = Instant::now();
+        for cut in [3, 10] {
+            let (first, last) = ping.split_at(cut);
+            let both = [last, first].concat();
+            let mut requests = started(start);
+            requests.received(start, first);
+            for second in 1..=55 {
+                requests.received(start + SECOND * second, &both);
+            }
+            assert_eq!(requests.deadline(), Some(start + SECOND * 60), "{cut}");
+        }
+        // A head that began in time may still arrive.
+        let mut requests = started(start);
+        requests.received(start + SECOND * 55, &frame(5, 1, 0));
+        assert_eq!(requests.deadline(), Some(start + SECOND * 65));
+    }
+
+    #[tokio::test]
+    async fn a_head_has_its_own_time_from_the_byte_that_names_it() {
+        let ping = frame(8, 6, 0);
+        let long = [frame(5, 1, 0), frame(5, 9, 0), frame(5, 9, 4)].concat();
+        for (name, bytes) in [("short", frame(5, 1, 4)), ("long", long)] {
+            for cut in 1..=bytes.len() {
+                let start = Instant::now();
+                let mut requests = started(start);
+                // A frame before it changes nothing.
+                requests.received(start, &ping);
+                requests.received(start + SECOND * 55, &bytes[..cut]);
+                let is_head = cut > 3 && cut < bytes.len();
+                let expected = SECOND * if is_head { 65 } else { 60 };
+                assert_eq!(requests.deadline(), Some(start + expected), "{name} {cut}");
+            }
+        }
+        // Only a head that is open can go on, and nothing else can turn into one.
+        let stray = [frame(5, 9, 0), frame(5, 9, 4)].concat();
+        for cut in 1..=stray.len() {
+            let start = Instant::now();
+            let mut requests = started(start);
+            requests.received(start, &frame(5, 1, 4));
+            requests.received(start + SECOND * 55, &stray[..cut]);
+            assert_eq!(requests.deadline(), Some(start + SECOND * 60), "{cut}");
+        }
+        // The type of a whole head says nothing about the frame behind it.
+        for cut in 1..ping.len() {
+            let start = Instant::now();
+            let mut requests = started(start);
+            requests.received(start, &frame(5, 1, 4));
+            requests.received(start + SECOND * 55, &ping[..cut]);
+            assert_eq!(requests.deadline(), Some(start + SECOND * 60), "{cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn each_time_without_a_request_gets_its_limit_once() {
+        let streams = Streams::new(&Server::default());
+        let is_asked = || {
+            let mut is_asked = false;
+            let idle_time = || {
+                is_asked = true;
+                SECOND
+            };
+            let cx = Context::from_waker(Waker::noop());
+            streams.deadline(&cx, || SECOND, idle_time);
+            is_asked
+        };
+        let now = Instant::now();
+        // The first one has the limit from the start of the connection.
+        assert!(!is_asked());
+        for _ in 0..2 {
+            streams.requests().opened();
+            streams.requests().opened();
+            streams.requests().ended(now, true, STREAM);
+            assert!(!is_asked());
+            streams.requests().ended(now, true, STREAM);
+            assert!(is_asked());
+            // Another frame does not begin a new one.
+            streams.requests().received(now, &frame(8, 6, 0));
+            assert!(!is_asked());
+        }
     }
 
     /// One thing that happens to a connection.

@@ -70,6 +70,13 @@ impl Watch {
         self.activity().deadline()
     }
 
+    /// The same where a head can arrive. See [`Activity::limit_head`].
+    pub fn deadline_with(&self, head_time: impl FnOnce() -> Duration) -> Option<Instant> {
+        let mut activity = self.activity();
+        activity.limit_head(head_time);
+        activity.deadline()
+    }
+
     /// See [`Activity::rest`].
     pub fn rest(&self) -> Option<Instant> {
         self.activity().rest()

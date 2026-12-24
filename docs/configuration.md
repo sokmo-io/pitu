@@ -280,7 +280,7 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 
 - Connections stay open, and a request that has started keeps its application.
 - A request that waits for a restart keeps waiting for the port it started with.
-- New limits apply from the next request on a connection. `header_kib` applies to new connections, and to open ones over HTTP/1.1 at the latest after 250 ms without a request.
+- New limits apply from the next request on a connection. A request that has begun to arrive keeps its `header_seconds`, also behind one that is still open. Only if its first bytes came together with the request before it, its time starts after that answer, with the new limit. The new `idle_seconds` counts at the latest after the answer to the next one. `header_kib` applies to new connections, and to open ones over HTTP/1.1 at the latest after 250 ms without a request.
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
 - A new or changed site gets its certificate after the reload, without another signal.
 - If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked. A certificate that has expired, or is not valid yet, never replaces one that is valid now. For a certificate that Pitu got itself, five minutes are allowed, because the clock of the server can be slow. Send the signal again when the files are right. Pitu keeps the last certificate only in memory, so after a restart the files count.

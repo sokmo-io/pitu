@@ -4,6 +4,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use http::Request;
 use pitu_http::http2::frame::{PREFACE, Setting, flag, kind, write};
@@ -332,6 +333,136 @@ fn heads_that_arrive_slowly() {
     server.send(&PREFACE[..5]);
     server.wait(SECOND * 10);
     assert_eq!(ended_by(&mut server), Limit::Head);
+}
+
+#[test]
+fn frames_that_nobody_needs_arrive_slowly() {
+    const UNKNOWN: u8 = 0x42;
+    const PRIORITY_UPDATE: u8 = 0x10;
+    let ping = raw(kind::PING, 0, 0, &[0; 8]);
+    for (kind, stream, length) in [
+        (kind::PRIORITY, 1, 5),
+        (UNKNOWN, 0, 100),
+        (PRIORITY_UPDATE, 0, 1_000),
+    ] {
+        let frame = raw(kind, 0, stream, &vec![1; length]);
+        // In the start of the frame, and at both ends of what is dropped.
+        for cut in [5, 9, 10, frame.len() - 1] {
+            let mut server = Server::new(usual);
+            server.send(&frame[..cut]);
+            server.wait(SECOND * 9);
+            assert!(!server.is_shut(), "{kind} {cut}");
+            // More of it buys no time.
+            server.send(&frame[cut..frame.len() - 1]);
+            server.wait(SECOND);
+            assert_eq!(ended_by(&mut server), Limit::Head, "{kind} {cut}");
+
+            // What comes behind it has a time of its own.
+            let mut server = Server::new(usual);
+            server.send(&frame[..cut]);
+            server.wait(SECOND * 9);
+            server.send(&[&frame[cut..], &ping[..3]].concat());
+            server.wait(SECOND * 9);
+            assert!(!server.is_shut(), "{kind} {cut}");
+            server.send(&ping[3..]);
+            server.wait(SECOND * 9);
+            assert!(!server.is_shut(), "{kind} {cut}");
+        }
+    }
+}
+
+#[test]
+fn each_head_can_have_another_limit() {
+    let never = || -> Duration { panic!("nothing began") };
+    let mut server = Server::new(usual);
+    let head = server.head(1, "GET", "/size/0", &[], true);
+    server.connection.limit_head(|| SECOND * 10);
+    // One that arrives at once needs no limit.
+    server.send(&head);
+    server.connection.limit_head(never);
+    let next = server.head(3, "GET", "/size/0", &[], true);
+    server.send(&next[..10]);
+    server.connection.limit_head(|| SECOND * 3);
+    // More of the same head changes nothing.
+    server.send(&next[10..11]);
+    server.connection.limit_head(never);
+    server.wait(SECOND * 2);
+    assert!(!server.is_shut());
+    // The end of this one, and the start of another in the same read.
+    let last = server.head(5, "GET", "/size/0", &[], true);
+    server.send(&[&next[11..], &last[..10]].concat());
+    server.connection.limit_head(|| SECOND * 5);
+    server.wait(SECOND * 4);
+    assert!(!server.is_shut());
+    server.wait(SECOND);
+    assert_eq!(ended_by(&mut server), Limit::Head);
+}
+
+#[test]
+fn each_time_without_a_request_can_have_another_limit() {
+    let never = || -> Duration { panic!("a request is open, or nothing changed") };
+    let large = "x".repeat(40_000);
+    // Also after an answer that the application knows nothing of.
+    for fields in [&[][..], &[("x-large", large.as_str())]] {
+        for seconds in [5, 100] {
+            let mut server = Server::new(usual);
+            server.connection.limit_quiet(never);
+            // The next request begins before anybody asks.
+            server.get(1, "/size/0");
+            server.got();
+            server.get(3, "/never");
+            server.connection.limit_quiet(never);
+            server.request(5, "GET", "/size/0", fields);
+            server.connection.limit_quiet(never);
+            server.send(&reset(3));
+            server.got();
+            server.connection.limit_quiet(|| SECOND * seconds);
+            server.connection.limit_quiet(never);
+            server.wait(SECOND * (seconds - 1));
+            assert_eq!(server.got(), [], "{seconds}");
+            server.wait(SECOND);
+            let got = server.got();
+            assert!(matches!(got[..], [Got::Goaway(..), ..]), "{seconds}");
+        }
+    }
+}
+
+#[test]
+fn a_head_that_has_begun_outlasts_the_time_without_a_request() {
+    let limits = Limits {
+        idle_time: SECOND * 2,
+        ..Limits::default()
+    };
+    // Whole frames, and the byte of the next one that names it.
+    let start = raw(kind::HEADERS, flag::END_STREAM, 1, &[]);
+    let more = [&start[..], &raw(kind::CONTINUATION, 0, 1, &[])].concat();
+    for (bytes, is_head) in [
+        (&start[..3], false),
+        (&start[..4], true),
+        (&start[..], true),
+        (&more[..], true),
+        (&raw(kind::PING, 0, 0, &[0; 8])[..9], false),
+    ] {
+        let mut server = Server::silent(limits, usual);
+        server.send(PREFACE);
+        server.frame(|output| write::settings(output, &[]));
+        server.got();
+        server.wait(SECOND);
+        server.send(bytes);
+        server.wait(SECOND);
+        let is_leaving = server
+            .got()
+            .iter()
+            .any(|got| matches!(got, Got::Goaway(..)));
+        assert_eq!(is_leaving, !is_head, "{bytes:?}");
+        if is_head {
+            // Its own limit still holds.
+            server.wait(SECOND * 8);
+            assert!(!server.is_shut());
+            server.wait(SECOND);
+            assert_eq!(ended_by(&mut server), Limit::Head);
+        }
+    }
 }
 
 #[test]
