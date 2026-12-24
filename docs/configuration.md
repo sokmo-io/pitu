@@ -81,7 +81,7 @@ max_connections = 10000
 | `header_seconds` | 10 | 1 to 60 | Time to finish the TLS handshake, and then to send the request line and headers, each from the first byte | The connection closes |
 | `header_kib` | 32 | 8 to 256 | Size of the request line and headers together. There can be at most 100 headers. | 431 |
 | `idle_seconds` | 60 | 1 to 600 | Time a connection stays open without a request | The connection closes |
-| `application_client` | `"hyper"` | `"hyper"` or `"pitu-http"` | The code that sends requests to the applications. Temporary, see [below](#the-client-for-applications). | |
+| `application_client` | `"pitu-http"` | `"pitu-http"` or `"hyper"` | The code that sends requests to the applications. Temporary, see [below](#the-client-for-applications). | |
 | `visitor_engine` | `"hyper"` | `"hyper"` or `"pitu-http"` | The code that reads the requests of visitors over HTTP/1.1. Temporary, see [below](#the-engine-for-visitors). | |
 
 **Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
@@ -96,13 +96,13 @@ pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the sys
 
 ### The client for applications
 
-`application_client` is **temporary and for tests**. `"pitu-http"` sends the requests to your applications with Pitu's [own code](rfcs/0003-pitu-http.md) in place of the library hyper. To go back, remove the line or write `"hyper"`, and reload. The setting goes away when one of the two does. [Measured](research/engine-prototypes.md#the-second-deciding-run), `"pitu-http"` answers more requests or as many, and needs less memory. It is [within all limits](rfcs/0003-pitu-http.md#result-for-part-1) and becomes the default next. Until then it is `"hyper"`.
+Pitu sends the requests to your applications with its [own code](rfcs/0003-pitu-http.md), `"pitu-http"`. `application_client` is **temporary**: it is the way back to the library hyper, which did this before. If something goes wrong with an application, write `application_client = "hyper"` in the `[server]` table and reload. Then please [tell us](https://github.com/sokmo-io/pitu/issues). hyper stays for two releases, and the setting goes away with it. [Measured](research/engine-prototypes.md#the-second-deciding-run), `"pitu-http"` answers more requests or as many, and needs less memory. It is the default since it was [within all limits](rfcs/0003-pitu-http.md#result-for-part-1).
 
 Your sites should work the same with both. These are the differences on purpose:
 
 | | `"hyper"` | `"pitu-http"` |
 | --- | --- | --- |
-| WebSockets | Not yet: the application gets a normal request | Work, and close after `stream_idle_seconds` without a byte |
+| WebSockets | No: the application gets a normal request | Work, and close after `stream_idle_seconds` without a byte |
 | Unused connections to applications | `max_connections` for all cores together | An equal share of `max_connections` for each core, at least 4 |
 | Unused connections to a port that no site has any more | Close within 35 seconds | Close within 5 seconds after a reload |
 | After an answer to `HEAD`, or a 304, that names a length | The connection to the application is used again | The connection closes, because some applications send a body there by mistake |
@@ -111,11 +111,11 @@ When Pitu stops, an open WebSocket closes only at the end of the time that open 
 
 ### The engine for visitors
 
-`visitor_engine` is **temporary and for tests**, like the setting above. `"pitu-http"` reads the requests of visitors over HTTP/1.1, with and without TLS, and writes the answers with Pitu's [own code](rfcs/0007-http1-for-visitors.md) in place of hyper. HTTP/2 stays with hyper. Do not use it on a server that matters: this code faces the internet, it is new, and nobody outside the project has reviewed it yet. Its speed and memory inside Pitu are not measured yet.
+`visitor_engine` is **temporary and for tests**. `"pitu-http"` reads the requests of visitors over HTTP/1.1, with and without TLS, and writes the answers with Pitu's [own code](rfcs/0007-http1-for-visitors.md) in place of hyper. HTTP/2 stays with hyper. Do not use it on a server that matters: this code faces the internet, it is new, and nobody outside the project has reviewed it yet. Its speed and memory inside Pitu are not measured yet.
 
 To go back, remove the line or write `"hyper"`, and reload. An open connection keeps the engine that it started with.
 
-The two settings do not depend on each other. WebSockets work with both engines for visitors, and need `application_client = "pitu-http"`.
+The two settings do not depend on each other. WebSockets work with both engines for visitors, but not with `application_client = "hyper"`.
 
 All limits are the same with both. These are the differences on purpose:
 

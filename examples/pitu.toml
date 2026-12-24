@@ -5,8 +5,9 @@ max_connections = 10000
 header_seconds = 10
 header_kib = 32
 idle_seconds = 60
+# Temporary. "hyper" is the way back if Pitu's own code has a problem with an application.
+application_client = "pitu-http"
 # Temporary, for tests of Pitu's own code: "pitu-http".
-application_client = "hyper"
 visitor_engine = "hyper"
 
 [acme]

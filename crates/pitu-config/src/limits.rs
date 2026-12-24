@@ -28,10 +28,10 @@ type Number = (&'static str, u32, RangeInclusive<u32>);
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApplicationClient {
-    /// The library that Pitu has used from the start.
-    #[default]
+    /// The library that did it before. It stays for two releases, as a way back.
     Hyper,
-    /// Pitu's own, which is new.
+    /// Pitu's own.
+    #[default]
     PituHttp,
 }
 

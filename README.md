@@ -56,7 +56,7 @@ flowchart LR
     route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-hyper talks to the application by default. `pitu-http` does it with [one setting](docs/configuration.md#the-client-for-applications), is within all [limits](docs/rfcs/0003-pitu-http.md#result-for-part-1) and becomes the default next. The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
+Our own client `pitu-http` talks to the application. For two releases, [one setting](docs/configuration.md#the-client-for-applications) gives that work back to hyper. The agent will manage sites and releases locally. Only Pitu will face the internet. The [architecture guide](docs/architecture.md) follows a request and a release switch through the proposed server.
 
 ## Status
 
@@ -105,12 +105,12 @@ Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, a
 
 | Part | What it does | State |
 | --- | --- | --- |
-| 1. Client | HTTP/1.1 from Pitu to the application | Works with [a setting](docs/configuration.md#the-client-for-applications). [Measured](docs/rfcs/0003-pitu-http.md#result-for-part-1) and within all limits, the default next ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
+| 1. Client | HTTP/1.1 from Pitu to the application | The default, [measured](docs/rfcs/0003-pitu-http.md#result-for-part-1) within all limits. [A setting](docs/configuration.md#the-client-for-applications) goes back to hyper ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
 | 2. HTTP/1.1 server | Requests from visitors | Works with [a setting](docs/configuration.md#the-engine-for-visitors) for tests. Not measured in Pitu and not reviewed from outside yet ([#100](https://github.com/sokmo-io/pitu/issues/100)) |
 | 3. HTTP/2 server | Frames, header compression and flow control | [Designed](docs/rfcs/0005-http2-for-visitors.md). Frames and headers are written ([#101](https://github.com/sokmo-io/pitu/issues/101)) |
 | 4. HTTP/3 server | The same over QUIC, with a library for QUIC itself | [Designed](docs/rfcs/0006-http3.md). Frames and headers are written ([#24](https://github.com/sokmo-io/pitu/issues/24)) |
 
-A part stays only if it is measured to be worth it: at least 10% more requests or 20% less memory in its main case, and no other case clearly worse. In its main case the client answers 32% more requests than hyper with 42% less memory. It needs less memory in all 18 cases, and answers clearly more requests in 10 of 14 at full load. The other four are about level. A first run missed the limit for memory in one case, and the second one [met all limits](docs/rfcs/0003-pitu-http.md#result-for-part-1). So it becomes the default next. Encryption stays with [rustls](https://github.com/rustls/rustls) and sockets with [tokio](https://tokio.rs). [RFC 0003](docs/rfcs/0003-pitu-http.md) has the design, the limits and the tests each part must pass.
+A part stays only if it is measured to be worth it: at least 10% more requests or 20% less memory in its main case, and no other case clearly worse. In its main case the client answers 32% more requests than hyper with 42% less memory. It needs less memory in all 18 cases, and answers clearly more requests in 10 of 14 at full load. The other four are about level. A first run missed the limit for memory in one case, and the second one [met all limits](docs/rfcs/0003-pitu-http.md#result-for-part-1). So it is the default. Encryption stays with [rustls](https://github.com/rustls/rustls) and sockets with [tokio](https://tokio.rs). [RFC 0003](docs/rfcs/0003-pitu-http.md) has the design, the limits and the tests each part must pass.
 
 ## Try it
 

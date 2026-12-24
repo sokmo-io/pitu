@@ -1,5 +1,5 @@
-//! Requests to an application through [`pitu_http`], which `application_client`
-//! turns on.
+//! Requests to an application through [`pitu_http`], unless `application_client`
+//! asks for hyper.
 //!
 //! The task that serves the client does all the work. Only an application that
 //! answers before it has the whole request gets a task of its own, because then

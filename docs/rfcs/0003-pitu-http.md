@@ -123,7 +123,7 @@ Measured on 23 December 2026, the same program with each value of `application_c
 | p99 not higher | No clear difference or lower. The highest is 102.1% with a range of 98.5% to 108.1%, in the case above | Met |
 | 100 KB over HTTP/2 not slower | 5.6% and 15.5% faster | Met |
 
-**All 18 cases are within the limits, so `pitu-http` can become the default.** hyper stays available for two releases.
+**All 18 cases are within the limits, so `pitu-http` is the default now.** hyper stays available for two releases.
 
 In the first comparison nginx did not run beside the two, as the rule describes, because the time was used for more rounds. It does not change the decision, which compares Pitu with itself.
 
@@ -144,6 +144,6 @@ In the first comparison nginx did not run beside the two, as the rule describes,
 1. This RFC. **Done.**
 2. The parser for answers, with its tests and fuzz targets, without using it in Pitu. **Done.**
 3. The connection and the list of open connections, tested against an application that breaks the rules on purpose. **Done.**
-4. Pitu can use it with the setting [`application_client`](../configuration.md#the-client-for-applications). hyper is still the default. **Done.**
+4. Pitu can use it with the setting [`application_client`](../configuration.md#the-client-for-applications). **Done.**
 5. The full comparison, and the decision with the rule above. **Done.** Four full runs: the first three missed a limit, the last one met all. See [the result](#result-for-part-1).
-6. The default changes. hyper stays available for two releases. **Next.**
+6. The default changes. **Done.** hyper stays available for two releases, and then the setting and that code go away.
