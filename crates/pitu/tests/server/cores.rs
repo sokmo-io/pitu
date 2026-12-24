@@ -38,7 +38,8 @@ fn long_connections_are_spread_evenly() {
         wire.assert_closed();
         false
     });
-    for count in [8, 200] {
+    // Below 128: macOS resets connections that arrive while so many wait for the application.
+    for count in [8, 100] {
         let proxy = on_cores("", &site(app.port, ""));
         // Streams that never end, all opened at once.
         let mut clients: Vec<_> = (0..count).map(|_| proxy.connect()).collect();
