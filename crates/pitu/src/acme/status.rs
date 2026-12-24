@@ -64,6 +64,7 @@ impl Status {
         wanted: &[String],
         current: Option<&Current>,
         state: &State,
+        next: u64,
         now: u64,
     ) -> Self {
         let names = current.map_or_else(Vec::new, |current| current.names.clone());
@@ -89,7 +90,7 @@ impl Status {
                 .and(state.renewal.as_ref())
                 .map(|renewal| renewal.at),
             failures: state.failures,
-            next_attempt_at: state.error.as_ref().map(|_| state.next_try),
+            next_attempt_at: state.error.as_ref().map(|_| next),
             error: state.error.clone(),
             names,
         }
@@ -129,7 +130,7 @@ mod tests {
             (Some(current(2)), failed(1), 5 * DAY, Health::Failing),
             (Some(current(2)), State::default(), 6 * DAY, Health::Failing),
         ] {
-            let status = Status::of("shop", &wanted, current.as_ref(), &state, now);
+            let status = Status::of("shop", &wanted, current.as_ref(), &state, 0, now);
             assert_eq!(status.state, expected, "{current:?} {state:?} {now}");
         }
     }
@@ -141,6 +142,7 @@ mod tests {
             &["a.example.com".into()],
             None,
             &State::default(),
+            0,
             0,
         );
         let text = serde_json::to_string(&File::new(&[status], 7)).unwrap();

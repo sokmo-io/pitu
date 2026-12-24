@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::runtime;
 use tokio::sync::Notify;
-use tokio::task::{Id, JoinError, JoinSet};
+use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 use tokio::time::sleep;
 
 pub use self::challenges::{Challenges, Waiting};
@@ -154,6 +154,18 @@ fn wanted(site: &Site) -> Vec<String> {
     names
 }
 
+/// Whether the configuration still wants a certificate for this site from the same issuer,
+/// in the same place. Names that changed do not count, because a certificate for the
+/// earlier ones is better than none.
+fn is_wanted(live: &Live, acme: &Acme, id: &str) -> bool {
+    let revision = live.current();
+    let config = revision.config();
+    let now = config.acme.as_ref();
+    let is_same = |now: &Acme| now.directory == acme.directory && now.storage == acme.storage;
+    let mut sites = config.sites.iter().filter(|site| site.id() == id);
+    now.is_some_and(is_same) && sites.any(|site| !wanted(site).is_empty()) && !live.provides(id)
+}
+
 /// A random part of a pause.
 fn share() -> u16 {
     let mut bytes = [0; 2];
@@ -187,12 +199,20 @@ impl Current {
     }
 }
 
+/// A job that is under way.
+struct Busy {
+    /// The site.
+    id: String,
+    acme: Acme,
+    stop: AbortHandle,
+}
+
 /// Looks at all sites again and again.
 struct Rounds {
     shared: Arc<Shared>,
     states: HashMap<String, State>,
     jobs: JoinSet<Outcome>,
-    busy: HashMap<Id, String>,
+    busy: HashMap<Id, Busy>,
     /// The last content of the status file.
     status: Option<(PathBuf, Vec<Status>)>,
     /// The last problem that concerns all sites, and when it was reported.
@@ -215,7 +235,7 @@ impl Rounds {
         let shared = Arc::clone(&self.shared);
         loop {
             let wait = self.round().unwrap_or_else(|failure| {
-                self.trouble(&failure.why);
+                self.trouble(format!("No site can get a certificate: {}", failure.why));
                 LONGEST_WAIT
             });
             tokio::select! {
@@ -227,17 +247,22 @@ impl Rounds {
         }
     }
 
-    /// Report a problem that stops every site, but not every minute.
-    fn trouble(&mut self, why: &str) {
+    /// Report a problem that concerns all sites, but not every minute.
+    fn trouble(&mut self, what: String) {
         let now = self.shared.clock.now();
         let known = self.trouble.as_ref();
-        if known.is_none_or(|(old, at)| old != why || now >= at + HOUR) {
-            (self.shared.report)(&format!("No site can get a certificate: {why}"));
-            self.trouble = Some((why.to_owned(), now));
+        if known.is_none_or(|(old, at)| *old != what || now >= at + HOUR) {
+            (self.shared.report)(&what);
+            self.trouble = Some((what, now));
         }
     }
 
     fn reloaded(&mut self) {
+        for job in self.busy.values() {
+            if !is_wanted(&self.shared.live, &job.acme, &job.id) {
+                job.stop.abort();
+            }
+        }
         let now = self.shared.clock.now();
         for state in self.states.values_mut() {
             if now >= state.last_try + RELOAD_PAUSE {
@@ -250,13 +275,21 @@ impl Rounds {
         match done {
             Ok((id, outcome)) => {
                 self.busy.remove(&id);
-                self.states.insert(outcome.id, outcome.state);
+                match outcome.state {
+                    Some(state) => drop(self.states.insert(outcome.id, state)),
+                    // If the site comes back, its state is read again.
+                    None => drop(self.states.remove(&outcome.id)),
+                }
             }
-            // A bug. The site waits like after any other failure.
             Err(error) => {
-                let Some(id) = self.busy.remove(&error.id()) else {
+                let Some(Busy { id, .. }) = self.busy.remove(&error.id()) else {
                     return;
                 };
+                if error.is_cancelled() {
+                    self.states.remove(&id);
+                    return;
+                }
+                // A bug. The site waits like after any other failure.
                 let now = self.shared.clock.now();
                 let state = self.states.entry(id.clone()).or_default();
                 state.failed(&Failure::new("Pitu made a mistake"), now, share());
@@ -286,8 +319,11 @@ impl Rounds {
             let state = self.states.entry(id.clone());
             let state = state.or_insert_with(|| store.state(&id));
             let current = Current::of(&revision, &id, &wanted);
-            let busy = self.busy.values().any(|other| *other == id);
+            let busy = self.busy.values().any(|other| other.id == id);
             if !busy {
+                if let Some(used) = revision.certificates().of_site(&id) {
+                    state.find_finished(used.key(), share());
+                }
                 state.want(&wanted);
                 state.plan(current.as_ref(), share());
                 let at = state.next_step(current.as_ref(), acme, now);
@@ -302,7 +338,7 @@ impl Rounds {
             managed.insert(id, (wanted, current));
         }
         self.states.retain(|id, _| managed.contains_key(id));
-        self.write_status(&store, acme, &managed, now)?;
+        let status = self.write_status(&store, acme, &managed, now);
 
         // First the sites without a certificate, then those with the least time.
         due.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
@@ -318,12 +354,21 @@ impl Rounds {
                     state: self.states.get(&id).cloned().unwrap_or_default(),
                     id: id.clone(),
                     current,
+                    is_stopped: false,
                 };
-                let task = self.jobs.spawn(job.run());
-                self.busy.insert(task.id(), id);
+                let stop = self.jobs.spawn(job.run());
+                let acme = acme.clone();
+                self.busy.insert(stop.id(), Busy { id, acme, stop });
             }
         }
-        self.trouble = None;
+        match status {
+            Ok(()) => self.trouble = None,
+            // Only whoever reads that file misses something, and the next round tries again.
+            Err(failure) => self.trouble(format!(
+                "The status of the certificates cannot be written: {}",
+                failure.why
+            )),
+        }
         Ok(next.saturating_sub(now).max(1))
     }
 
@@ -338,7 +383,8 @@ impl Rounds {
             .iter()
             .filter_map(|(id, (wanted, current))| {
                 let state = self.states.get(id)?;
-                Some(Status::of(id, wanted, current.as_ref(), state, now))
+                let next = state.order_at(current.as_ref(), acme);
+                Some(Status::of(id, wanted, current.as_ref(), state, next, now))
             })
             .collect();
         let status = Some((acme.storage.clone(), sites));

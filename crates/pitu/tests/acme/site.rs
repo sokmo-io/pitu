@@ -101,6 +101,24 @@ impl Setup {
         Manager::start(live, Arc::clone(&self.clock), report).unwrap()
     }
 
+    /// Stop, and wait until the issuer has done what Pitu had asked for by then.
+    pub fn stop(&self, manager: Manager) {
+        drop(manager);
+        eventually("nothing is on its way to the issuer", || {
+            self.authority.state.lock().unwrap().open == 0
+        });
+    }
+
+    /// Start again, and wait until Pitu has looked at all sites.
+    pub fn restart(&self, manager: Manager) -> Manager {
+        self.stop(manager);
+        let status = self.storage.join("status.json");
+        fs::remove_file(&status).unwrap();
+        let manager = self.start();
+        eventually("a new status", || status.exists());
+        manager
+    }
+
     pub fn sites(&self, count: usize) -> String {
         sites(count, self.app.port)
     }
@@ -115,10 +133,21 @@ impl Setup {
         self.set_config(&(table(url, file, &self.storage) + &self.sites(count)));
     }
 
+    /// Use another folder from now on.
+    pub fn set_storage(&self, storage: &Path) {
+        let Authority { url, file, .. } = &self.authority;
+        self.set_config(&(table(url, file, storage) + &self.sites(1)));
+    }
+
     /// Use another issuer from now on.
     pub fn set_issuer(&self, url: &str, file: &Path) {
-        self.set_config(&(table(url, file, &self.storage) + &self.sites(1)));
+        self.prepare_issuer(url, file);
         self.reload();
+    }
+
+    /// Use another issuer from the next reload on.
+    pub fn prepare_issuer(&self, url: &str, file: &Path) {
+        self.set_config(&(table(url, file, &self.storage) + &self.sites(1)));
     }
 
     pub fn reload(&self) {

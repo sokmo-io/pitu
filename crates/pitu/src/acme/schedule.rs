@@ -77,8 +77,8 @@ pub(super) struct Situation {
     /// The time to renew the certificate and the time it was issued, if there
     /// is one from this issuer that covers all names, except refused ones.
     pub covered: Option<Covered>,
-    /// Some names were refused before.
-    pub refused: bool,
+    /// When to ask again for names that were refused, if there are some.
+    pub refused: Option<u64>,
     /// Not before this time, after a failure.
     pub not_before: u64,
 }
@@ -94,13 +94,9 @@ pub(super) fn order_at(situation: Situation) -> u64 {
     let Some(covered) = situation.covered else {
         return situation.not_before;
     };
-    if situation.refused {
-        return situation.not_before.max(covered.again_at);
-    }
-    covered
-        .renew_at
-        .max(covered.again_at)
-        .max(situation.not_before)
+    // Whatever comes first. A refused name does not put off the renewal.
+    let due = situation.refused.unwrap_or(u64::MAX).min(covered.renew_at);
+    due.max(covered.again_at).max(situation.not_before)
 }
 
 /// Whether a person should look at a site, while there is still time.
@@ -219,15 +215,41 @@ mod tests {
             (
                 Situation {
                     covered,
-                    refused: true,
+                    refused: Some(0),
                     not_before: 300,
                 },
                 300,
             ),
+            // The refused names alone.
             (
                 Situation {
                     covered,
-                    refused: true,
+                    refused: Some(300),
+                    not_before: 0,
+                },
+                300,
+            ),
+            // The renewal comes before them.
+            (
+                Situation {
+                    covered,
+                    refused: Some(900),
+                    not_before: 0,
+                },
+                500,
+            ),
+            (
+                Situation {
+                    covered,
+                    refused: Some(900),
+                    not_before: 700,
+                },
+                700,
+            ),
+            (
+                Situation {
+                    covered,
+                    refused: Some(0),
                     not_before: 0,
                 },
                 100,

@@ -207,9 +207,9 @@ To try it, use `https://acme-staging-v02.api.letsencrypt.org/directory`. Its lim
 - In the window that the issuer suggests ([RFC 9773](https://www.rfc-editor.org/rfc/rfc9773)), but never with less than a sixth of the lifetime left.
 - Without a suggestion, with a third of the lifetime left, or a little earlier so that sites do not renew together. For six days that is two days before the end, and for 90 days it is 30.
 
-**When something fails.** Pitu tries again after 10 minutes, then waits twice as long each time, up to 6 hours, plus a random part of up to a quarter. If the issuer names a time, Pitu waits for that. The old certificate stays in use. An order that was open when Pitu stopped goes on after a restart. A reload tries failed sites again at once, if the last attempt is at least 15 minutes old.
+**When something fails.** Pitu tries again after 10 minutes, then waits twice as long each time, up to 6 hours, plus a random part of up to a quarter. If the issuer names a time, Pitu waits for that. The old certificate stays in use. An order that was open when Pitu stopped goes on after a restart, without the names that the issuer had refused by then. A reload tries failed sites again at once, if the last attempt is at least 15 minutes old.
 
-If the issuer refuses only some names, the others get a certificate. Pitu asks for the missing ones again after a day.
+If the issuer refuses only some names, the others get a certificate. Pitu asks for the missing ones again after a day, or with the renewal if that comes first.
 
 **How you learn of it.** Pitu writes one line for each new certificate and each failure:
 
@@ -217,7 +217,7 @@ If the issuer refuses only some names, the others get a certificate. Pitu asks f
 Site shop: the certificate was not renewed (3 failures in a row): shop.example.com: 203.0.113.7: Connection refused. It expires in 46 hours. Next attempt in 44 minutes. Please check this site.
 ```
 
-`status.json` in the `storage` folder has the same for programs. Pitu replaces the whole file at each change, so a reader never sees half of one. All times are seconds since 1970.
+`status.json` in the `storage` folder has the same for programs. Pitu replaces the whole file at each change, so a reader never sees half of one. If that fails, Pitu says so and still gets certificates. All times are seconds since 1970.
 
 ```json
 {
@@ -248,7 +248,7 @@ Site shop: the certificate was not renewed (3 failures in a row): shop.example.c
 
 A site with your own files is not in this list.
 
-**The storage folder.** Only the user that runs Pitu can read it, and Pitu refuses a folder that others can write to. Keep it when you move or update the server: without it Pitu must order every certificate again, and Let's Encrypt allows only five a week for the same names. Two running Pitu processes must not share a folder. The files of a site that you remove stay.
+**The storage folder.** Pitu creates it for its own user alone, and only that user can read the files in it. A folder that was there before keeps its mode, so others may see the names at its top level. Pitu refuses a folder that others can write to. Keep it when you move or update the server: without it Pitu must order every certificate again, and Let's Encrypt allows only five a week for the same names. Two running Pitu processes must not share a folder. The files of a site that you remove stay.
 
 **Not possible yet:** port 443 for the check ([#14](https://github.com/sokmo-io/pitu/issues/14)), wildcard names ([#31](https://github.com/sokmo-io/pitu/issues/31)), and issuers that need an external account binding.
 
@@ -283,6 +283,7 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 - New limits apply from the next request on a connection. A request that has begun to arrive keeps its `header_seconds`, also behind one that is still open. Only if its first bytes came together with the request before it, its time starts after that answer, with the new limit. The new `idle_seconds` counts at the latest after the answer to the next one. `header_kib` applies to new connections, and to open ones over HTTP/1.1 at the latest after 250 ms without a request.
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
 - A new or changed site gets its certificate after the reload, without another signal.
+- An open order ends if its site, its issuer or the `[acme]` table is gone. It goes on if they come back in time.
 - If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked. A certificate that has expired, or is not valid yet, never replaces one that is valid now. For a certificate that Pitu got itself, five minutes are allowed, because the clock of the server can be slow. Send the signal again when the files are right. Pitu keeps the last certificate only in memory, so after a restart the files count.
 - `application_client` counts from the next request on. Unused connections of the other one close within 35 seconds.
 - `visitor_engine` counts for new connections, over HTTP/1.1 and HTTP/2. An open one keeps its engine.

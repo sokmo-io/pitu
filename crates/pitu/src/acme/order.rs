@@ -6,13 +6,14 @@ use std::sync::atomic::Ordering;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair};
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::sign::CertifiedKey;
 
 use super::client::{Account, Client, Failure, Status};
 use super::encoding::{new_key, pem, request};
 use super::http::{Address, Http};
 use super::schedule::{self, Covered, DAY, HOUR, Life, MINUTE, Situation, needs_help};
-use super::store::{KEY, Open, Renewal, State, Store};
-use super::{Current, Shared, share};
+use super::store::{KEY, Open, Refused, Renewal, State, Store};
+use super::{Current, Shared, is_wanted, share};
 use crate::certificates::{CLOCK_ERROR, certified, chain, covers};
 use crate::config::Acme;
 use crate::x509::Facts;
@@ -28,6 +29,7 @@ impl State {
         if self.wanted != wanted {
             wanted.clone_into(&mut self.wanted);
             self.refused.clear();
+            self.so_far = None;
             self.failures = 0;
             self.error = None;
             self.next_try = self.wait_until;
@@ -72,13 +74,21 @@ impl State {
     pub(super) fn order_at(&self, current: Option<&Current>, acme: &Acme) -> u64 {
         let covered = current.filter(|current| self.is_covered(current, acme));
         let covered = covered.zip(self.renewal.as_ref());
+        let is_refused = !self.refused.is_empty();
+        // After a success only the refused names wait for the next attempt. That is no
+        // reason to wait for a certificate that is missing, or from another issuer.
+        let (refused, not_before) = if is_refused && self.failures == 0 {
+            (Some(self.next_try), self.wait_until)
+        } else {
+            (is_refused.then_some(0), self.next_try)
+        };
         schedule::order_at(Situation {
             covered: covered.map(|(current, renewal)| Covered {
                 renew_at: renewal.at,
                 again_at: self.issued_at + schedule::least_age(current.life),
             }),
-            refused: !self.refused.is_empty(),
-            not_before: self.next_try,
+            refused,
+            not_before,
         })
     }
 
@@ -96,6 +106,39 @@ impl State {
         let order = self.order_at(current, acme);
         self.check_at(current, acme, now)
             .map_or(order, |check| check.min(order))
+    }
+
+    /// The certificate of the open order can be in use already, if Pitu stopped before it
+    /// noted that. Nobody has to ask the issuer, because every order has a key of its own.
+    pub(super) fn find_finished(&mut self, used: &CertifiedKey, share: u16) {
+        let Some(open) = self.order.take_if(|open| open.is_for(used)) else {
+            return;
+        };
+        // The certificate can name an earlier time than that of its order.
+        self.finished(open.directory, self.last_try);
+        let so_far = self.so_far.take().unwrap_or_default();
+        self.refuse(so_far);
+        self.failures = 0;
+        self.next_try = if self.refused.is_empty() {
+            0
+        } else {
+            self.issued_at + schedule::refused_pause(share)
+        };
+    }
+
+    /// There is a new certificate, and its order needs nothing more.
+    fn finished(&mut self, directory: String, now: u64) {
+        self.order = None;
+        self.directory = Some(directory);
+        self.issued_at = now;
+        self.renewal = None;
+    }
+
+    /// Keep what the issuer refused, at the end of an attempt that worked.
+    fn refuse(&mut self, so_far: Refused) {
+        self.so_far = None;
+        self.refused = so_far.names;
+        self.error = (!so_far.why.is_empty()).then(|| so_far.why.join(" "));
     }
 
     /// Count a failure and choose the time for the next attempt.
@@ -127,11 +170,14 @@ pub(super) struct Job {
     pub id: String,
     pub state: State,
     pub current: Option<Current>,
+    /// The configuration changed, and nobody wants the certificate any more.
+    pub is_stopped: bool,
 }
 
 pub(super) struct Outcome {
     pub id: String,
-    pub state: State,
+    /// Absent if the job was stopped. What it saved last is still true.
+    pub state: Option<State>,
 }
 
 impl Job {
@@ -140,6 +186,12 @@ impl Job {
         let now = self.shared.clock.now();
         if self.state.order_at(self.current.as_ref(), &self.acme) <= now {
             let result = self.order(&mut client).await;
+            if self.is_stopped {
+                return Outcome {
+                    id: self.id,
+                    state: None,
+                };
+            }
             self.settle(result);
         }
         if let Err(failure) = self.store.save_state(&self.id, &self.state) {
@@ -147,7 +199,7 @@ impl Job {
         }
         Outcome {
             id: self.id,
-            state: self.state,
+            state: Some(self.state),
         }
     }
 
@@ -226,6 +278,10 @@ impl Job {
                     let until = now + wait.min(LONGEST_HOLD);
                     self.shared.hold_until.fetch_max(until, Ordering::Relaxed);
                 }
+                if self.state.order.is_none() {
+                    // The next attempt asks for all names again.
+                    self.state.so_far = None;
+                }
                 self.state.failed(&failure, now, share());
                 let life = self.current.as_ref().map(|current| current.life);
                 self.report(&message(&self.state, life, now));
@@ -242,14 +298,19 @@ impl Job {
         };
         client.check_profile(self.acme.profile.as_deref())?;
         let account = self.account(&mut client).await?;
+        // Pitu can have stopped between two orders of the same attempt.
+        let so_far = self.state.so_far.take();
+        self.state.so_far = so_far.filter(|so_far| so_far.directory == self.acme.directory);
+        let mut so_far = self.state.so_far.clone().unwrap_or_else(|| Refused {
+            directory: self.acme.directory.clone(),
+            ..Refused::default()
+        });
         let mut names = self.state.wanted.clone();
-        let mut refused = Vec::new();
-        let mut why = Vec::new();
+        names.retain(|name| !so_far.names.contains(name));
         for _ in 0..MOST_ROUNDS {
             let failure = match self.certificate(&mut client, &account, &names).await {
                 Ok(life) => {
-                    self.state.refused = refused;
-                    self.state.error = (!why.is_empty()).then(|| why.join(" "));
+                    self.state.refuse(so_far);
                     return Ok(Some(life));
                 }
                 Err(failure) if failure.kind == "accountDoesNotExist" => {
@@ -266,21 +327,22 @@ impl Job {
                 return Err(failure);
             }
             names = good;
-            refused.extend(bad);
-            why.push(failure.why.clone());
+            so_far.names.extend(bad);
+            so_far.why.push(failure.why);
             // The certificate already covers the others and is not due.
             let now = self.shared.clock.now();
             if let (Some(current), Some(renewal)) = (&self.current, &self.state.renewal) {
                 let same = self.state.directory.as_ref() == Some(&self.acme.directory);
                 let covered = names.iter().all(|name| current.names.contains(name));
                 if same && covered && now < renewal.at {
-                    self.state.refused = refused;
-                    self.state.error = Some(why.join(" "));
+                    self.state.refuse(so_far);
                     return Ok(None);
                 }
             }
+            self.state.so_far = Some(so_far.clone());
+            self.store.save_state(&self.id, &self.state)?;
         }
-        Err(Failure::new(why.join(" ")))
+        Err(Failure::new(so_far.why.join(" ")))
     }
 
     /// The account with the issuer, registered if it is new.
@@ -375,6 +437,7 @@ impl Job {
         open: Open,
     ) -> Result<Life, Failure> {
         self.state.order = Some(open.clone());
+        self.state.last_try = self.shared.clock.now();
         self.store.save_state(&self.id, &self.state)?;
         let result = self.follow(client, account, &open).await;
         if result.as_ref().is_err_and(|failure| failure.over) {
@@ -382,21 +445,28 @@ impl Job {
         }
         let (text, life) = result?;
         // If this fails, the next attempt downloads the same certificate.
-        self.store.save_certificate(&self.id, &text)?;
-        self.state.order = None;
-        self.state.directory = Some(self.acme.directory.clone());
-        self.state.issued_at = self.shared.clock.now();
-        self.state.renewal = None;
-        self.store.save_state(&self.id, &self.state)?;
-        let problems = self.shared.live.refresh(&self.id, self.shared.clock.now());
-        let revision = self.shared.live.current();
-        let used = Current::of(&revision, &self.id, &self.state.wanted);
-        match problems.first() {
-            Some(problem) if used.is_none_or(|used| used.life != life) => {
-                Err(Failure::new(problem.to_string()))
+        let file = self.store.certificate(&self.id, &text)?;
+        let shared = &self.shared;
+        let now = shared.clock.now();
+        let problems = shared.live.replace(&self.id, now, || {
+            let is_wanted = is_wanted(&shared.live, &self.acme, &self.id);
+            if is_wanted {
+                file.finish().map(|()| true)
+            } else {
+                Ok(false)
             }
-            _ => Ok(life),
-        }
+        })?;
+        let Some(problems) = problems else {
+            self.is_stopped = true;
+            return Err(Failure::new("The configuration changed"));
+        };
+        // The state is saved when the job ends. If that fails, the certificate is in use
+        // all the same, and a restart finds the order that it belongs to.
+        self.state.finished(self.acme.directory.clone(), now);
+        let revision = self.shared.live.current();
+        let used = revision.certificates().of_site(&self.id);
+        let problem = problems.first().map(ToString::to_string);
+        check_use(&open, used.map(|used| &**used.key()), problem).map(|()| life)
     }
 
     async fn follow(
@@ -502,9 +572,54 @@ fn message(state: &State, life: Option<Life>, now: u64) -> String {
     format!("{what}{count}: {why}.{end} Next attempt in {next}.{help}")
 }
 
+/// Whether the certificate of an order is in use. A problem can also be about another
+/// file, or leave the last certificate in its place.
+fn check_use(
+    open: &Open,
+    used: Option<&CertifiedKey>,
+    problem: Option<String>,
+) -> Result<(), Failure> {
+    match problem {
+        Some(problem) if !used.is_some_and(|used| open.is_for(used)) => Err(Failure::new(problem)),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+#[path = "../../tests/issue/mod.rs"]
+mod issue;
+
 #[cfg(test)]
 mod tests {
+    use rustls::crypto::aws_lc_rs::sign::any_supported_type;
+    use rustls::pki_types::pem::PemObject;
+
     use super::*;
+
+    #[test]
+    fn a_problem_counts_unless_the_new_certificate_is_in_use() {
+        // Both have the same names and dates.
+        let [(open, new), (_, last)] = [(); 2].map(|()| {
+            let (certificate, _, key) = issue::issue(&issue::KINDS[0], &["a.example.com"]);
+            let key = PrivatePkcs8KeyDer::from_pem_slice(key.as_bytes()).unwrap();
+            let open = Open::new(
+                String::new(),
+                ISSUER.into(),
+                Vec::new(),
+                key.secret_pkcs8_der(),
+            );
+            let key = any_supported_type(&PrivateKeyDer::Pkcs8(key)).unwrap();
+            (open, CertifiedKey::new(vec![certificate.into()], key))
+        });
+        let problem = || Some("no".to_owned());
+        assert_eq!(
+            check_use(&open, Some(&last), problem()).unwrap_err().why,
+            "no"
+        );
+        assert_eq!(check_use(&open, None, problem()).unwrap_err().why, "no");
+        assert!(check_use(&open, Some(&new), problem()).is_ok());
+        assert!(check_use(&open, None, None).is_ok());
+    }
 
     const ISSUER: &str = "https://acme.example.com/directory";
 
@@ -554,6 +669,27 @@ mod tests {
     }
 
     #[test]
+    fn a_renewal_does_not_wait_for_refused_names_but_for_the_issuer() {
+        let mut site = state(&["a.example.com", "b.example.com"]);
+        site.refused = names(&["b.example.com"]);
+        let part = current(&["a.example.com"]);
+        site.plan(Some(&part), u16::MAX);
+        for (next_try, wait_until, expected) in [
+            (1002 * DAY, 0, 1002 * DAY),
+            (1005 * DAY, 0, 1004 * DAY),
+            (1005 * DAY, 1004 * DAY + 5, 1004 * DAY + 5),
+        ] {
+            (site.next_try, site.wait_until) = (next_try, wait_until);
+            assert_eq!(site.order_at(Some(&part), &acme(ISSUER)), expected);
+            // Another issuer refused nothing.
+            let other = acme("https://other.example.com/directory");
+            assert_eq!(site.order_at(Some(&part), &other), wait_until);
+        }
+        site.failures = 1;
+        assert_eq!(site.order_at(None, &acme(ISSUER)), 1005 * DAY);
+    }
+
+    #[test]
     fn a_new_name_starts_over_but_respects_the_issuer() {
         let mut site = state(&["a.example.com"]);
         let busy = Failure {
@@ -565,10 +701,12 @@ mod tests {
             (site.failures, site.wait_until, site.next_try),
             (1, 600, 600)
         );
+        site.so_far = Some(Refused::default());
         site.want(&names(&["a.example.com"]));
-        assert_eq!(site.failures, 1);
+        assert_eq!((site.failures, site.so_far.is_some()), (1, true));
         site.want(&names(&["b.example.com"]));
         assert_eq!((site.failures, site.next_try), (0, 600));
+        assert_eq!(site.so_far, None);
     }
 
     #[test]
