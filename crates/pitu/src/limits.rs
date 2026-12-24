@@ -101,8 +101,7 @@ pub struct Activity {
     last: Last,
     /// Part of the current request body has not arrived.
     body_open: bool,
-    /// Bytes of the next request arrived during the current one.
-    ahead: bool,
+    next: Next,
     /// The client does not take the bytes that are ready for it.
     blocked: bool,
 }
@@ -111,7 +110,7 @@ pub struct Activity {
 #[derive(Debug)]
 struct Last {
     /// The limit on time without a byte.
-    idle: Duration,
+    stream: Duration,
     /// It went out as a whole.
     complete: bool,
 }
@@ -130,6 +129,17 @@ enum Phase {
     Lingering,
 }
 
+/// The start of a head, which can come while the request before it is still open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// Nothing of it arrived.
+    Missing,
+    /// It began, and `header` is still the limit of an earlier one.
+    New,
+    /// It began, and `header` is its limit.
+    Limited,
+}
+
 impl Activity {
     /// A connection that was just accepted.
     pub fn new(now: Instant, server: &Server) -> Self {
@@ -139,11 +149,11 @@ impl Activity {
             header: Duration::ZERO,
             idle: Duration::ZERO,
             last: Last {
-                idle: Duration::ZERO,
+                stream: Duration::ZERO,
                 complete: false,
             },
             body_open: false,
-            ahead: false,
+            next: Next::Missing,
             blocked: false,
         };
         activity.configure(server);
@@ -160,14 +170,23 @@ impl Activity {
         self.since = now;
     }
 
+    /// Give a head that began since the last call its limit. Without one, nobody asks
+    /// for the `limit`, so a head that arrives in one piece costs nothing here.
+    pub fn limit_head(&mut self, limit: impl FnOnce() -> Duration) {
+        if self.next == Next::New {
+            self.next = Next::Limited;
+            self.header = limit();
+        }
+    }
+
     /// When to close the connection, if nothing happens before that.
     pub fn deadline(&self) -> Option<Instant> {
         let limit = match self.phase {
-            Phase::Idle if self.blocked => self.last.idle,
+            Phase::Idle if self.blocked => self.last.stream,
             Phase::Idle => self.idle,
             Phase::Head => self.header,
             Phase::Asked => return None,
-            Phase::Answering => self.last.idle,
+            Phase::Answering => self.last.stream,
             Phase::Lingering => LINGER,
         };
         Some(self.since + limit)
@@ -183,11 +202,16 @@ impl Activity {
     /// Bytes from the client arrived.
     pub fn received(&mut self, now: Instant) {
         match self.phase {
-            Phase::Idle => self.enter(Phase::Head, now),
+            Phase::Idle => {
+                self.next = Next::New;
+                self.enter(Phase::Head, now);
+            }
             // The limit counts from the first byte, so more bytes buy no time.
             Phase::Head | Phase::Lingering => {}
             Phase::Asked | Phase::Answering => {
-                self.ahead |= !self.body_open;
+                if !self.body_open && self.next == Next::Missing {
+                    self.next = Next::New;
+                }
                 self.since = now;
             }
         }
@@ -212,7 +236,7 @@ impl Activity {
     pub fn asked(&mut self, now: Instant, has_body: bool, server: &Server) {
         self.configure(server);
         self.body_open = has_body;
-        self.ahead = false;
+        self.next = Next::Missing;
         self.last.complete = false;
         self.enter(Phase::Asked, now);
     }
@@ -224,21 +248,24 @@ impl Activity {
 
     /// A response starts, with its limit on time without a byte.
     pub fn answering(&mut self, now: Instant, stream: Duration) {
-        self.last.idle = stream;
+        self.last.stream = stream;
         self.enter(Phase::Answering, now);
     }
 
     /// The response ended, and is `complete` unless something broke it off.
     pub fn answered(&mut self, now: Instant, complete: bool) {
         self.last.complete = complete;
-        let phase = if self.ahead { Phase::Head } else { Phase::Idle };
+        let phase = match self.next {
+            Next::Missing => Phase::Idle,
+            Next::New | Next::Limited => Phase::Head,
+        };
         self.enter(phase, now);
     }
 
     /// Whether the last response was complete, and its limit on time without a
     /// byte.
     pub fn result(&self) -> (bool, Duration) {
-        (self.last.complete, self.last.idle)
+        (self.last.complete, self.last.stream)
     }
 
     /// The connection is about to close. Returns whether the client may still
@@ -381,7 +408,7 @@ mod tests {
     }
 
     /// One thing that happens to a connection.
-    #[derive(Debug, Clone, Copy)]
+    #[derive(Debug, Clone, Copy, PartialEq)]
     enum Event {
         Received,
         Sent,
@@ -406,6 +433,35 @@ mod tests {
             Answering => activity.answering(now, STREAM),
             Answered => activity.answered(now, true),
             Closing => drop(activity.closing(now)),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_head_gets_its_limit_once_when_it_begins() {
+        let get = Asked { body: false };
+        let never = || -> Duration { panic!("nothing began") };
+        // Alone, and behind a request that is still open.
+        for before in [&[Received][..], &[Received, get, Received]] {
+            let now = Instant::now();
+            let mut activity = Activity::new(now, &Server::default());
+            activity.limit_head(never);
+            for &event in before {
+                apply(&mut activity, event, now);
+            }
+            activity.limit_head(|| SECOND * 3);
+            for event in [Received, Answering, Received, Answered, Received] {
+                if before.len() > 1 || event == Received {
+                    apply(&mut activity, event, now);
+                }
+                activity.limit_head(never);
+            }
+            assert_eq!(activity.deadline(), Some(now + SECOND * 3), "{before:?}");
+            // The one behind it is another.
+            apply(&mut activity, get, now);
+            apply(&mut activity, Received, now);
+            activity.limit_head(|| SECOND * 4);
+            apply(&mut activity, Answered, now);
+            assert_eq!(activity.deadline(), Some(now + SECOND * 4), "{before:?}");
         }
     }
 

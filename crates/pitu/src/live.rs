@@ -3,14 +3,15 @@
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::Duration;
 
 use tokio::sync::Notify;
 
 use crate::acme::Challenges;
 use crate::certificates::{Folder, Problem};
-use crate::config::{Config, ConfigError, LoadError};
+use crate::config::{Config, ConfigError, LoadError, Server};
 use crate::routing::Router;
 use crate::tls::Certificates;
 
@@ -46,15 +47,38 @@ pub struct Reloaded {
     pub problems: Vec<Problem>,
 }
 
+/// The limits on time that a connection needs between its requests. There it reads them
+/// without the lock of a [`View`].
+///
+/// A reload changes them one after the other, a moment before the [`Revision`]. Whoever
+/// reads in that moment gets an old or a new limit, and each of them is valid.
+#[derive(Debug, Default)]
+struct Times {
+    header_seconds: AtomicU32,
+    idle_seconds: AtomicU32,
+}
+
+impl Times {
+    fn set(&self, server: &Server) {
+        let Self {
+            header_seconds,
+            idle_seconds,
+        } = self;
+        header_seconds.store(server.header_seconds, Ordering::Release);
+        idle_seconds.store(server.idle_seconds, Ordering::Release);
+    }
+}
+
 /// The current revision, shared by every connection.
 ///
-/// A revision is built completely before it is published in one step. A
-/// failed reload changes nothing.
+/// A revision is built completely before it is published in one step. Only two limits
+/// on time have a place of their own, see [`Times`]. A failed reload changes nothing.
 #[derive(Debug)]
 pub struct Live {
     current: RwLock<Arc<Revision>>,
     /// Absent for a server without HTTPS.
     folder: Option<Folder>,
+    times: Times,
     /// Changes after `current` does.
     version: AtomicUsize,
     reloading: Mutex<()>,
@@ -99,11 +123,14 @@ impl Live {
     }
 
     fn start(router: Router<'static>, certificates: Certificates, folder: Option<Folder>) -> Self {
+        let times = Times::default();
+        times.set(router.server());
         let revision = Revision {
             router: Arc::new(router),
             certificates,
         };
         Self {
+            times,
             current: RwLock::new(Arc::new(revision)),
             folder,
             version: AtomicUsize::new(0),
@@ -137,6 +164,16 @@ impl Live {
     /// reload cannot change its site halfway.
     pub fn current(&self) -> Arc<Revision> {
         Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The time for a head that begins now.
+    pub(crate) fn head_time(&self) -> Duration {
+        Duration::from_secs(self.times.header_seconds.load(Ordering::Acquire).into())
+    }
+
+    /// How long a connection may be open without a request from now on.
+    pub(crate) fn idle_time(&self) -> Duration {
+        Duration::from_secs(self.times.idle_seconds.load(Ordering::Acquire).into())
     }
 
     /// Replace the configuration with the content of a file, and read the
@@ -192,6 +229,7 @@ impl Live {
 
     /// Only for the holder of the `reloading` lock.
     fn publish(&self, router: Arc<Router<'static>>, certificates: Certificates) {
+        self.times.set(router.server());
         let revision = Arc::new(Revision {
             router,
             certificates,

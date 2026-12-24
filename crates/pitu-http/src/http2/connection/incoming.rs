@@ -21,7 +21,7 @@ use super::super::news::From;
 use super::super::priority::Priority;
 use super::super::streams::Headers;
 use super::super::work::{Answer, Head, Incoming, Word, Work};
-use super::{Connection, GOODBYE, SMALL, Stage, TURN, waker};
+use super::{Began, Connection, GOODBYE, SMALL, Stage, TURN, waker};
 use crate::fields::request::{self, Gather, check_trailer};
 use crate::fields::{self, Excess};
 use crate::request::status;
@@ -103,8 +103,13 @@ where
         if self.unread.is_empty() {
             self.unread = self.read_frames(bytes, now)?.to_vec();
         }
-        let is_halfway = !self.unread.is_empty() || self.block.is_some();
-        self.halfway = is_halfway.then(|| self.halfway.unwrap_or(now));
+        let is_halfway =
+            !self.unread.is_empty() || self.block.is_some() || self.reader.is_skipping();
+        let began = Began {
+            at: now,
+            is_new: true,
+        };
+        self.halfway = is_halfway.then(|| self.halfway.unwrap_or(began));
         Ok(())
     }
 
@@ -136,6 +141,9 @@ where
             self.halfway = None;
         }
         loop {
+            if self.reader.skip(&mut bytes) {
+                self.halfway = None;
+            }
             let handled = match self.reader.next(&mut bytes) {
                 Ok(None) => return Ok(bytes),
                 Ok(Some(frame)) => self.handle(frame, now),
@@ -146,7 +154,7 @@ where
                 Err(Fault::Connection(error)) => return Err(error),
                 Err(Fault::Stream(id, rule)) => self.refuse(id, rule, now)?,
             }
-            if self.block.is_none() {
+            if self.block.is_none() && !self.reader.is_skipping() {
                 // The time for the next frame starts with its own first byte.
                 self.halfway = None;
             }

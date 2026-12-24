@@ -90,7 +90,7 @@ impl Gateway {
                 if let Poll::Ready(socket) = serving.as_mut().poll(cx) {
                     return Poll::Ready(socket);
                 }
-                match watch.deadline() {
+                match watch.deadline_with(|| self.view.live().head_time()) {
                     Some(deadline) => alarm.poll(cx, deadline).map(|()| None),
                     None => Poll::Pending,
                 }

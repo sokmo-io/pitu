@@ -42,11 +42,7 @@ impl Gateway {
         mut origin: Origin,
         mut stopping: watch::Receiver<bool>,
     ) {
-        let (idle, limit) = {
-            let revision = self.view.current();
-            let server = revision.server();
-            (seconds(server.idle_seconds), seconds(server.header_seconds))
-        };
+        let idle = seconds(self.view.current().server().idle_seconds);
         let speaks = tokio::select! {
             readable = stream.readable() => readable.is_ok(),
             () = sleep(idle) => false,
@@ -58,6 +54,7 @@ impl Gateway {
         // An error here belongs to the client, who hears about it through TLS.
         // On the heap, because the connection does not need that memory later.
         let handshake = Box::pin(self.handshake(stream));
+        let limit = self.view.live().head_time();
         let Ok(Ok((stream, certificate))) = timeout(limit, handshake).await else {
             return;
         };
@@ -159,7 +156,9 @@ impl Gateway {
                 if let Poll::Ready(Err(_)) = socket.poll_send(cx) {
                     return Poll::Ready(());
                 }
-                let Some(deadline) = streams.deadline(cx) else {
+                let live = self.view.live();
+                let deadline = streams.deadline(cx, || live.head_time(), || live.idle_time());
+                let Some(deadline) = deadline else {
                     return Poll::Pending;
                 };
                 ready!(alarm.poll(cx, deadline));

@@ -425,11 +425,15 @@ impl Proxy {
 
     /// Serve with and without TLS, with the certificates in `folder`.
     pub fn secured(config: &str, folder: &Path, drain: Duration) -> Self {
+        Self::secured_on_cores(CORES, config, folder, drain)
+    }
+
+    pub fn secured_on_cores(cores: usize, config: &str, folder: &Path, drain: Duration) -> Self {
         let config = Config::parse(&with_engines(config)).unwrap();
         let folder = Folder::new(folder.to_owned()).unwrap();
         let (live, _) = Live::with_certificates(config, folder).unwrap();
         let [http, https] = [(); 2].map(|()| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
-        Self::run(live, vec![http], vec![https], CORES, drain)
+        Self::run(live, vec![http], vec![https], cores, drain)
     }
 
     fn run(

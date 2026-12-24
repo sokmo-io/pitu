@@ -50,7 +50,7 @@ use crate::pool::Pool;
 use crate::proxy::{self, Action, Https, upstream};
 use crate::streams;
 use crate::tls::Certificate;
-use crate::watch::{Alarm, Watch, Watched};
+use crate::watch::{Alarm, Observe, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
 use reported::{Current, Reported};
 use tunnel::Tunnel;
@@ -371,7 +371,7 @@ impl Gateway {
                 if stopped || early.poll_arrival(cx).is_ready() {
                     return Poll::Ready(true);
                 }
-                match watch.deadline() {
+                match watch.deadline_with(|| self.view.live().head_time()) {
                     Some(deadline) => alarm.poll(cx, deadline).map(|()| false),
                     None => Poll::Pending,
                 }
@@ -401,7 +401,7 @@ impl Gateway {
                 if let Poll::Ready(ended) = Pin::new(&mut *connection).poll(cx) {
                     return Poll::Ready(ended.map_or(End::Cut, |()| End::Served));
                 }
-                let Some(deadline) = watch.deadline() else {
+                let Some(deadline) = watch.deadline_with(|| self.view.live().head_time()) else {
                     return Poll::Pending;
                 };
                 let rest = watch.rest().filter(|&rest| !stopped && rest < deadline);
@@ -417,10 +417,16 @@ impl Gateway {
             let (socket, unread) = parts.io.into_inner().into_socket().into_parts();
             // A part of the next request can be there already, right after the
             // body of the last one.
-            early = Early::new(socket, [&parts.read_buf[..], &unread].concat());
+            let next = [&parts.read_buf[..], &unread].concat();
+            let has_begun = !next.is_empty();
+            early = Early::new(socket, next);
             if let Some(tunnel) = tunnel {
                 // On the heap, because few connections ever need that memory.
                 return Box::pin(tunnel.run(early, watch)).await;
+            }
+            if has_begun {
+                // The next request came with the last one, so its time runs already.
+                watch.received(&[]);
             }
         }
     }

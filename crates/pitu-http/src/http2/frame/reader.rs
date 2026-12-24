@@ -145,9 +145,7 @@ impl Reader {
         if let Some(left) = self.data {
             return Ok(self.read_data(left, input));
         }
-        let (_, rest) = input.split_at(self.unused.min(input.len()));
-        self.unused -= input.len() - rest.len();
-        *input = rest;
+        self.skip(input);
         let Some((head, payload)) = input.split_first_chunk::<HEAD_BYTES>() else {
             return Ok(None);
         };
@@ -172,6 +170,21 @@ impl Reader {
         self.unused = length - needed;
         self.has_settings = true;
         self.read(head, payload).map(Some)
+    }
+
+    /// Drop what is left of a payload that nobody needs. Returns whether that ended a
+    /// frame. [`Reader::next`] does the same, and does not say so.
+    pub fn skip(&mut self, input: &mut &[u8]) -> bool {
+        let was_skipping = self.is_skipping();
+        let (dropped, rest) = input.split_at(self.unused.min(input.len()));
+        self.unused -= dropped.len();
+        *input = rest;
+        was_skipping && !self.is_skipping()
+    }
+
+    /// Whether a part of such a payload is still to come.
+    pub fn is_skipping(&self) -> bool {
+        self.unused > 0
     }
 
     /// Whether the frame may come now, and whether its header block is within the

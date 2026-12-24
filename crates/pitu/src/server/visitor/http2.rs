@@ -70,6 +70,8 @@ impl Gateway {
                 if connection.poll(cx, Instant::now()).is_ready() {
                     return Poll::Ready(());
                 }
+                connection.limit_head(|| self.view.live().head_time());
+                connection.limit_quiet(|| self.view.live().idle_time());
                 let Some(deadline) = connection.deadline() else {
                     return Poll::Pending;
                 };

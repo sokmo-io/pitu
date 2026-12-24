@@ -22,7 +22,7 @@ use tokio::time::Instant;
 
 use super::credit::{Credit, Frames, RESETS, SMALL_FRAME};
 use super::error::{Error, Limit};
-use super::frame::{Code, MOST_31_BITS, Reader, Setting, write};
+use super::frame::{Code, MOST_31_BITS, Reader, Setting, kind, write};
 use super::hpack::{Decoder, Encoder};
 use super::news::{From, News, SLOTS};
 use super::output::Output;
@@ -109,6 +109,14 @@ enum Stage {
     },
 }
 
+/// When something with a limit on its time began.
+#[derive(Debug, Clone, Copy)]
+struct Began {
+    at: Instant,
+    /// The limit is still the one of something earlier.
+    is_new: bool,
+}
+
 /// A connection over HTTP/2 with the requests that are open on it.
 ///
 /// `S` is any stream of bytes. `A` makes a future `F` of each request, and its answer
@@ -151,9 +159,9 @@ pub struct Connection<S, A, F, B> {
     resets: Credit,
     frames: Frames,
     /// Since when a frame or a header block is not complete.
-    halfway: Option<Instant>,
+    halfway: Option<Began>,
     /// Since when no request is open.
-    quiet: Instant,
+    quiet: Began,
     /// The window of the connection holds up the answers.
     window: Patience,
     /// The socket does.
@@ -207,7 +215,10 @@ where
             resets: Credit::new(RESETS),
             frames: Frames::new(now),
             halfway: None,
-            quiet: now,
+            quiet: Began {
+                at: now,
+                is_new: false,
+            },
             window: Patience::default(),
             socket: Patience::default(),
         }
@@ -412,7 +423,10 @@ where
             .map_or(0, |upload| upload.held().bytes);
         self.open_window(held);
         if self.streams.is_empty() {
-            self.quiet = now;
+            self.quiet = Began {
+                at: now,
+                is_new: true,
+            };
         }
     }
 
@@ -483,14 +497,47 @@ where
         Poll::Ready(error.take().map_or(Ok(()), Err))
     }
 
+    /// Give a head or another frame that began since the last call its limit in place of
+    /// [`Limits::head_time`]. Without one, nobody asks for the `limit`. Call this between
+    /// [`poll`](Self::poll) and [`deadline`](Self::deadline).
+    pub fn limit_head(&mut self, limit: impl FnOnce() -> Duration) {
+        if let Some(began) = self.halfway.as_mut().filter(|began| began.is_new) {
+            began.is_new = false;
+            self.limits.head_time = limit();
+        }
+    }
+
+    /// Give the time without a request its limit in place of [`Limits::idle_time`], if the
+    /// last open one ended since the last call. Otherwise nobody asks for the `limit`. Call
+    /// this together with [`limit_head`](Self::limit_head).
+    pub fn limit_quiet(&mut self, limit: impl FnOnce() -> Duration) {
+        if self.quiet.is_new && self.streams.is_empty() {
+            self.quiet.is_new = false;
+            self.limits.idle_time = limit();
+        }
+    }
+
+    /// Whether it is certain that a request follows. The type of a frame is known before
+    /// the rest of its start.
+    fn is_in_head(&self) -> bool {
+        let kind = self.unread.get(3).filter(|_| self.is_started);
+        self.block.is_some() || kind == Some(&kind::HEADERS)
+    }
+
+    /// When a connection without a request ends. A head that began has its own limit.
+    fn idle_deadline(&self) -> Option<Instant> {
+        let is_idle = self.streams.is_empty() && !self.is_in_head();
+        is_idle.then(|| self.quiet.at + self.limits.idle_time)
+    }
+
     /// When to poll again if nothing happens before that. `None` means that all open
     /// requests wait for the application, which has limits of its own.
     pub fn deadline(&self) -> Option<Instant> {
         let of_stage = match self.stage {
             Stage::Ending { since, .. } => return Some(since + LINGER),
             Stage::Asked(since) => Some(since + ROUND_TRIP),
-            Stage::Open if self.streams.is_empty() => Some(self.quiet + self.limits.idle_time),
-            Stage::Open | Stage::Last => None,
+            Stage::Open => self.idle_deadline(),
+            Stage::Last => None,
         };
         let of_streams = self
             .streams
@@ -498,7 +545,7 @@ where
             .filter_map(|stream| self.limits.of_stream(stream));
         let of_connection = [
             of_stage,
-            self.halfway.map(|since| since + self.limits.head_time),
+            self.halfway.map(|began| began.at + self.limits.head_time),
             self.window.deadline(),
             self.socket.deadline(),
         ];
@@ -510,7 +557,7 @@ where
             return;
         }
         let is_late = |deadline: Option<Instant>| deadline.is_some_and(|at| at <= now);
-        let head = self.halfway.map(|since| since + self.limits.head_time);
+        let head = self.halfway.map(|began| began.at + self.limits.head_time);
         if is_late(head) {
             return self.fail(Error::Limit(Limit::Head), now);
         }
@@ -525,10 +572,9 @@ where
                 return self.fail(error, now);
             }
         }
-        let is_idle = self.streams.is_empty() && now >= self.quiet + self.limits.idle_time;
         match self.stage {
             Stage::Asked(since) if now >= since + ROUND_TRIP => self.name_the_last(),
-            Stage::Open if is_idle => self.leave(now),
+            Stage::Open if is_late(self.idle_deadline()) => self.leave(now),
             _ => {}
         }
     }

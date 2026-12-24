@@ -929,3 +929,158 @@ fn damaged_frames_reach_no_other_site_and_leave_nothing_behind() {
     bystander.assert_served();
     proxy.assert_settles(3);
 }
+
+/// Give a running server another value for one key of its table.
+fn reload(proxy: &Proxy, certificates: &Certificates, port: u16, key: &str, seconds: u64) {
+    let next = certificates.path().join("next.toml");
+    let server = format!("[server]\n{key} = {seconds}\n");
+    write_config(&next, &(server + &site(port, "")));
+    proxy.live.reload(&next).unwrap();
+}
+
+#[test]
+fn a_new_limit_for_heads_counts_from_the_next_one() {
+    let app = App::echo("");
+    let mut found = Vec::new();
+    for (old, new, begun) in [(1, 10, false), (10, 1, false), (2, 10, true), (10, 1, true)] {
+        let config = format!("[server]\nheader_seconds = {old}\n{}", site(app.port, ""));
+        let (proxy, client, certificates) = serve("new-heads", &config);
+        let mut http2 = Http2::open(&client, &proxy);
+        http2.settle();
+        assert_eq!(http2.status(&fields("GET", "/old")), Some(200));
+        let stream = 3;
+        let head = frame(HEADERS, END, stream, &block(&fields("GET", "/slow")));
+        let (start, rest) = head.split_at(if begun { 12 } else { 0 });
+        if begun {
+            http2.wire.send(start);
+            sleep(SECOND / 2);
+        }
+        reload(&proxy, &certificates, app.port, "header_seconds", new);
+        http2.wire.send(rest);
+        sleep(SECOND * 3);
+        let _ = http2.try_send(CONTINUATION, END_HEADERS, stream, []);
+        let answered = loop {
+            match http2.frame() {
+                Ok(frame) if frame.stream == stream && frame.kind == HEADERS => break true,
+                Ok(_) => {}
+                Err(_) => break false,
+            }
+        };
+        // After its limit Pitu says goodbye, and can still answer for a moment.
+        found.push((old, new, begun, answered && http2.leaving.is_none()));
+    }
+    // The old limit, the new one, whether the head had begun, and whether 3 seconds
+    // were short enough for it.
+    let expected = [
+        (1, 10, false, true),
+        (10, 1, false, false),
+        (2, 10, true, false),
+        (10, 1, true, true),
+    ];
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn a_new_idle_limit_counts_from_the_next_request() {
+    let app = App::echo("");
+    let mut found = Vec::new();
+    for (old, new) in [(1, 10), (10, 1)] {
+        let config = format!("[server]\nidle_seconds = {old}\n{}", site(app.port, ""));
+        let (proxy, client, certificates) = serve("new-idle", &config);
+        let mut http2 = Http2::open(&client, &proxy);
+        assert_eq!(http2.status(&fields("GET", "/old")), Some(200));
+        reload(&proxy, &certificates, app.port, "idle_seconds", new);
+        assert_eq!(http2.status(&fields("GET", "/new")), Some(200));
+        sleep(SECOND * 3);
+        found.push((old, new, is_in_use(&mut http2)));
+    }
+    // The old limit, the new one, and whether the connection is still in use.
+    assert_eq!(found, [(1, 10, true), (10, 1, false)]);
+}
+
+/// Whether the server still answers on a connection, and did not say that it is leaving.
+fn is_in_use(http2: &mut Http2) -> bool {
+    let sent = http2.try_send(PING, 0, 0, [0; 8]).is_ok();
+    sent && http2.is_answered() && http2.leaving.is_none()
+}
+
+#[test]
+fn a_request_from_before_a_reload_does_not_bring_its_idle_limit_back() {
+    let (arrived, arrivals) = channel();
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, head| {
+        if head.starts_with("GET /slow ") {
+            arrived.send(()).unwrap();
+            released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        }
+        ok(wire);
+        true
+    });
+    let mut found = Vec::new();
+    for (old, new) in [(1, 10), (10, 1)] {
+        let config = format!("[server]\nidle_seconds = {old}\n{}", site(app.port, ""));
+        let (proxy, client, certificates) = serve("late-answer", &config);
+        let mut http2 = Http2::open(&client, &proxy);
+        let slow = http2.get(&fields("GET", "/slow"));
+        arrivals.recv_timeout(PATIENCE).unwrap();
+        reload(&proxy, &certificates, app.port, "idle_seconds", new);
+        assert_eq!(http2.status(&fields("GET", "/new")), Some(200));
+        release.send(()).unwrap();
+        assert_eq!(http2.answer(slow).status, Some(200));
+        sleep(SECOND * 3);
+        found.push((old, new, is_in_use(&mut http2)));
+    }
+    assert_eq!(found, [(1, 10, true), (10, 1, false)]);
+}
+
+#[test]
+fn a_head_that_has_begun_outlasts_the_idle_limit() {
+    let app = App::echo("");
+    let config = format!("[server]\nidle_seconds = 1\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("begun-heads", &config);
+    let fields = fields("GET", "/slow");
+    let block = block(&fields);
+    let (first, last) = block.split_at(block.len() / 2);
+    let head = [
+        frame(HEADERS, END, 1, first),
+        frame(CONTINUATION, END_HEADERS, 1, last),
+    ]
+    .concat();
+    let second = 9 + first.len();
+    // In the start of a frame, its content, between two and in the start of the last.
+    let cuts = [3, 4, 8, 9, 12, second, second + 1, second + 9, head.len() - 1];
+    let connections = cuts.map(|cut| {
+        let mut http2 = Http2::open(&client, &proxy);
+        http2.settle();
+        http2.wire.send(&head[..cut]);
+        (cut, http2)
+    });
+    sleep(SECOND * 3);
+    let served = connections.map(|(cut, mut http2)| {
+        let _ = http2.wire.try_send(&head[cut..]);
+        let status = http2.answer(1).status;
+        (cut, status == Some(200) && http2.leaving.is_none())
+    });
+    // Three bytes are only a length, and what follows is unknown.
+    assert_eq!(served, cuts.map(|cut| (cut, cut > 3)));
+}
+
+#[test]
+fn a_frame_does_not_take_over_the_time_of_the_one_before() {
+    let app = App::echo("");
+    let config = format!("[server]\nheader_seconds = 3\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("frames", &config);
+    let mut http2 = Http2::open(&client, &proxy);
+    http2.settle();
+    let ping = frame(PING, 0, 0, &[0; 8]);
+    let (start, end) = ping.split_at(10);
+    // Each frame takes 2 of its 3 seconds.
+    http2.wire.send(start);
+    sleep(SECOND * 2);
+    http2.wire.send([end, start].concat());
+    sleep(SECOND * 2);
+    let _ = http2.wire.try_send(end);
+    let answered = [http2.is_answered(), http2.is_answered()];
+    assert_eq!((answered, http2.leaving), ([true, true], None));
+}
