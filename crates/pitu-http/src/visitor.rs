@@ -327,6 +327,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         keep = keep && !self.goodbye.is_said();
         let (parts, body) = response.into_parts();
         let (mut outgoing, stays) = Outgoing::new(&parts, body.size_hint().exact(), &asked, keep)?;
+        // A header can hold all that was read from the application with it.
+        drop(parts);
         outgoing.follow(word.unwrap_or_default());
         let is_tunnel = outgoing.framing() == Framing::Tunnel;
         if is_tunnel && !(upgrade && incoming.is_end()) {

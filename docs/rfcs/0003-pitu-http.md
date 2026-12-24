@@ -127,6 +127,24 @@ Measured on 23 December 2026, the same program with each value of `application_c
 
 In the first comparison nginx did not run beside the two, as the rule describes, because the time was used for more rounds. It does not change the decision, which compares Pitu with itself.
 
+## Result for part 2
+
+Measured on 24 December 2026 over HTTPS and HTTP/1.1, one program with each value of [`visitor_engine`](../configuration.md#the-engine-for-visitors), nginx beside the two. The [plan](../../bench/results/2026-12-24-visitor-engine/plan.md) was written before the run, and no case was measured again. The rule names no main case for this part. The plan chose 1 KB with 1,000 busy connections, the case of part 1 with HTTP/1.1. [All numbers](../research/engine-prototypes.md#the-engine-for-visitors-against-hyper):
+
+| What the rule asks | Measured | |
+| --- | --- | --- |
+| 10% more requests or 20% less memory in the main case | 40% less memory, 15.8 against 26.3 MiB. **No more requests**: 100.8%, range 96.8% to 103.9% | Met, with the memory alone |
+| No other case more than 3% slower | The lowest middle of the 8 others at full load is 99.8%. Six have their whole range above 97%, and an upload with 1,000 connections is 38% faster | Met in six |
+| | 100 KB with 16 connections: 100.9%, range 96.9% to 103.9%. With 1,000: 100.5%, range 95.5% to 102.9% | **Not decidable** in two |
+| No other case with more than 5% more memory | All 14 others need less, by 2% to 73% | Met |
+| p99 not higher | No clear difference in 9 of 13 cases, clearly lower in 4 | Met |
+
+**No limit is missed.** In two cases the range reaches over the limit for speed. The runs of part 1 called that met, because they read the middle alone. This server is less steady, so the plan asked for more.
+
+**hyper stays the default.** This part faces the internet, and the review by somebody outside the project is still to come.
+
+Trials before the plan found one case that was clearly worse: slow clients took 16 MiB, and 10 with hyper. [The cause](../research/engine-prototypes.md#slow-clients-held-more-memory) is removed, and the run above has the change.
+
 ## Costs
 
 - More code to look after for years, and every mistake in it is ours.

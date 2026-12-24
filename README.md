@@ -106,7 +106,7 @@ Today Pitu is built on [hyper](https://hyper.rs), a good general HTTP library, a
 | Part | What it does | State |
 | --- | --- | --- |
 | 1. Client | HTTP/1.1 from Pitu to the application | The default, [measured](docs/rfcs/0003-pitu-http.md#result-for-part-1) within all limits. [A setting](docs/configuration.md#the-client-for-applications) goes back to hyper ([#71](https://github.com/sokmo-io/pitu/issues/71)) |
-| 2. HTTP/1.1 server | Requests from visitors | Works with [a setting](docs/configuration.md#the-engine-for-visitors) for tests. Not measured in Pitu and not reviewed from outside yet ([#100](https://github.com/sokmo-io/pitu/issues/100)) |
+| 2. HTTP/1.1 server | Requests from visitors | Works with [a setting](docs/configuration.md#the-engine-for-visitors) for tests. [Measured](docs/rfcs/0003-pitu-http.md#result-for-part-2): 40% less memory with 1,000 busy connections, about the same speed. Not reviewed from outside yet, so hyper is the default ([#100](https://github.com/sokmo-io/pitu/issues/100)) |
 | 3. HTTP/2 server | Frames, header compression and flow control | The connection is [written](docs/rfcs/0005-http2-for-visitors.md) and tested as a library. Pitu does not use it yet ([#101](https://github.com/sokmo-io/pitu/issues/101)) |
 | 4. HTTP/3 server | The same over QUIC, with a library for QUIC itself | [Designed](docs/rfcs/0006-http3.md). Frames and headers are written ([#24](https://github.com/sokmo-io/pitu/issues/24)) |
 

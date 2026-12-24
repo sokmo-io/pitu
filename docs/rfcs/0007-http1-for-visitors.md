@@ -93,7 +93,8 @@ The connection works over any `AsyncRead + AsyncWrite`: a socket, TLS, or a test
 | Head of a request | The request. Its header values point into the piece of memory that was read with it | What was read at once, at most 64 KiB | As long as the request or its first part of an upload |
 | One part of an upload | The place between connection and application | At most 64 KiB | Until the application takes it. The next one is read when the application asks for it. Only up to 4 KiB are read before that, to [notice a visitor who leaves](#what-happens-around-an-answer) |
 | Answer: head and small parts | The call | 16 KiB + 4 KiB, and the head | Until they are written |
-| Answer: a part above 4 KiB | Whoever made it. It is not copied | Its size | Until it is written |
+| Answer: a part above 4 KiB | Whoever made it. It is not copied | Its size | Until the stream has taken its last byte |
+| Answer: headers of the application | The answer. They point into the memory that was read with them | What was read at once, at most 64 KiB | Until the head is written |
 
 Head and body leave in one write when the body is there. A part of up to 4 KiB is copied behind the head, and a larger one goes out beside it in the same call (`writev`).
 
@@ -103,11 +104,11 @@ A quiet connection keeps **no buffer**. What is left is the stream, the limits, 
 
 | | Measured | Target |
 | --- | --- | --- |
-| Pitu over TLS, 5,000 quiet HTTP/1.1 connections, Linux | [10.3 KiB](../research/engine-prototypes.md) each. nginx: 14.7 KiB | At most 10.3 KiB, in the same measurement |
+| Pitu over TLS, 5,000 quiet HTTP/1.1 connections, Linux | [9.5 KiB](../research/engine-prototypes.md#the-engine-for-visitors-against-hyper) each. With hyper: 9.7 KiB, and 10.3 in an earlier run. nginx: 14.7 KiB | At most 10.3 KiB. **Met** |
 | Share of the engine: `Connection` without its stream | 96 bytes, and one small allocation for the goodbye | At most 256 bytes. [A test](../../crates/pitu-http/tests/visitor/connection.rs) checks it |
 | Whole process without TLS and limits, macOS, [first look](#first-look-at-speed-and-memory) | 1.4 KiB each. hyper alone: 19.6 KiB | At most 2 KiB |
 
-Most of the 10.3 KiB is TLS and the task of the connection, so this part of the engine alone will not lower it much. The gain is during a request: hyper holds two buffers of 8 KiB each while it works.
+Most of it is TLS and the task of the connection, so this part of the engine alone does not lower it much. The gain is during a request: hyper holds two buffers of 8 KiB each while it works. With 1,000 busy connections and 1 KB, Pitu needs 15.8 MiB in place of 26.3.
 
 ## What a request may look like
 
@@ -305,9 +306,13 @@ What this design takes from them: the shared room for reading and no buffer when
 | Quiet, after one request | 19.6 KiB | 1.4 KiB |
 | In the middle of a small upload | 19.2 KiB | 3.2 KiB |
 
-**No gain in speed shows, and there may be a small loss.** The same case moved by 20% from one round to the next: requests at once, measured alone a little later, gave -5% +20% +6% -6% -22%. Both servers spend most of their time in the system call that writes. Uploads were 15 to 25% slower at first, because each part was copied twice. That is fixed. RFC 0003 allows no case to be more than 3% slower, so the measurement on Linux has to settle this.
+**No gain in speed shows, and there may be a small loss.** The same case moved by 20% from one round to the next: requests at once, measured alone a little later, gave -5% +20% +6% -6% -22%. Both servers spend most of their time in the system call that writes. Uploads were 15 to 25% slower at first, because each part was copied twice. That is fixed. RFC 0003 allows no case to be more than 3% slower, so [the measurement on Linux](#on-linux-inside-pitu) had to settle this.
 
 **The memory is much lower**, but hyper stands here without the way in which Pitu takes its buffers back. For quiet connections, compare with the 10.3 KiB [above](#a-quiet-connection), which include TLS and Pitu's own part.
+
+### On Linux, inside Pitu
+
+[The full comparison](../research/engine-prototypes.md#the-engine-for-visitors-against-hyper) ran on 24 December 2026, over TLS and with nginx beside it. **No limit of RFC 0003 is missed.** Answers are about as fast as with hyper, uploads with 1,000 connections 38% faster, and every case needs less memory. For answers of 100 KB, the range of the speed is too wide to rule out a loss of more than 3%. [The table](0003-pitu-http.md#result-for-part-2) has each limit.
 
 ## Safety
 
@@ -318,7 +323,7 @@ RFC 0003 asks for all of this before the part ships, and nothing of it changes: 
 1. This design and the reader with its tests. **Done.**
 2. The connection over any stream, tested with visitors that break the rules, not used by Pitu. **Done.**
 3. A setting [`visitor_engine`](../configuration.md#the-engine-for-visitors), hyper by default. The gateway calls either engine, and every test runs with both, and with both clients for applications. Three expectations differ: [the two above](#what-changes-for-visitors), and a visitor who leaves in the middle of an upload that nobody reads, which only this engine notices at once. **Done.**
-4. The full comparison of [RFC 0003](0003-pitu-http.md#when-a-part-is-kept), on Linux with TLS and nginx beside it.
+4. The full comparison of [RFC 0003](0003-pitu-http.md#when-a-part-is-kept), on Linux with TLS and nginx beside it. **Done.** No limit missed, two not decidable. See [the result](0003-pitu-http.md#result-for-part-2).
 5. The review from outside, then the default.
 
 ## Alternatives

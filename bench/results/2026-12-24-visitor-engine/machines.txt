@@ -1,0 +1,26 @@
+# one machine, server and load
+A shared cloud server with 2 processors and 4 GB, Ubuntu 24.04, kernel 6.8, nginx 1.30.9. Not the server of the
+runs of the client, so do not compare numbers between them. Another web server of the machine stood idle beside.
+# the programs
+pitu-v5      The tree with both changes for slow clients, built on a Mac with Rust 1.100.1 and cargo zigbuild for
+             glibc 2.39, sha256 2828b27c4d6d6fdbf75cbede6f33409ba37f3d65392fd65b2611c4165d675649
+https-load   sha256 5d11a36e2dd0159bc46785d55809c51484fcf26686a3bd455774b944824ee1ac
+:hyper and :pitu-http are the same file with another visitor_engine.
+nginx        nginx-https.conf of bench/servers. It writes an upload above 16 KB to a file before it sends it on, which is its default
+# files
+plan         what was to be measured, written before the run
+full.sh      what ran, once
+judge.py     the limits, from duel.jsonl and memory.jsonl. limits.txt is what it prints
+check        every byte of the answers and their uploads, with a reload each second
+duel         ten cases at full load, 40 rounds, and four at a fixed rate, 16 rounds
+memory       quiet and slow clients, 9 passes
+connect      processor time of a new connection
+# trials, before the plan. None of them decides
+first                all cases at full load with pitu-v1, the program before the changes
+slow-0, slow-1       200 slow clients with pitu-v1
+slow-2, wait-for-the-stream   pitu-v2 asks for no next part while the stream holds bytes. No gain, and undone
+heap.txt, heap.sh    who holds the memory, with builds that keep their symbols: s1 is v1, s3 drops the head of an
+                     answer, s4 also has the change of v2
+slow-3               the same builds
+slow-4               pitu-v5
+Lines with "disturbed": true do not count. Other machines took more than 1.5% of processor 0 or 3% of processor 1.

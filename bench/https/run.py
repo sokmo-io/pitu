@@ -3,8 +3,9 @@
 The web server has processor 0. The application and the load share processor 1.
 A server is nginx, nginx-log, nginx-unix, apache, apache-log, caddy or pitu-<name>,
 which is the file of that name in this directory. pitu-<name>@<client> sets its
-application_client. nginx-php and apache-php run index.php with PHP-FPM in place
-of the application. A cell is <h1|h2>:<KB>:<connections>:<requests at once on
+application_client, and pitu-<name>:<engine> its visitor_engine. Both together are
+pitu-<name>@<client>:<engine>. nginx-php and apache-php run index.php with PHP-FPM
+in place of the application. A cell is <h1|h2>:<KB>:<connections>:<requests at once on
 each>[:<requests per second>]. 1close is an answer of 1 KB after which the
 application closes its connection, 1up100 an upload of 100 KB before it, and
 1chunk100 the same upload without a length.
@@ -14,6 +15,7 @@ import json, os, socket, subprocess, sys, time
 HERE, STATE = os.path.dirname(os.path.abspath(__file__)), "/run/pitu-bench"
 WEB, APP, PHP = "pitu-bench-web", "pitu-bench-app", "pitu-bench-php"
 PHP_FPM = "/usr/sbin/php-fpm8.5"
+NGINX_FILES = f"{HERE}/nginx-files"
 CERTIFICATE = "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30"
 
 
@@ -28,6 +30,10 @@ def group(name):
 def unit(name, core, command):
     """Run a command as a service of its own, so the kernel counts its time and memory."""
     log = f"append:{STATE}/{name}.log"
+    if command.startswith("/usr/sbin/nginx"):
+        # nginx gives these folders to its user, so an installed nginx keeps its own.
+        os.makedirs(NGINX_FILES, exist_ok=True)
+        command = f"-p BindPaths={NGINX_FILES}:/var/cache/nginx {command}"
     r = sh(f"systemd-run -q --unit={name} --collect -p CPUAffinity={core} -p LimitNOFILE=65536 -p KillMode=control-group "
            f"-p TimeoutStopSec=5 -p StandardOutput={log} -p StandardError={log} {command}")
     assert r.returncode == 0, r.stderr
@@ -117,10 +123,12 @@ def command(server, port=8443, pitu="pitu-https.toml"):
         # Its files go to the directory of the run, not to those of an installed Caddy.
         return f"/usr/bin/env HOME={STATE} XDG_DATA_HOME={STATE} XDG_CONFIG_HOME={STATE} /usr/bin/caddy run --adapter caddyfile --config {config}"
     build, *variables = server.split("+")
+    build, _, engine = build.partition(":")
     build, _, client = build.partition("@")
     text = configuration(pitu).replace("8443", str(port)).replace("8080", str(port + 1000))
-    if client:
-        text = text.replace("[server]\n", f'[server]\napplication_client = "{client}"\n')
+    for key, value in (("application_client", client), ("visitor_engine", engine)):
+        if value:
+            text = text.replace("[server]\n", f'[server]\n{key} = "{value}"\n')
     config = save(f"pitu-{port}.toml", text)
     return f"/usr/bin/env {' '.join(variables)} {HERE}/{build} --serve {config} --certificates {STATE}/certs"
 
