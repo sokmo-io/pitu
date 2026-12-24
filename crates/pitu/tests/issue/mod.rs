@@ -102,6 +102,18 @@ pub fn issue_for(
     )
 }
 
+/// A certificate that is good between two dates, and its key, both as PEM.
+#[allow(dead_code, reason = "not every test is about dates")]
+pub fn issue_between(names: &[&str], dates: [&str; 2]) -> (String, String) {
+    let Kind::Ecdsa(algorithm, ..) = &KINDS[0] else {
+        unreachable!()
+    };
+    let key = EcdsaKeyPair::generate_pkcs8(algorithm, &SystemRandom::new()).unwrap();
+    let pair = EcdsaKeyPair::from_pkcs8(algorithm, key.as_ref()).unwrap();
+    let certificate = issue_for(key.as_ref(), pair.public_key().as_ref(), names, dates, 2);
+    (certificate, pem("PRIVATE KEY", key.as_ref()))
+}
+
 struct Facts<'a> {
     dates: [(u8, &'a str); 2],
     serial: u8,
