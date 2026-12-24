@@ -28,6 +28,9 @@ use crate::visitor::Upload;
 const MOST_PART: usize = RECORD - HEAD_BYTES;
 /// A larger part is cut at the end of a record, if at least this much fits into it.
 const LEAST_PART: usize = 4 * 1024;
+/// An answer may always give this much, also when only its end could leave. Reading a
+/// few bytes at a time would cost more than keeping these.
+const LEAST_ASKED: usize = 1024;
 
 impl<S, A, F, B> Connection<S, A, F, B>
 where
@@ -81,9 +84,18 @@ where
         self.streams.find(id)
     }
 
+    /// Whether the next frames of a batch are from this stream too.
+    fn goes_on(&self, index: usize) -> bool {
+        let has_window = self.streams.sending.room() > 0;
+        let is_first = self.has_priorities && !self.streams[index].priority.is_incremental;
+        let mut ready = self.streams.iter().filter(|one| can_send(one, has_window));
+        is_first || ready.nth(1).is_none()
+    }
+
     /// Write one frame of a stream, or find out that it has none.
     fn send(&mut self, index: usize, batch: &mut Vec<u8>, now: Instant) {
         let shared_room = self.streams.sending.room();
+        let goes_on = self.goes_on(index);
         let stream = &mut self.streams[index];
         let id = stream.id;
         if stream.work.word == Word::Due {
@@ -98,6 +110,7 @@ where
             Answer::Waiting(..) | Answer::Done => return,
             Answer::Head(head) => {
                 write_head(&mut self.encoder, head, id, batch);
+                stream.quiet.moved(now);
                 let body = head.body.take();
                 stream.work.answer = body.map_or(Answer::Done, Answer::Body);
                 // The visitor does not expect the word any more.
@@ -107,7 +120,10 @@ where
                 if body.progress() == Progress::Unknown {
                     stream.work.is_awake = false;
                     let waker = waker(&mut self.wakers, &self.news, stream.slot, From::Answer);
-                    if body.poll(&mut Context::from_waker(waker)).is_pending() {
+                    let room = stream.sending.room().min(shared_room);
+                    let room = can_leave(room, batch.len(), goes_on).max(LEAST_ASKED);
+                    let mut cx = Context::from_waker(waker);
+                    if body.poll(&mut cx, room, self.tell).is_pending() {
                         return;
                     }
                     stream.work.is_awake = true;
@@ -144,6 +160,7 @@ where
                 body.has_begun = true;
                 stream.sending.take(length);
                 stream.patience.moved(part, now);
+                stream.quiet.moved(now);
                 if is_end {
                     stream.work.answer = Answer::Done;
                 }
@@ -198,6 +215,18 @@ fn cut(part: usize, filled: usize) -> usize {
     }
 }
 
+/// How many bytes of a part can leave with a batch that has `filled` bytes: those of one
+/// frame, or of all that follow if the stream `goes_on`.
+fn can_leave(room: usize, filled: usize, goes_on: bool) -> usize {
+    let first = cut(room, filled);
+    if !goes_on {
+        return first;
+    }
+    let left = BATCH.saturating_sub(filled + HEAD_BYTES + first);
+    let more = left.saturating_sub(left.div_ceil(RECORD) * HEAD_BYTES);
+    (first + more).min(room)
+}
+
 fn write_head<B>(encoder: &mut Encoder, head: &Head<B>, id: u32, batch: &mut Vec<u8>) {
     write::headers(batch, id, head.body.is_none(), MOST_PAYLOAD, |output| {
         let mut block = encoder.block(output);
@@ -230,6 +259,26 @@ fn write_head<B>(encoder: &mut Encoder, head: &Head<B>, id: u32, batch: &mut Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_can_leave_fits_a_batch() {
+        for (room, filled, goes_on, expected) in [
+            (0, 0, true, 0),
+            (100, 0, true, 100),
+            (100, 0, false, 100),
+            (1 << 20, 0, false, 16_375),
+            (1 << 20, 0, true, 4 * 16_375),
+            (40_000, 0, true, 40_000),
+            (1 << 20, RECORD, true, 3 * 16_375),
+            (1 << 20, 100, true, 4 * 16_375 - 100),
+            // The last frame goes over the end.
+            (1 << 20, BATCH - 10, true, 16_375),
+            (1 << 20, BATCH - 10, false, 16_375),
+        ] {
+            let found = can_leave(room, filled, goes_on);
+            assert_eq!(found, expected, "{room} {filled} {goes_on}");
+        }
+    }
 
     #[test]
     fn a_frame_fits_a_record() {

@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread;
@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use crate::frames::{Http2, fields};
 use crate::secure::{Certificates, Client, connect};
 use crate::support::{
-    App, PATIENCE, Stop, Wire, file, free_port, get, header, status, write_config,
+    App, PATIENCE, Stop, Wire, eventually, file, free_port, get, header, is_own, is_own_visitor,
+    status, write_config,
 };
 
 const BINARY: &str = env!("CARGO_BIN_EXE_pitu");
@@ -510,4 +511,46 @@ fn busy_http2_connections_do_not_keep_read_buffers() {
     let grown = memory(&pitu).saturating_sub(before);
     println!("{before} KiB, and {grown} KiB more after {REQUESTS} requests each");
     assert!(grown < 12 << 10, "{grown} KiB more than {before}");
+}
+
+/// A client asks for many large answers and takes nearly nothing. With both
+/// engines of our own, they wait in the sockets of the application.
+#[test]
+fn answers_that_wait_stay_with_the_application() {
+    const CONNECTIONS: usize = 2;
+    const REQUESTS: usize = 100;
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&count);
+    let app = App::start(move |wire, _| {
+        seen.fetch_add(1, Ordering::Relaxed);
+        // More than Pitu reads at once, and little enough for the buffers of the system.
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 10000000\r\n\r\n");
+        wire.send(vec![b'a'; 80_000]);
+        true
+    });
+    let certificates = Certificates::new("waiting");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let (pitu, address) = secured("waiting", app.port, &certificates);
+    let before = memory(&pitu);
+    // Each answer has a window, and the connection has the usual one, for all of them.
+    let open: Vec<_> = (1..=CONNECTIONS)
+        .map(|connections| {
+            let mut http2 = Http2::connect(&client, address, &[(4, 1 << 20)]);
+            for _ in 0..REQUESTS {
+                http2.get(&fields("GET", "/"));
+            }
+            // The system refuses more than 128 connections that nobody accepted yet.
+            eventually("the requests are with the application", || {
+                count.load(Ordering::Relaxed) == connections * REQUESTS
+            });
+            http2
+        })
+        .collect();
+    thread::sleep(Duration::from_secs(1));
+    let each = memory(&pitu).saturating_sub(before) / (CONNECTIONS * REQUESTS);
+    println!("{each} KiB for each answer that waits");
+    // The other engines read 64 KiB of each.
+    let most = if is_own() && is_own_visitor() { 50 } else { 130 };
+    assert!(each < most, "{each} KiB for each answer that waits");
+    drop(open);
 }

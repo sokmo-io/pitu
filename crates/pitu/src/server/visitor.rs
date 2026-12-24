@@ -1,7 +1,10 @@
 //! Visitors over HTTP/1.1 through [`pitu_http`], which `visitor_engine` turns on.
+//! `http2` has those over HTTP/2.
 //!
 //! One task serves a connection. A quiet one has no buffer, so nothing has to be taken
 //! back from the engine as with hyper.
+
+mod http2;
 
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
@@ -122,6 +125,7 @@ impl Gateway {
                 let facts = Facts {
                     peer: origin.peer(),
                     many: false,
+                    tells_room: false,
                     agreed: Some(agreed),
                 };
                 let request = request.map(Arriving::Own);
@@ -170,6 +174,10 @@ fn finish(mut response: Response<Reply>) -> Response<Reply> {
             response.extensions_mut().insert(Reason::new(reason));
         }
     }
+    dated(response)
+}
+
+fn dated(mut response: Response<Reply>) -> Response<Reply> {
     let date = response.headers_mut().entry(header::DATE);
     date.or_insert_with(dates::now);
     response

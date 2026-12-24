@@ -15,7 +15,7 @@ flowchart LR
     route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
 ```
 
-The client [`pitu-http`](rfcs/0003-pitu-http.md) is the default, because it is [measured](rfcs/0003-pitu-http.md#result-for-part-1) within all limits. For two releases, [a setting](configuration.md#the-client-for-applications) goes back to hyper. The part of it that reads visitors over HTTP/1.1 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
+The client [`pitu-http`](rfcs/0003-pitu-http.md) is the default, because it is [measured](rfcs/0003-pitu-http.md#result-for-part-1) within all limits. For two releases, [a setting](configuration.md#the-client-for-applications) goes back to hyper. The part of it that reads visitors over HTTP/1.1 and HTTP/2 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
@@ -154,7 +154,8 @@ more. Pitu holds little memory for them.
 - **HTTP/2.** A connection has state that both sides share, such as the table of recent
   headers, and hyper offers no way to take it out and put it back. So hyper stays, with
   its buffers. The [measurement](research/engine-prototypes.md#quiet-connections-give-their-memory-back)
-  says where they are.
+  says where they are. With `visitor_engine = "pitu-http"` a quiet connection keeps only
+  that state.
 - **After many clients.** The allocator of glibc keeps the memory of a wave of clients when
   they are gone, because a few small blocks between the holes are still in use. On Linux
   with glibc, the `pitu` program therefore uses
@@ -211,9 +212,21 @@ passes, only that request is reset. These limits are for the
 Before Pitu closes a connection it says so (`GOAWAY`) and waits 5 seconds, so that a
 request on its way is not lost.
 
+With [`visitor_engine`](configuration.md#the-engine-for-visitors) `= "pitu-http"` these
+limits hold too, and [more](rfcs/0005-http2-for-visitors.md#limits) that hyper has no
+setting for. Then [one task](../crates/pitu/src/server/visitor/http2.rs) serves the
+connection with all of its requests, and one timer all limits on time. The upload of a
+request keeps its own pace, so a slow one still gets 408.
+
 Connections to applications are separate for HTTP/1.1 and HTTP/2 clients. For HTTP/2
 they read at most 64 KiB at once, because one client can have 100 responses open. This
 is also the largest size for the headers of such a response.
+
+With both engines of our own, an answer waits in the socket of the application and not in
+Pitu. At most 16 KiB come with its headers. After that the connection tells each answer
+how much of it can leave now, by both windows and by the room in the next write, and Pitu
+reads no more than that. An answer that starts before the application has the whole
+request has a task of its own, and keeps up to 32 KiB.
 
 HTTP/2 remembers recent header values for as long as the connection is open. hyper
 hands these out as parts of its read buffer, so every value kept a whole buffer in

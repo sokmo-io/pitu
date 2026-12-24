@@ -104,17 +104,12 @@ impl Gateway {
         mut request: Request<Upload<Arriving>>,
         site: &Site,
         many: bool,
+        settings: Settings,
         agreed: Option<&Agreed>,
     ) -> Result<Response<Answer>, Failure> {
         if agreed.is_some() {
             name_websocket(request.headers_mut());
         }
-        let settings = Settings {
-            // HTTP/2 remembers header values for as long as the connection is open,
-            // and each one would keep a whole buffer.
-            separate_values: many,
-            ..Settings::default()
-        };
         // Over HTTP/2 the requests of a connection are together already.
         let few = FEW_CLIENTS * self.load.cores.len();
         let takes_turns = !many && self.load.connections.count() <= few;
@@ -291,6 +286,11 @@ pub(super) struct Own {
 }
 
 impl Own {
+    /// Read at most this many bytes at once.
+    pub(super) fn limit_parts(&mut self, bytes: usize) {
+        self.exchange.limit_parts(bytes);
+    }
+
     /// Keep the connection for another request, if it is still good.
     pub(super) fn give_back(self) {
         if let Some(connection) = self.exchange.into_connection() {

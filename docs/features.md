@@ -52,7 +52,7 @@ assuming a fixed renewal date.
 | Feature | What Pitu will do | Priority | Phase | Other servers |
 | --- | --- | --- | --- | --- |
 | HTTP/1.1 | Accept persistent connections and reuse loopback connections. Works today with hyper, and for tests with Pitu's [own engine](configuration.md#the-engine-for-visitors). | Must | 1 | Both Caddy and Pingora support persistent HTTP/1.1 connections. |
-| HTTP/2 | Negotiate HTTP/2 with clients by default through ALPN, with the same request checks and limits as HTTP/1.1. | Must | 1 | Pingora handles HTTP/2 on both sides of the proxy. |
+| HTTP/2 | Negotiate HTTP/2 with clients by default through ALPN, with the same request checks and limits as HTTP/1.1. Works today with hyper, and for tests with Pitu's [own engine](configuration.md#the-engine-for-visitors). | Must | 1 | Pingora handles HTTP/2 on both sides of the proxy. |
 | HTTP/3 over QUIC | Serve on UDP port 443 and advertise `Alt-Svc` only when that port is reachable. | Must | 1 | Caddy enables it by default [K]. Pingora has no HTTP/3 yet. River is paused. Pingap support is unclear [U]. |
 | WebSocket passthrough | Handle upgrades automatically and allow long idle periods on WebSocket routes. | Must | 1 | nginx needs explicit `Upgrade` and `Connection` headers. |
 | Server-sent events (SSE) | Stream events as they arrive. Honour `text/event-stream` and `X-Accel-Buffering: no`. | Must | 1 | nginx streams when proxy buffering is disabled. |

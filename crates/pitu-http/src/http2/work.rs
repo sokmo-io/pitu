@@ -102,6 +102,9 @@ impl<B: Body> Head<B> {
     }
 }
 
+/// Tells the body of an answer how many bytes it should give at most.
+pub(super) type Tell<B> = fn(Pin<&mut B>, usize);
+
 /// The body of an answer. At most one part of it is here.
 #[derive(Debug)]
 pub(super) struct Outgoing<B> {
@@ -154,11 +157,19 @@ where
     B: Body<Data = Bytes>,
     B::Error: Into<Box<dyn StdError + Send + Sync>>,
 {
-    /// Ask the application for a part.
-    pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+    /// Ask the application for a part, of which `room` bytes can leave now.
+    pub(super) fn poll(
+        &mut self,
+        cx: &mut Context<'_>,
+        room: usize,
+        tell: Option<Tell<B>>,
+    ) -> Poll<()> {
         let Some(body) = &mut self.body else {
             return Poll::Ready(());
         };
+        if let Some(tell) = tell {
+            tell(body.as_mut(), room);
+        }
         let Poll::Ready(frame) = body.as_mut().poll_frame(cx) else {
             return Poll::Pending;
         };

@@ -1,4 +1,4 @@
-//! HTTP/2 for visitors. Pitu does not use it yet.
+//! HTTP/2 for visitors. Pitu uses it with the setting `visitor_engine`.
 //!
 //! [RFC 0005] has the design. [`Connection`] serves one visitor in one task, with the
 //! same function from a request to its answer as [`visitor`](crate::visitor) for

@@ -86,7 +86,11 @@ pub fn check(input: &[u8]) {
         next: 1,
         has_same_table: true,
     };
-    if steps.byte() % 8 != 0 {
+    let start = steps.byte();
+    if start & 8 != 0 {
+        visitor.server.add_layer(&[]);
+    }
+    if start % 8 != 0 {
         visitor.server.queue(PREFACE);
         visitor.queue(|output| write::settings(output, &[]));
     }

@@ -9,7 +9,7 @@ use std::ops::{Index, IndexMut};
 use super::error::{Fault, Rule};
 use super::frame::Data;
 use super::priority::Priority;
-use super::time::{Pace, Patience};
+use super::time::{Pace, Patience, Quiet};
 use super::window::{Exceeded, Receiving, Sending};
 use crate::Refusal;
 
@@ -42,6 +42,7 @@ pub(super) struct Stream<W> {
     pub(super) served: u64,
     pub(super) patience: Patience,
     pub(super) pace: Pace,
+    pub(super) quiet: Quiet,
     pub(super) work: W,
 }
 
@@ -172,6 +173,7 @@ impl<W> Streams<W> {
             served: 0,
             patience: Patience::default(),
             pace: Pace::default(),
+            quiet: Quiet::default(),
             work,
         });
         let last = self.open.len() - 1;

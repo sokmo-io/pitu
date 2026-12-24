@@ -11,7 +11,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Poll, Wake, Waker};
+use std::task::{Context, Poll, Wake, Waker, ready};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -42,9 +42,27 @@ struct Wire {
     to_visitor: Vec<u8>,
     /// How many bytes the socket still takes.
     room: usize,
+    /// A layer above the socket, as TLS is: it takes all bytes, and what the socket has
+    /// no room for waits here until the next write or flush.
+    layer: Option<Vec<u8>>,
     is_shut: bool,
     reader: Option<Waker>,
     writer: Option<Waker>,
+}
+
+impl Wire {
+    /// Whether the socket took everything that the layer kept.
+    fn empty_layer(&mut self, cx: &Context<'_>) -> bool {
+        let kept = self.layer.as_mut().map(std::mem::take).unwrap_or_default();
+        let (now, later) = kept.split_at(kept.len().min(self.room));
+        self.room -= now.len();
+        self.to_visitor.extend_from_slice(now);
+        if !later.is_empty() {
+            self.layer = Some(later.to_vec());
+            self.writer = Some(cx.waker().clone());
+        }
+        later.is_empty()
+    }
 }
 
 pub struct Io(Rc<RefCell<Wire>>);
@@ -75,6 +93,14 @@ impl AsyncWrite for Io {
     ) -> Poll<io::Result<usize>> {
         let mut wire = self.0.borrow_mut();
         assert!(!wire.is_shut, "bytes after the end");
+        if wire.layer.is_some() {
+            if !wire.empty_layer(cx) {
+                return Poll::Pending;
+            }
+            wire.layer = Some(bytes.to_vec());
+            wire.empty_layer(cx);
+            return Poll::Ready(Ok(bytes.len()));
+        }
         if wire.room == 0 {
             wire.writer = Some(cx.waker().clone());
             return Poll::Pending;
@@ -85,11 +111,16 @@ impl AsyncWrite for Io {
         Poll::Ready(Ok(most))
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.0.borrow_mut().empty_layer(cx) {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(self.as_mut().poll_flush(cx))?;
         self.0.borrow_mut().is_shut = true;
         Poll::Ready(Ok(()))
     }
@@ -122,8 +153,10 @@ pub enum Got {
     SettingsAck,
 }
 
+type Tested = Connection<Io, Application, AnyFuture, AnyBody>;
+
 pub struct Server {
-    pub connection: Connection<Io, Application, AnyFuture, AnyBody>,
+    pub connection: Tested,
     wire: Rc<RefCell<Wire>>,
     flag: Arc<Flag>,
     pub now: Instant,
@@ -172,6 +205,15 @@ impl Server {
         };
         server.run();
         server
+    }
+
+    /// Set up the connection in another way.
+    #[allow(dead_code, reason = "not every user of this file needs it")]
+    pub fn change(self, change: impl FnOnce(Tested) -> Tested) -> Self {
+        Self {
+            connection: change(self.connection),
+            ..self
+        }
     }
 
     /// Poll as long as somebody wakes the connection.
@@ -251,6 +293,12 @@ impl Server {
         }
         drop(wire);
         self.run();
+    }
+
+    /// Put a layer above the socket that has something of its own to say, as TLS does
+    /// after a key update.
+    pub fn add_layer(&mut self, message: &[u8]) {
+        self.wire.borrow_mut().layer = Some(message.to_vec());
     }
 
     /// A request in one block.

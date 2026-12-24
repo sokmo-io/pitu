@@ -66,6 +66,9 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 /// HTTP/2, and so also the most for the headers of that response. One client can
 /// have many of them. HTTP/1.1 has one, and larger parts make downloads faster.
 const ANSWER_BUFFER: usize = streams::BUFFER as usize;
+/// The most that comes with the headers of an answer, where the engine tells the answer
+/// later how much of it can leave. It is one record.
+const FIRST_PART: usize = 16 * 1024;
 /// The answer to a connection above the cap. Pitu does not read its request.
 const FULL: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\
     content-type: text/plain; charset=utf-8\r\ncontent-length: 24\r\n\r\n\
@@ -221,6 +224,8 @@ struct Facts<'a> {
     peer: Peer<'a>,
     /// The connection can have other requests open at the same time.
     many: bool,
+    /// The engine tells each answer how much of it can leave, so that it reads no more.
+    tells_room: bool,
     /// For the socket to an application, if the connection can become a WebSocket.
     agreed: Option<&'a Agreed>,
 }
@@ -334,6 +339,7 @@ impl Gateway {
                 let facts = Facts {
                     peer: origin.peer(),
                     many: false,
+                    tells_room: false,
                     agreed: Some(agreed),
                 };
                 let request = Request::map(request, Arriving::Hyper);
@@ -416,7 +422,12 @@ impl Gateway {
         facts: Facts<'_>,
         watch: Arc<Watch>,
     ) -> Response<Reply> {
-        let Facts { peer, many, agreed } = facts;
+        let Facts {
+            peer,
+            many,
+            tells_room,
+            agreed,
+        } = facts;
         let revision = self.view.current();
         let server = revision.server();
         watch.asked(!request.body().is_end_stream(), server);
@@ -454,7 +465,16 @@ impl Gateway {
                     let request = Request::from_parts(parts, body);
                     let request = upload(request, site, &watch);
                     let forwarded = if own {
-                        self.exchange(request, site, many, agreed).await
+                        let mut settings = pitu_http::Settings {
+                            // hyper remembers header values for as long as a connection
+                            // over HTTP/2 is open, and each would keep a whole buffer.
+                            separate_values: many && !tells_room,
+                            ..Default::default()
+                        };
+                        if tells_room {
+                            settings.part_bytes = FIRST_PART;
+                        }
+                        self.exchange(request, site, many, settings, agreed).await
                     } else {
                         let forwarded = self.forward(request, site, many).await;
                         forwarded.map(|(response, used)| {
@@ -1079,6 +1099,15 @@ impl Drop for Reply {
             if let Answer::Own(body) = body {
                 body.give_back();
             }
+        }
+    }
+}
+
+impl Reply {
+    /// The engine can send this many bytes now, so there is no use in more.
+    fn tell_room(self: Pin<&mut Self>, bytes: usize) {
+        if let Answer::Own(body) = &mut self.get_mut().body {
+            body.limit_parts(bytes);
         }
     }
 }

@@ -52,6 +52,7 @@ impl Output {
             let before = self.written;
             let sent = poll_write(io, cx, &self.rest, &mut self.written);
             *taken += self.written - before;
+            self.is_unflushed |= self.written > before;
             ready!(sent)?;
             self.rest = Vec::new();
             self.written = 0;

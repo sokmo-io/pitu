@@ -18,7 +18,7 @@ use tokio::time::{sleep, timeout};
 
 use super::{Arriving, Facts, Gateway, Origin, amount, seconds};
 use crate::batch::Batch;
-use crate::config::Server;
+use crate::config::{Server, VisitorEngine};
 use crate::records::Records;
 use crate::streams::{BODIES, BUFFER, MOST_OPEN, Open, Streams};
 use crate::tls::Certificate;
@@ -68,7 +68,11 @@ impl Gateway {
         }
         origin.certificate = certificate;
         if stream.protocol() == Some(b"h2") {
-            self.http2(stream, &origin, stopping).await;
+            let engine = self.view.current().server().visitor_engine;
+            match engine {
+                VisitorEngine::Hyper => self.http2(stream, &origin, stopping).await,
+                VisitorEngine::PituHttp => self.visitor_http2(stream, &origin, stopping).await,
+            }
         } else {
             self.http1(stream, &origin, stopping).await;
         }
@@ -97,7 +101,7 @@ impl Gateway {
         Ok((stream, chosen))
     }
 
-    /// Serve HTTP/2. Each request runs in a task of its own.
+    /// Serve HTTP/2 with hyper. Each request runs in a task of its own.
     async fn http2(
         self: Arc<Self>,
         stream: Box<Records<TcpStream>>,
@@ -114,6 +118,7 @@ impl Gateway {
                 let facts = Facts {
                     peer: origin.peer(),
                     many: true,
+                    tells_room: false,
                     agreed: None,
                 };
                 let request = Request::map(request, Arriving::Hyper);

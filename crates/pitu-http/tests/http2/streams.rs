@@ -1,14 +1,21 @@
 //! What a connection does with its streams.
 
 use std::cell::{Cell, RefCell};
+use std::pin::Pin;
 use std::rc::Rc;
+use std::task::{Context, Poll};
 
+use bytes::Bytes;
 use http::{HeaderValue, Response, StatusCode};
+use http_body::{Body, Frame};
 use pitu_http::Refusal;
 use pitu_http::http2::frame::{self, PREFACE, Setting, flag, kind, write};
 use pitu_http::http2::{Error, Limit, Limits, Rule};
 
-use crate::server::{Got, SECOND, Server, Tap, collect, data, part, raw, usual, whole};
+use crate::hostile::Random;
+use crate::server::{
+    AnyBody, AnyError, Got, SECOND, Server, Tap, collect, data, part, raw, usual, whole,
+};
 
 const NO_ERROR: u32 = 0;
 const PROTOCOL_ERROR: u32 = 1;
@@ -481,6 +488,59 @@ fn no_part_is_asked_for_before_it_can_leave() {
     assert_eq!(tap.asked(), 2);
 }
 
+/// Answers that give exactly what they are told keep nothing here, whatever the windows
+/// and the other answers are.
+#[test]
+fn an_answer_hears_how_much_can_leave() {
+    thread_local! {
+        static TOLD: Cell<usize> = const { Cell::new(0) };
+    }
+    /// An answer without an end that keeps to what it was told, and a count of what it
+    /// gave.
+    struct Endless(Rc<Cell<usize>>);
+    impl Body for Endless {
+        type Data = Bytes;
+        type Error = AnyError;
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, AnyError>>> {
+            let told = TOLD.take();
+            self.0.set(self.0.get() + told);
+            Poll::Ready(Some(Ok(Frame::data(vec![0; told].into()))))
+        }
+    }
+    let given = Rc::new(Cell::new(0));
+    let taken = Rc::clone(&given);
+    let limits = Limits::default();
+    let server = Server::silent(limits, move |_| {
+        let body: AnyBody = Box::pin(Endless(Rc::clone(&taken)));
+        async { Response::new(body) }
+    });
+    let mut server = server.change(|old| old.telling(|_, room| TOLD.set(room)));
+    server.send(PREFACE);
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(1 << 20)]));
+    for stream in [1, 3, 5] {
+        server.get(stream, "/");
+    }
+    let mut sent = 0;
+    let mut random = Random(7);
+    for _ in 0..200 {
+        let by = 1 + u32::try_from(random.below(200_000)).unwrap();
+        server.open_window(0, by);
+        server.open_window([1, 3, 5][random.below(3)], by);
+        for got in server.got() {
+            if let Got::Data(_, text, _) = got {
+                sent += text.len();
+            }
+        }
+        // Each may keep the least that it is asked for.
+        let waiting = given.get() - sent;
+        assert!(waiting <= 3 * 1_024, "{waiting}");
+    }
+    assert!(sent > 10_000_000, "{sent}");
+}
+
 #[test]
 fn uploads_get_more_window_when_the_application_took_them() {
     let steps = Rc::new(Cell::new(0));
@@ -911,6 +971,35 @@ fn a_reset_stops_the_work() {
     assert!(matches!(server.got()[..], [Got::Head { .. }]));
 }
 
+/// TLS can have a message of its own to send, so its first word about an answer is that
+/// there is no room, and later it takes the whole answer and keeps the end of it.
+#[test]
+fn an_answer_does_not_stay_in_the_layer_below() {
+    let mut own = Vec::new();
+    write::ping(&mut own, [7; 8]);
+    let start = || {
+        let mut server = Server::new(usual);
+        server.set_room(0);
+        server.add_layer(&own);
+        server.get(1, "/size/1000");
+        server.set_room(own.len() + 100);
+        server
+    };
+    let mut server = start();
+    server.set_room(usize::MAX);
+    let got = server.got();
+    assert_eq!(got[0], Got::Ping([7; 8]));
+    assert_eq!(got[2], Got::Data(1, vec![b'x'; 1_000], true));
+
+    // Nobody takes that end, which is as if nobody took the answer.
+    let mut server = start();
+    server.wait(SECOND * 70);
+    assert!(matches!(
+        server.ended,
+        Some(Err(Error::Limit(Limit::Patience)))
+    ));
+}
+
 /// The body of an answer is not kept while a slow visitor takes its last part.
 #[test]
 fn the_application_is_free_after_the_last_part() {
@@ -926,14 +1015,52 @@ fn the_application_is_free_after_the_last_part() {
     assert!(!tap.is_held());
 }
 
+/// Each answer says how long nothing of it may move, and who is the reason does not
+/// matter.
+#[test]
+fn an_answer_that_stands_still() {
+    let tap = Tap::default();
+    let taken = tap.clone();
+    let limits = Limits::default();
+    let server = Server::silent(limits, move |_| {
+        let tap = taken.clone();
+        async move { tap.answer() }
+    });
+    let mut server = server.change(|old| old.limited(|_| SECOND * 10));
+    server.send(PREFACE);
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(100)]));
+    // An application that says nothing, a request that goes on, and a window that is
+    // empty.
+    server.get(1, "/");
+    server.got();
+    server.wait(SECOND * 8);
+    server.request(3, "POST", "/", &[]);
+    server.wait(SECOND * 3);
+    assert_eq!(server.got().pop(), Some(Got::Reset(1, CANCEL)));
+    for _ in 0..5 {
+        server.wait(SECOND * 6);
+        server.data(3, b"x", false);
+    }
+    assert_eq!(server.connection.open(), 1);
+    tap.give(vec![0; 1_000]);
+    server.run();
+    for _ in 0..5 {
+        server.wait(SECOND * 9);
+        server.open_window(3, 1);
+    }
+    assert_eq!(server.connection.open(), 1);
+    server.wait(SECOND * 11);
+    assert_eq!(server.connection.open(), 0);
+    assert_eq!(server.got().pop(), Some(Got::Reset(3, CANCEL)));
+    assert!(server.ended.is_none());
+}
+
 #[test]
 fn an_answer_with_a_date() {
     let limits = Limits::default();
-    let mut server = Server::silent(limits, usual);
-    server.connection = {
-        let old = std::mem::replace(&mut server.connection, Server::new(usual).connection);
-        old.dated(|| HeaderValue::from_static("Thu, 24 Dec 2026 00:00:00 GMT"))
-    };
+    let server = Server::silent(limits, usual);
+    let mut server = server
+        .change(|old| old.dated(|| HeaderValue::from_static("Thu, 24 Dec 2026 00:00:00 GMT")));
     server.send(PREFACE);
     server.frame(|output| write::settings(output, &[]));
     server.got();
