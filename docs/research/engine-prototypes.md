@@ -15,6 +15,7 @@ Phase 0 asked whether Pitu should build on Cloudflare's Pingora or on hyper with
 - With hyper, Pitu writes more proxy code itself and answers for its security.
 - Pitu itself was compared [over HTTPS with nginx and Apache](#https-against-nginx-and-apache) a day later. It is ahead of nginx with few connections, and behind it with 1,000 busy HTTP/2 connections and in memory while many connections are busy. The [latest run](#four-servers-in-one-run) has Caddy too.
 - Pitu's own client for the application [is within all limits](#the-second-deciding-run) against hyper's: clearly more requests in 10 of 14 cases at full load, about level in four, and less memory in all 18. A first run had missed one case.
+- Pitu's own [engine for visitors](#the-engine-for-visitors-against-hyper) misses no limit against hyper over HTTP/1.1. It needs 40% less memory with 1,000 busy connections and is not faster there. For answers of 100 KB, the limit for speed is inside the noise.
 
 ## What was built
 
@@ -1053,6 +1054,68 @@ At a fixed rate:
 - The memory table has one run for each number. The memory in the first table comes from 16.
 - nginx did not run in this comparison, to have the time for more rounds. The rule compares Pitu with itself.
 - 16 cases, each with a limit on speed, memory and p99, will show some difference by chance. The upload is not one of those: it was slower in all four measurements.
+
+#### The engine for visitors against hyper
+
+24 December 2026, [RFC 0007](../rfcs/0007-http1-for-visitors.md), on another server than the runs before. Both sides are one program and differ in [`visitor_engine`](../configuration.md#the-engine-for-visitors) alone. The [plan](../../bench/results/2026-12-24-visitor-engine/plan.md) was written first: 40 rounds of two seconds at full load, 16 of four seconds at a fixed rate, and every server started again before each run. No case was measured again. Everything is HTTPS with HTTP/1.1. In percent of hyper:
+
+| Case | Connections | Requests/s: hyper, pitu-http, nginx | Requests | p99 | Memory in MiB: hyper, pitu-http, nginx | Memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 KB | 1,000 | 13,128 · 13,128 · 11,849 | 100.8 (96.8–103.9) | 100.0 (98.7–101.2) | 26.3 · 15.8 · 19.2 | 60.0 (59.7–60.7) |
+| 1 KB | 16 | 19,817 · 19,632 · 15,795 | 99.8 (98.6–101.6) | 100.0 (96.1–102.1) | 4.0 · 3.8 · 10.8 | 92.6 (92.4–95.0) |
+| 100 KB | 16 | 5,991 · 5,774 · 4,066 | 100.9 (96.9–103.9) | 98.6 (95.9–102.4) | 5.2 · 5.0 · 11.1 | 96.2 (94.2–98.0) |
+| 100 KB | 1,000 | 4,835 · 4,740 · 3,456 | 100.5 (95.5–102.9) | 96.6 (94.2–101.3) | 30.2 · 15.9 · 16.1 | 52.9 (52.3–53.5) |
+| 1 MB | 16 | 718 · 719 · 523 | 101.8 (97.4–104.8) | 96.9 (94.1–99.0) | 4.8 · 4.6 · 11.2 | 94.8 (93.8–96.9) |
+| Upload of 100 KB | 16 | 4,796 · 4,866 · 2,289 | 104.0 (98.0–105.9) | 90.5 (87.7–95.4) | 5.0 · 4.2 · 11.0 | 83.8 (82.4–84.3) |
+| Upload of 100 KB | 1,000 | 3,608 · 5,102 · 2,252 | 138.4 (135.9–141.0) | 78.6 (73.6–81.8) | 57.9 · 15.7 · 16.0 | 27.1 (26.8–27.2) |
+| Upload of 100 KB, no length | 16 | 4,522 · 5,101 · 2,279 | 111.8 (109.9–116.2) | 89.1 (85.6–91.5) | 5.3 · 4.3 · 11.0 | 79.6 (79.2–81.1) |
+| The application closes each time | 16 | 7,746 · 7,918 · 7,541 | 101.6 (98.2–105.8) | 99.0 (95.9–102.1) | 4.0 · 3.8 · 10.8 | 92.7 (92.4–94.9) |
+| Control: 1 KB over HTTP/2, hyper on both sides | 8 × 8 | 28,474 · 27,675 | 97.7 (93.2–100.4) | 102.5 (99.5–105.3) | 4.6 · 4.6 | 100.0 (98.9–102.2) |
+
+At a fixed rate:
+
+| Case | Connections | Requests/s | p99: hyper, pitu-http | p99 | Memory: hyper, pitu-http | Memory |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 KB | 16 | 5,000 | 0.7, 0.6 ms | 100.0 (94.9–104.8) | 4.0, 3.7 MiB | 92.5 (90.2–96.1) |
+| 1 KB | 1,000 | 2,000 | 0.4, 0.4 ms | 96.2 (91.2–102.8) | 18.8, 12.7 MiB | 67.4 (66.5–67.7) |
+| 100 KB | 16 | 1,000 | 0.8, 0.8 ms | 99.0 (93.9–111.2) | 4.3, 4.0 MiB | 95.3 (91.9–97.6) |
+| Upload of 100 KB | 16 | 1,500 | 1.1, 1.1 ms | 96.4 (93.4–101.4) | 4.4, 3.9 MiB | 88.5 (85.6–89.8) |
+
+Clients that wait or are slow, 9 passes of `memory.py`, 3 with nginx. KiB for each connection is the growth of the process:
+
+| Case | hyper | pitu-http | nginx | Memory of the process |
+| --- | --- | --- | --- | --- |
+| 5,000 quiet connections | 52.3 MiB, 9.7 KiB each | 51.2 MiB, 9.5 KiB each | 81.8 MiB, 14.7 KiB each | 98.0 (97.5–98.6) |
+| 200 clients that take 4 KB of 1 MB each second | 10.6 MiB, 28.6 KiB each | 9.9 MiB, 25.4 KiB each | 27.3 MiB, 89.1 KiB each | 94.0 (88.7–94.9) |
+
+- **No limit is missed, and two cannot be decided.** With answers of 100 KB the middle is above 100, but the range reaches below 97: 96.9 with 16 connections and 95.5 with 1,000. The processor time for each request says the same: 97.9% (96.4–102.2) and 99.6% (97.0–104.0).
+- **Small and large answers are not faster than with hyper.** The gain is in memory: 40% less with 1,000 busy connections and 1 KB, 47% less with 100 KB.
+- **Uploads gain most.** With 1,000 connections 38% more requests with 73% less memory, and without a length 12% more. With 16 connections and a length the range contains 100.
+- p99 is clearly lower in four cases: the three uploads at full load and 1 MB. It is clearly higher in none.
+- `pitu-http` answers more requests than nginx in all nine cases, from 107% (102.4–109.9) when the application closes each time to 228% (221.3–231.8) for uploads with 1,000 connections. nginx writes those uploads to a file first, which is its default.
+- **With 1,000 busy connections the waiting times of nginx are lower:** a p99 of 43 ms against 82 with 1 KB. nginx serves [some connections more often than others](#latency), and the table leaves out requests that were still waiting at the end.
+- With 1,000 busy connections `pitu-http` needs 18% less memory than nginx with 1 KB, and about the same with 100 KB. With hyper, Pitu needed more in each of the three.
+- A new connection costs 363 µs of processor time (307–475), 380 with hyper (345–581) and 765 with nginx (741–872). Between the first two no difference shows.
+- 0 of 228,978 answers were wrong, with a reload each second, 117,128 of them through `pitu-http`. No request failed at any point. 36 of 1,324 runs do not count, and each was repeated.
+
+##### Slow clients held more memory
+
+A trial before the plan had 200 clients that take a 1 MB answer slowly. Six passes gave 10.0 to 11.0 MiB with hyper and 15.3 to 16.4 with `pitu-http`. A [trace of the allocator](../../bench/results/2026-12-24-visitor-engine/trials/heap.txt) showed two kinds of memory that nobody needed any more:
+
+| What | Held | Now |
+| --- | --- | --- |
+| The first bytes from the application, up to 64 KiB. The headers of the answer point into them, and the engine kept those headers until the answer ended | 1.0 MiB in 16 pieces | Dropped when the head is written |
+| The last part of the body, 64 KiB. TLS had taken all of it, but the empty rest still pointed to it | 2.5 MiB in 40 pieces | Let go with its last byte |
+
+The first change alone gave 13.3 and 13.5 MiB, and both together 9.5 and 9.8. [A test](../../crates/pitu-http/tests/visitor/connection.rs) fails without either of them. An idea before that, to ask for the next part only when TLS has sent the last one, did not help (15.4 and 15.9 MiB). It is not in the code.
+
+##### Trust in the comparison of the engines
+
+- **The control shows how much is chance.** With HTTP/2 hyper serves both sides, and the run still gave 97.7% (93.2–100.4) for requests and 102.5% (99.5–105.3) for p99. Differences of 2 or 3 points say nothing here.
+- With answers of 100 KB and 1 MB the load tool was busy for 97% to 100% of its own processor. A difference in requests per second would look smaller than it is. The processor time for each request does not have this problem.
+- One small, shared server without a network between the machines, and one processor for Pitu. Several cores are not measured, and neither is HTTP without TLS.
+- One run on one afternoon. The trials before it had the same cases, so the outcome was expected.
+- At a fixed rate, the processor time for 100 KB was 107.0% with a range from 78.8 to 114.4. That is too wide to say anything.
 
 ### PHP behind nginx and Apache
 

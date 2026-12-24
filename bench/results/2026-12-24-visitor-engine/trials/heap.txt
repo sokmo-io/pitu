@@ -1,0 +1,19 @@
+Pieces above 4 KiB that Pitu holds with 200 slow clients (heap.sh, a build with symbols), by who asked
+== hyper
+  1548 KiB in   39  <60  <alloc::raw_vec::RawVecInner>::finish_grow+156
+   320 KiB in   40  <60  <bytes::bytes_mut::BytesMut>::reserve_inner+321
+   320 KiB in   40  <60  <pitu::server::Gateway>::hyper::<alloc::boxed::Box<pitu::records::Records<tokio::net::tcp:
+    62 KiB in    1  64   <alloc::raw_vec::RawVecInner>::finish_grow+156
+== pitu-http, before
+  2560 KiB in   40  64   <bytes::bytes::Bytes>::copy_from_slice+31
+  1310 KiB in   32  <60  <alloc::raw_vec::RawVecInner>::finish_grow+156
+  1024 KiB in   16  64   <alloc::raw_vec::RawVecInner>::finish_grow+68 < <pitu::server::Gateway>::answer::{closure#0}+5700
+   192 KiB in    3  64   
+== pitu-http, the head of the answer is dropped
+  2496 KiB in   39  64   <bytes::bytes::Bytes>::copy_from_slice+31
+== pitu-http, the same, and no next part while the stream holds bytes
+  2560 KiB in   40  64   <bytes::bytes::Bytes>::copy_from_slice+31
+   988 KiB in   34  <60  <alloc::raw_vec::RawVecInner>::finish_grow+156
+
+finish_grow+156 is TLS with records that the socket has no room for. copy_from_slice is a part of the answer,
+and finish_grow < answer what was read from the application with the head.

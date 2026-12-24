@@ -11,7 +11,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{Request, Response};
+use http::{HeaderValue, Request, Response};
 use http_body::{Body, Frame};
 use http_body_util::combinators::UnsyncBoxBody;
 use http_body_util::{BodyExt, Empty, Full};
@@ -613,6 +613,67 @@ async fn a_visitor_who_does_not_read_holds_back_the_answer() {
     assert!(waiting.await.is_err());
     let made = made.load(Ordering::Relaxed);
     assert!(made <= 20_000, "{made} bytes");
+}
+
+/// Memory from the application that counts while somebody holds it.
+struct Held(Vec<u8>, Arc<AtomicUsize>);
+
+impl Held {
+    fn bytes(content: &str, count: &Arc<AtomicUsize>) -> Bytes {
+        count.fetch_add(1, Ordering::Relaxed);
+        Bytes::from_owner(Self(content.into(), Arc::clone(count)))
+    }
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.1.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The headers of an answer point into all that was read with them, and a part that left
+/// is only a pointer to nothing. Neither may stay for as long as a slow visitor takes.
+#[tokio::test(start_paused = true)]
+async fn what_the_stream_took_is_not_held_as_well() {
+    struct Slow(Option<Bytes>);
+    impl Body for Slow {
+        type Data = Bytes;
+        type Error = Infallible;
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            let part = self.0.take().map(|part| Some(Ok(Frame::data(part))));
+            part.map_or(Poll::Pending, Poll::Ready)
+        }
+    }
+    let (mut visitor, io) = duplex(100);
+    // It takes the whole answer at once, as TLS does.
+    let io = tokio::io::BufStream::with_capacity(1000, 100_000, io);
+    visitor.write_all(GET.as_bytes()).await.unwrap();
+    let held = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&held);
+    let application = move |_| {
+        let part = Held::bytes(&"x".repeat(10_000), &count);
+        let mut answer = Response::new(Slow(Some(part)).map_err(never).boxed_unsync());
+        let value = HeaderValue::from_maybe_shared(Held::bytes("a", &count)).unwrap();
+        answer.headers_mut().insert("x-a", value);
+        async { answer }
+    };
+    let talking = async {
+        hear(&mut visitor, "\r\n\r\n").await;
+        assert_eq!(held.load(Ordering::Relaxed), 0);
+    };
+    tokio::select! {
+        result = serve(io, application) => panic!("{result:?}"),
+        () = talking => {}
+    }
 }
 
 #[tokio::test(start_paused = true)]

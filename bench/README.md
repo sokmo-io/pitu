@@ -109,7 +109,7 @@ python3 run.py results.jsonl 5 3 6 nginx,pitu-main,apache,caddy h1:1:16:1,h2:1:1
 python3 report.py results.jsonl nginx
 ```
 
-A cell is the protocol, the size of an answer in KB, the connections and the requests at once on each. A fifth number asks for a fixed rate of requests per second. `1close` in place of the size is an answer of 1 KB after which the application closes its connection, `1up100` an upload of 100 KB with an answer of 1 KB, and `1chunk100` the same without a length: over HTTP/1.1 in chunks of 16 KB. `pitu-main@pitu-http` is the build `pitu-main` with that [`application_client`](../docs/configuration.md#the-client-for-applications).
+A cell is the protocol, the size of an answer in KB, the connections and the requests at once on each. A fifth number asks for a fixed rate of requests per second. `1close` in place of the size is an answer of 1 KB after which the application closes its connection, `1up100` an upload of 100 KB with an answer of 1 KB, and `1chunk100` the same without a length: over HTTP/1.1 in chunks of 16 KB. `pitu-main@pitu-http` is the build `pitu-main` with that [`application_client`](../docs/configuration.md#the-client-for-applications), and `pitu-main:pitu-http` with that [`visitor_engine`](../docs/configuration.md#the-engine-for-visitors). `pitu-main@hyper:pitu-http` sets both.
 
 | Script | Measures |
 | --- | --- |
@@ -128,7 +128,9 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 - A run is repeated if the host gave more than 1.5% of the server's processor to other machines.
 - [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf), [`Caddyfile-https`](servers/Caddyfile-https) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
 
-The [comparison of the two clients](../docs/research/engine-prototypes.md#pitu-http-against-hyper) used `duel.py`, `check.py`, `memory.py` and `reload.py`. [`full.sh`](results/2026-12-24-pitu-http-default-2/full.sh) has the commands of the last run.
+The [comparison of the two clients](../docs/research/engine-prototypes.md#pitu-http-against-hyper) used `duel.py`, `check.py`, `memory.py` and `reload.py`. [`full.sh`](results/2026-12-24-pitu-http-default-2/full.sh) has the commands of the last run. The [comparison of the two engines for visitors](../docs/research/engine-prototypes.md#the-engine-for-visitors-against-hyper) has its own [`full.sh`](results/2026-12-24-visitor-engine/full.sh), and [`judge.py`](results/2026-12-24-visitor-engine/judge.py) beside it reads the limits.
+
+The nginx of the benchmark keeps its temporary files in `nginx-files` beside the scripts, so an nginx that is installed on the machine keeps its own folders.
 
 ### PHP behind nginx and Apache
 

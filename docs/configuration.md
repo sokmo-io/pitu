@@ -111,7 +111,7 @@ When Pitu stops, an open WebSocket closes only at the end of the time that open 
 
 ### The engine for visitors
 
-`visitor_engine` is **temporary and for tests**. `"pitu-http"` reads the requests of visitors over HTTP/1.1, with and without TLS, and writes the answers with Pitu's [own code](rfcs/0007-http1-for-visitors.md) in place of hyper. HTTP/2 stays with hyper. Do not use it on a server that matters: this code faces the internet, it is new, and nobody outside the project has reviewed it yet. Its speed and memory inside Pitu are not measured yet.
+`visitor_engine` is **temporary and for tests**. `"pitu-http"` reads the requests of visitors over HTTP/1.1, with and without TLS, and writes the answers with Pitu's [own code](rfcs/0007-http1-for-visitors.md) in place of hyper. HTTP/2 stays with hyper. Do not use it on a server that matters: this code faces the internet, it is new, and nobody outside the project has reviewed it yet. [Measured](rfcs/0003-pitu-http.md#result-for-part-2) over HTTPS, it needs 40% less memory with 1,000 busy connections. Most answers are about as fast as with hyper, and uploads with many connections are faster.
 
 To go back, remove the line or write `"hyper"`, and reload. An open connection keeps the engine that it started with.
 

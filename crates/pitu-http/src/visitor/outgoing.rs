@@ -288,6 +288,10 @@ impl Outgoing {
         taken -= head;
         let part = taken.min(self.part.len());
         self.part.advance(part);
+        if self.part.is_empty() {
+            // Without a byte left it would still hold its memory.
+            self.part = Bytes::new();
+        }
         self.tail = &self.tail[taken - part..];
     }
 }
