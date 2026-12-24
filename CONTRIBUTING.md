@@ -45,7 +45,8 @@ of them use the checks in `crates/pitu/tests/invariants`. `answer`, `chunked` an
 `exchange` test `pitu-http`, with the checks in
 `crates/pitu-http/tests/client/invariants.rs`. `visitor` tests how it reads requests over
 HTTP/1.1, with those in `crates/pitu-http/tests/visitor/invariants.rs`. `hpack` and
-`frames` test its HTTP/2 parts, with `crates/pitu-http/tests/http2/invariants.rs`.
+`frames` test its HTTP/2 parts, with `crates/pitu-http/tests/http2/invariants.rs`, and
+`streams` tests a whole HTTP/2 connection, with `whole.rs` beside it.
 `http3_request`, `http3_one_way` and `qpack` test its HTTP/3 parts, with
 `crates/pitu-http/tests/http3/invariants.rs`.
 When fuzzing finds a problem, add the input as a test case with the fix.
@@ -53,6 +54,9 @@ When fuzzing finds a problem, add the input as a test case with the fix.
 One test sends the same requests to nginx. It needs the program, so `cargo test`
 skips it. Run it with
 `PITU_NGINX=/usr/sbin/nginx cargo test -p pitu-http --test visitor -- --ignored nginx`.
+Another one runs [h2spec](https://github.com/summerwind/h2spec) against the HTTP/2
+connection of `pitu-http`, with
+`PITU_H2SPEC=h2spec cargo test -p pitu-http --test http2 -- --ignored h2spec`.
 
 ## Propose a change
 

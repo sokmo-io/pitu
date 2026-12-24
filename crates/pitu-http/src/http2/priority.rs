@@ -1,0 +1,166 @@
+//! Which answer goes first. See RFC 9218.
+
+/// What a visitor says about one answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Priority {
+    /// From 0, which is the most urgent, to 7.
+    pub(super) urgency: u8,
+    /// A part of the answer is of use before the rest is there.
+    pub(super) is_incremental: bool,
+}
+
+impl Default for Priority {
+    fn default() -> Self {
+        Self {
+            urgency: 3,
+            is_incremental: false,
+        }
+    }
+}
+
+impl Priority {
+    /// Read the value of a `priority` header or a `PRIORITY_UPDATE` frame. Whatever
+    /// cannot be read counts as not sent.
+    ///
+    /// This is no complete reader for structured fields. A text with a comma inside can
+    /// look like two members, and all that depends on it is the order in which this
+    /// visitor gets its own answers.
+    pub(super) fn read(value: &[u8]) -> Self {
+        let mut priority = Self::default();
+        for member in value.split(|&byte| byte == b',') {
+            let member = member.split(|&byte| byte == b';').next();
+            match member.unwrap_or_default().trim_ascii() {
+                [b'u', b'=', urgency @ b'0'..=b'7'] => priority.urgency = urgency - b'0',
+                b"i" | b"i=?1" => priority.is_incremental = true,
+                b"i=?0" => priority.is_incremental = false,
+                _ => {}
+            }
+        }
+        priority
+    }
+}
+
+/// An answer that could send something now.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Candidate {
+    pub(super) stream: u32,
+    pub(super) priority: Priority,
+    /// The number of the last frame that it sent, or of the last one before it came.
+    pub(super) served: u64,
+}
+
+/// Every so many frames, the one that waited longest goes first. So nothing starves.
+const FAIR: u64 = 8;
+
+/// Which one sends frame `number`.
+///
+/// The lowest urgency goes first. Within it, answers that are of no use in parts go one
+/// after the other, and then the others take turns. All of them take turns while the
+/// visitor `has_priorities` for none, because then nobody knows what helps it.
+pub(super) fn choose(
+    candidates: impl Iterator<Item = Candidate>,
+    number: u64,
+    has_priorities: bool,
+) -> Option<u32> {
+    let is_fair = !has_priorities || number % FAIR == 0;
+    let first = candidates.min_by_key(|candidate| {
+        let Priority {
+            urgency,
+            is_incremental,
+        } = candidate.priority;
+        let turn = if is_incremental { candidate.served } else { 0 };
+        if is_fair {
+            (0, false, candidate.served, candidate.stream)
+        } else {
+            (urgency, is_incremental, turn, candidate.stream)
+        }
+    });
+    first.map(|candidate| candidate.stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values() {
+        for (value, urgency, is_incremental) in [
+            ("", 3, false),
+            ("u=0", 0, false),
+            ("u=7, i", 7, true),
+            ("i,u=1", 1, true),
+            (" u=5 ,\ti=?1 ", 5, true),
+            ("i, i=?0", 3, false),
+            ("u=1, u=2", 2, false),
+            ("u=1;a=b, i;c", 1, true),
+            ("x=\"y\", u=4", 4, false),
+            // Nothing of this is a priority.
+            ("u=8", 3, false),
+            ("u=-1", 3, false),
+            ("u=1.0", 3, false),
+            ("u=10", 3, false),
+            ("U=1, I", 3, false),
+            ("u = 1", 3, false),
+            ("i=1", 3, false),
+            (",,,\0\u{ff}", 3, false),
+        ] {
+            let expected = Priority {
+                urgency,
+                is_incremental,
+            };
+            assert_eq!(Priority::read(value.as_bytes()), expected, "{value:?}");
+        }
+    }
+
+    /// Streams with their priority and the frames that they have. Returns who sends.
+    fn order(streams: &[(u32, &str, usize)]) -> Vec<u32> {
+        let has_priorities = streams.iter().any(|(_, value, _)| !value.is_empty());
+        let mut streams: Vec<_> = streams
+            .iter()
+            .map(|&(stream, value, frames)| {
+                let priority = Priority::read(value.as_bytes());
+                let candidate = Candidate {
+                    stream,
+                    priority,
+                    served: 0,
+                };
+                (candidate, frames)
+            })
+            .collect();
+        let mut order = Vec::new();
+        for number in 1.. {
+            let ready = streams.iter().filter(|(_, frames)| *frames > 0);
+            let Some(next) = choose(ready.map(|(one, _)| *one), number, has_priorities) else {
+                break;
+            };
+            order.push(next);
+            let next = streams.iter_mut().find(|(one, _)| one.stream == next);
+            let (candidate, frames) = next.unwrap();
+            candidate.served = number;
+            *frames -= 1;
+        }
+        order
+    }
+
+    #[test]
+    fn the_order_of_frames() {
+        // Without a word about priorities, in turns.
+        assert_eq!(order(&[(1, "", 2), (3, "", 3)]), [1, 3, 1, 3, 3]);
+        // One after the other, in the order of the requests.
+        assert_eq!(order(&[(1, "u=3", 2), (3, "", 2)]), [1, 1, 3, 3]);
+        // In turns.
+        assert_eq!(order(&[(1, "i", 2), (3, "i", 3)]), [1, 3, 1, 3, 3]);
+        // By urgency, also when the other came first.
+        assert_eq!(order(&[(1, "u=5", 2), (3, "u=1", 2)]), [3, 3, 1, 1]);
+        // What is of use only as a whole goes before what is not.
+        assert_eq!(order(&[(1, "i", 1), (3, "", 2)]), [3, 3, 1]);
+    }
+
+    #[test]
+    fn nothing_starves() {
+        let order = order(&[(1, "u=0", 100), (3, "u=7", 5), (5, "u=7, i", 5)]);
+        let turns: Vec<_> = (0..order.len()).filter(|&at| order[at] != 1).collect();
+        assert_eq!(turns[..4], [7, 15, 23, 31]);
+        assert_eq!(turns.len(), 10);
+    }
+}

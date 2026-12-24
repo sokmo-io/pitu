@@ -169,18 +169,10 @@ fn request_line(bytes: &Bytes, line: &[u8]) -> Result<Request<()>, Refusal> {
 
 /// The four forms of RFC 9112, section 3.2.
 fn target(method: &Method, text: Bytes) -> Result<Uri, Refusal> {
-    if text.len() > MOST_TARGET {
-        return Err(Refusal::TargetTooLong);
+    if is_path(method, &text) && method != Method::CONNECT {
+        return path(method, text).map(Uri::from);
     }
-    // `http` would drop a fragment without a word.
-    if memchr(b'#', &text).is_some() {
-        return Err(Refusal::Target);
-    }
-    let is_path = text.starts_with(b"/") || (method == Method::OPTIONS && text == "*");
-    if is_path && method != Method::CONNECT {
-        let path = PathAndQuery::from_maybe_shared(text);
-        return path.map(Uri::from).map_err(|_| Refusal::Target);
-    }
+    check_target(&text)?;
     let uri = Uri::from_maybe_shared(text).map_err(|_| Refusal::Target)?;
     let fits = if method == Method::CONNECT {
         uri.scheme().is_none() && uri.port_u16().is_some()
@@ -188,6 +180,30 @@ fn target(method: &Method, text: Bytes) -> Result<Uri, Refusal> {
         uri.scheme().is_some()
     };
     if fits { Ok(uri) } else { Err(Refusal::Target) }
+}
+
+/// The path and the query, which every version of HTTP writes in the same way.
+pub(crate) fn path(method: &Method, text: Bytes) -> Result<PathAndQuery, Refusal> {
+    check_target(&text)?;
+    if !is_path(method, &text) {
+        return Err(Refusal::Target);
+    }
+    PathAndQuery::from_maybe_shared(text).map_err(|_| Refusal::Target)
+}
+
+fn is_path(method: &Method, text: &[u8]) -> bool {
+    text.starts_with(b"/") || (method == Method::OPTIONS && text == b"*")
+}
+
+fn check_target(text: &[u8]) -> Result<(), Refusal> {
+    if text.len() > MOST_TARGET {
+        return Err(Refusal::TargetTooLong);
+    }
+    // `http` would drop a fragment without a word.
+    if memchr(b'#', text).is_some() {
+        return Err(Refusal::Target);
+    }
+    Ok(())
 }
 
 fn head(mut request: Request<()>, mut headers: HeaderMap) -> Result<Head, Refusal> {

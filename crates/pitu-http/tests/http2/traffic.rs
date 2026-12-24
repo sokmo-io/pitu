@@ -1,0 +1,263 @@
+//! Visitors that do nothing wrong, with the limits that stop the attacks.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use pitu_http::http2::Connection;
+use pitu_http::http2::frame::{Setting, kind, write};
+
+use crate::hostile::Random;
+use crate::server::{Got, SECOND, Server, Tap, data, part, raw, usual, whole};
+
+fn goes_on(server: &Server) {
+    assert!(server.ended.is_none() && !server.is_shut());
+}
+
+#[test]
+fn a_page_with_many_small_files() {
+    let mut server = Server::new(usual);
+    server.open_window(0, 1 << 20);
+    let mut stream = 1;
+    for _ in 0..200 {
+        let mut bytes = Vec::new();
+        for _ in 0..90 {
+            bytes.extend(server.head(stream, "GET", "/size/1200", &[], true));
+            stream += 2;
+        }
+        server.send(&bytes);
+        let got = server.got();
+        let sizes = got.iter().map(|got| match got {
+            Got::Data(_, text, _) => text.len(),
+            _ => 0,
+        });
+        let sent: usize = sizes.sum();
+        // As browsers do, a window for each answer and one for the connection.
+        for number in 0..90 {
+            server.open_window(stream - 2 * number - 2, 1_200);
+        }
+        server.open_window(0, u32::try_from(sent).unwrap());
+        server.got();
+        assert_eq!(server.connection.open(), 0);
+    }
+    goes_on(&server);
+}
+
+#[test]
+fn a_visitor_that_leaves_pages_early() {
+    let mut server = Server::new(usual);
+    let mut stream = 1;
+    // On each page 40 answers arrive and 30 are given up.
+    for _ in 0..100 {
+        for _ in 0..40 {
+            server.get(stream, "/size/100");
+            server.open_window(0, 100);
+            stream += 2;
+        }
+        for number in 0..30 {
+            server.get(stream + 2 * number, "/never");
+        }
+        for _ in 0..30 {
+            server.send(&raw(kind::RST_STREAM, 0, stream, &[0, 0, 0, 8]));
+            stream += 2;
+        }
+    }
+    goes_on(&server);
+}
+
+#[test]
+fn a_slow_phone() {
+    let mut server = Server::new(usual);
+    server.set_room(20_000);
+    server.get(1, "/size/500000");
+    let mut size = 0;
+    for _ in 0..250 {
+        // 2 KB a second.
+        server.wait(SECOND);
+        server.set_room(2_100);
+        if server.has_bytes() && server.connection.open() == 1 {
+            server.open_window(1, 2_000);
+            server.open_window(0, 2_000);
+        }
+        size += 1;
+    }
+    assert_eq!(size, 250);
+    goes_on(&server);
+    server.set_room(usize::MAX);
+    server.open_window(1, 1 << 20);
+    server.open_window(0, 1 << 20);
+    assert_eq!(server.body(1), (500_000, true));
+}
+
+/// Two days with an event each 20 seconds.
+#[test]
+fn a_long_event_stream() {
+    let tap = Tap::default();
+    let taken = tap.clone();
+    let mut server = Server::new(move |_| {
+        let tap = taken.clone();
+        async move { tap.answer() }
+    });
+    server.get(1, "/");
+    for number in 0..8_640 {
+        server.wait(SECOND * 20);
+        tap.give(vec![b'x'; 100]);
+        server.run();
+        assert_eq!(server.body(1), (100, false));
+        if number % 100 == 99 {
+            server.open_window(1, 10_000);
+            server.open_window(0, 10_000);
+        }
+    }
+    goes_on(&server);
+}
+
+#[test]
+fn a_large_upload() {
+    let mut server = Server::new(async |request| {
+        let mut upload = request.into_body();
+        let mut size = 0;
+        while let Some(next) = part(&mut upload).await {
+            size += next.unwrap().len();
+        }
+        whole(size.to_string())
+    });
+    server.request(1, "POST", "/", &[]);
+    let (mut stream, mut all) = (65_536_u32, 1_048_576_u32);
+    let mut sent = 0;
+    while sent < 50 << 20 {
+        let size = stream.min(all).min(16_384);
+        assert!(size > 0, "no window after {sent}");
+        server.data(1, &vec![0; size as usize], false);
+        (stream, all, sent) = (stream - size, all - size, sent + size);
+        for got in server.got() {
+            match got {
+                Got::Window(1, by) => stream += by,
+                Got::Window(0, by) => all += by,
+                got => panic!("{got:?}"),
+            }
+        }
+        assert!(stream <= 65_536 && all <= 1_048_576);
+    }
+    server.data(1, &[], true);
+    let answer = Got::Data(1, sent.to_string().into(), true);
+    assert_eq!(server.got().pop(), Some(answer));
+}
+
+/// The same frames that end an upload which nobody reads.
+#[test]
+fn uploads_in_frames_of_one_byte() {
+    let mut server = Server::new(usual);
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(1 << 20)]));
+    for number in 0..16 {
+        server.request(2 * number + 1, "POST", "/", &[]);
+    }
+    for _ in 0..8 {
+        for number in 0..16 {
+            server.queue(&data(2 * number + 1, b"x", false).repeat(8_192));
+        }
+        server.run();
+    }
+    for number in 0..16 {
+        server.data(2 * number + 1, b"", true);
+    }
+    server.open_window(0, 16 * 65_536);
+    let got = server.got();
+    let ends = got
+        .iter()
+        .filter(|got| matches!(got, Got::Data(_, _, true)));
+    assert_eq!(ends.count(), 16);
+    goes_on(&server);
+}
+
+/// Messages of 20 bytes on one stream for six hours, some with an empty frame behind
+/// them, and bursts that the application takes late.
+#[test]
+fn many_small_messages() {
+    let count = Rc::new(Cell::new(0));
+    let taken = Rc::clone(&count);
+    let mut server = Server::new(move |request| {
+        let count = Rc::clone(&taken);
+        async move {
+            let mut upload = request.into_body();
+            while let Some(next) = part(&mut upload).await {
+                count.set(count.get() + next.unwrap().len());
+            }
+            whole("")
+        }
+    });
+    server.request(1, "POST", "/", &[]);
+    let (mut sent, mut random) = (0, Random(20));
+    for number in 0..21_600 {
+        server.wait(SECOND);
+        let messages = if number % 600 == 0 {
+            3_000
+        } else {
+            30 + random.below(50)
+        };
+        let mut bytes = Vec::new();
+        for _ in 0..messages {
+            bytes.extend(data(1, &[7; 20], false));
+            if random.below(2) == 0 {
+                bytes.extend(data(1, b"", false));
+            }
+        }
+        server.send(&bytes);
+        sent += 20 * messages;
+    }
+    goes_on(&server);
+    assert_eq!(count.get(), sent);
+}
+
+/// What a connection keeps while nobody asks for anything.
+#[test]
+fn a_quiet_connection_is_small() {
+    let mut server = Server::new(usual);
+    let fresh = server.connection.memory();
+    assert!(fresh < 1024, "{fresh}");
+    for number in 0..300 {
+        let id = number.to_string();
+        server.request(2 * number + 1, "GET", "/size/20000", &[("x-request", &id)]);
+        server.open_window(0, 20_000);
+    }
+    server.request(601, "POST", "/", &[]);
+    server.data(601, &[0; 10_000], true);
+    server.got();
+    // The two header tables, which are full, and nothing else.
+    let quiet = server.connection.memory();
+    assert!(quiet <= 2 * (4_096 + 1_024) + 1_024, "{quiet}");
+    for number in 0..100 {
+        server.get(2 * number + 701, "/never");
+    }
+    let streams = server.connection.memory() - quiet;
+    assert!(streams <= 100 * 512, "{streams}");
+    let itself = size_of_val(&server.connection);
+    assert!(itself <= 1_024, "{itself}");
+}
+
+#[test]
+fn a_connection_can_move_between_threads() {
+    fn is_send<T: Send>() {}
+    type Body = http_body_util::Full<bytes::Bytes>;
+    type Function = fn() -> std::future::Ready<http::Response<Body>>;
+    is_send::<Connection<tokio::net::TcpStream, Function, std::future::Ready<()>, Body>>();
+}
+
+#[test]
+fn a_visitor_that_changes_its_mind_about_windows() {
+    let mut server = Server::new(usual);
+    server.get(1, "/size/1000000");
+    let mut size = server.body(1).0;
+    let mut random = Random(4);
+    let mut first = 65_535;
+    while size < 1_000_000 {
+        let next = 1_000 + u32::try_from(random.below(100_000)).unwrap();
+        server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(next)]));
+        first = next.max(first);
+        server.open_window(1, 50_000);
+        server.open_window(0, 50_000);
+        size += server.body(1).0;
+        server.wait(SECOND);
+    }
+    assert_eq!(size, 1_000_000);
+    goes_on(&server);
+}

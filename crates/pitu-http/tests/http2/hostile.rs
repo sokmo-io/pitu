@@ -166,3 +166,28 @@ fn generated_frames() {
         check_frames(&input);
     }
 }
+
+/// Any steps of a visitor, most of them sensible.
+#[test]
+fn whole_connections() {
+    for seed in 1..=if cfg!(debug_assertions) {
+        4_000
+    } else {
+        40_000
+    } {
+        let mut random = Random(seed);
+        let length = 1 + random.below(300);
+        // Each input likes some steps more than others.
+        let (most, together) = (1 + random.below(127), random.below(4));
+        let steps: Vec<u8> = (0..length)
+            .map(|_| {
+                let is_any = random.below(3) == 0;
+                let step = random.below(if is_any { 128 } else { most });
+                let is_together = random.below(4) < together;
+                u8::try_from(step).unwrap() | if is_together { 0x80 } else { 0 }
+            })
+            .collect();
+        let checked = std::panic::catch_unwind(|| crate::whole::check(&steps));
+        assert!(checked.is_ok(), "seed {seed}: {steps:?}");
+    }
+}

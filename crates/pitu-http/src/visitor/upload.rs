@@ -21,15 +21,28 @@ struct Slot {
     reader: Option<Waker>,
     /// The application does not want any more.
     dropped: bool,
+    /// The application saw the end.
+    finished: bool,
     connection: Option<Waker>,
 }
 
 /// Why no part comes any more.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum End {
+pub(crate) enum End {
     Whole,
     Refused(Refusal),
     Left,
+}
+
+/// What the application does with an upload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Appetite {
+    /// It did not ask yet, or has not taken the last part.
+    Busy,
+    /// It is done with the last part and waits for the next one.
+    Hungry,
+    /// It has everything, or wants no more.
+    Done,
 }
 
 type Shared = Arc<Mutex<Slot>>;
@@ -55,7 +68,7 @@ pub struct Upload {
 
 impl Upload {
     /// `length` is `None` if the request does not say it.
-    pub(super) fn new(length: Option<u64>) -> (Self, Option<Feed>) {
+    pub(crate) fn new(length: Option<u64>) -> (Self, Option<Feed>) {
         let slot = (length != Some(0)).then(Shared::default);
         let feed = slot.clone().map(Feed);
         (Self { slot, left: length }, feed)
@@ -85,7 +98,8 @@ impl http_body::Body for Upload {
                     End::Refused(refusal) => Some(Err(Error::Refused(refusal))),
                     End::Left => Some(Err(Error::Left)),
                 });
-                return None;
+                slot.finished = true;
+                return slot.connection.take();
             }
             slot.reader = Some(cx.waker().clone());
             slot.connection.take()
@@ -120,7 +134,7 @@ impl Drop for Upload {
 
 /// The side of the connection. Dropping it ends the upload, if nothing did before.
 #[derive(Debug)]
-pub(super) struct Feed(Shared);
+pub(crate) struct Feed(Shared);
 
 impl Feed {
     /// Wait until the application drops the upload.
@@ -151,8 +165,28 @@ impl Feed {
         wanted
     }
 
+    /// What the application does with the upload. Any change of it wakes the caller.
+    pub(crate) fn poll_appetite(&self, cx: &mut Context<'_>) -> Appetite {
+        let mut appetite = Appetite::Busy;
+        with(&self.0, |slot| {
+            if slot.dropped || slot.finished {
+                appetite = Appetite::Done;
+                return None;
+            }
+            if slot.reader.is_some() && slot.part.is_none() {
+                appetite = Appetite::Hungry;
+            }
+            let is_same = |old: &Waker| old.will_wake(cx.waker());
+            if !slot.connection.as_ref().is_some_and(is_same) {
+                slot.connection = Some(cx.waker().clone());
+            }
+            None
+        });
+        appetite
+    }
+
     /// Hand over a part, the end, or both.
-    pub(super) fn give(&self, part: Bytes, end: Option<End>) {
+    pub(crate) fn give(&self, part: Bytes, end: Option<End>) {
         with(&self.0, |slot| {
             if !slot.dropped && !part.is_empty() {
                 slot.part = Some(part);

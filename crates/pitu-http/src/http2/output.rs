@@ -1,0 +1,123 @@
+//! Bytes on their way to the visitor.
+
+use std::cell::Cell;
+use std::io::{self, ErrorKind};
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+
+use tokio::io::AsyncWrite;
+
+/// One TLS record.
+pub(super) const RECORD: usize = 16 * 1024;
+/// A batch with this many bytes is full.
+pub(super) const BATCH: usize = 4 * RECORD;
+
+thread_local! {
+    /// A core fills one batch at a time.
+    static ROOM: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Output {
+    /// Frames for the connection itself. They are at the front of the next batch.
+    pub(super) control: Vec<u8>,
+    /// What the socket did not take of the last batch.
+    rest: Vec<u8>,
+    written: usize,
+    is_unflushed: bool,
+}
+
+impl Output {
+    /// The socket holds up what was given to it.
+    pub(super) fn is_blocked(&self) -> bool {
+        !self.rest.is_empty() || self.is_unflushed
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.control.is_empty() && !self.is_blocked()
+    }
+
+    pub(super) fn memory(&self) -> usize {
+        self.control.capacity() + self.rest.capacity()
+    }
+
+    /// Send what the socket did not take before. Counts what it takes now in `taken`.
+    pub(super) fn poll_rest<S: AsyncWrite + Unpin>(
+        &mut self,
+        io: &mut S,
+        cx: &mut Context<'_>,
+        taken: &mut usize,
+    ) -> Poll<io::Result<()>> {
+        if !self.rest.is_empty() {
+            let before = self.written;
+            let sent = poll_write(io, cx, &self.rest, &mut self.written);
+            *taken += self.written - before;
+            ready!(sent)?;
+            self.rest = Vec::new();
+            self.written = 0;
+        }
+        self.poll_flush(io, cx)
+    }
+
+    /// Start a batch after [`poll_rest`](Self::poll_rest) is done. The control frames
+    /// go first.
+    pub(super) fn batch(&mut self) -> Vec<u8> {
+        let mut batch = ROOM.try_with(Cell::take).unwrap_or_default();
+        batch.append(&mut self.control);
+        batch
+    }
+
+    /// Send a batch, and give its memory back to the core.
+    pub(super) fn poll_batch<S: AsyncWrite + Unpin>(
+        &mut self,
+        mut batch: Vec<u8>,
+        io: &mut S,
+        cx: &mut Context<'_>,
+        taken: &mut usize,
+    ) -> Poll<io::Result<()>> {
+        let mut written = 0;
+        let sent = poll_write(io, cx, &batch, &mut written);
+        *taken += written;
+        self.is_unflushed = written > 0;
+        if sent.is_pending() {
+            // The connection keeps what is left, and the core keeps its room.
+            self.rest = batch[written..].to_vec();
+        }
+        batch.clear();
+        // A very large head can have made it much larger.
+        batch.shrink_to(2 * BATCH);
+        let _ = ROOM.try_with(|room| room.set(batch));
+        ready!(sent)?;
+        self.poll_flush(io, cx)
+    }
+
+    /// TLS takes bytes that the socket below it has no room for. More of them would
+    /// only wait there.
+    fn poll_flush<S: AsyncWrite + Unpin>(
+        &mut self,
+        io: &mut S,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.is_unflushed {
+            ready!(Pin::new(io).poll_flush(cx))?;
+            self.is_unflushed = false;
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+fn poll_write<S: AsyncWrite + Unpin>(
+    io: &mut S,
+    cx: &mut Context<'_>,
+    bytes: &[u8],
+    written: &mut usize,
+) -> Poll<io::Result<()>> {
+    while *written < bytes.len() {
+        let taken = ready!(Pin::new(&mut *io).poll_write(cx, &bytes[*written..]))?;
+        if taken == 0 {
+            return Poll::Ready(Err(ErrorKind::WriteZero.into()));
+        }
+        *written += taken;
+    }
+    Poll::Ready(Ok(()))
+}

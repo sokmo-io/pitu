@@ -1,4 +1,4 @@
-//! The connection of a visitor over HTTP/1.1.
+//! The connection of a visitor over HTTP/1.1. [`http2`](crate::http2) has the other one.
 //!
 //! Pitu uses it with `visitor_engine = "pitu-http"`, and hyper is the default.
 //! [RFC 0007] has the design.
@@ -29,10 +29,10 @@
 //!
 //! [RFC 0007]: https://github.com/sokmo-io/pitu/blob/main/docs/rfcs/0007-http1-for-visitors.md
 
-mod form;
+pub(crate) mod form;
 mod incoming;
 mod outgoing;
-mod upload;
+pub(crate) mod upload;
 
 use std::error::Error as StdError;
 use std::future::{Future, poll_fn};
@@ -141,12 +141,15 @@ impl Goodbye {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).said
     }
 
-    fn poll_said(&self, cx: &mut Context<'_>) -> Poll<()> {
+    pub(crate) fn poll_said(&self, cx: &mut Context<'_>) -> Poll<()> {
         let mut farewell = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if farewell.said {
             return Poll::Ready(());
         }
-        farewell.waiting = Some(cx.waker().clone());
+        let is_same = |old: &Waker| old.will_wake(cx.waker());
+        if !farewell.waiting.as_ref().is_some_and(is_same) {
+            farewell.waiting = Some(cx.waker().clone());
+        }
         Poll::Pending
     }
 }
