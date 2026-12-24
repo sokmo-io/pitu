@@ -1,0 +1,632 @@
+//! The connection of a visitor over HTTP/2.
+//!
+//! One task runs it with all of its requests. [`Connection::poll`] takes turns: read
+//! once, start and continue requests, and write what they have. `incoming` has the
+//! frames that arrive, and `outgoing` those that leave.
+
+mod incoming;
+mod outgoing;
+
+use std::error::Error as StdError;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker, ready};
+use std::time::Duration;
+
+use bytes::Bytes;
+use http::{HeaderValue, Request, Response};
+use http_body::Body;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::time::Instant;
+
+use super::credit::{Credit, Frames, RESETS, SMALL_FRAME};
+use super::error::{Error, Limit};
+use super::frame::{Code, MOST_31_BITS, Reader, Setting, write};
+use super::hpack::{Decoder, Encoder};
+use super::news::{From, News, SLOTS};
+use super::output::Output;
+use super::streams::{MOST_OPEN, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
+use super::time::Patience;
+use super::work::{Answer, Head, Incoming, Progress, Work};
+use crate::room;
+use crate::visitor::{Goodbye, Upload};
+use incoming::Block;
+
+/// The most bytes that one poll reads, and that it writes. Then other connections of
+/// the core go first.
+const TURN: usize = 64 * 1024;
+/// The most rounds of one poll. tokio lets a task do only so much, and tells every
+/// socket after that to come again at once.
+const ROUNDS: usize = 16;
+/// While this many bytes of control frames wait, nothing is read. So a visitor who
+/// takes no answers cannot make the queue grow.
+const MOST_CONTROL: usize = 4 * 1024;
+/// A `DATA` frame below this is a small one. It is work, and brings little.
+const SMALL: usize = 256;
+/// How long a visitor has to answer the first `GOAWAY`, so that no request on its way
+/// is lost.
+const ROUND_TRIP: Duration = Duration::from_secs(1);
+/// How long a connection waits at its end for the visitor to close it too. Closing at
+/// once could take the last frames back. See RFC 9112, section 9.6.
+const LINGER: Duration = Duration::from_secs(5);
+const _: () = assert!(MOST_OPEN <= SLOTS);
+
+/// Goes with the first `GOAWAY`.
+const GOODBYE: [u8; 8] = *b"goodbye!";
+
+/// What a connection allows. The other limits are the same for everybody.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The most bytes in the headers of a request after unpacking, by the count of
+    /// [`fields::Limits`](crate::fields::Limits). Packed they may have twice as many.
+    pub head_bytes: usize,
+    /// The time for a head, or any other frame but `DATA`, from its first byte.
+    pub head_time: Duration,
+    /// How long a connection may be open without a request.
+    pub idle_time: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            head_bytes: 32 * 1024,
+            head_time: Duration::from_secs(10),
+            idle_time: Duration::from_secs(60),
+        }
+    }
+}
+
+/// Where a connection is on the way to its end.
+#[derive(Debug)]
+enum Stage {
+    Open,
+    /// The visitor was asked to go, and may not know it yet.
+    Asked(Instant),
+    /// The visitor knows the last request that gets an answer.
+    Last,
+    /// Nothing but the last frames is left.
+    Ending {
+        since: Instant,
+        error: Option<Error>,
+        is_shut: bool,
+    },
+}
+
+/// A connection over HTTP/2 with the requests that are open on it.
+///
+/// `S` is any stream of bytes. `A` makes a future `F` of each request, and its answer
+/// has the body `B`.
+#[derive(Debug)]
+pub struct Connection<S, A, F, B> {
+    io: S,
+    application: A,
+    limits: Limits,
+    date: Option<fn() -> HeaderValue>,
+    goodbye: Goodbye,
+    stage: Stage,
+    /// The visitor sent `GOAWAY`.
+    is_left: bool,
+
+    /// The first frame can follow.
+    is_started: bool,
+    reader: Reader,
+    decoder: Decoder,
+    /// The start of a frame whose rest did not arrive.
+    unread: Vec<u8>,
+    block: Option<Block>,
+
+    encoder: Encoder,
+    output: Output,
+    /// The frames for answers until now.
+    sent: u64,
+    /// The visitor said something about priorities.
+    has_priorities: bool,
+
+    streams: Streams<Work<F, B>>,
+    /// The memory of all requests that wait for an answer.
+    head_bytes: usize,
+    news: Arc<News>,
+    /// Two for each slot, made when somebody needs them.
+    wakers: Vec<Option<Waker>>,
+
+    resets: Credit,
+    frames: Frames,
+    /// Since when a frame or a header block is not complete.
+    halfway: Option<Instant>,
+    /// Since when no request is open.
+    quiet: Instant,
+    /// The window of the connection holds up the answers.
+    window: Patience,
+    /// The socket does.
+    socket: Patience,
+}
+
+impl<S, A, F, B> Connection<S, A, F, B>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    A: FnMut(Request<Upload>) -> F,
+    F: Future<Output = Response<B>>,
+    B: Body<Data = Bytes>,
+    B::Error: Into<Box<dyn StdError + Send + Sync>>,
+{
+    /// Start a connection, whose visitor has to start with the preface of HTTP/2.
+    pub fn new(io: S, limits: Limits, now: Instant, application: A) -> Self {
+        let mut output = Output::default();
+        let most_open = u32::try_from(MOST_OPEN).unwrap_or(u32::MAX);
+        let head_bytes = u32::try_from(limits.head_bytes).unwrap_or(u32::MAX);
+        let settings = [
+            Setting::MaxConcurrentStreams(most_open),
+            Setting::InitialWindowSize(UPLOAD),
+            Setting::MaxHeaderListSize(head_bytes),
+            Setting::NoRfc7540Priorities(true),
+        ];
+        write::settings(&mut output.control, &settings);
+        write::window_update(&mut output.control, 0, UPLOADS - USUAL_WINDOW);
+        Self {
+            io,
+            application,
+            limits,
+            date: None,
+            goodbye: Goodbye::default(),
+            stage: Stage::Open,
+            is_left: false,
+            is_started: false,
+            reader: Reader::new(limits.head_bytes.saturating_mul(2)),
+            decoder: Decoder::default(),
+            unread: Vec::new(),
+            block: None,
+            encoder: Encoder::default(),
+            output,
+            sent: 0,
+            has_priorities: false,
+            streams: Streams::new(),
+            head_bytes: 0,
+            news: Arc::default(),
+            wakers: Vec::new(),
+            resets: Credit::new(RESETS),
+            frames: Frames::new(now),
+            halfway: None,
+            quiet: now,
+            window: Patience::default(),
+            socket: Patience::default(),
+        }
+    }
+
+    /// Put a Date header into each answer that the application does not see. The
+    /// application adds its own, because only the caller has a clock.
+    #[must_use]
+    pub fn dated(mut self, date: fn() -> HeaderValue) -> Self {
+        self.date = Some(date);
+        self
+    }
+
+    /// Tells the connection to take no more requests, and to end after those that are
+    /// open. The visitor can repeat every other one elsewhere.
+    pub fn goodbye(&self) -> Goodbye {
+        self.goodbye.clone()
+    }
+
+    /// Do what can be done now. Ready when the connection is over.
+    ///
+    /// The caller also has to come back at the [`deadline`](Self::deadline).
+    ///
+    /// # Errors
+    ///
+    /// Returns why the connection ended before its time. The visitor heard about it,
+    /// unless it left.
+    pub fn poll(&mut self, cx: &mut Context<'_>, now: Instant) -> Poll<Result<(), Error>> {
+        self.news.begin(cx.waker());
+        let result = self.turn(cx, now);
+        if result.is_pending() {
+            self.look_at_time(now);
+            self.forget_unused();
+        }
+        // Nobody woke the task for what came during the turn.
+        if self.news.end() && result.is_pending() {
+            cx.waker().wake_by_ref();
+        }
+        result
+    }
+
+    fn turn(&mut self, cx: &mut Context<'_>, now: Instant) -> Poll<Result<(), Error>> {
+        if matches!(self.stage, Stage::Open) && self.goodbye.poll_said(cx).is_ready() {
+            self.leave(now);
+        }
+        self.end_what_is_late(now);
+        let (mut read, mut written) = (0, 0);
+        let (mut can_read, mut can_write) = (true, true);
+        for _ in 0..ROUNDS {
+            if matches!(self.stage, Stage::Ending { .. }) {
+                // Calls for requests that are gone would wake the task forever.
+                let _ = self.news.take();
+                return self.poll_end(cx, now);
+            }
+            let mut is_moving = false;
+            if can_read && read < TURN && self.output.control.len() < MOST_CONTROL {
+                match self.poll_read(cx, now) {
+                    Poll::Ready(Ok(0)) => return Poll::Ready(self.left()),
+                    Poll::Ready(Err(error)) => return Poll::Ready(self.broken(error)),
+                    Poll::Ready(Ok(bytes)) => {
+                        read += bytes;
+                        is_moving = true;
+                    }
+                    Poll::Pending => can_read = false,
+                }
+            }
+            is_moving |= self.work(now);
+            if can_write && written < TURN {
+                let before = written;
+                can_write = match self.poll_write(cx, now, &mut written) {
+                    Poll::Ready(Err(error)) => return Poll::Ready(self.broken(error)),
+                    sent => sent.is_ready(),
+                };
+                is_moving |= written > before;
+            }
+            self.go_on_with_the_end(now);
+            // Frames that came up while the batch was filled.
+            is_moving |= can_write && !self.output.control.is_empty();
+            let is_ending = matches!(self.stage, Stage::Ending { .. });
+            if !is_moving && !is_ending && !self.news.is_there() {
+                if read >= TURN || written >= TURN {
+                    break;
+                }
+                return Poll::Pending;
+            }
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+
+    /// The visitor closed its side.
+    fn left(&self) -> Result<(), Error> {
+        if self.streams.is_empty() && self.unread.is_empty() && self.block.is_none() {
+            Ok(())
+        } else {
+            Err(Error::Left)
+        }
+    }
+
+    /// The socket failed.
+    fn broken(&self, error: io::Error) -> Result<(), Error> {
+        // A visitor may close at once when it hears the goodbye, or says its own.
+        let is_at_end = self.is_left || !matches!(self.stage, Stage::Open);
+        if is_at_end && self.streams.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::Io(error))
+        }
+    }
+
+    /// Go on with the requests that have news. Returns whether one of them did.
+    fn work(&mut self, now: Instant) -> bool {
+        let calls = self.news.take();
+        let (mut index, mut is_moving) = (0, false);
+        while index < self.streams.len() {
+            let slot = self.streams[index].slot;
+            self.streams[index].work.is_awake |= calls.has(slot, From::Answer);
+            is_moving |= self.poll_answer(index);
+            is_moving |= self.poll_upload(index, calls.has(slot, From::Upload));
+            // Without an end of its own, the number of the next stream is its place.
+            if self.is_over(index) {
+                self.finish(index, now);
+            } else {
+                index += 1;
+            }
+        }
+        is_moving
+    }
+
+    /// Ask the application for the head of its answer.
+    fn poll_answer(&mut self, index: usize) -> bool {
+        let stream = &mut self.streams[index];
+        let Answer::Waiting(future, method) = &mut stream.work.answer else {
+            return false;
+        };
+        if !std::mem::take(&mut stream.work.is_awake) {
+            return false;
+        }
+        let waker = waker(&mut self.wakers, &self.news, stream.slot, From::Answer);
+        let answer = future.as_mut().poll(&mut Context::from_waker(waker));
+        let Poll::Ready(answer) = answer else {
+            return false;
+        };
+        let head = Head::new(answer, method, self.date.map(|date| date()));
+        stream.work.answer = Answer::Head(Box::new(head));
+        stream.work.is_awake = true;
+        self.head_bytes -= std::mem::take(&mut stream.work.head_bytes);
+        true
+    }
+
+    /// Every part of the stream did what it had to.
+    fn is_over(&self, index: usize) -> bool {
+        let work = &self.streams[index].work;
+        // Somebody can read the upload after the answer left.
+        let upload = work.upload.as_ref();
+        matches!(work.answer, Answer::Done) && upload.is_none_or(Incoming::is_complete)
+    }
+
+    /// End a stream whose answer left.
+    fn finish(&mut self, index: usize, now: Instant) {
+        let stream = &self.streams[index];
+        if stream.is_arriving {
+            // Nobody wants the rest of the request. See RFC 9113, section 8.1.
+            write::reset(&mut self.output.control, stream.id, Code::NoError);
+        }
+        if !stream.work.is_refusal {
+            self.resets.earn(1);
+        }
+        if let Some(upload) = &stream.work.upload {
+            self.frames.earn(upload.held().small_frames * SMALL_FRAME);
+        }
+        self.close(index, now);
+    }
+
+    /// Forget a stream, and stop the work for it.
+    fn close(&mut self, index: usize, now: Instant) {
+        let stream = self.streams.close(index);
+        self.head_bytes -= stream.work.head_bytes;
+        let held = stream
+            .work
+            .upload
+            .as_ref()
+            .map_or(0, |upload| upload.held().bytes);
+        self.open_window(held);
+        if self.streams.is_empty() {
+            self.quiet = now;
+        }
+    }
+
+    /// Ask the visitor to take its next requests elsewhere.
+    ///
+    /// A single `GOAWAY` would name a last request while others are on their way. See
+    /// RFC 9113, section 6.8.
+    fn leave(&mut self, now: Instant) {
+        write::goaway(&mut self.output.control, MOST_31_BITS, Code::NoError);
+        write::ping(&mut self.output.control, GOODBYE);
+        self.stage = Stage::Asked(now);
+    }
+
+    /// Tell the visitor which request is the last one.
+    fn name_the_last(&mut self) {
+        let last = self.streams.finish();
+        write::goaway(&mut self.output.control, last, Code::NoError);
+        self.stage = Stage::Last;
+    }
+
+    /// Stop everything because of an error.
+    fn fail(&mut self, error: Error, now: Instant) {
+        let last = self.streams.finish();
+        while !self.streams.is_empty() {
+            self.close(self.streams.len() - 1, now);
+        }
+        write::goaway(&mut self.output.control, last, error.code());
+        self.end(Some(error), now);
+    }
+
+    fn end(&mut self, error: Option<Error>, now: Instant) {
+        self.stage = Stage::Ending {
+            since: now,
+            error,
+            is_shut: false,
+        };
+    }
+
+    fn go_on_with_the_end(&mut self, now: Instant) {
+        if self.is_left && self.streams.is_empty() && matches!(self.stage, Stage::Open) {
+            self.name_the_last();
+        }
+        let is_last = matches!(self.stage, Stage::Last);
+        if is_last && self.streams.is_empty() && self.output.is_empty() {
+            self.end(None, now);
+        }
+    }
+
+    /// Send the last frames, close this side and wait for the other one.
+    fn poll_end(&mut self, cx: &mut Context<'_>, now: Instant) -> Poll<Result<(), Error>> {
+        let Stage::Ending {
+            since,
+            error,
+            is_shut,
+        } = &mut self.stage
+        else {
+            return Poll::Pending;
+        };
+        let (io, output) = (&mut self.io, &mut self.output);
+        let is_late = now >= *since + LINGER;
+        let ended = if is_late {
+            Poll::Ready(Ok(()))
+        } else {
+            poll_last(io, output, is_shut, cx)
+        };
+        // The connection is over already, so an error here changes nothing.
+        let _ = ready!(ended);
+        Poll::Ready(error.take().map_or(Ok(()), Err))
+    }
+
+    /// When to poll again if nothing happens before that. `None` means that all open
+    /// requests wait for the application, which has limits of its own.
+    pub fn deadline(&self) -> Option<Instant> {
+        let of_stage = match self.stage {
+            Stage::Ending { since, .. } => return Some(since + LINGER),
+            Stage::Asked(since) => Some(since + ROUND_TRIP),
+            Stage::Open if self.streams.is_empty() => Some(self.quiet + self.limits.idle_time),
+            Stage::Open | Stage::Last => None,
+        };
+        let of_streams = self.streams.iter().flat_map(|stream| {
+            let (patience, pace) = (stream.patience.deadline(), stream.pace.deadline());
+            [patience, pace]
+        });
+        let of_connection = [
+            of_stage,
+            self.halfway.map(|since| since + self.limits.head_time),
+            self.window.deadline(),
+            self.socket.deadline(),
+        ];
+        of_streams.chain(of_connection).flatten().min()
+    }
+
+    fn end_what_is_late(&mut self, now: Instant) {
+        if matches!(self.stage, Stage::Ending { .. }) {
+            return;
+        }
+        let is_late = |deadline: Option<Instant>| deadline.is_some_and(|at| at <= now);
+        let head = self.halfway.map(|since| since + self.limits.head_time);
+        if is_late(head) {
+            return self.fail(Error::Limit(Limit::Head), now);
+        }
+        if is_late(self.window.deadline()) || is_late(self.socket.deadline()) {
+            return self.fail(Error::Limit(Limit::Patience), now);
+        }
+        let late = self.streams.iter().filter(|stream| {
+            // An answer and an upload can wait at the same time.
+            is_late(stream.patience.deadline()) || is_late(stream.pace.deadline())
+        });
+        let late: Vec<u32> = late.map(|stream| stream.id).collect();
+        for id in late {
+            if let Err(error) = self.give_up(id, Code::Cancel, 1, now) {
+                return self.fail(error, now);
+            }
+        }
+        let is_idle = self.streams.is_empty() && now >= self.quiet + self.limits.idle_time;
+        match self.stage {
+            Stage::Asked(since) if now >= since + ROUND_TRIP => self.name_the_last(),
+            Stage::Open if is_idle => self.leave(now),
+            _ => {}
+        }
+    }
+
+    /// Reset an open stream because of its visitor, at this price.
+    fn give_up(&mut self, id: u32, code: Code, price: u32, now: Instant) -> Result<(), Error> {
+        write::reset(&mut self.output.control, id, code);
+        if let Some(index) = self.streams.find(id) {
+            self.close(index, now);
+        }
+        let spent = self.resets.spend(price);
+        spent.map_err(|_| Error::Limit(Limit::Resets))
+    }
+
+    /// Find out who holds up what, at the end of a turn.
+    fn look_at_time(&mut self, now: Instant) {
+        if matches!(self.stage, Stage::Ending { .. }) {
+            return;
+        }
+        let has_window = self.streams.sending.room() > 0;
+        let may_send = self.streams.receiving.is_open();
+        let (mut waits_for_all, mut waits) = (false, false);
+        for stream in self.streams.iter_mut() {
+            let has_more = match &stream.work.answer {
+                Answer::Body(body) => match body.progress() {
+                    Progress::Part => true,
+                    // The application has news and is not asked.
+                    Progress::Unknown => stream.work.is_awake,
+                    Progress::End | Progress::Broken => false,
+                },
+                _ => false,
+            };
+            waits |= has_more;
+            if !has_more {
+                stream.patience.end();
+            } else if stream.sending.room() == 0 {
+                stream.patience.wait(now);
+            } else {
+                waits_for_all = true;
+                stream.patience.pause(now);
+            }
+            let is_wanted = stream.work.upload.as_ref().is_some_and(Incoming::is_hungry);
+            if is_wanted && stream.is_arriving && stream.receiving.is_open() && may_send {
+                stream.pace.wait(now);
+            } else {
+                stream.pace.pause(now);
+            }
+        }
+        if waits_for_all && !has_window {
+            self.window.wait(now);
+        } else if waits {
+            self.window.pause(now);
+        } else {
+            self.window.end();
+        }
+        if self.output.is_blocked() {
+            self.socket.wait(now);
+        } else {
+            self.socket.end();
+        }
+    }
+
+    /// A quiet connection keeps its header tables and nothing else.
+    fn forget_unused(&mut self) {
+        if self.streams.is_empty() {
+            self.wakers = Vec::new();
+        }
+        if self.output.control.is_empty() {
+            self.output.control = Vec::new();
+        }
+    }
+
+    /// The bytes that the connection has on the heap. What belongs to the application,
+    /// the parts of answers and the heads of requests are not in it.
+    pub fn memory(&self) -> usize {
+        let uploads = self
+            .streams
+            .iter()
+            .filter_map(|one| one.work.upload.as_ref());
+        let block = self.block.as_ref().map_or(0, Block::memory);
+        let tables = self.decoder.memory() + self.encoder.memory();
+        let wakers = self.wakers.capacity() * size_of::<Option<Waker>>();
+        uploads.map(Incoming::memory).sum::<usize>()
+            + self.streams.memory()
+            + self.unread.capacity()
+            + self.output.memory()
+            + block
+            + tables
+            + wakers
+    }
+
+    /// How many requests are open.
+    pub fn open(&self) -> usize {
+        self.streams.len()
+    }
+}
+
+/// The waker for a slot. It stays when the next stream gets the slot, which only means
+/// that somebody looks at that one once too often.
+fn waker<'a>(
+    wakers: &'a mut Vec<Option<Waker>>,
+    news: &Arc<News>,
+    slot: usize,
+    from: From,
+) -> &'a Waker {
+    let place = 2 * slot + from as usize;
+    if wakers.len() <= place {
+        wakers.resize(place + 1, None);
+    }
+    wakers[place].get_or_insert_with(|| news.waker(slot, from))
+}
+
+fn poll_last<S: AsyncRead + AsyncWrite + Unpin>(
+    io: &mut S,
+    output: &mut Output,
+    is_shut: &mut bool,
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<()>> {
+    if !*is_shut {
+        ready!(output.poll_rest(io, cx, &mut 0))?;
+        let batch = output.batch();
+        ready!(output.poll_batch(batch, io, cx, &mut 0))?;
+        ready!(Pin::new(&mut *io).poll_shutdown(cx))?;
+        *is_shut = true;
+    }
+    room::lend(|room| {
+        // Not without a pause, or a fast visitor would hold up its core.
+        for _ in 0..ROUNDS {
+            let mut buffer = ReadBuf::new(room);
+            ready!(Pin::new(&mut *io).poll_read(cx, &mut buffer))?;
+            if buffer.filled().is_empty() {
+                return Poll::Ready(Ok(()));
+            }
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+}

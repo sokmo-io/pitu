@@ -2,7 +2,7 @@
 
 **Draft**, 23 December 2026 · Part 3 of [RFC 0003](0003-pitu-http.md) · [Issue 101](https://github.com/sokmo-io/pitu/issues/101), and [issue 83](https://github.com/sokmo-io/pitu/issues/83) for the attacks · Evidence: [engine prototypes](../research/engine-prototypes.md)
 
-Header compression and frames are written and tested in `crates/pitu-http`. Pitu does not use them yet. Streams are not written, and this document says how they will work.
+The whole connection is written and tested in `crates/pitu-http`: header compression, frames, streams, flow control, priorities, limits and the end. **Pitu does not use it yet**, and WebSockets over HTTP/2 are not written. [What the code changed in this design](#what-the-code-changed-in-this-design) has a list.
 
 ## Problem
 
@@ -52,7 +52,7 @@ Three ideas are common to the fast ones, and this design follows them: buffers b
 
 **One task for each connection.** It reads, unpacks headers, runs the requests, and writes. A request is a future in a list of this task and not a task of its own. That has four effects:
 
-- No lock and no channel between a request and its connection.
+- No lock and no channel between a request and its connection. An upload has a small lock, because an application may read it in another task. It is the one of [`visitor`](0007-http1-for-visitors.md).
 - A request that ends, for whatever reason, is dropped in the same turn, with its connection to the application. No work goes on for a visitor who gave up.
 - When an application wakes a request, the task polls that request only and not all 100.
 - One connection uses one core. That is so today as well, because each core has a runtime of its own.
@@ -63,9 +63,9 @@ Three ideas are common to the fast ones, and this design follows them: buffers b
 2. Handle every frame, and start the requests.
 3. Poll the requests that have news, and put what they give into the batch in the [order of their priority](#priorities).
 4. Encrypt the batch and give it to the socket in one system call.
-5. If more is to do, let other connections go first, and go on in the next turn.
+5. If more is to do, start again, or let other connections go first.
 
-No turn reads or writes more than 64 KiB, so a fast visitor cannot keep the others on its core waiting.
+No turn reads more than 64 KiB, or starts another batch after it wrote as much, so a fast visitor cannot keep the others on its core waiting.
 
 **A quiet connection** has a socket, its TLS keys, a small task and the tables of headers as far as they were used. Everything else belongs to the core. HTTP/1.1 connections rest in the same way today.
 
@@ -79,32 +79,36 @@ With the default `header_kib = 32`:
 | A frame that has not arrived completely | 9 + 16,384 bytes | 17 |
 | A header block in several frames, still packed | 2 × `header_kib` | 64 |
 | Two tables of headers | 2 × (4,096 bytes of text + 1,024 for the list) | 10 |
-| State of the streams | 100 × 1 KiB | 100 |
+| State of the streams | 100 × 1 KiB. The part of the connection is below 400 bytes for each, and a test holds it below 512 | 100 |
 | Heads of requests that the application did not get yet | [2 MiB together](#limits) | 2,048 |
-| Bodies of requests | The window of the connection, 1 MiB | 1,024 |
-| Answers that arrived from the application and wait | 100 × 16 KiB | 1,600 |
+| Bodies of requests | The window of the connection, 1 MiB, and up to 4 KiB for each stream, because memory grows in steps | 1,424 |
+| Answers that arrived from the application and wait | One part for each stream: 100 × 64 KiB, as much as the client for applications reads at once | 6,400 |
 | Requests in the client for applications | 100 × 3 KiB | 300 |
-| Frames for control that wait | 4 KiB | 4 |
+| Frames for control that wait | 4 KiB, and what one read of 64 KiB can add, in a list that doubles its room | 136 |
+| A batch that TLS did not take | 64 KiB, one more frame, and the control frames in it | 149 |
 | Encrypted bytes that the socket did not take | 4 records of 16 KiB, with 22 bytes more for each | 65 |
-| **Together** | | **5,243, or 5.1 MiB** |
+| **Together** | | **10,724, or 10.5 MiB** |
 
 - `header_kib = 256`, the most that the configuration allows, adds 448 KiB.
-- The two lines with 1 KiB and 3 KiB for each request are budgets. A test will hold the streams to them, as `tests/http2/invariants.rs` does for the tables.
+- The two lines with 1 KiB and 3 KiB for each request are budgets.
+- **What the connection itself keeps is 1,900 KiB of this**: the unfinished frame and block, the tables, the streams, the uploads, control and the batch. `Connection::memory` counts it, and the tests and the fuzz target `streams` hold it to that sum after every step. The worst case that the tests build on purpose has 1.2 MiB.
+- **A window limits bytes and not frames.** 1 MiB in `DATA` frames of one byte would be a million entries in a list of parts, 32 bytes each, and a small part could keep the whole block alive that it was read with. So the bytes that wait for one stream are copied into one piece, whatever the frames looked like.
+- The heads of answers are not in the sum. All 100 can wait while the socket takes nothing, and the limit for the head of an answer from the application holds for each.
 - The buffers of the kernel are not in the sum. Linux limits them for the whole server.
 - A tunnel is a stream like any other. Its two directions are in the lines for bodies and answers.
 - The sum is for one connection. What all of them may use together belongs to [issue 42](https://github.com/sokmo-io/pitu/issues/42).
-- The largest line that can still shrink is the one for answers. If the client for applications reads only as much as the visitor can take now, those 1,600 KiB go. See [what this needs from others](#what-this-needs-from-others).
+- The largest line that can still shrink is the one for answers. With 16 KiB for each part the sum would be 5.8 MiB. If the client for applications reads only as much as the visitor can take now, the whole line goes. See [what this needs from others](#what-this-needs-from-others).
 
 A usual visitor is far below this. A browser with 20 open requests and answers that leave at once needs the first and the fourth line, and 4 KiB for each request.
 
 ## Writing
 
-- **One record for many frames.** Frames of all streams go into one batch of 16 KiB, which is the largest TLS record. Pitu does this today, and it brought 18.2% (112.5–124.2) more small answers with 8 connections. Batches of 48 KiB brought less.
+- **One record for many frames.** Frames of all streams go into one batch, up to four TLS records of 16 KiB. Pitu gathers one record today, and that brought 18.2% (112.5–124.2) more small answers with 8 connections. Batches of 48 KiB brought less.
 - **At most four records in one system call**, 64 KiB, as today.
 - **Small answers wait for each other only inside a turn.** What is ready in the same turn leaves together. Pitu never waits for time to pass and never for another application to answer. The head of an answer leaves without its body when the body is not there yet.
-- **Large answers** use frames of 16,384 bytes at most, the size that every client has to accept.
+- **Large answers** use frames with 16,375 bytes at most. With the 9 bytes of its head such a frame is one record of 16,384, the largest one. A part that starts inside of a record is cut at its end, if at least 4 KiB fit. What this brings is not measured.
 - **Nothing is prepared while the socket is full.** No request is polled for more of its answer until the socket took what is there. So at most four records wait, however many streams there are.
-- **Control goes first.** Answers to `SETTINGS` and `PING`, resets and windows go to the front of the next batch. While 4 KiB of them wait, Pitu does not read, so a visitor who never takes the answers cannot make the queue grow.
+- **Control goes first.** Answers to `SETTINGS` and `PING`, resets and windows go to the front of the next batch. While 4 KiB of them wait, Pitu does not read, so a visitor who never takes the answers adds at most what one read brings.
 
 **Small records at the start** would show the first bytes earlier on slow lines, because a record can only be opened when all of it is there. h2o does that. It costs more records. The first version keeps 16 KiB, and a run over a slow line decides. The same run decides about keeping less in the kernel (`TCP_NOTSENT_LOWAT`).
 
@@ -119,19 +123,19 @@ A usual visitor is far below this. A browser with 20 open requests and answers t
 **From the visitor.** The numbers are those of today: 64 KiB for each stream and 1 MiB for the connection.
 
 - The window opens again when the application took the bytes, and not when they arrived. That makes the window the limit for memory.
-- Pitu sends `WINDOW_UPDATE` when half of a window was used, so that a large upload does not need one for each frame.
-- Bytes for a request that is over open the window of the connection at once.
+- Pitu sends `WINDOW_UPDATE` when the application took at least as much as is still open. A large upload does not need one for each frame then. "Half of the window" would be wrong: a few slow uploads can keep more than half of the window of the connection, and all others would wait for them.
+- Bytes for a request that is over open the window of the connection at once, and so does padding.
 - 16 slow uploads can use up the window of the connection, and a 17th then waits. A smaller window for each stream would make all uploads slow, and a larger one for the connection costs memory. 64 KiB for a stream allows 640 KB a second with a round trip of 100 ms. A window that grows for one fast upload is a later step with its own measurement.
 
 ## Priorities
 
 [RFC 9218](https://www.rfc-editor.org/rfc/rfc9218) gives each request an urgency from 0 to 7, normally 3, and says whether parts of the answer are of use before the rest. Section 10 recommends the order. The older scheme in RFC 7540 is gone: Pitu says so in its first `SETTINGS`, and ignores what clients send for it.
 
-The simplest version that helps a page:
+**Until a visitor says something about priorities, its answers take turns**, one frame each, as today. RFC 9218 would send them one after another then, and a long download could hold up an event stream. One bit for each connection remembers the first `priority` or `PRIORITY_UPDATE`. From then on:
 
-1. Read `priority` from the request, and `PRIORITY_UPDATE` for an open one. A value that cannot be read counts as not sent.
+1. Read `priority` from the request, and `PRIORITY_UPDATE` for an open one. A value that cannot be read counts as not sent. An update that comes before its request only sets the bit. RFC 9218, section 7, says that a server should keep it, and the first version does not.
 2. Lower urgency numbers go first.
-3. Within an urgency, answers that are of no use in parts go one after another, in the order of the requests. Scripts and styles are of that kind.
+3. Within an urgency, answers that are of no use in parts go first and one after another, in the order of the requests. Scripts and styles are of that kind.
 4. The others take turns, one frame each.
 5. **Every eighth frame goes to the stream that waited longest**, whatever its urgency. So nothing starves, not even a tunnel. Section 11 asks to think of them.
 
@@ -156,8 +160,9 @@ What else a visitor can make expensive, from RFC 9113, section 10.5, and RFC 754
 | What | What holds |
 | --- | --- |
 | Many requests at once | 100 open streams. The next one gets `REFUSED_STREAM` and costs credit. A stream counts as open until its work ended. |
-| Large heads while an application is away | 2 MiB for the heads that wait, counted with the memory of their list. The next request gets `REFUSED_STREAM`, which tells the client that it is safe to ask again. |
-| Frames that do nothing: `PING`, `SETTINGS`, `PRIORITY`, `PRIORITY_UPDATE`, empty `DATA`, `WINDOW_UPDATE`, unknown types, frames for a stream that is over | A second credit of 1,000, and each costs 1. A request gives 10 back, a `DATA` frame that Pitu sent 4, and each second 10, never above 1,000. At 0 the connection closes with `ENHANCE_YOUR_CALM`. |
+| Large heads while an application is away | 2 MiB for the heads whose answer did not begin, counted with the memory of their list. The next request gets `REFUSED_STREAM`, which tells the client that it is safe to ask again. |
+| Frames that do nothing: `PING`, `SETTINGS`, `PRIORITY`, `PRIORITY_UPDATE`, empty `DATA`, `WINDOW_UPDATE`, unknown types, frames for a stream that is over | A second credit for 1,000 of them. A request gives 10 back, a `DATA` frame that Pitu sent 4, and each second 10, never above 1,000. At 0 the connection closes with `ENHANCE_YOUR_CALM`. `DATA` gives nothing back when the window left less than 256 bytes for it, or a visitor could pay with a window that opens by one byte. |
+| Small `DATA` frames, below 256 bytes and not the last one | They cost 1/70 of a frame that does nothing, and **give it back when the application took the bytes**. So 70,000 can wait: one upload may fill its window with frames of one byte, and 16 that nobody reads may not. An empty frame after one with bytes is a common way to write, and counts as a small one. |
 | Many settings in one frame | 32 |
 | A large table of headers | 4,096 bytes in each direction, whatever the visitor offers. Its list may take 1,024 more. |
 | Many changes of the size of the table | 2 in each block, and only at its start |
@@ -166,7 +171,7 @@ What else a visitor can make expensive, from RFC 9113, section 10.5, and RFC 754
 | A connection without requests | `idle_seconds`. `PING` does not count. |
 | A socket that takes nothing | 60 seconds, the same rule as for a zero window |
 
-**Who the visitor holds up.** The 60 seconds run for a stream only while its own window is the reason, and a window of 0 is one even if nobody knows whether the application has more. While the window of the connection or the socket is the reason, they run for the whole connection, and any 30,000 bytes start them again. An answer that waits for its turn behind others has no such limit. With 100 pictures on a slow phone, the last one may wait for minutes. In the same way, an upload is not too slow while Pitu gives it no window.
+**Who the visitor holds up.** The 60 seconds run for a stream only while its own window is the reason and something waits for it: the head left and the application was not asked, or it gave a part. An application that has nothing to say, as in an event stream, is not the fault of the visitor. While the window of the connection or the socket is the reason, they run for the whole connection, and any 30,000 bytes start them again. An answer that waits for its turn behind others has no such limit. With 100 pictures on a slow phone, the last one may wait for minutes. In the same way, an upload is not too slow while Pitu gives it no window. Time that passed for one reason stays counted while another one holds.
 
 **The numbers for normal traffic.** 200 small files on a page are two rounds of 100. A browser that leaves a page cancels 100 at most, half of the credit. 500 bytes a second is what an upload needs today, and 30,000 bytes in 60 seconds is the same. A long event stream waits for its application and not for the visitor, so that rule does not touch it. A download that somebody pauses for more than a minute does end, and the client has to ask for the rest. All of these are tests before the limits are in use, with a phone on a slow line and a large upload.
 
@@ -192,14 +197,15 @@ What else a visitor can make expensive, from RFC 9113, section 10.5, and RFC 754
 
 - **A reload** closes nothing, as today.
 - **A stop** sends `GOAWAY` twice. The first one has the highest number, so that the visitor stops asking but nothing on its way is lost. A `PING` goes with it. When its answer is back, or after one second, the second one names the last request that Pitu took. Requests up to there are answered within the time to drain, and a client can repeat the others safely. RFC 9113, section 6.8, describes this.
-- **A time that passed**, such as `idle_seconds`, sends one `GOAWAY`, and Pitu waits 5 seconds for a request on its way, as today.
-- **A credit at 0 or an error** sends one `GOAWAY` with the last request and the reason, and Pitu closes after it.
+- **A time that passed**, such as `idle_seconds`, does the same as a stop. A single `GOAWAY` would name a last request, and a client may send again what comes after it. If Pitu then answered a request on its way, it could run twice.
+- **A credit at 0 or an error** sends one `GOAWAY` with the last request and the reason, and stops all work.
+- **After the last frame** Pitu closes its side, and reads up to 5 seconds until the visitor closes the other one. Closing at once can take back what the visitor did not read yet.
 
 ## The interface to the rest of Pitu
 
 The same as for HTTP/1.1 as far as it can be. The application is a function from `Request<Upload>` to a response, and does not know which protocol the visitor speaks. Two things have to differ:
 
-- **HTTP/1.1 asks for a head and then for its answer. HTTP/2 has many at once**, so the connection takes the function and runs until it ends. The clocks stay with the caller, as in the rest of the crate.
+- **HTTP/1.1 asks for a head and then for its answer. HTTP/2 has many at once**, so the connection takes the function and runs until it ends. It has no clock either: `poll` gets the time from the caller, and `deadline` says when to come back at the latest.
 - **A tunnel** is the socket over HTTP/1.1 and one stream over HTTP/2. Both can be read and written, and Pitu's tunnel needs no more.
 
 ### What this needs from others
@@ -212,7 +218,7 @@ From HTTP/1.1 for visitors, whose RFC is written at the same time:
 4. Saying goodbye wakes a quiet connection. HTTP/1.1 can just close it, and HTTP/2 has to send `GOAWAY`.
 5. Whether a connection stays open and whether it can change its protocol are not part of what the application sees.
 
-From the client for applications: a way to read at most as many bytes as the visitor can take now. It takes up to 64 KiB today, and the sum above counts on 16.
+From the client for applications: a way to read at most as many bytes as the visitor can take now. It takes up to 64 KiB today, and the sum above has them.
 
 ### Shared with HTTP/3
 
@@ -225,13 +231,16 @@ QPACK, the header compression of HTTP/3 (RFC 9204), uses some parts of HPACK. Th
 | `fields/text.rs` | Names and values, plain or packed, with a prefix of any length |
 | `fields/limits.rs` | The limits for size and number after unpacking |
 
-The static tables differ, the dynamic tables work in another way, and frames have other rules. Each protocol keeps its own. What a list of headers has to be to make a request is nearly the same in both, and that code will stand in a file of its own when streams are written.
+The static tables differ, the dynamic tables work in another way, and frames have other rules. Each protocol keeps its own. What a list of headers has to be to make a request is nearly the same in both, and stands in `fields/request.rs`. HTTP/3 does not use that file yet.
 
 ## What exists now
 
 - **HPACK** in `src/http2/hpack`. The decoder borrows from the block, and unpacks what is packed into a buffer that the caller lends. The table is one block of memory that is allocated when it is used. An answer gives the table only headers that are likely to come again. A cookie never goes into it.
 - **Frames** in `src/http2/frame`. The reader keeps no bytes and checks what it can in the first 9. It passes on `DATA` in the parts in which it arrives. Each rule that a frame can break has a name, with the error code of the standard. The writer only has the frames that a server sends.
-- **Tests.** All examples of RFC 7541, appendix C. A test for each rule about frames. Any input against a second, simpler implementation, which the fuzz targets `hpack` and `frames` share. And the same bytes to our code and to h2, through real connections.
+- **Streams and limits** in `src/http2/streams.rs`, `window.rs`, `credit.rs`, `time.rs` and `priority.rs`. They decide, without a socket, a clock or a future.
+- **The connection** in `src/http2/connection.rs`, with what arrives and what leaves in two files below it.
+- **Tests of the connection.** Each attack above, and beside it visitors that do nothing wrong and must never meet a limit: a page with many files, pages left early, a slow phone, two days of events, a large upload, and six hours of small messages. The h2 crate as a client. The same frames to hyper, with a list of the 17 places where the two differ and why. Any steps of a visitor against a plain model of the windows, which the fuzz target `streams` shares. And h2spec, a program by others with 145 tests: 138 pass, and `tests/http2/clients.rs` has the reasons for the other 7.
+- **Tests of the parts.** All examples of RFC 7541, appendix C. A test for each rule about frames. Any input against a second, simpler implementation, which the fuzz targets `hpack` and `frames` share. And the same bytes to our code and to h2, through real connections.
 
 **Where the frames differ from h2** 0.4.21. For most broken frames h2 closes with `PROTOCOL_ERROR`, and we use the code that the standard names. Where the standard ends one stream, h2 may end the connection. And some limits are ours. `tests/http2/against_h2.rs` lists each difference.
 
@@ -245,6 +254,22 @@ The static tables differ, the dynamic tables work in another way, and frames hav
 | Reading a `WINDOW_UPDATE` and a `HEADERS` frame | 17 ns | |
 
 One request takes about 59 µs in the program, so neither headers nor frames will decide the speed. The work around them will: tasks, buffers, copies and system calls.
+
+## What the code changed in this design
+
+Writing it showed where this document was wrong or silent. The text above is corrected.
+
+| Before | Now | Why |
+| --- | --- | --- |
+| The windows limit the memory of uploads | They limit bytes. The parts are joined, and small frames cost credit until they are taken | A frame of one byte cost 32 bytes and more |
+| Without a priority, one answer after another | In turns until the first signal | A long answer held up the others |
+| A window opens after half of it was used | After as much was taken as is still open | Slow uploads could stop healthy ones |
+| One `GOAWAY` for an idle connection | Two, as for a stop | A request could run twice |
+| At most 4 KiB of control frames | And what one read adds | The limit is checked before a read |
+| Answers that wait: 16 KiB for each stream | 64 KiB | That is what the client for applications reads today |
+| 60 seconds start again when somebody else is the reason for a wait | They pause | A visitor could change the reason again and again |
+| Silent | A value with a space at its start or end is refused | RFC 9113, section 8.2.1 |
+| Silent | A frame for a stream that is over costs credit and has no effect, also `HEADERS` with an old number, for which section 5.1.1 wants an error of the connection | Pitu keeps no list of old streams, and cannot tell it from trailers that were on their way. It never reaches an application |
 
 ## Alternatives
 
@@ -265,12 +290,13 @@ One request takes about 59 µs in the program, so neither headers nor frames wil
 - Is a minute right for a visitor who takes nothing? Shorter protects better, and longer is kinder to a paused download.
 - Smaller records at the start, and less in the kernel: decided by a run over a slow line.
 - Whether the table for answers is worth its memory with 1,000 connections.
+- The choice of the next frame looks at every open stream. With 100 small answers at once that is about 20,000 looks for one batch. Whether it matters is not measured.
 
 ## Steps
 
 1. Header compression and frames. **Written, not used.**
-2. Streams, flow control and the limits above as decisions without input or output, with tables of cases and a fuzz target for the order of frames.
-3. The connection: reading, writing, priorities and the end. The five attacks of issue 83 run against it from its first day, next to normal traffic.
+2. Streams, flow control and the limits above as decisions without input or output, with tables of cases and a fuzz target for the order of frames. **Written, not used.**
+3. The connection: reading, writing, priorities and the end. The five attacks of issue 83 run against it from its first day, next to normal traffic. **Written, not used.**
 4. Pitu uses it with a setting, and hyper stays the default. The same bytes to our code, hyper and nginx, with every difference explained.
 5. WebSockets.
 6. Measured as RFC 0003 asks, with quiet connections and a slow line. Then a review by somebody outside the project.

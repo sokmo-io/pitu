@@ -389,6 +389,7 @@ dependencies = [
  "aws-lc-rs",
  "bytes",
  "http",
+ "http-body",
  "http-body-util",
  "libfuzzer-sys",
  "pitu",

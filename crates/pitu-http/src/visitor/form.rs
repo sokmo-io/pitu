@@ -8,7 +8,7 @@ use crate::lines::length;
 
 /// The body that the visitor gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Extent {
+pub(crate) enum Extent {
     /// None, whatever the headers say.
     Nothing,
     Length(u64),
@@ -17,16 +17,16 @@ pub(super) enum Extent {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Form {
-    pub(super) extent: Extent,
+pub(crate) struct Form {
+    pub(crate) extent: Extent,
     /// The length to state. HEAD and 304 state the one that a GET would have. See
     /// RFC 9110, section 8.6.
-    pub(super) length: Option<u64>,
+    pub(crate) length: Option<u64>,
 }
 
 impl Form {
     /// `exact` is the length of the body if it is known.
-    pub(super) fn of(answer: &Parts, exact: Option<u64>, asked: &Method) -> Result<Self, Error> {
+    pub(crate) fn of(answer: &Parts, exact: Option<u64>, asked: &Method) -> Result<Self, Error> {
         let status = answer.status;
         if status.is_informational() {
             return Err(Error::Answer("an interim answer is not an answer"));

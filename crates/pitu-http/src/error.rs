@@ -95,7 +95,13 @@ pub enum Refusal {
     HeadTooLarge,
     /// The head has more headers than allowed.
     TooManyHeaders,
-    /// The length is not a number, or there are two different ones.
+    /// The fields that stand for the first line in HTTP/2 and HTTP/3 are not there once
+    /// and before all others, or there is one that nobody knows.
+    Pseudo,
+    /// A header that belongs to one connection of HTTP/1.1, in HTTP/2 or HTTP/3.
+    ConnectionHeader,
+    /// The length is not a number, there are two different ones, or the body has
+    /// another one.
     Length,
     /// A length together with a transfer coding.
     TwoFramings,
@@ -137,6 +143,8 @@ impl fmt::Display for Refusal {
             Self::HeaderLine => "a header is malformed",
             Self::HeadTooLarge => "the head is too large",
             Self::TooManyHeaders => "there are too many headers",
+            Self::Pseudo => "the method, scheme and path must be there once and first",
+            Self::ConnectionHeader => "a header belongs to a connection of HTTP/1.1",
             Self::Length => "the length of the body is ambiguous",
             Self::TwoFramings => "the body has a length and a transfer coding",
             Self::TransferCoding => "the transfer coding is not supported",

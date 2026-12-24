@@ -15,8 +15,9 @@
 //!
 //! - [`request`] reads what a visitor sends over HTTP/1.1, and refuses what is unclear.
 //! - [`visitor`] is such a connection, which passes requests on and writes the answers.
-//! - [`http2`] and [`http3`] have the first pieces for these versions, and [`fields`]
-//!   what both share.
+//! - [`http2`] is the same over HTTP/2, with many requests at once.
+//! - [`http3`] has the first pieces for that version, and [`fields`] what it shares with
+//!   HTTP/2.
 //!
 //! ```
 //! use bytes::Bytes;

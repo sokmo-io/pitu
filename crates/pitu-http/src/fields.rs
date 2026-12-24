@@ -6,11 +6,13 @@
 //!
 //! - [`integer`]: numbers that start inside a byte,
 //! - [`huffman`] and [`text`]: names and values,
-//! - [`Limits`]: how much may come out.
+//! - [`Limits`]: how much may come out,
+//! - [`request`]: what a list of fields has to be to make a request.
 
 pub mod huffman;
 pub mod integer;
 mod limits;
+pub mod request;
 pub mod text;
 
 use std::fmt;

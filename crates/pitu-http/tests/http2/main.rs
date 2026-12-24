@@ -1,8 +1,16 @@
-//! Frames and header compression for HTTP/2.
+//! HTTP/2: its parts, and a whole connection.
 
 mod against_h2;
+mod against_hyper;
+mod attacks;
+mod clients;
 mod examples;
 mod frames;
 mod hostile;
 mod hpack;
 mod invariants;
+mod request;
+mod server;
+mod streams;
+mod traffic;
+mod whole;
