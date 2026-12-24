@@ -63,6 +63,20 @@ pub struct Faults {
     pub lost: Option<usize>,
     /// Every certificate is valid between these two times.
     pub dates: Option<[u64; 2]>,
+    /// Stop here.
+    pub stop: Option<Stop>,
+    /// These come in their place with the next order, except the first one. So a test
+    /// does not have to be faster than Pitu.
+    pub next: Option<Box<Faults>>,
+}
+
+/// After which request the issuer does nothing more.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stop {
+    /// After the answer to this one.
+    Answered(usize),
+    /// Before the answer to this one. The issuer did what it asks for.
+    Unanswered(usize),
 }
 
 pub struct Order {
@@ -92,6 +106,10 @@ pub struct State {
     pub orders: Vec<Order>,
     /// The key and the contact of each account.
     pub accounts: Vec<(Value, Value)>,
+    /// The issuer stopped, and Pitu waits for it.
+    pub has_stopped: bool,
+    /// Connections of Pitu that are open.
+    pub open: usize,
     nonces: HashSet<String>,
     count: u32,
     /// Where Pitu answers plain HTTP.
@@ -162,7 +180,11 @@ impl Authority {
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let (server, config) = (Arc::clone(&server), Arc::clone(&config));
-                thread::spawn(move || server.connection(stream.unwrap(), config));
+                thread::spawn(move || {
+                    server.state.lock().unwrap().open += 1;
+                    server.connection(stream.unwrap(), config);
+                    server.state.lock().unwrap().open -= 1;
+                });
             }
         });
         Self {
@@ -181,7 +203,9 @@ impl Authority {
     }
 
     pub fn faults(&self, faults: Faults) {
-        self.state.lock().unwrap().faults = faults;
+        let mut state = self.state.lock().unwrap();
+        state.faults = faults;
+        state.has_stopped = false;
     }
 
     /// How many requests went to a path.
@@ -205,15 +229,32 @@ impl Server {
         let Some(head) = wire.head() else { return };
         let Ok(body) = wire.body(&head) else { return };
         let mut state = self.state.lock().unwrap();
-        if state.faults.silent && head.starts_with("POST /order ") {
+        let is_order = head.starts_with("POST /order ");
+        if is_order && !state.orders.is_empty() {
+            if let Some(next) = state.faults.next.take() {
+                state.faults = *next;
+            }
+        }
+        if state.faults.silent && is_order {
             state.requests.push("/order".to_owned());
             drop(state);
             // Until Pitu closes the connection.
             let _ = wire.head();
             return;
         }
+        let (stop, number) = (state.faults.stop, state.requests.len());
+        let is_last = stop == Some(Stop::Unanswered(number + 1));
+        let is_over = [Stop::Answered(number), Stop::Unanswered(number)].map(Some);
+        let is_over = is_over.contains(&stop);
+        state.has_stopped |= is_over;
         drop(state);
-        let (code, headers, body) = self.answer(&head, &body);
+        let answer = (!is_over).then(|| self.answer(&head, &body));
+        self.state.lock().unwrap().has_stopped |= is_last;
+        let Some((code, headers, body)) = answer.filter(|_| !is_last) else {
+            // Until Pitu closes the connection.
+            let _ = wire.head();
+            return;
+        };
         let headers = headers.iter().fold(String::new(), |all, (name, value)| {
             all + name + ": " + value + "\r\n"
         });
