@@ -2,6 +2,7 @@
 //!
 //! The caller passes the time in, so a test can try any order of events.
 
+use std::io::ErrorKind;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -79,6 +80,15 @@ pub fn retry_pause(waited: Duration, limit: Duration, place: usize) -> Option<Du
         RETRY_PAUSE
     };
     Some(left.min(pause))
+}
+
+/// Whether a failed attempt to connect can succeed a little later: the
+/// application restarts, or every local port is in use for a moment.
+pub fn passes(failure: ErrorKind) -> bool {
+    matches!(
+        failure,
+        ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable
+    )
 }
 
 /// What a client connection is doing, and since when.
@@ -336,6 +346,20 @@ mod tests {
         ] {
             let found = retry_pause(waited, limit, 0);
             assert_eq!(found, pause, "{waited:?} of {limit:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_connection_that_never_stood_is_worth_waiting_for() {
+        assert!(passes(ErrorKind::ConnectionRefused));
+        assert!(passes(ErrorKind::AddrNotAvailable));
+        for lasting in [
+            ErrorKind::ConnectionReset,
+            ErrorKind::PermissionDenied,
+            ErrorKind::TimedOut,
+            ErrorKind::Other,
+        ] {
+            assert!(!passes(lasting), "{lasting:?}");
         }
     }
 

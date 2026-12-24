@@ -562,15 +562,15 @@ impl Gateway {
     }
 
     /// Open a connection to the application, and wait for a while if nothing
-    /// listens on its port. The request was not sent yet, so waiting is safe
-    /// for every method.
+    /// listens on its port or the server has no free port left for this end. The
+    /// request was not sent yet, so waiting is safe for every method.
     async fn open(&self, site: &Site) -> Result<TcpStream, Failure> {
         let limit = seconds(site.limits.restart_wait_seconds);
         let mut wait = None;
         loop {
             match timeout(seconds(site.limits.connect_seconds), dial(site)).await {
                 Ok(Ok(stream)) => return Ok(stream),
-                Ok(Err(error)) if error.kind() == ErrorKind::ConnectionRefused => {}
+                Ok(Err(error)) if limits::passes(error.kind()) => {}
                 _ => return Err(Failure::Unreachable),
             }
             let now = Instant::now();
