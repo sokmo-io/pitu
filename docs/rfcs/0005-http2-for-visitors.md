@@ -2,7 +2,7 @@
 
 **Draft**, 23 December 2026 · Part 3 of [RFC 0003](0003-pitu-http.md) · [Issue 101](https://github.com/sokmo-io/pitu/issues/101), and [issue 83](https://github.com/sokmo-io/pitu/issues/83) for the attacks · Evidence: [engine prototypes](../research/engine-prototypes.md)
 
-The whole connection is written and tested in `crates/pitu-http`: header compression, frames, streams, flow control, priorities, limits and the end. **Pitu does not use it yet**, and WebSockets over HTTP/2 are not written. [What the code changed in this design](#what-the-code-changed-in-this-design) has a list.
+The whole connection is written and tested in `crates/pitu-http`: header compression, frames, streams, flow control, priorities, limits and the end. Pitu uses it with [`visitor_engine = "pitu-http"`](../configuration.md#the-engine-for-visitors), and **hyper is the default**. It is not measured on Linux yet, and WebSockets over HTTP/2 are not written. [What the code changed in this design](#what-the-code-changed-in-this-design) has a list.
 
 ## Problem
 
@@ -82,12 +82,12 @@ With the default `header_kib = 32`:
 | State of the streams | 100 × 1 KiB. The part of the connection is below 400 bytes for each, and a test holds it below 512 | 100 |
 | Heads of requests that the application did not get yet | [2 MiB together](#limits) | 2,048 |
 | Bodies of requests | The window of the connection, 1 MiB, and up to 4 KiB for each stream, because memory grows in steps | 1,424 |
-| Answers that arrived from the application and wait | One part for each stream: 100 × 64 KiB, as much as the client for applications reads at once | 6,400 |
+| Answers that arrived from the application and wait | 100 × 32 KiB. An answer waits with the 16 KiB that may come with its head, and one that begins before the end of its request with a second part | 3,200 |
 | Requests in the client for applications | 100 × 3 KiB | 300 |
 | Frames for control that wait | 4 KiB, and what one read of 64 KiB can add, in a list that doubles its room | 136 |
 | A batch that TLS did not take | 64 KiB, one more frame, and the control frames in it | 149 |
 | Encrypted bytes that the socket did not take | 4 records of 16 KiB, with 22 bytes more for each | 65 |
-| **Together** | | **10,724, or 10.5 MiB** |
+| **Together** | | **7,524, or 7.3 MiB** |
 
 - `header_kib = 256`, the most that the configuration allows, adds 448 KiB.
 - The two lines with 1 KiB and 3 KiB for each request are budgets.
@@ -97,7 +97,7 @@ With the default `header_kib = 32`:
 - The buffers of the kernel are not in the sum. Linux limits them for the whole server.
 - A tunnel is a stream like any other. Its two directions are in the lines for bodies and answers.
 - The sum is for one connection. What all of them may use together belongs to [issue 42](https://github.com/sokmo-io/pitu/issues/42).
-- The largest line that can still shrink is the one for answers. With 16 KiB for each part the sum would be 5.8 MiB. If the client for applications reads only as much as the visitor can take now, the whole line goes. See [what this needs from others](#what-this-needs-from-others).
+- The line for answers was 6,400 KiB, because the client for applications read 64 KiB for each stream. Now the connection tells each answer how much of it can leave: what both windows and the batch have room for, one frame if answers take turns, and at least 1 KiB. The answer reads no more than that. What is left is what comes together with a head, before anybody knows the room. With `application_client = "hyper"` nobody can tell the answers, so there it is still one part of 64 KiB for each stream.
 
 A usual visitor is far below this. A browser with 20 open requests and answers that leave at once needs the first and the fourth line, and 4 KiB for each request.
 
@@ -173,7 +173,7 @@ What else a visitor can make expensive, from RFC 9113, section 10.5, and RFC 754
 
 **Who the visitor holds up.** The 60 seconds run for a stream only while its own window is the reason and something waits for it: the head left and the application was not asked, or it gave a part. An application that has nothing to say, as in an event stream, is not the fault of the visitor. While the window of the connection or the socket is the reason, they run for the whole connection, and any 30,000 bytes start them again. An answer that waits for its turn behind others has no such limit. With 100 pictures on a slow phone, the last one may wait for minutes. In the same way, an upload is not too slow while Pitu gives it no window. Time that passed for one reason stays counted while another one holds.
 
-**The numbers for normal traffic.** 200 small files on a page are two rounds of 100. A browser that leaves a page cancels 100 at most, half of the credit. 500 bytes a second is what an upload needs today, and 30,000 bytes in 60 seconds is the same. A long event stream waits for its application and not for the visitor, so that rule does not touch it. A download that somebody pauses for more than a minute does end, and the client has to ask for the rest. All of these are tests before the limits are in use, with a phone on a slow line and a large upload.
+**The numbers for normal traffic.** 200 small files on a page are two rounds of 100. A browser that leaves a page cancels 100 at most, half of the credit. 500 bytes a second is what an upload needs today, and 30,000 bytes in 60 seconds is the same. A long event stream waits for its application and not for the visitor, so that rule does not touch it. A download that somebody pauses for more than a minute does end, and the client has to ask for the rest. That is a difference to hyper in Pitu, which waits for `stream_idle_seconds`. If a site has less than a minute there, its limit comes first with both. All of these are tests before the limits are in use, with a phone on a slow line and a large upload.
 
 **Why 300 headers.** A browser may send each cookie as a header of its own. 100 headers and 200 parts of a cookie leave room for more cookies than a site should have.
 
@@ -218,7 +218,7 @@ From HTTP/1.1 for visitors, whose RFC is written at the same time:
 4. Saying goodbye wakes a quiet connection. HTTP/1.1 can just close it, and HTTP/2 has to send `GOAWAY`.
 5. Whether a connection stays open and whether it can change its protocol are not part of what the application sees.
 
-From the client for applications: a way to read at most as many bytes as the visitor can take now. It takes up to 64 KiB today, and the sum above has them.
+From the client for applications: a way to read at most as many bytes as the visitor can take now. `Exchange::limit_parts` is that way, and `Connection::telling` says the number.
 
 ### Shared with HTTP/3
 
@@ -266,7 +266,9 @@ Writing it showed where this document was wrong or silent. The text above is cor
 | A window opens after half of it was used | After as much was taken as is still open | Slow uploads could stop healthy ones |
 | One `GOAWAY` for an idle connection | Two, as for a stop | A request could run twice |
 | At most 4 KiB of control frames | And what one read adds | The limit is checked before a read |
-| Answers that wait: 16 KiB for each stream | 64 KiB | That is what the client for applications reads today |
+| Answers that wait: 16 KiB for each stream | The same, and 16 KiB more for an answer that begins before the end of its request | Such an answer has a task of its own, which reads one part ahead |
+| `stream_idle_seconds` belongs to the application | The connection keeps it for each answer, with `Connection::limited` | An answer whose window is closed is not asked, so its own timer would never run |
+| Too slow uploads are reset | Pitu turns that off and measures them itself | The visitor gets 408, as with hyper |
 | 60 seconds start again when somebody else is the reason for a wait | They pause | A visitor could change the reason again and again |
 | Silent | A value with a space at its start or end is refused | RFC 9113, section 8.2.1 |
 | Silent | A frame for a stream that is over costs credit and has no effect, also `HEADERS` with an old number, for which section 5.1.1 wants an error of the connection | Pitu keeps no list of old streams, and cannot tell it from trailers that were on their way. It never reaches an application |
@@ -294,9 +296,9 @@ Writing it showed where this document was wrong or silent. The text above is cor
 
 ## Steps
 
-1. Header compression and frames. **Written, not used.**
-2. Streams, flow control and the limits above as decisions without input or output, with tables of cases and a fuzz target for the order of frames. **Written, not used.**
-3. The connection: reading, writing, priorities and the end. The five attacks of issue 83 run against it from its first day, next to normal traffic. **Written, not used.**
-4. Pitu uses it with a setting, and hyper stays the default. The same bytes to our code, hyper and nginx, with every difference explained.
+1. Header compression and frames. **Done.**
+2. Streams, flow control and the limits above as decisions without input or output, with tables of cases and a fuzz target for the order of frames. **Done.**
+3. The connection: reading, writing, priorities and the end. The five attacks of issue 83 run against it from its first day, next to normal traffic. **Done.**
+4. Pitu uses it with a setting, and hyper stays the default. **Done.** The same bytes to our code, hyper and nginx, with every difference explained. **hyper is done, nginx is not.**
 5. WebSockets.
 6. Measured as RFC 0003 asks, with quiet connections and a slow line. Then a review by somebody outside the project.

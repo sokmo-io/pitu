@@ -26,9 +26,9 @@ use super::frame::{Code, MOST_31_BITS, Reader, Setting, write};
 use super::hpack::{Decoder, Encoder};
 use super::news::{From, News, SLOTS};
 use super::output::Output;
-use super::streams::{MOST_OPEN, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
+use super::streams::{MOST_OPEN, Stream, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
 use super::time::Patience;
-use super::work::{Answer, Head, Incoming, Progress, Work};
+use super::work::{Answer, Head, Incoming, Progress, Tell, Work};
 use crate::room;
 use crate::visitor::{Goodbye, Upload};
 use incoming::Block;
@@ -65,6 +65,10 @@ pub struct Limits {
     pub head_time: Duration,
     /// How long a connection may be open without a request.
     pub idle_time: Duration,
+    /// How long the application waits for an upload that stands still, before it has to
+    /// bring 500 bytes a second. Then the request is reset. `None` leaves that to an
+    /// application that watches its uploads itself and wants to answer.
+    pub upload_grace: Option<Duration>,
 }
 
 impl Default for Limits {
@@ -73,7 +77,19 @@ impl Default for Limits {
             head_bytes: 32 * 1024,
             head_time: Duration::from_secs(10),
             idle_time: Duration::from_secs(60),
+            upload_grace: Some(Duration::from_secs(20)),
         }
+    }
+}
+
+impl Limits {
+    /// When to reset a request if nothing happens before that. An answer and an upload
+    /// can wait at the same time.
+    fn of_stream<W>(&self, stream: &Stream<W>) -> Option<Instant> {
+        let pace = self.upload_grace;
+        let pace = pace.and_then(|grace| stream.pace.deadline(grace));
+        let others = [stream.patience.deadline(), stream.quiet.deadline()];
+        others.into_iter().flatten().chain(pace).min()
     }
 }
 
@@ -103,6 +119,8 @@ pub struct Connection<S, A, F, B> {
     application: A,
     limits: Limits,
     date: Option<fn() -> HeaderValue>,
+    quiet_time: Option<fn(&B) -> Duration>,
+    tell: Option<Tell<B>>,
     goodbye: Goodbye,
     stage: Stage,
     /// The visitor sent `GOAWAY`.
@@ -168,6 +186,8 @@ where
             application,
             limits,
             date: None,
+            quiet_time: None,
+            tell: None,
             goodbye: Goodbye::default(),
             stage: Stage::Open,
             is_left: false,
@@ -198,6 +218,23 @@ where
     #[must_use]
     pub fn dated(mut self, date: fn() -> HeaderValue) -> Self {
         self.date = Some(date);
+        self
+    }
+
+    /// Ask each answer how long nothing of it may move, whoever is the reason. Then its
+    /// request is reset. Bytes of the request that still arrive count too.
+    #[must_use]
+    pub fn limited(mut self, quiet_time: fn(&B) -> Duration) -> Self {
+        self.quiet_time = Some(quiet_time);
+        self
+    }
+
+    /// Tell each answer how many bytes can leave now, right before it is asked for a part.
+    /// One that reads no more than that keeps the rest of itself in the socket of the
+    /// application, and not in memory. More is no mistake, and waits here.
+    #[must_use]
+    pub fn telling(mut self, tell: fn(Pin<&mut B>, usize)) -> Self {
+        self.tell = Some(tell);
         self
     }
 
@@ -305,7 +342,7 @@ where
         while index < self.streams.len() {
             let slot = self.streams[index].slot;
             self.streams[index].work.is_awake |= calls.has(slot, From::Answer);
-            is_moving |= self.poll_answer(index);
+            is_moving |= self.poll_answer(index, now);
             is_moving |= self.poll_upload(index, calls.has(slot, From::Upload));
             // Without an end of its own, the number of the next stream is its place.
             if self.is_over(index) {
@@ -318,7 +355,7 @@ where
     }
 
     /// Ask the application for the head of its answer.
-    fn poll_answer(&mut self, index: usize) -> bool {
+    fn poll_answer(&mut self, index: usize, now: Instant) -> bool {
         let stream = &mut self.streams[index];
         let Answer::Waiting(future, method) = &mut stream.work.answer else {
             return false;
@@ -331,6 +368,8 @@ where
         let Poll::Ready(answer) = answer else {
             return false;
         };
+        let limit = self.quiet_time.map(|limit| limit(answer.body()));
+        stream.quiet.start(limit, now);
         let head = Head::new(answer, method, self.date.map(|date| date()));
         stream.work.answer = Answer::Head(Box::new(head));
         stream.work.is_awake = true;
@@ -453,17 +492,17 @@ where
             Stage::Open if self.streams.is_empty() => Some(self.quiet + self.limits.idle_time),
             Stage::Open | Stage::Last => None,
         };
-        let of_streams = self.streams.iter().flat_map(|stream| {
-            let (patience, pace) = (stream.patience.deadline(), stream.pace.deadline());
-            [patience, pace]
-        });
+        let of_streams = self
+            .streams
+            .iter()
+            .filter_map(|stream| self.limits.of_stream(stream));
         let of_connection = [
             of_stage,
             self.halfway.map(|since| since + self.limits.head_time),
             self.window.deadline(),
             self.socket.deadline(),
         ];
-        of_streams.chain(of_connection).flatten().min()
+        of_streams.chain(of_connection.into_iter().flatten()).min()
     }
 
     fn end_what_is_late(&mut self, now: Instant) {
@@ -478,10 +517,8 @@ where
         if is_late(self.window.deadline()) || is_late(self.socket.deadline()) {
             return self.fail(Error::Limit(Limit::Patience), now);
         }
-        let late = self.streams.iter().filter(|stream| {
-            // An answer and an upload can wait at the same time.
-            is_late(stream.patience.deadline()) || is_late(stream.pace.deadline())
-        });
+        let late = self.streams.iter();
+        let late = late.filter(|stream| is_late(self.limits.of_stream(stream)));
         let late: Vec<u32> = late.map(|stream| stream.id).collect();
         for id in late {
             if let Err(error) = self.give_up(id, Code::Cancel, 1, now) {

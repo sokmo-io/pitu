@@ -25,7 +25,7 @@ pub fn is_own() -> bool {
     !env!("CARGO_CRATE_NAME").ends_with("_hyper")
 }
 
-/// The same for the engine that reads visitors over HTTP/1.1.
+/// The same for the engine that reads visitors.
 pub fn is_own_visitor() -> bool {
     env!("CARGO_CRATE_NAME").starts_with("server_visitor")
 }

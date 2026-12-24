@@ -35,7 +35,7 @@ pub enum ApplicationClient {
     PituHttp,
 }
 
-/// The code that reads the requests of visitors over HTTP/1.1.
+/// The code that reads the requests of visitors.
 #[derive(Debug, Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum VisitorEngine {
@@ -77,7 +77,7 @@ pub struct Server {
     /// For tests, until one of the two is gone. See RFC 0003.
     #[serde(skip_serializing_if = "is_default")]
     pub application_client: ApplicationClient,
-    /// The same for the other side. HTTP/2 stays with hyper. See RFC 0007.
+    /// The same for the other side. See RFC 0005 and RFC 0007.
     #[serde(skip_serializing_if = "is_default")]
     pub visitor_engine: VisitorEngine,
 }

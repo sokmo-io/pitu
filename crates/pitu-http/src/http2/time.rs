@@ -8,8 +8,6 @@ use tokio::time::Instant;
 pub(super) const PATIENCE: Duration = Duration::from_secs(60);
 /// The bytes that have to move in that time. It is 500 a second, as for an upload.
 pub(super) const ENOUGH: usize = 30_000;
-/// How long an upload may stand still before its speed matters.
-pub(super) const GRACE: Duration = Duration::from_secs(20);
 /// The time that one byte of an upload pays for: 500 bytes a second.
 const FOR_BYTE: Duration = Duration::from_millis(2);
 
@@ -78,6 +76,28 @@ impl Patience {
     }
 }
 
+/// How long nothing of an answer may move, whoever is the reason. The application says
+/// it with the head, and before that it has limits of its own.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Quiet(Option<(Duration, Instant)>);
+
+impl Quiet {
+    pub(super) fn start(&mut self, limit: Option<Duration>, now: Instant) {
+        self.0 = limit.map(|limit| (limit, now));
+    }
+
+    /// Something of the answer left, or of the request arrived.
+    pub(super) fn moved(&mut self, now: Instant) {
+        if let Some((_, since)) = &mut self.0 {
+            *since = now;
+        }
+    }
+
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.0.map(|(limit, since)| since + limit)
+    }
+}
+
 /// Whether an upload arrives fast enough. Waiting uses up the grace and bytes earn it
 /// back, but never more than it was, so a fast start does not pay for a standstill.
 #[derive(Debug, Clone, Copy, Default)]
@@ -101,8 +121,9 @@ impl Pace {
         self.0.since = is_running.then_some(now);
     }
 
-    pub(super) fn deadline(&self) -> Option<Instant> {
-        self.0.reaches(GRACE)
+    /// `grace` is how long an upload may stand still before its speed matters.
+    pub(super) fn deadline(&self, grace: Duration) -> Option<Instant> {
+        self.0.reaches(grace)
     }
 }
 
@@ -111,6 +132,7 @@ mod tests {
     use super::*;
 
     const SECOND: Duration = Duration::from_secs(1);
+    const GRACE: Duration = Duration::from_secs(20);
 
     /// Seconds until the deadline, for bytes that move each second.
     fn patience(bytes: usize) -> Option<u32> {
@@ -176,7 +198,7 @@ mod tests {
             pace.wait(start);
             let ended = (1..=20_000).find(|&second| {
                 let now = start + SECOND * second;
-                let is_late = pace.deadline().unwrap() <= now;
+                let is_late = pace.deadline(GRACE).unwrap() <= now;
                 pace.arrived(bytes, now);
                 is_late
             });
@@ -189,9 +211,9 @@ mod tests {
         let mut pace = Pace::default();
         pace.wait(start);
         pace.arrived(1 << 20, start);
-        assert_eq!(pace.deadline(), Some(start + GRACE));
+        assert_eq!(pace.deadline(GRACE), Some(start + GRACE));
         pace.pause(start + SECOND * 5);
         pace.wait(start + SECOND * 100);
-        assert_eq!(pace.deadline(), Some(start + SECOND * 115));
+        assert_eq!(pace.deadline(GRACE), Some(start + SECOND * 115));
     }
 }

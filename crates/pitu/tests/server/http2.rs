@@ -1,6 +1,7 @@
 //! HTTP/2: the same requests are refused as over HTTP/1.1, and the same limits
 //! hold.
 
+use std::fs;
 use std::io::Write;
 use std::sync::Mutex;
 use std::sync::mpsc::channel;
@@ -15,7 +16,7 @@ use crate::frames::{
 };
 use crate::secure::{Certificates, Client};
 use crate::support::{
-    App, Bystander, PATIENCE, Proxy, Wire, eventually, header, site, write_config,
+    App, Bystander, PATIENCE, Proxy, Wire, eventually, header, is_own_visitor, site, write_config,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -169,7 +170,12 @@ fn hostile_requests_end_as_they_do_over_http1() {
         (
             "the whole server for GET",
             vec![method, scheme, name, (":path", "*")],
-            Status(400),
+            // RFC 9113, section 8.1.1, wants a reset and allows an answer before it.
+            if is_own_visitor() {
+                Broken
+            } else {
+                Status(400)
+            },
         ),
         (
             "a tunnel",
@@ -648,6 +654,33 @@ fn a_client_that_does_not_read_stops_the_application() {
 }
 
 #[test]
+fn a_client_that_takes_nothing_is_cut_off_and_the_others_go_on() {
+    let app = App::start(|wire, head| {
+        if head.starts_with("GET /small") {
+            ok(wire);
+            return true;
+        }
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 10000000\r\n\r\n");
+        // It ends with an error when Pitu closes the connection.
+        while wire.stream().write_all(&[b'a'; 10_000]).is_ok() {}
+        false
+    });
+    let (proxy, client, _certificates) =
+        serve("untaken", &site(app.port, "stream_idle_seconds = 2"));
+    let mut http2 = Http2::open(&client, &proxy);
+    let start = Instant::now();
+    let large = http2.get(&fields("GET", "/large"));
+    let answer = http2.answer(large);
+    assert_eq!((answer.body.len(), answer.ended), (65_535, false));
+    assert_eq!(answer.reset, Some(CANCEL));
+    let elapsed = start.elapsed();
+    assert!((SECOND..SECOND * 10).contains(&elapsed), "{elapsed:?}");
+    assert_eq!(http2.status(&fields("GET", "/small")), Some(200));
+    drop(http2);
+    proxy.assert_settles(1);
+}
+
+#[test]
 fn large_bodies_arrive_unchanged_in_both_directions() {
     // 251 is prime, so a lost or repeated block changes what follows.
     let body: Vec<u8> = (0..=250).cycle().take(8 << 20).collect();
@@ -662,6 +695,29 @@ fn large_bodies_arrive_unchanged_in_both_directions() {
     let answer = http2.answer(stream);
     assert!(answer.ended);
     assert!(answer.body == body);
+}
+
+/// The limit on the head of an answer does not depend on how much Pitu reads at once.
+/// `Keep-Alive` stays with Pitu, so the client gets a small head.
+#[test]
+fn an_application_may_send_a_large_head() {
+    let app = App::start(|wire, head| {
+        let size = if head.starts_with("GET /larger") { 70_000 } else { 40_000 };
+        // Pitu refuses the larger one before it is complete.
+        wire.try_send(format!(
+            "HTTP/1.1 200 OK\r\nKeep-Alive: {}\r\nContent-Length: 5\r\n\r\nhello",
+            "a".repeat(size)
+        ))
+        .is_ok()
+    });
+    let (proxy, client, _certificates) = serve("large-head", &site(app.port, ""));
+    let mut http2 = Http2::open(&client, &proxy);
+    let stream = http2.get(&fields("GET", "/large"));
+    let answer = http2.answer(stream);
+    assert_eq!(answer.status, Some(200));
+    assert!(answer.ended);
+    assert_eq!(answer.body, b"hello");
+    assert_eq!(http2.status(&fields("GET", "/larger")), Some(502));
 }
 
 #[test]
@@ -711,6 +767,31 @@ fn a_reload_changes_open_connections_without_closing_them() {
     assert_eq!(http2.status(&fields("GET", "/new")), Some(200));
     assert_eq!(old.requests(), ["GET /old"]);
     assert_eq!(new.requests(), ["GET /new"]);
+}
+
+#[test]
+fn a_reload_changes_the_engine_for_new_connections() {
+    let app = App::echo("");
+    let (proxy, client, certificates) = serve("h2-engine", &site(app.port, ""));
+    let file = certificates.path().join("next.toml");
+    // Pitu answers it itself, if the engine lets it pass.
+    let odd = fields("GET", "*");
+    let is_own = |http2: &mut Http2| {
+        let own = http2.status(&odd).is_none();
+        assert_eq!(http2.status(&fields("GET", "/")), Some(200));
+        own
+    };
+    let mut open = Http2::open(&client, &proxy);
+    assert_eq!(is_own(&mut open), is_own_visitor());
+    for engine in ["pitu-http", "hyper", "pitu-http"] {
+        let server = format!("[server]\nvisitor_engine = '{engine}'\n");
+        fs::write(&file, server + &site(app.port, "")).unwrap();
+        proxy.live.reload(&file).unwrap();
+        let mut new = Http2::open(&client, &proxy);
+        assert_eq!(is_own(&mut new), engine == "pitu-http");
+        // It keeps the engine that it started with.
+        assert_eq!(is_own(&mut open), is_own_visitor());
+    }
 }
 
 #[test]

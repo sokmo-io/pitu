@@ -82,7 +82,7 @@ max_connections = 10000
 | `header_kib` | 32 | 8 to 256 | Size of the request line and headers together. There can be at most 100 headers. | 431 |
 | `idle_seconds` | 60 | 1 to 600 | Time a connection stays open without a request | The connection closes |
 | `application_client` | `"pitu-http"` | `"pitu-http"` or `"hyper"` | The code that sends requests to the applications. Temporary, see [below](#the-client-for-applications). | |
-| `visitor_engine` | `"hyper"` | `"hyper"` or `"pitu-http"` | The code that reads the requests of visitors over HTTP/1.1. Temporary, see [below](#the-engine-for-visitors). | |
+| `visitor_engine` | `"hyper"` | `"hyper"` or `"pitu-http"` | The code that reads the requests of visitors. Temporary, see [below](#the-engine-for-visitors). | |
 
 **Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
 
@@ -111,13 +111,13 @@ When Pitu stops, an open WebSocket closes only at the end of the time that open 
 
 ### The engine for visitors
 
-`visitor_engine` is **temporary and for tests**. `"pitu-http"` reads the requests of visitors over HTTP/1.1, with and without TLS, and writes the answers with Pitu's [own code](rfcs/0007-http1-for-visitors.md) in place of hyper. HTTP/2 stays with hyper. Do not use it on a server that matters: this code faces the internet, it is new, and nobody outside the project has reviewed it yet. [Measured](rfcs/0003-pitu-http.md#result-for-part-2) over HTTPS, it needs 40% less memory with 1,000 busy connections. Most answers are about as fast as with hyper, and uploads with many connections are faster.
+`visitor_engine` is **temporary and for tests**. `"pitu-http"` reads the requests of visitors and writes the answers with Pitu's own code in place of hyper, over [HTTP/1.1](rfcs/0007-http1-for-visitors.md) with and without TLS and over [HTTP/2](rfcs/0005-http2-for-visitors.md). Do not use it on a server that matters: this code faces the internet, it is new, and nobody outside the project has reviewed it yet. [Measured](rfcs/0003-pitu-http.md#result-for-part-2) over HTTPS with HTTP/1.1, it needs 40% less memory with 1,000 busy connections. Most answers are about as fast as with hyper, and uploads with many connections are faster. HTTP/2 is not measured on a server yet.
 
 To go back, remove the line or write `"hyper"`, and reload. An open connection keeps the engine that it started with.
 
 The two settings do not depend on each other. WebSockets work with both engines for visitors, but not with `application_client = "hyper"`.
 
-All limits are the same with both. These are the differences on purpose:
+All limits in this file are the same with both. These are the differences on purpose over HTTP/1.1:
 
 | | `"hyper"` | `"pitu-http"` |
 | --- | --- | --- |
@@ -126,7 +126,18 @@ All limits are the same with both. These are the differences on purpose:
 | A visitor who leaves while Pitu waits for an application that restarts | Noticed at once, or after the wait if a part of the body is missing | Noticed at once, unless more than 4 KiB of the body wait to be read |
 | A visitor who stops sending in the middle of a body and still listens | 400 | The connection closes without an answer |
 
-[RFC 0007](rfcs/0007-http1-for-visitors.md#what-a-request-may-look-like) has the answer to every other malformed request.
+[RFC 0007](rfcs/0007-http1-for-visitors.md#what-a-request-may-look-like) has the answer to every other malformed request. And over HTTP/2:
+
+| | `"hyper"` | `"pitu-http"` |
+| --- | --- | --- |
+| A visitor who takes less than 30,000 bytes of a waiting answer in 60 seconds, as when somebody pauses a download | The answer ends after `stream_idle_seconds` without a byte | The answer ends after those 60 seconds, or after `stream_idle_seconds` without a byte if that is less |
+| The `priority` of a request, which browsers send | Ignored: open answers take turns | [Followed](rfcs/0005-http2-for-visitors.md#priorities) |
+| A malformed name or value of a header | The connection closes, with all its requests | Only that request ends |
+| A space at the start or end of a value | Accepted | That request ends |
+| An address that is not a path, such as `GET *` | 400 | That request ends |
+| Many frames that do nothing, such as `PING` | Accepted | The connection closes after [1,000 of them](rfcs/0005-http2-for-visitors.md#limits), with 10 more for each second |
+
+WebSockets work over HTTP/1.1 with both engines, and over HTTP/2 with neither. Browsers open an HTTP/1.1 connection for them.
 
 ## HTTPS
 
@@ -264,7 +275,7 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 - A new or changed site gets its certificate after the reload, without another signal.
 - If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked.
 - `application_client` counts from the next request on. Unused connections of the other one close within 35 seconds.
-- `visitor_engine` counts for new connections. An open one keeps its engine.
+- `visitor_engine` counts for new connections, over HTTP/1.1 and HTTP/2. An open one keeps its engine.
 - The addresses in `http` and `https` cannot change. Pitu refuses such a file and asks for a restart.
 - If anything is wrong in the file, nothing changes and the previous version stays active.
 

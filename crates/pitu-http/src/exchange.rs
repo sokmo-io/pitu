@@ -144,6 +144,12 @@ where
         Poll::Ready(part.map_err(|error| self.fail(error)).transpose())
     }
 
+    /// Read at most this many bytes at once from now on. It replaces
+    /// [`Settings::part_bytes`], and so a part never waits for a reader with less room.
+    pub fn limit_parts(&mut self, bytes: usize) {
+        self.settings.part_bytes = bytes;
+    }
+
     /// Send the rest of the request without a look at the answer.
     ///
     /// # Errors

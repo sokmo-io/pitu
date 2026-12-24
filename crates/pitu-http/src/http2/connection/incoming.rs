@@ -259,6 +259,9 @@ where
         let text = u32::try_from(data.text.len()).unwrap_or(u32::MAX);
         let stream = &mut self.streams[index];
         stream.pace.arrived(text, now);
+        if text > 0 {
+            stream.quiet.moved(now);
+        }
         // The visitor did not wait for the word.
         stream.work.word = Word::Done;
         // A frame in several parts is as long as a read, or cut by the end of one.

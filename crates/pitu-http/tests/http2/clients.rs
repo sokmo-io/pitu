@@ -182,6 +182,8 @@ async fn h2spec() {
             let (io, _) = listener.accept().await.unwrap();
             let answer = |request: Request<Upload>| async move {
                 let _ = request.into_body().collect().await;
+                // Many tests send a wrong frame after a request and need its stream open.
+                sleep(Duration::from_millis(100)).await;
                 Response::new(Full::from("hello"))
             };
             tokio::task::spawn_local(serve(io, answer));
