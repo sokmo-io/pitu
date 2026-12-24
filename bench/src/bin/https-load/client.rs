@@ -145,8 +145,15 @@ impl Seen {
     }
 }
 
-/// When each request that a connection may have open has to start.
+/// When each request that a connection may have open has to start, the earliest first.
 pub type Slots = VecDeque<Instant>;
+
+/// Add a request. Answers can end in another order than their requests began, and one
+/// that is due must not wait behind a later one.
+pub fn plan(slots: &mut Slots, due: Instant) {
+    let place = slots.partition_point(|&other| other <= due);
+    slots.insert(place, due);
+}
 
 pub struct Client {
     pub address: String,

@@ -23,6 +23,9 @@ pitu-http = { path = "../crates/pitu-http", version = "0.0.2" }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tokio = { version = "1", features = ["net"] }
 
+[lints.rust]
+unsafe_code = "forbid"
+
 [[bin]]
 name = "request"
 path = "fuzz_targets/request.rs"

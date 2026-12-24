@@ -16,11 +16,15 @@ The program is now at `target/debug/pitu`.
 
 ## 2. Start an application
 
-Any program that answers HTTP on `127.0.0.1` will do. If you have none at hand, Python can serve a folder:
+Any program that answers HTTP on `127.0.0.1` will do. If you have none at hand, Python can serve a folder with one page:
 
 ```sh
-python3 -m http.server 8001 --bind 127.0.0.1
+mkdir public
+echo 'Hello from the application' > public/index.html
+python3 -m http.server 8001 --bind 127.0.0.1 --directory public
 ```
+
+Serve only `public`, and not the folder of the project. [Step 6](#6-try-https) puts a private key there.
 
 ## 3. Describe the site
 
@@ -62,6 +66,8 @@ Pitu chooses the site by the host name, so send one with each request:
 | `curl -i -H 'Host: other.test' http://127.0.0.1:8080/` | 421, because no site has this name |
 
 Stop the application and run the first command again. Pitu waits up to 10 seconds for it to come back, so a restart loses no request. If it does not come back, the answer is 502.
+
+Start the application again before you go on. The next steps need it. For Python, that is the last command of [step 2](#2-start-an-application).
 
 ## 5. Change it while it runs
 
@@ -107,7 +113,9 @@ Listening on https://127.0.0.1:8443
 curl -i --cacert certs/example.com.crt --resolve example.com:8443:127.0.0.1 https://example.com:8443/
 ```
 
-The answer starts with `HTTP/2 200`. Plain HTTP on port 8080 now answers 308 to the HTTPS address, because the site has a certificate. Add `--http1.1` to use HTTP/1.1. After you replace the files, `pkill -HUP pitu` loads them for new connections.
+The answer starts with `HTTP/2 200` and ends with the page. The key stays private: with `https://example.com:8443/certs/example.com.key` as the address, the answer is 404.
+
+Plain HTTP on port 8080 now answers 308 to the HTTPS address, because the site has a certificate. Add `--http1.1` to use HTTP/1.1. After you replace the files, `pkill -HUP pitu` loads them for new connections.
 
 [HTTPS](configuration.md#https) in the configuration reference explains the files and every message. On a server that the internet can reach, Pitu can [get certificates by itself](configuration.md#automatic-certificates).
 

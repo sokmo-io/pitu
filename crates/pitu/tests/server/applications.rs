@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use crate::frames::{DATA, END, Http2, fields};
 use crate::secure::Certificates;
 use crate::support::{
-    App, Bystander, PATIENCE, Proxy, Wire, eventually, file, get, header, is_own, site, status,
-    write_config,
+    App, Bystander, PATIENCE, Proxy, Wire, eventually, file, get, header, is_own, is_own_visitor,
+    site, status, write_config,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -98,9 +98,16 @@ fn pitu_answers_an_expectation_and_the_application_never_sees_it() {
     let mut asked = fields("POST", "/");
     asked.push(("expect", "100-continue"));
     let stream = http2.start(&asked);
+    // hyper gives no permission over HTTP/2. A client may not wait for it without end.
+    let permissions = usize::from(is_own_visitor());
+    if permissions == 1 {
+        // The body waits for it, or it could arrive first and make it needless.
+        assert_eq!(http2.first_status(stream), Some(100));
+    }
     http2.send(DATA, END, stream, "abc");
     let answer = http2.answer(stream);
     assert_eq!((answer.status, &answer.body[..]), (Some(200), &b"abc"[..]));
+    assert_eq!(answer.heads, permissions + 1, "one permission at most");
 
     let heads = app.heads();
     assert_eq!(heads.len(), 4);

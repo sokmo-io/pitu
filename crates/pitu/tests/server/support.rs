@@ -50,10 +50,26 @@ pub fn with_engines(config: &str) -> String {
     format!("{config}\n{other}")
 }
 
-/// A place for a file that the other program does not use.
+/// A place for a file that neither another program nor another test uses.
 pub fn file(name: &str) -> PathBuf {
+    // A thread has the name of its test. With one thread for all tests, they take turns.
+    let test = thread::current()
+        .name()
+        .unwrap_or("other")
+        .replace("::", "-");
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
-    folder.join(format!("{}-{name}", env!("CARGO_CRATE_NAME")))
+    let folder = folder.join(env!("CARGO_CRATE_NAME")).join(test);
+    fs::create_dir_all(&folder).unwrap();
+    folder.join(name)
+}
+
+#[test]
+fn two_tests_never_share_a_file() {
+    let file_of = |test: &str| {
+        let thread = thread::Builder::new().name(test.to_owned());
+        thread.spawn(|| file("a.toml")).unwrap().join().unwrap()
+    };
+    assert_ne!(file_of("one::test"), file_of("other::test"));
 }
 
 /// Write a configuration for a reload.

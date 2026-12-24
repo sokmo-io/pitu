@@ -6,7 +6,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, sleep_until};
 
-use crate::client::{Client, HEADERS, HOST, Slots};
+use crate::client::{Client, HEADERS, HOST, Slots, plan};
 
 const DATA: u8 = 0;
 const HEAD: u8 = 1;
@@ -264,7 +264,7 @@ impl Connection<'_> {
                     return Err(format!("{} bytes are missing", open.left));
                 }
                 self.client.seen.borrow_mut().complete(open.since);
-                self.slots.push_back(self.client.next(open.due));
+                plan(self.slots, self.client.next(open.due));
             }
             let Some((&head, rest)) = bytes[used..].split_first_chunk::<FRAME>() else {
                 return Ok(used);
@@ -302,7 +302,7 @@ impl Connection<'_> {
             RESET => {
                 if let Some(index) = self.find(stream) {
                     let open = self.open.swap_remove(index);
-                    self.slots.push_back(self.client.next(open.due));
+                    plan(self.slots, self.client.next(open.due));
                     let reason = format!("reset {:?}", body.last());
                     self.client.seen.borrow_mut().fail(&reason);
                 }
@@ -335,7 +335,7 @@ impl Connection<'_> {
                 // The server promises that it did not see the others.
                 let unseen = |open: &Open| open.stream > newest;
                 for open in self.open.iter().filter(|open| unseen(open)) {
-                    self.slots.push_front(open.due);
+                    plan(self.slots, open.due);
                     self.client.seen.borrow_mut().retried += 1;
                 }
                 self.open.retain(|open| !unseen(open));
@@ -349,7 +349,7 @@ impl Connection<'_> {
     fn close(&mut self) {
         let mut seen = self.client.seen.borrow_mut();
         for open in self.open.drain(..) {
-            self.slots.push_back(self.client.next(open.due));
+            plan(self.slots, self.client.next(open.due));
             let nothing = open.left == self.client.size;
             seen.fail(if nothing {
                 "cut off before the body"
@@ -357,5 +357,108 @@ impl Connection<'_> {
                 "cut off in the body"
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use tokio::io::{DuplexStream, duplex};
+
+    use super::*;
+    use crate::client::{Seen, connector};
+
+    const MS: Duration = Duration::from_millis(1);
+
+    /// The kind and the stream of the next frame.
+    async fn next(stream: &mut DuplexStream) -> (u8, u32) {
+        let mut head = [0; FRAME];
+        stream.read_exact(&mut head).await.unwrap();
+        let [high, middle, low, kind, _, id @ ..] = head;
+        let size = u32::from_be_bytes([0, high, middle, low]) as usize;
+        stream.read_exact(&mut vec![0; size]).await.unwrap();
+        (kind, u32::from_be_bytes(id))
+    }
+
+    /// Take one request for each of `times`, and answer it after so many milliseconds.
+    /// Returns when each one arrived.
+    async fn serve(mut stream: DuplexStream, times: &[u32]) -> Vec<u128> {
+        let start = Instant::now();
+        stream.read_exact(&mut [0; 24]).await.unwrap();
+        let mut arrivals = Vec::new();
+        let mut answers = Vec::<(Instant, u32)>::new();
+        while arrivals.len() < times.len() || !answers.is_empty() {
+            let first = answers.iter().copied().min();
+            tokio::select! {
+                (kind, id) = next(&mut stream) => {
+                    if kind == HEAD && arrivals.len() < times.len() {
+                        answers.push((Instant::now() + MS * times[arrivals.len()], id));
+                        arrivals.push(start.elapsed().as_millis());
+                    }
+                }
+                () = async { sleep_until(first.unwrap().0).await }, if first.is_some() => {
+                    answers.retain(|&answer| Some(answer) != first);
+                    let mut out = Vec::new();
+                    let id = first.unwrap().1;
+                    frame(&mut out, HEAD, END_HEADERS, id, &[0x88]);
+                    frame(&mut out, DATA, LAST, id, &[]);
+                    stream.write_all(&out).await.unwrap();
+                }
+            }
+        }
+        // The client reads the last answer.
+        sleep_until(Instant::now() + MS).await;
+        arrivals
+    }
+
+    /// When the requests of `slots` arrived, each `interval` milliseconds after its last
+    /// one, and what the client counted.
+    async fn run(slots: u32, interval: u32, times: &[u32]) -> (Vec<u128>, Seen) {
+        let client = Client {
+            address: String::new(),
+            h2: true,
+            slots,
+            path: "/0k".into(),
+            size: 0,
+            upload: 0,
+            announced: true,
+            interval: Some(MS * interval),
+            tls: connector(true).unwrap(),
+            seen: RefCell::new(Seen {
+                recording: true,
+                ..Seen::default()
+            }),
+        };
+        let start = Instant::now();
+        let mut due = (0..slots)
+            .map(|slot| start + MS * (interval * slot / slots))
+            .collect();
+        let (near, far) = duplex(1 << 16);
+        let arrivals = tokio::select! {
+            end = connection(&client, near, &mut due) => panic!("{end:?}"),
+            arrivals = serve(far, times) => arrivals,
+        };
+        (arrivals, client.seen.into_inner())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_does_not_wait_behind_one_that_is_due_later() {
+        // The second answer comes before the first one.
+        let (arrivals, seen) = run(2, 40, &[30, 1, 1, 1, 1, 1]).await;
+        assert_eq!(arrivals, [0, 20, 40, 60, 80, 100]);
+        assert_eq!(seen.complete, 6);
+        // Only the first one took long.
+        assert!((29_000..=31_000).contains(&seen.quantile(1.0)));
+        assert!(seen.quantile(0.8) < 3_000, "{:?}", seen.latencies);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_a_slow_answer_held_back_counts_from_when_it_was_due() {
+        let (arrivals, seen) = run(1, 20, &[50, 1, 1]).await;
+        assert_eq!(arrivals, [0, 50, 51]);
+        // 50 ms, 31 ms since 20, and 12 ms since 40.
+        assert!((30_000..=32_000).contains(&seen.quantile(0.6)));
+        assert!((11_000..=13_000).contains(&seen.quantile(0.3)));
     }
 }
