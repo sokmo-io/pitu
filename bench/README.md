@@ -125,7 +125,7 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 | `profile.sh` | Processor time by function, and system calls (needs `perf`) |
 
 - `core_us` is all the time that the server's processor was busy for each request, also with network packets. It is the best measure here, because it does not depend on how fast the load is.
-- A run is repeated if the host gave more than 1.5% of the server's processor to other machines.
+- A run is repeated if the host gave more than 1.5% of the server's processor, or more than 3% of the load tool's, to other machines.
 - [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf), [`Caddyfile-https`](servers/Caddyfile-https) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
 
 The [comparison of the two clients](../docs/research/engine-prototypes.md#pitu-http-against-hyper) used `duel.py`, `check.py`, `memory.py` and `reload.py`. [`full.sh`](results/2026-12-24-pitu-http-default-2/full.sh) has the commands of the last run. The [comparison of the two engines for visitors](../docs/research/engine-prototypes.md#the-engine-for-visitors-against-hyper) has its own [`full.sh`](results/2026-12-24-visitor-engine/full.sh), and [`judge.py`](results/2026-12-24-visitor-engine/judge.py) beside it reads the limits.

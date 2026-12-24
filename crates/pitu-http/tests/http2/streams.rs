@@ -671,7 +671,7 @@ fn an_upload_that_somebody_reads_after_the_answer() {
     assert_eq!(server.connection.open(), 1);
     let mut upload = uploads.borrow_mut().pop().unwrap();
     let reading = async { collect(&mut upload).await.unwrap() };
-    let mut reading = Box::pin(reading);
+    let mut reading = std::pin::pin!(reading);
     let waker = std::task::Waker::noop();
     for _ in 0..3 {
         let read = reading

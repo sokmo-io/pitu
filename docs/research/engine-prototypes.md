@@ -741,7 +741,7 @@ A request is lost when the client gets no answer although it may send it again. 
 #### Trust in the common run
 
 - One small, shared server without a network between the machines, and one processor for each web server. How the four use several is not measured.
-- The host was busy. 494 speed runs were made and 312 of them do not count, because other machines took more than 1.5% of the server's processor. They are in the raw output with a mark. Apache over HTTP/2 has only three to six rounds left. The other scripts do not repeat, so the memory and reload runs have some of that noise.
+- The host was busy. 494 speed runs were made and 312 of them do not count: in 279 other machines took more than 1.5% of the web server's processor, and in 33 more they took more than 3% of the load tool's. They are in the raw output with a mark. Apache over HTTP/2 has only three to six rounds left. The other scripts do not repeat, so the memory and reload runs have some of that noise.
 - For 100 KB over HTTP/1.1 the load tool used 94% to 99% of its own processor with Pitu, so Pitu may be able to do more there.
 - Access logs are off everywhere, because Pitu has none yet.
 - Each server has the settings of an administrator who wants 1,000 connections, not more: see the reasons in the configurations. Another choice can move Apache and Caddy. Go's garbage collector, for example, has its default, which trades memory against speed.
