@@ -115,10 +115,21 @@ impl Setup {
         self.set_config(&(table(url, file, &self.storage) + &self.sites(count)));
     }
 
+    /// Use another folder from now on.
+    pub fn set_storage(&self, storage: &Path) {
+        let Authority { url, file, .. } = &self.authority;
+        self.set_config(&(table(url, file, storage) + &self.sites(1)));
+    }
+
     /// Use another issuer from now on.
     pub fn set_issuer(&self, url: &str, file: &Path) {
-        self.set_config(&(table(url, file, &self.storage) + &self.sites(1)));
+        self.prepare_issuer(url, file);
         self.reload();
+    }
+
+    /// Use another issuer from the next reload on.
+    pub fn prepare_issuer(&self, url: &str, file: &Path) {
+        self.set_config(&(table(url, file, &self.storage) + &self.sites(1)));
     }
 
     pub fn reload(&self) {

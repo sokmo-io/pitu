@@ -210,21 +210,32 @@ impl Live {
         Ok(Reloaded { lowered, problems })
     }
 
-    /// Read the certificate of one site again, after a new one was issued. `now` is
-    /// the time by which it was checked.
-    pub(crate) fn refresh(&self, id: &str, now: u64) -> Vec<Problem> {
+    /// Put a new certificate of one site in place and use it. `now` is the time by which
+    /// it was checked.
+    ///
+    /// No reload happens while `place` runs, so it sees the configuration that is in use
+    /// afterwards. If it returns `false`, nothing changes and there is no result.
+    pub(crate) fn replace<E>(
+        &self,
+        id: &str,
+        now: u64,
+        place: impl FnOnce() -> Result<bool, E>,
+    ) -> Result<Option<Vec<Problem>>, E> {
         let _reloading = self
             .reloading
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        if !place()? {
+            return Ok(None);
+        }
         let Some(folder) = &self.folder else {
-            return Vec::new();
+            return Ok(Some(Vec::new()));
         };
         let current = self.current();
         let last = &current.certificates;
         let (certificates, problems) = folder.refresh(current.config(), last, id, now);
         self.publish(Arc::clone(&current.router), certificates);
-        problems
+        Ok(Some(problems))
     }
 
     /// Only for the holder of the `reloading` lock.
@@ -298,5 +309,34 @@ impl View {
             *seen = Self::read(&self.live);
         }
         Arc::clone(&seen.1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::thread;
+
+    use super::*;
+
+    #[test]
+    fn no_reload_ends_while_a_certificate_is_put_in_place() {
+        let text = |port| format!("[[sites]]\nhost = 'example.com'\nport = {port}\n");
+        let live = Live::new(Config::parse(&text(1)).unwrap()).unwrap();
+        let file = std::env::temp_dir().join(format!("pitu-live-{}.toml", std::process::id()));
+        fs::write(&file, text(2)).unwrap();
+        let port = || live.current().config().sites[0].port;
+        thread::scope(|scope| {
+            let placed = live.replace("example.com", 0, || {
+                scope.spawn(|| live.reload(&file).unwrap());
+                // Much longer than a reload takes.
+                thread::sleep(Duration::from_millis(300));
+                assert_eq!(port(), 1);
+                Ok::<_, ()>(false)
+            });
+            assert!(placed.unwrap().is_none());
+        });
+        assert_eq!(port(), 2);
+        fs::remove_file(file).unwrap();
     }
 }

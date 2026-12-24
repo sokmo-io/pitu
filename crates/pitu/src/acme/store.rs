@@ -10,8 +10,10 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::pki_types::pem::PemObject;
+use rustls::sign::CertifiedKey;
 use serde::{Deserialize, Serialize};
 
 use super::Failure;
@@ -64,14 +66,27 @@ pub(super) struct State {
     pub issued_at: u64,
     pub renewal: Option<Renewal>,
     pub order: Option<Open>,
+    /// What the issuer said during the attempt that this order belongs to.
+    pub so_far: Option<Refused>,
     /// Failures in a row, and the reason for the last one.
     pub failures: u32,
     pub error: Option<String>,
+    /// The end of the last attempt, or the time when the open order was saved.
     pub last_try: u64,
     /// The next attempt after a failure.
     pub next_try: u64,
     /// The issuer wants to be left alone until then.
     pub wait_until: u64,
+}
+
+/// Names that an issuer refused while the certificate for the others is not there yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Refused {
+    pub directory: String,
+    pub names: Vec<String>,
+    /// One reason for each order that failed.
+    pub why: Vec<String>,
 }
 
 /// When to renew one certificate.
@@ -107,6 +122,16 @@ impl Open {
 
     pub(super) fn key(&self) -> Result<Vec<u8>, Failure> {
         read_key(&self.key)
+    }
+
+    /// Whether a certificate has the key of this order.
+    pub(super) fn is_for(&self, used: &CertifiedKey) -> bool {
+        let key = self.key().ok();
+        let pair = key
+            .and_then(|key| EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &key).ok());
+        // Its format begins with the kind of the key and ends with the key itself.
+        pair.zip(used.key.public_key())
+            .is_some_and(|(pair, public)| public.ends_with(pair.public_key().as_ref()))
     }
 }
 
@@ -190,8 +215,9 @@ impl Store {
         save(&self.state_file(id), state)
     }
 
-    pub(super) fn save_certificate(&self, id: &str, text: &str) -> Result<(), Failure> {
-        replace(&certificate(&self.0, id), text.as_bytes())
+    /// Write a new certificate, beside the one that is there.
+    pub(super) fn certificate(&self, id: &str, text: &str) -> Result<Unfinished, Failure> {
+        Unfinished::write(certificate(&self.0, id), text.as_bytes())
     }
 
     pub(super) fn save_status(&self, status: &impl Serialize) -> Result<(), Failure> {
@@ -202,33 +228,69 @@ impl Store {
 fn save(path: &Path, value: &impl Serialize) -> Result<(), Failure> {
     let text = serde_json::to_vec_pretty(value)
         .map_err(|_| Failure::new(format!("{}: cannot be written", path.display())))?;
-    replace(path, &text)
+    Unfinished::write(path.to_owned(), &text)?.finish()
 }
 
-/// Write a file under another name and rename it, so that nobody ever sees a
-/// part of it.
-fn replace(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
-    let write = || {
+/// A file under another name, so that nobody ever sees a part of it. It is removed again
+/// if it does not get its own name.
+#[derive(Debug)]
+pub(super) struct Unfinished {
+    path: PathBuf,
+    /// Absent after it has its own name.
+    new: Option<PathBuf>,
+}
+
+impl Unfinished {
+    fn write(path: PathBuf, bytes: &[u8]) -> Result<Self, Failure> {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let new = path.with_file_name(format!(".{name}.new"));
         // Left over from a crash. A new file is the only one whose mode is sure.
         match fs::remove_file(&new) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(failed(&path, &error));
+            }
             _ => {}
         }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&new)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&new, path)?;
-        // The new name has to survive a power cut too.
-        path.parent()
-            .map_or(Ok(()), |folder| File::open(folder)?.sync_all())
-    };
-    write().map_err(|error| failed(path, &error))
+        let write = || {
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&new)?;
+            file.write_all(bytes)?;
+            file.sync_all()
+        };
+        let written = write().map_err(|error| failed(&path, &error));
+        let file = Self {
+            path,
+            new: Some(new),
+        };
+        written.map(|()| file)
+    }
+
+    /// Replace the file that is there.
+    pub(super) fn finish(mut self) -> Result<(), Failure> {
+        let mut rename = || {
+            if let Some(new) = &self.new {
+                fs::rename(new, &self.path)?;
+            }
+            self.new = None;
+            // The new name has to survive a power cut too.
+            let folder = self.path.parent();
+            folder.map_or(Ok(()), |folder| File::open(folder)?.sync_all())
+        };
+        let renamed = rename();
+        renamed.map_err(|error| failed(&self.path, &error))
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if let Some(new) = &self.new {
+            // The next file with this name tries it again.
+            let _ = fs::remove_file(new);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -265,7 +327,7 @@ mod tests {
         store.save_state("shop", &state).unwrap();
         let old: State = serde_json::from_reader(old).unwrap();
         assert_eq!((old, store.state("shop")), (State::default(), state));
-        store.save_certificate("shop", "x").unwrap();
+        store.certificate("shop", "x").unwrap().finish().unwrap();
 
         assert_eq!(mode(&root), 0o700);
         for name in [ACCOUNTS, SITES] {
@@ -277,6 +339,16 @@ mod tests {
             }
         }
         assert_eq!(fs::read_dir(root.join(ACCOUNTS)).unwrap().count(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_replaced_leaves_nothing_behind() {
+        let root = folder("unfinished");
+        let store = Store::open(&root).unwrap();
+        fs::create_dir(store.state_file("shop")).unwrap();
+        assert!(store.save_state("shop", &State::default()).is_err());
+        assert_eq!(fs::read_dir(root.join(SITES)).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
     }
 

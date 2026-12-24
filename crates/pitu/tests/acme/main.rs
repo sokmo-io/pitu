@@ -20,7 +20,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use authority::{Faults, LIFETIME};
+use authority::{Faults, LIFETIME, Order};
 use site::{SHOP, Setup, WWW};
 use support::{eventually, header, status};
 
@@ -280,6 +280,586 @@ fn a_failed_renewal_is_reported_while_there_is_time() {
         (&"valid".into(), &0.into())
     );
     assert_ne!(setup.secured(SHOP).unwrap().0, first);
+}
+
+#[test]
+fn a_certificate_is_used_when_the_note_about_it_cannot_be_saved() {
+    let setup = Setup::new("note");
+    setup.authority.faults(Faults {
+        hold: true,
+        ..Faults::default()
+    });
+    let _manager = setup.start();
+    eventually("both names are asked for", || {
+        setup.authority.count("/challenge/0/0") + setup.authority.count("/challenge/0/1") == 2
+    });
+    // Pitu writes the note under this name first.
+    fs::create_dir(setup.storage.join("sites/.shop.json.new")).unwrap();
+    setup.authority.faults(Faults::default());
+    let certificate = setup.storage.join("sites/shop.pem");
+    eventually("the certificate is saved", || certificate.exists());
+    setup.pause();
+    let found = setup.secured(SHOP).map(|_| ());
+    assert_eq!(found, Ok(()), "{:?}", setup.lines());
+}
+
+#[test]
+fn a_restart_remembers_the_names_that_were_refused() {
+    let setup = Setup::new("second-order");
+    let refused = |hold| Faults {
+        names: HashSet::from([WWW.to_owned()]),
+        hold,
+        ..Faults::default()
+    };
+    setup.authority.faults(refused(false));
+    let manager = setup.start();
+    eventually("the second order", || {
+        setup.authority.orders(|_| ()).len() == 2
+    });
+    // The issuer checks a name about a second later.
+    setup.authority.faults(refused(true));
+    eventually("the name is asked for", || {
+        setup.authority.count("/challenge/1/0") == 1
+    });
+    drop(manager);
+    setup.authority.faults(refused(false));
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    let names = setup.authority.orders(|order| order.names.clone());
+    assert_eq!(names, [vec![SHOP, WWW], vec![SHOP]]);
+}
+
+fn refused(silent: bool, busy: Option<u64>) -> Faults {
+    Faults {
+        names: HashSet::from([WWW.to_owned()]),
+        silent,
+        busy,
+        ..Faults::default()
+    }
+}
+
+/// Stop Pitu after an issuer refused one name, while it asks for the second order.
+fn stopped_before_the_second_order(test: &str) -> Setup {
+    let setup = Setup::new(test);
+    setup.authority.faults(refused(false, None));
+    let manager = setup.start();
+    eventually("the first order", || {
+        setup.authority.orders(|_| ()).len() == 1
+    });
+    setup.authority.faults(refused(true, None));
+    eventually("the second order is asked for", || {
+        setup.authority.count("/order") == 2
+    });
+    drop(manager);
+    setup
+}
+
+#[test]
+fn a_restart_before_the_second_order_remembers_the_names_too() {
+    let setup = stopped_before_the_second_order("before-second");
+    setup.authority.faults(refused(false, None));
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    let names = setup.authority.orders(|order| order.names.clone());
+    assert_eq!(names, [vec![SHOP, WWW], vec![SHOP]]);
+    let shop = setup.status_of("shop");
+    assert_eq!(shop["missing"], serde_json::json!([WWW]));
+    assert_eq!(shop["error"], format!("{WWW}: Nobody?answers."));
+}
+
+#[test]
+fn another_issuer_is_asked_for_all_names() {
+    let setup = stopped_before_the_second_order("other-names");
+    let other = authority::Authority::start("other-names-new", &setup.clock);
+    other.check_at(setup.proxy.address);
+    setup.set_issuer(&other.url, &other.file);
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    assert_eq!(other.orders(|order| order.names.clone()), [[SHOP, WWW]]);
+}
+
+#[test]
+fn a_restart_does_not_blame_another_issuer_for_a_refused_name() {
+    let setup = stopped_before_the_second_order("other-blamed");
+    let other = authority::Authority::start("other-blamed-new", &setup.clock);
+    other.check_at(setup.proxy.address);
+    other.faults(Faults {
+        hold: true,
+        ..Faults::default()
+    });
+    setup.set_issuer(&other.url, &other.file);
+    let manager = setup.start();
+    eventually("the order of the other issuer", || {
+        other.count("/challenge/0/0") + other.count("/challenge/0/1") == 2
+    });
+    let blocked = setup.storage.join("sites/.shop.json.new");
+    fs::create_dir(&blocked).unwrap();
+    other.faults(Faults::default());
+    eventually("a certificate", || other.count("/cert/0") == 1);
+    setup.wait_until_issued(1);
+    drop(manager);
+    fs::remove_dir(&blocked).unwrap();
+    let _manager = setup.start();
+    setup.pause();
+    let shop = setup.status_of("shop");
+    assert_eq!(shop["state"], "valid");
+    assert_eq!(shop["error"], serde_json::Value::Null);
+}
+
+#[test]
+fn another_issuer_does_not_wait_for_refused_names() {
+    let setup = Setup::new("other-refused");
+    setup.authority.faults(Faults {
+        names: HashSet::from([WWW.to_owned()]),
+        ..Faults::default()
+    });
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    let other = authority::Authority::start("other-refused-new", &setup.clock);
+    other.check_at(setup.proxy.address);
+    setup.set_issuer(&other.url, &other.file);
+    setup.wait_until_issued(2);
+    assert_eq!(other.orders(|order| order.names.clone()), [[SHOP, WWW]]);
+}
+
+/// An issuer can let a certificate begin long before it was made.
+#[test]
+fn a_restart_does_not_renew_a_new_certificate_with_an_old_date() {
+    let setup = Setup::new("used-old");
+    let now = setup.clock.now();
+    let faults = |hold| Faults {
+        hold,
+        dates: Some([now - 2 * DAY, now - 2 * DAY + LIFETIME]),
+        ..Faults::default()
+    };
+    setup.authority.faults(faults(true));
+    setup.authority.state.lock().unwrap().window = Some((now - 60, now - 30));
+    let manager = setup.start();
+    eventually("the order", || {
+        setup.authority.count("/challenge/0/0") + setup.authority.count("/challenge/0/1") == 2
+    });
+    let blocked = setup.storage.join("sites/.shop.json.new");
+    fs::create_dir(&blocked).unwrap();
+    setup.authority.faults(faults(false));
+    eventually("a certificate", || setup.secured(SHOP).is_ok());
+    setup.pause();
+    drop(manager);
+    fs::remove_dir(&blocked).unwrap();
+    let _manager = setup.start();
+    setup.forward(5 * HOUR);
+    setup.pause();
+    assert_eq!(setup.authority.count("/order"), 1);
+    setup.forward(HOUR + 60);
+    eventually("the renewal", || setup.authority.count("/order") == 2);
+}
+
+#[test]
+fn an_attempt_after_a_failure_asks_for_all_names() {
+    let setup = stopped_before_the_second_order("failed-names");
+    setup.authority.faults(refused(false, Some(60)));
+    let _manager = setup.start();
+    setup.wait_for_line("there is no certificate yet: ");
+    setup.authority.faults(Faults::default());
+    setup.forward(HOUR);
+    setup.wait_for_certificates(1);
+    let names = setup.authority.orders(|order| order.names.clone());
+    assert_eq!(names, [[SHOP, WWW], [SHOP, WWW]]);
+}
+
+#[test]
+fn an_attempt_after_one_without_a_good_name_asks_for_all_names() {
+    let setup = Setup::new("no-good-name");
+    // The issuer finds the second fault only after the first name is gone.
+    setup.authority.faults(refused(false, None));
+    let _manager = setup.start();
+    eventually("the second order", || {
+        setup.authority.orders(|_| ()).len() == 2
+    });
+    setup.authority.faults(Faults {
+        names: HashSet::from([SHOP.to_owned()]),
+        ..Faults::default()
+    });
+    setup.wait_for_line("there is no certificate yet: ");
+    setup.authority.faults(Faults::default());
+    setup.forward(HOUR);
+    setup.wait_for_certificates(1);
+    let names = setup.authority.orders(|order| order.names.clone());
+    assert_eq!(names, [vec![SHOP, WWW], vec![SHOP], vec![SHOP, WWW]]);
+}
+
+/// Restart after this many requests to the issuer, which refuses one of two names.
+/// Returns how many orders there were then, or nothing if the certificate was there.
+fn restart_after(requests: usize) -> Option<usize> {
+    let setup = Setup::new(&format!("step-{requests}"));
+    setup.authority.faults(Faults {
+        names: HashSet::from([WWW.to_owned()]),
+        ..Faults::default()
+    });
+    let manager = setup.start();
+    let state = || setup.authority.state.lock().unwrap();
+    let finished = || {
+        setup
+            .lines()
+            .iter()
+            .any(|line| line.contains(": certificate"))
+    };
+    eventually("a request", || {
+        state().requests.len() >= requests || finished()
+    });
+    drop(manager);
+    // The issuer finishes what it had begun.
+    setup.pause();
+    let mut most = 2;
+    let begun;
+    {
+        let state = state();
+        begun = state.orders.len();
+        // Only the issuer knows of an order whose address was still on its way. A name
+        // that is refused after a restart gets a second chance, because the check can
+        // have begun while nobody was there to answer.
+        let unknown = state.requests.last().is_some_and(|last| last == "/order");
+        let first = state.orders.len() == 1;
+        let missed = state.orders.last().is_some_and(Order::is_checked_soon);
+        most += usize::from(unknown || first || missed);
+    }
+    let reached = (!finished()).then_some(begun);
+    let _manager = setup.start();
+    eventually("a certificate", || setup.secured(SHOP).is_ok());
+    setup.pause();
+    let names = setup.authority.orders(|order| order.names.clone());
+    assert!(names.len() <= most, "after {requests} requests: {names:?}");
+    reached
+}
+
+#[test]
+fn a_restart_at_any_step_costs_no_order() {
+    let reached = std::thread::scope(|scope| {
+        let steps: Vec<_> = (1..=32)
+            .map(|step| scope.spawn(move || restart_after(step)))
+            .collect();
+        let steps = steps.into_iter().map(|step| step.join().unwrap());
+        steps.collect::<Vec<_>>()
+    });
+    // The steps go from before the first order to behind the second one.
+    for step in [Some(0), Some(1), Some(2), None] {
+        assert!(reached.contains(&step), "{reached:?}");
+    }
+}
+
+#[test]
+fn an_order_whose_certificate_is_in_use_is_not_the_next_renewal() {
+    let setup = Setup::new("used-order");
+    let manager = setup.start();
+    setup.wait_for_certificates(1);
+    setup.authority.faults(Faults {
+        hold: true,
+        ..Faults::default()
+    });
+    setup.forward(4 * DAY + 60);
+    eventually("the second order", || {
+        setup.authority.count("/challenge/1/0") + setup.authority.count("/challenge/1/1") == 2
+    });
+    // Pitu cannot note that this order is finished.
+    let blocked = setup.storage.join("sites/.shop.json.new");
+    fs::create_dir(&blocked).unwrap();
+    setup.authority.faults(Faults::default());
+    setup.wait_until_issued(2);
+    drop(manager);
+    fs::remove_dir(&blocked).unwrap();
+    let second = setup.secured(SHOP).unwrap().0;
+    let _manager = setup.start();
+    setup.pause();
+    assert_eq!(setup.authority.count("/order"), 2);
+    // The issuer forgets old orders, and Pitu does not need this one.
+    setup.authority.faults(Faults {
+        lost: Some(1),
+        ..Faults::default()
+    });
+    setup.forward(4 * DAY + 60);
+    setup.wait_until_issued(3);
+    assert_eq!(setup.authority.count("/order"), 3);
+    assert_ne!(setup.secured(SHOP).unwrap().0, second);
+}
+
+/// The certificate is in use, and Pitu stopped before it noted that and which name the
+/// issuer had refused.
+#[test]
+fn a_restart_finds_a_finished_order_and_its_refused_names() {
+    let setup = Setup::new("used-part");
+    setup.authority.faults(refused(false, None));
+    let manager = setup.start();
+    eventually("the second order", || {
+        setup.authority.count("/challenge/1/0") == 1
+    });
+    let blocked = setup.storage.join("sites/.shop.json.new");
+    fs::create_dir(&blocked).unwrap();
+    eventually("a certificate", || setup.secured(SHOP).is_ok());
+    setup.pause();
+    drop(manager);
+    fs::remove_dir(&blocked).unwrap();
+    let _manager = setup.start();
+    setup.pause();
+    assert_eq!(setup.authority.count("/order"), 2);
+    let shop = setup.status_of("shop");
+    assert_eq!(shop["missing"], serde_json::json!([WWW]));
+    assert_eq!(shop["error"], format!("{WWW}: Nobody?answers."));
+    // The name works now, and Pitu asks for it again about a day after the last time.
+    setup.authority.faults(Faults::default());
+    setup.forward(12 * HOUR);
+    setup.pause();
+    assert_eq!(setup.authority.count("/order"), 2);
+    setup.forward(2 * DAY);
+    eventually("both names", || setup.secured(WWW).is_ok());
+    assert_eq!(setup.authority.count("/order"), 3);
+}
+
+/// An issuer that checks a name while Pitu is away, and says so after it is back.
+#[test]
+fn a_check_that_a_restart_interrupted_costs_no_name() {
+    let setup = Setup::new("interrupted");
+    let manager = setup.start();
+    setup.wait_for_certificates(1);
+    setup.authority.faults(Faults {
+        hold: true,
+        ..Faults::default()
+    });
+    setup.forward(4 * DAY + 60);
+    eventually("both names are asked for", || {
+        setup.authority.count("/challenge/1/0") + setup.authority.count("/challenge/1/1") == 2
+    });
+    drop(manager);
+    setup.authority.faults(refused(false, None));
+    let _manager = setup.start();
+    eventually("the late result", || {
+        setup.authority.orders(Order::is_refused)[1]
+    });
+    setup.authority.faults(Faults::default());
+    eventually("the renewal", || setup.authority.count("/cert/2") == 1);
+    setup.pause();
+    let names = setup.authority.orders(|order| order.names.clone());
+    assert_eq!(names, [[SHOP, WWW]; 3]);
+    assert!(setup.secured(WWW).is_ok());
+}
+
+#[test]
+fn a_new_certificate_with_the_dates_of_the_last_one_is_used() {
+    let setup = Setup::new("same-dates");
+    let now = setup.clock.now();
+    let with = |names: &[&str]| Faults {
+        names: names.iter().map(|&name| name.to_owned()).collect(),
+        dates: Some([now - 10, now - 10 + LIFETIME]),
+        ..Faults::default()
+    };
+    setup.authority.faults(with(&[WWW]));
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    assert!(setup.secured(WWW).is_err());
+    setup.authority.faults(with(&[]));
+    setup.forward(2 * DAY);
+    eventually("the third order", || setup.authority.count("/cert/2") == 1);
+    eventually("both names", || setup.secured(WWW).is_ok());
+}
+
+/// From the end of a reload on, nothing comes from the issuer before it.
+#[test]
+fn a_reload_in_the_last_moment_stops_the_certificate_too() {
+    let reload_late = |number: usize| {
+        let setup = Setup::new(&format!("late-{number}"));
+        let other = authority::Authority::start(&format!("late-new-{number}"), &setup.clock);
+        other.faults(refused(true, None));
+        setup.authority.faults(Faults {
+            hold: true,
+            ..Faults::default()
+        });
+        let _manager = setup.start();
+        eventually("both names are asked for", || {
+            setup.authority.count("/challenge/0/0") + setup.authority.count("/challenge/0/1") == 2
+        });
+        setup.prepare_issuer(&other.url, &other.file);
+        let [file, unfinished] =
+            ["shop.pem", ".shop.pem.new"].map(|name| setup.storage.join("sites").join(name));
+        setup.authority.faults(Faults::default());
+        let start = std::time::Instant::now();
+        while !unfinished.exists() && !file.exists() {
+            assert!(start.elapsed().as_secs() < 20, "no certificate");
+            std::thread::yield_now();
+        }
+        setup.reload();
+        let before = fs::read(&file).ok();
+        setup.pause();
+        // Without the content, because it has a key.
+        assert!(fs::read(&file).ok() == before, "another file in {number}");
+        assert_eq!(setup.secured(SHOP).is_ok(), before.is_some(), "{number}");
+    };
+    std::thread::scope(|scope| {
+        for number in 0..8 {
+            scope.spawn(move || reload_late(number));
+        }
+    });
+}
+
+#[test]
+fn a_job_ends_when_a_reload_names_another_issuer() {
+    let setup = Setup::new("old-issuer");
+    let other = authority::Authority::start("new-issuer", &setup.clock);
+    other.check_at(setup.proxy.address);
+    setup.authority.faults(Faults {
+        hold: true,
+        ..Faults::default()
+    });
+    let _manager = setup.start();
+    eventually("both names are asked for", || {
+        setup.authority.count("/challenge/0/0") + setup.authority.count("/challenge/0/1") == 2
+    });
+    setup.set_issuer(&other.url, &other.file);
+    setup.authority.faults(Faults::default());
+    eventually("a certificate", || {
+        setup.authority.count("/cert/0") + other.count("/cert/0") > 0
+    });
+    let asked = [&setup.authority, &other].map(|issuer| issuer.count("/cert/0"));
+    assert_eq!(asked, [0, 1], "certificates of the old and the new issuer");
+    setup.wait_for_certificates(1);
+    assert!(setup.secured_by(&other.client, SHOP).is_ok());
+    // Nothing failed.
+    assert_eq!(setup.lines().len(), 1, "{:?}", setup.lines());
+}
+
+/// Pitu waits for the checks of its first order.
+fn waiting(test: &str) -> (Setup, pitu::acme::Manager) {
+    let setup = Setup::new(test);
+    setup.authority.faults(Faults {
+        hold: true,
+        ..Faults::default()
+    });
+    let manager = setup.start();
+    eventually("both names are asked for", || {
+        setup.authority.count("/challenge/0/0") + setup.authority.count("/challenge/0/1") == 2
+    });
+    (setup, manager)
+}
+
+#[test]
+fn a_job_goes_on_after_a_reload_that_leaves_it_alone() {
+    let (setup, _manager) = waiting("same");
+    setup.set_sites(1);
+    setup.reload();
+    setup.pause();
+    // A new job would start with that.
+    assert_eq!(setup.authority.count("/dir"), 1);
+    setup.authority.faults(Faults::default());
+    setup.wait_for_certificates(1);
+    assert_eq!(setup.authority.count("/order"), 1);
+}
+
+#[test]
+fn a_job_ends_when_a_reload_names_another_folder() {
+    let (setup, _manager) = waiting("old-folder");
+    let new = setup.storage.with_extension("new");
+    // Left over from an earlier run of the same test.
+    let _ = fs::remove_dir_all(&new);
+    setup.set_storage(&new);
+    setup.reload();
+    setup.authority.faults(Faults::default());
+    eventually("a certificate", || setup.secured(SHOP).is_ok());
+    setup.pause();
+    let has_one = [&setup.storage, &new].map(|folder| folder.join("sites/shop.pem").exists());
+    assert_eq!(has_one, [false, true], "in the old and the new folder");
+}
+
+#[test]
+fn a_job_ends_when_the_operator_brings_a_certificate() {
+    let (setup, _manager) = waiting("brought");
+    let client = setup.certificates.issue("shop", &[SHOP, WWW]);
+    setup.reload();
+    setup.authority.faults(Faults::default());
+    // Longer than between two looks at a check.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert_eq!(setup.authority.count("/finalize/0"), 0);
+    assert!(setup.secured_by(&client, SHOP).is_ok());
+}
+
+/// A folder from before keeps its mode. Its names are no secret, and its files are.
+#[test]
+fn a_folder_that_others_can_list_shows_them_no_file() {
+    let setup = Setup::new("listed");
+    fs::create_dir(&setup.storage).unwrap();
+    fs::set_permissions(&setup.storage, fs::Permissions::from_mode(0o755)).unwrap();
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    assert_eq!(mode(&setup.storage), 0o755);
+    for entry in fs::read_dir(&setup.storage).unwrap() {
+        let path = entry.unwrap().path();
+        assert_eq!(mode(&path) & 0o077, 0, "{}", path.display());
+    }
+}
+
+#[test]
+fn a_job_ends_when_a_reload_removes_the_table() {
+    let setup = Setup::new("no-table");
+    setup.authority.faults(Faults {
+        hold: true,
+        ..Faults::default()
+    });
+    let _manager = setup.start();
+    eventually("both names are asked for", || {
+        setup.authority.count("/challenge/0/0") + setup.authority.count("/challenge/0/1") == 2
+    });
+    setup.set_config(&setup.sites(1));
+    setup.reload();
+    // One request can be on its way.
+    setup.pause();
+    let requests = || setup.authority.state.lock().unwrap().requests.len();
+    let before = requests();
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    assert_eq!(requests() - before, 0, "requests after the reload");
+    assert_eq!(setup.lines(), [""; 0]);
+    // With the table again, the open order goes on.
+    setup.authority.faults(Faults::default());
+    setup.set_sites(1);
+    setup.reload();
+    setup.wait_for_certificates(1);
+    assert_eq!(setup.authority.count("/order"), 1);
+}
+
+#[test]
+fn a_refused_name_does_not_hide_an_early_renewal() {
+    let setup = Setup::new("early-refused");
+    let now = setup.clock.now();
+    setup.authority.state.lock().unwrap().window = Some((now + 3 * DAY, now + 3 * DAY + 60));
+    setup.authority.faults(Faults {
+        names: HashSet::from([WWW.to_owned()]),
+        ..Faults::default()
+    });
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    // The issuer has to revoke the certificate.
+    setup.authority.state.lock().unwrap().window = Some((now - 60, now - 30));
+    setup.forward(HOUR + 60);
+    eventually("the new window is known", || {
+        setup.status_of("shop")["renew_at"].as_u64().unwrap() < now
+    });
+    // Two certificates are at least this far apart.
+    let next = setup.status_of("shop")["next_attempt_at"].as_u64().unwrap();
+    assert!((now + 6 * HOUR..now + 6 * HOUR + 60).contains(&next));
+    setup.forward(5 * HOUR);
+    setup.wait_until_issued(2);
+}
+
+#[test]
+fn a_status_file_that_cannot_be_written_stops_no_order() {
+    let setup = Setup::new("status-folder");
+    fs::create_dir_all(setup.storage.join("status.json")).unwrap();
+    fs::set_permissions(&setup.storage, fs::Permissions::from_mode(0o700)).unwrap();
+    let _manager = setup.start();
+    setup.wait_for_line("The status of the certificates cannot be written: ");
+    eventually("a certificate", || setup.secured(SHOP).is_ok());
+    assert!(!setup.storage.join(".status.json.new").exists());
+    // Once, and not every time that Pitu looks at the sites.
+    let about = |line: &&String| line.contains("status.json");
+    assert_eq!(setup.lines().iter().filter(about).count(), 1);
+    fs::remove_dir(setup.storage.join("status.json")).unwrap();
+    setup.forward(60);
+    eventually("the status", || setup.status_of("shop")["state"] == "valid");
 }
 
 #[test]

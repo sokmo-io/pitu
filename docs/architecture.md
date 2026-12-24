@@ -20,7 +20,7 @@ The client [`pitu-http`](rfcs/0003-pitu-http.md) is the default, because it is [
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
 request checks, a router, header rules for the proxy, limits on time and size,
-atomic reload, in-memory metrics and an experimental [server](../crates/pitu/src/server.rs) for
+atomic reload and an experimental [server](../crates/pitu/src/server.rs) for
 development. It speaks HTTP/1.1 and HTTP/2, has [TLS](#tls-and-http2) with certificates from disk
 or [from an issuer](#automatic-certificates), and runs [one runtime for each core](#cores).
 The rest of this document describes the intended server. It uses hyper and rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
@@ -259,7 +259,15 @@ lookup and without a lock.
 
 - **One order.** Pitu makes a new key for each certificate, asks for an order, answers a
   check for each name, and downloads the chain. It writes each step to disk before the
-  next one, so a restart goes on with the open order in place of a new one.
+  next one, so a restart goes on with the open order in place of a new one, and
+  remembers the names that the issuer refused before it. The note that an order is finished
+  comes last. If it is missing, the key of the certificate in use shows which order that was.
+- **A check that a restart interrupted.** The issuer can have looked while nobody was there
+  to answer. So a name that fails in an order from before a restart gets one new order
+  before Pitu goes on without it.
+- **A reload at the same time.** The last look at the configuration and the change of the
+  file happen while no reload can. After a reload, nothing from the issuer before it
+  replaces a certificate.
 - **The answer to a check.** The issuer asks for
   `/.well-known/acme-challenge/<token>` over plain HTTP. `proxy::decide` answers only if
   Pitu waits for that token and name, before redirects and later rules. The path is never
@@ -275,7 +283,7 @@ lookup and without a lock.
   lifetime apart, at most six hours, whatever the clock or the issuer says. If the issuer
   is busy, all sites wait. A renewal names the certificate that it replaces, which Let's
   Encrypt does not count.
-- **Files.** The folders have mode `0700` and the files `0600`. Each is written under
+- **Files.** Pitu creates folders with mode `0700` and files with `0600`. Each is written under
   another name, flushed and renamed. The names come from the `id` of a site and a hash of
   the directory address, and never from an answer.
 
@@ -450,6 +458,9 @@ The agent must persist a successful release's port so a restart uses the
 same upstream.
 
 ## Metrics
+
+The server does not count anything yet
+([#19](https://github.com/sokmo-io/pitu/issues/19)). Only the types are there.
 
 Each [`SiteMetrics`](../crates/pitu/src/metrics.rs) instance covers one site
 for one observation period. The primary name identifies the site. Aliases
