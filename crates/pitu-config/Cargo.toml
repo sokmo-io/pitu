@@ -10,6 +10,7 @@ authors.workspace = true
 description = "TOML configuration schema and validation for Pitu and the Sokmo agent"
 
 [dependencies]
+libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 

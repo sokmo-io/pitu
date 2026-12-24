@@ -10,8 +10,10 @@ mod limits;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Read};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -22,6 +24,9 @@ use limits::{conflict, out_of_range, port, takes_in};
 pub use acme::Acme;
 pub use error::{ConfigError, LoadError, Location};
 pub use limits::{ApplicationClient, Limits, Server, VisitorEngine};
+
+/// Far more than a configuration needs. This only keeps a wrong file out of memory.
+const MOST_MIB: u64 = 16;
 
 /// One complete configuration revision.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -86,22 +91,35 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be read or its content is invalid.
+    /// Returns an error if this is not a plain file of at most 16 MiB, if it cannot be
+    /// read or if its content is invalid.
     pub fn load(path: &Path) -> Result<Self, LoadError> {
-        Self::load_from(path, None)
+        Self::load_from(path, false, None)
     }
 
     /// The same for a server that listens on `open`, whatever addresses the file has.
     ///
     /// # Errors
     ///
-    /// Returns an error if the file cannot be read or its content is invalid.
+    /// Returns an error if this is not a plain file of at most 16 MiB, if it cannot be
+    /// read or if its content is invalid.
     pub fn load_for(path: &Path, open: &[SocketAddr]) -> Result<Self, LoadError> {
-        Self::load_from(path, Some(open))
+        Self::load_from(path, false, Some(open))
     }
 
-    fn load_from(path: &Path, open: Option<&[SocketAddr]>) -> Result<Self, LoadError> {
-        let input = fs::read_to_string(path).map_err(|error| LoadError::read(path, error))?;
+    /// The same as [`Config::load`], but the text can also come from a pipe such as
+    /// `/dev/stdin`. This waits for whoever writes to it, so a server must not use it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if there are more than 16 MiB, if they cannot be read or if the
+    /// content is invalid.
+    pub fn load_or_wait(path: &Path) -> Result<Self, LoadError> {
+        Self::load_from(path, true, None)
+    }
+
+    fn load_from(path: &Path, pipes: bool, open: Option<&[SocketAddr]>) -> Result<Self, LoadError> {
+        let input = read(path, pipes).map_err(|error| LoadError::read(path, error))?;
         Self::parse_for(&input, open).map_err(|error| LoadError::config(path, error))
     }
 
@@ -292,6 +310,41 @@ pub fn check_overlap(http: &[SocketAddr], https: &[SocketAddr]) -> Result<(), Co
     }
 }
 
+/// Open a file for reading, but never wait for the other end of a pipe. Look at what was
+/// opened before you read from it, because another file can take the name at any time.
+///
+/// # Errors
+///
+/// Returns the error of the system.
+pub fn open_without_waiting(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    // This changes nothing for a plain file.
+    options.read(true).custom_flags(libc::O_NONBLOCK).open(path)
+}
+
+fn read(path: &Path, pipes: bool) -> io::Result<String> {
+    let file = if pipes {
+        File::open(path)?
+    } else {
+        let file = open_without_waiting(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "this is not a file",
+            ));
+        }
+        file
+    };
+    let most = MOST_MIB * 1024 * 1024;
+    let mut bytes = Vec::new();
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    let invalid = |problem: String| io::Error::new(ErrorKind::InvalidData, problem);
+    if u64::try_from(bytes.len()).map_or(true, |length| length > most) {
+        return Err(invalid(format!("the file is larger than {MOST_MIB} MiB")));
+    }
+    String::from_utf8(bytes).map_err(|_| invalid("the file is not valid UTF-8".into()))
+}
+
 /// A validation error and the key that caused it.
 struct Invalid {
     key: Key,
@@ -379,6 +432,8 @@ fn valid_host(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -649,6 +704,33 @@ mod tests {
         let error = Config::load(Path::new("Cargo.toml")).unwrap_err();
         assert!(error.to_string().starts_with("Cargo.toml:"), "{error}");
         assert!(error.to_string().contains("`sites`"), "{error}");
+    }
+
+    #[test]
+    fn only_a_plain_file_of_a_limited_size_is_loaded() {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        let folder = std::env::temp_dir().join(format!("pitu-config-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("size.toml");
+        let site = "[[sites]]\nhost = 'example.com'\nport = 8001\n";
+        for (length, accepted) in [(LIMIT, true), (LIMIT + 1, false)] {
+            // A comment fills the rest.
+            let text = format!("{site}#{}", " ".repeat(length - site.len() - 1));
+            fs::write(&path, text).unwrap();
+            let result = Config::load(&path).map_err(|error| error.to_string());
+            assert_eq!(result.is_ok(), accepted, "{length}");
+            if let Err(error) = result {
+                assert!(
+                    error.ends_with(": the file is larger than 16 MiB"),
+                    "{error}"
+                );
+            }
+        }
+        for path in [&*folder, Path::new("/dev/null")] {
+            let error = Config::load(path).unwrap_err().to_string();
+            assert_eq!(error, format!("{}: this is not a file", path.display()));
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

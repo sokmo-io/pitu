@@ -211,6 +211,63 @@ fn a_mistake_in_the_file_changes_nothing() {
 }
 
 #[test]
+fn a_pipe_as_the_file_does_not_hold_pitu_up() {
+    let app = App::echo("");
+    let mut pitu = Pitu::start("pipe.toml", app.port);
+    let pipe = file("pipe");
+    let _ = fs::remove_file(&pipe);
+    let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(made.success());
+    fs::rename(&pipe, &pitu.config).unwrap();
+    pitu.signal("-HUP");
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(Wire::open(pitu.address).ask(get("/")).0, 200);
+    pitu.signal("-TERM");
+    let start = Instant::now();
+    while pitu.process.try_wait().unwrap().is_none() {
+        let time = start.elapsed();
+        assert!(time < Duration::from_secs(5), "it still runs after SIGTERM");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let message = pitu.message();
+    assert!(message.ends_with("pipe.toml: this is not a file"), "{message}");
+    assert_eq!(pitu.message(), "Keeping the previous configuration");
+}
+
+#[test]
+fn a_redirect_follows_the_order_of_the_addresses_after_a_reload() {
+    let app = App::echo("");
+    let [plain, first, second] = [(); 3].map(|()| free_port());
+    let revision = |ports: [u16; 2]| {
+        let [one, two] = ports.map(|port| format!("'127.0.0.1:{port}'"));
+        let server = format!("[server]\nhttp = ['127.0.0.1:{plain}']\nhttps = [{one}, {two}]\n");
+        server + &revision(app.port)
+    };
+    let certificates = Certificates::new("order");
+    certificates.issue("example.com", &["example.com"]);
+    let config = file("order.toml");
+    write(&config, &revision([first, second]));
+    let mut command = Command::new(BINARY);
+    command.arg("--serve").arg(&config);
+    command.arg("--certificates").arg(certificates.path());
+    let mut pitu = Pitu::launch(&mut command, config);
+    for _ in 0..2 {
+        assert!(pitu.message().starts_with("Listening on https://"));
+    }
+    let address = pitu.address;
+    let location = || {
+        let mut client = Wire::open(address);
+        client.send(get("/"));
+        let head = client.head().unwrap();
+        header(&head, "location").map(str::to_owned)
+    };
+    let expected = |port| Some(format!("https://example.com:{port}/"));
+    assert_eq!(location(), expected(first));
+    assert!(pitu.reload(&revision([second, first])).ends_with(": reloaded"));
+    assert_eq!(location(), expected(second));
+}
+
+#[test]
 fn termination_lets_an_open_request_finish() {
     for signal in ["-TERM", "-INT"] {
         let (release, released) = channel::<()>();

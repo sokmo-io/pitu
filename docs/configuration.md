@@ -171,7 +171,7 @@ A problem with one site never stops the others. Pitu says what is wrong, and nev
 Site shop has no HTTPS: /var/lib/pitu/certs/shop.key: other users can use this key (mode 0644). Set the mode to 0600, and replace the key if someone else may have read it
 ```
 
-**From HTTP to HTTPS.** As soon as a name has a certificate, plain HTTP for it answers 308 to the same address with `https`. A name without one still works over plain HTTP. So a new site works before its first certificate, and an expired certificate does not switch the site back to plain HTTP. The address has the port of the first `https` address, unless that is 443.
+**From HTTP to HTTPS.** As soon as a name has a certificate, plain HTTP for it answers 308 to the same address with `https`. A name without one still works over plain HTTP. So a new site works before its first certificate, and an expired certificate does not switch the site back to plain HTTP. The redirect goes to port 443 if Pitu listens on it, or else to the port of the first address in `https`. After a reload, the order in the new file counts.
 
 If something in front of Pitu ends TLS and asks Pitu over plain HTTP, this redirect goes around in circles. Let it use HTTPS to Pitu until [trusted proxies](https://github.com/sokmo-io/pitu/issues/16) work.
 
@@ -257,6 +257,8 @@ A site with your own files is not in this list.
 ```sh
 pitu --check pitu.toml
 ```
+
+The file can also be a pipe such as `/dev/stdin`, but only for the check. A server reads the file again with each reload, so it needs a plain file. In both cases it has at most 16 MiB.
 
 Pitu reports the first problem with its line and column:
 

@@ -2,6 +2,7 @@
 //!
 //! Only the port comes from the site. The request cannot select an address.
 
+use std::borrow::Cow;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
 
@@ -72,7 +73,8 @@ pub fn decide<'a>(
     }
     let host = match route {
         Route::Proxy(_) => authority.host(),
-        Route::Redirect(primary) => primary,
+        // In small letters, as in the certificates. Only a file with others pays for it.
+        Route::Redirect(primary) => &small(primary),
     };
     // A site without a certificate stays on HTTP, where the issuer can reach it.
     let secure = https
@@ -93,7 +95,15 @@ pub fn decide<'a>(
             }
             Ok(Action::Proxy(site))
         }
-        Route::Redirect(primary) => location(peer.scheme(), primary, authority.port(), request),
+        Route::Redirect(_) => location(peer.scheme(), host, authority.port(), request),
+    }
+}
+
+fn small(name: &str) -> Cow<'_, str> {
+    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(name)
     }
 }
 

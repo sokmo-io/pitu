@@ -1,6 +1,7 @@
 //! Exercise the installed command's output and exit codes.
 
-use std::process::{Command, Output};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 
 fn run(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pitu"))
@@ -83,6 +84,47 @@ fn the_check_looks_at_the_authority_of_a_test_issuer() {
             format!("No certificate can be requested: directory_ca: {folder}/{name}: {reason}\n");
         assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
     }
+}
+
+/// Give the command a text on its standard input, and wait until it ends.
+fn run_with(args: &[&str], input: &str) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_pitu"));
+    let command = command.args(args).stdin(Stdio::piped());
+    let command = command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut process = command.spawn().unwrap();
+    // It can end without reading, which closes the pipe.
+    let _ = process.stdin.take().unwrap().write_all(input.as_bytes());
+    process.wait_with_output().unwrap()
+}
+
+#[test]
+fn only_the_check_reads_a_pipe() {
+    let site = "[[sites]]\nhost = 'example.com'\nport = 8001\n";
+    let output = run_with(&["--check", "/dev/stdin"], site);
+    assert!(output.status.success(), "{output:?}");
+    let output = run_with(
+        &["--check", "/dev/stdin"],
+        "[[sites]]\nhost = 'a b'\nport = 1\n",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("/dev/stdin:2:8: Site 1"), "{error}");
+    // A server reads its file again later, when nobody writes any more.
+    let output = run_with(&["--serve", "/dev/stdin", "--listen", "192.0.2.1:1"], site);
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(error, "/dev/stdin: this is not a file\n");
+}
+
+#[test]
+fn a_pipe_is_read_up_to_a_limit() {
+    let output = run_with(
+        &["--check", "/dev/stdin"],
+        &" ".repeat(16 * 1024 * 1024 + 1),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(error, "/dev/stdin: the file is larger than 16 MiB\n");
 }
 
 #[test]

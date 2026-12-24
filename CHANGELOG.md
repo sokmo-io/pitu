@@ -70,6 +70,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `pitu --check` refuses two addresses of which one receives the connections for the other, such as `[::]:80` and `127.0.0.1:80`. Before, it called the file valid and Pitu could not start with it on Linux ([#142](https://github.com/sokmo-io/pitu/issues/142)).
 - The check reports a `directory_ca` that cannot be used.
 - An `id` has at most 245 characters. Pitu could not save a certificate for a longer one.
+- A pipe in place of the configuration file no longer holds up a reload, the renewal of certificates and the end of Pitu. A server reads only a plain file of at most 16 MiB, and `--check` still reads a pipe ([#130](https://github.com/sokmo-io/pitu/issues/130)).
+- The redirect to HTTPS follows the order of the addresses in `https` after a reload. Port 443 still comes first, wherever it is in the list, and the guide says so now.
+- A visitor of `www.example.com` needs one redirect and not two when `host` has capital letters.
 
 ### Docs
 

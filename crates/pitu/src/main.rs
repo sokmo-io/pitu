@@ -138,7 +138,8 @@ fn print(text: &str) -> Result<(), Error> {
 
 /// A certificate that cannot be used is no error, because the other sites work.
 fn check(path: &Path, options: &Options) -> Result<(), Error> {
-    let config = Config::load(path)?;
+    // This command ends, so it can wait for a pipe.
+    let config = Config::load_or_wait(path)?;
     println!("{}: configuration is valid", path.display());
     let (_, problems) = options.folder()?.load(&config, &Certificates::default());
     report_problems(&problems);

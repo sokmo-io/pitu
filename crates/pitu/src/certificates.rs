@@ -11,7 +11,7 @@
 //! can quote a line, so they are never passed on.
 
 use std::fmt;
-use std::fs::{self, File, Metadata};
+use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ use rustls::sign::CertifiedKey;
 use rustls::{Error, InconsistentKeys, RootCertStore};
 
 use crate::acme;
-use crate::config::{Config, Site};
+use crate::config::{Config, Site, open_without_waiting};
 use crate::tls::{Certificate, Certificates, Handshakes, Names};
 use crate::x509::Facts;
 
@@ -270,21 +270,15 @@ impl Folder {
 /// Read a small file. A private one must not be open to other users.
 pub(crate) fn read(path: &Path, private: bool) -> Result<Vec<u8>, Fault> {
     let unreadable = |error: io::Error| Fault::Unreadable(error.kind());
-    let check = |metadata: Metadata| {
-        let mode = metadata.permissions().mode() & 0o777;
-        if !metadata.is_file() {
-            Err(Fault::NotAFile)
-        } else if private && mode & 0o077 != 0 {
-            Err(Fault::OpenToOthers(mode))
-        } else {
-            Ok(())
-        }
-    };
-    // Opening a pipe would wait for its other end, so look at it first.
-    check(fs::metadata(path).map_err(unreadable)?)?;
-    let file = File::open(path).map_err(unreadable)?;
-    // The name can belong to another file by now.
-    check(file.metadata().map_err(unreadable)?)?;
+    let file = open_without_waiting(path).map_err(unreadable)?;
+    let metadata = file.metadata().map_err(unreadable)?;
+    let mode = metadata.permissions().mode() & 0o777;
+    if !metadata.is_file() {
+        return Err(Fault::NotAFile);
+    }
+    if private && mode & 0o077 != 0 {
+        return Err(Fault::OpenToOthers(mode));
+    }
     let mut bytes = Vec::new();
     let mut start = file.take(MOST_BYTES + 1);
     start.read_to_end(&mut bytes).map_err(unreadable)?;

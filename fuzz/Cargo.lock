@@ -378,6 +378,7 @@ dependencies = [
 name = "pitu-config"
 version = "0.0.2"
 dependencies = [
+ "libc",
  "serde",
  "toml",
 ]

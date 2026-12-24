@@ -1,10 +1,13 @@
 //! Replace the configuration while other threads use it.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{TryRecvError, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
+use pitu::certificates::Folder;
 use pitu::config::Config;
 use pitu::live::Live;
 use pitu::routing::{Route, Router};
@@ -64,6 +67,74 @@ fn a_failed_reload_keeps_the_old_revision_and_says_why() {
     let missing = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("no-such-file.toml");
     assert!(live.reload(&missing).is_err());
     assert_eq!(port(&live.current(), "shop.example.com"), 8001);
+}
+
+#[test]
+fn a_pipe_does_not_hold_up_a_reload() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pipe.toml");
+    let _ = fs::remove_file(&path);
+    let made = std::process::Command::new("mkfifo").arg(&path).status();
+    assert!(made.unwrap().success());
+    let live = live(8001);
+    let (tell, told) = channel();
+    // Nobody writes to the pipe, so this thread can wait forever.
+    thread::spawn(move || tell.send(live.reload(&path).is_err()));
+    let refused = told.recv_timeout(Duration::from_secs(5));
+    assert_eq!(refused, Ok(true), "the reload still waits");
+}
+
+/// Call `read` again and again, and meanwhile put another file in the place of `path`,
+/// each second time a pipe to which nobody writes. Reading must never wait for it.
+fn swap_with_a_pipe(path: &Path, read: impl Fn() + Send + 'static) {
+    let [plain, pipe, next] = ["plain", "pipe", "next"].map(|name| path.with_extension(name));
+    let _ = fs::remove_file(&pipe);
+    fs::copy(path, &plain).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let (stop, stopped) = channel::<()>();
+    let (tell, told) = channel();
+    thread::spawn(move || {
+        while stopped.try_recv() == Err(TryRecvError::Empty) {
+            read();
+        }
+        tell.send(())
+    });
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        for file in [&pipe, &plain] {
+            let _ = fs::remove_file(&next);
+            fs::hard_link(file, &next).unwrap();
+            fs::rename(&next, path).unwrap();
+        }
+    }
+    drop(stop);
+    let ended = told.recv_timeout(Duration::from_secs(5));
+    assert_eq!(ended, Ok(()), "it still waits for the pipe");
+}
+
+#[test]
+fn a_pipe_that_appears_at_any_time_does_not_hold_up_a_reload() {
+    let path = file("swapped.toml", revision(8001));
+    let live = live(8001);
+    let reloaded = path.clone();
+    swap_with_a_pipe(&path, move || {
+        let _ = live.reload(&reloaded);
+    });
+}
+
+#[test]
+fn a_pipe_in_place_of_a_certificate_does_not_hold_up_a_reload() {
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("swapped");
+    fs::create_dir_all(&folder).unwrap();
+    let certificate = folder.join("example.com.crt");
+    // No certificate, because only the reading counts here.
+    fs::write(&certificate, "").unwrap();
+    let path = file("swapped-certificate.toml", revision(8001));
+    let config = Config::load(&path).unwrap();
+    let (live, _) = Live::with_certificates(config, Folder::new(folder).unwrap()).unwrap();
+    swap_with_a_pipe(&certificate, move || {
+        live.reload(&path).unwrap();
+    });
 }
 
 #[test]
