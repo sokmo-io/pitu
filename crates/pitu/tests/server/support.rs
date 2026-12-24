@@ -473,20 +473,28 @@ impl Proxy {
         let start = Instant::now();
         loop {
             let on_cores: usize = load.cores.iter().map(|core| core.count()).sum();
-            let left = [
-                ("connections", load.connections.count()),
-                ("requests", load.requests.count()),
-                ("connections on cores", on_cores),
-                ("waiting", load.waiting.count()),
+            // What is counted, how many there are, and how many may stay.
+            let counters = [
+                ("connections", load.connections.count(), 0),
+                ("requests", load.requests.count(), 0),
+                ("connections on cores", on_cores, 0),
+                ("waiting", load.waiting.count(), 0),
                 (
                     "connections to applications",
-                    load.upstreams.count().saturating_sub(unused),
+                    load.upstreams.count(),
+                    unused,
                 ),
             ];
-            if left.iter().all(|(_, count)| *count == 0) {
+            let left: Vec<_> = counters
+                .iter()
+                .filter(|(_, count, may_stay)| count > may_stay)
+                .map(|(what, count, may_stay)| format!("{count} {what}, {may_stay} may stay"))
+                .collect();
+            if left.is_empty() {
                 return;
             }
-            assert!(start.elapsed() < PATIENCE, "never given back: {left:?}");
+            let left = left.join("; ");
+            assert!(start.elapsed() < PATIENCE, "never given back: {left}");
             thread::sleep(Duration::from_millis(5));
         }
     }
