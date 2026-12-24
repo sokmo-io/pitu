@@ -102,8 +102,9 @@ They work at three places:
 - **The way to the application** has a limit to connect, to take the request and to
   start its answer.
 
-When the application refuses the connection, the request waits and Pitu tries
-again every 250 ms, spread so that waiting requests do not all return at once. Pitu hands over a request only on a connection that stands.
+When the application refuses the connection, or the server has no free local port
+for it, the request waits and Pitu tries again every 250 ms, spread so that
+waiting requests do not all return at once. Pitu hands over a request only on a connection that stands.
 
 The decisions are [pure functions](../crates/pitu/src/limits.rs) that get the time
 as an argument. Every slot belongs to a [guard](../crates/pitu/src/load.rs) that
