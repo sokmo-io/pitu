@@ -40,6 +40,8 @@ struct Visitor {
     parts: VecDeque<Part>,
     /// Then this part again and again.
     endless: Option<&'static [u8]>,
+    /// The body knows its end without another look, also right after an error.
+    foresees: bool,
     taken: Arc<AtomicUsize>,
 }
 
@@ -79,6 +81,10 @@ impl Body for Visitor {
             }
         };
         Poll::Ready(Some(Ok(frame)))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.foresees && self.parts.is_empty()
     }
 }
 
@@ -176,20 +182,25 @@ fn a_body_that_breaks_never_looks_complete() {
             "transfer-encoding: chunked\r\n\r\n2\r\nab\r\n",
         ),
     ] {
-        let wire = Wire::new([], usize::MAX);
-        let heard = wire.heard();
-        let mut exchange = post(wire, length, Visitor::new(&parts));
-        let error = run(exchange.head()).unwrap().unwrap_err();
-        let expected = matches!(parts.last(), Some(Break));
-        assert_eq!(matches!(error, Error::Upload(_)), expected, "{error:?}");
-        assert_eq!(matches!(error, Error::UploadLength), !expected, "{error:?}");
-        let heard = String::from_utf8(heard.lock().unwrap().clone()).unwrap();
-        assert_eq!(heard, format!("{HEAD}{sent}"));
-        // A part of it left, so nobody may send it again.
-        assert!(matches!(run(exchange.head()), Some(Err(Error::OutOfTurn))));
-        assert!(run(exchange.data()).unwrap().is_none());
-        assert!(!exchange.is_end_stream());
-        assert!(exchange.into_request().is_none());
+        for foresees in [false, true] {
+            let wire = Wire::new([], usize::MAX);
+            let heard = wire.heard();
+            let mut visitor = Visitor::new(&parts);
+            visitor.foresees = foresees;
+            let mut exchange = post(wire, length, visitor);
+            let result = run(exchange.head());
+            let heard = String::from_utf8(heard.lock().unwrap().clone()).unwrap();
+            assert_eq!(heard, format!("{HEAD}{sent}"), "foresees: {foresees}");
+            let error = result.unwrap().unwrap_err();
+            let expected = matches!(parts.last(), Some(Break));
+            assert_eq!(matches!(error, Error::Upload(_)), expected, "{error:?}");
+            assert_eq!(matches!(error, Error::UploadLength), !expected, "{error:?}");
+            // A part of it left, so nobody may send it again.
+            assert!(matches!(run(exchange.head()), Some(Err(Error::OutOfTurn))));
+            assert!(run(exchange.data()).unwrap().is_none());
+            assert!(!exchange.is_end_stream());
+            assert!(exchange.into_request().is_none());
+        }
     }
 }
 

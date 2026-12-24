@@ -317,7 +317,9 @@ where
 
     /// Put a size before the parts and an end behind them.
     fn close_chunk(&mut self) {
-        self.ended |= self.body.as_ref().is_some_and(Body::is_end_stream);
+        // A body can say that it is at its end right after its error. The last chunk
+        // would make the parts before the error look like the whole body.
+        self.ended |= self.broken.is_none() && self.body.as_ref().is_some_and(Body::is_end_stream);
         let size: usize = self.parts.iter().map(Bytes::len).sum();
         // As a chunk, nothing would mean the end.
         if size == 0 {
