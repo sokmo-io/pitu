@@ -158,8 +158,9 @@ impl Live {
         Ok(Reloaded { lowered, problems })
     }
 
-    /// Read the certificate of one site again, after a new one was issued.
-    pub(crate) fn refresh(&self, id: &str) -> Vec<Problem> {
+    /// Read the certificate of one site again, after a new one was issued. `now` is
+    /// the time by which it was checked.
+    pub(crate) fn refresh(&self, id: &str, now: u64) -> Vec<Problem> {
         let _reloading = self
             .reloading
             .lock()
@@ -169,7 +170,7 @@ impl Live {
         };
         let current = self.current();
         let last = &current.certificates;
-        let (certificates, problems) = folder.refresh(current.config(), last, id);
+        let (certificates, problems) = folder.refresh(current.config(), last, id, now);
         self.publish(Arc::clone(&current.router), certificates);
         problems
     }

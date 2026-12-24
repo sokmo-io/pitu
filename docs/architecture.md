@@ -121,6 +121,8 @@ keeps the certificate that it started with.
 - **Files.** A key that other users can use is refused. So is a pipe, a file above
   256 KiB, a key that does not belong to its certificate, and a key in the file with
   the certificate. The site then keeps the certificate that worked, or has no HTTPS.
+  A certificate outside its dates does not replace one that is valid. Without a valid
+  one it is used, so that the site does not go back to plain HTTP.
   The other sites do not notice. Messages name the file and the reason, and never
   repeat text from a file.
 - **Versions.** TLS 1.3 and 1.2, with the cipher suites of rustls. ALPN offers `h2`

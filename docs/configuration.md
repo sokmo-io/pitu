@@ -273,7 +273,7 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 - New limits apply from the next request on a connection. `header_kib` applies to new connections, and to open ones over HTTP/1.1 at the latest after 250 ms without a request.
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
 - A new or changed site gets its certificate after the reload, without another signal.
-- If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked.
+- If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked. A certificate that has expired, or is not valid yet, never replaces one that is valid now. For a certificate that Pitu got itself, five minutes are allowed, because the clock of the server can be slow. Send the signal again when the files are right. Pitu keeps the last certificate only in memory, so after a restart the files count.
 - `application_client` counts from the next request on. Unused connections of the other one close within 35 seconds.
 - `visitor_engine` counts for new connections, over HTTP/1.1 and HTTP/2. An open one keeps its engine.
 - The addresses in `http` and `https` cannot change. Pitu refuses such a file and asks for a restart.

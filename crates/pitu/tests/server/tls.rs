@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use rustls::NamedGroup;
 use rustls::version::{TLS12, TLS13};
 
+use crate::issue::issue_between;
 use crate::secure::{Certificates, Client, connect};
 use crate::support::{
     App, PATIENCE, Proxy, Wire, eventually, free_port, get, header, site, write_config,
@@ -233,6 +234,16 @@ fn a_new_certificate_is_for_new_connections_only() {
     assert!(message.contains("keeps its last certificate"), "{message}");
     assert!(new.connect(&proxy, "example.com").is_ok());
     assert_eq!(open.ask(ask("example.com")).0, 200);
+
+    // So does one that browsers refuse because of its dates.
+    let dates = ["20200101000000Z", "20210101000000Z"];
+    let (certificate, key) = issue_between(NAMES, dates);
+    certificates.write("example.com", &certificate, &key);
+    let problems = proxy.live.reload(&file).unwrap().problems;
+    assert!(new.connect(&proxy, "example.com").is_ok(), "{problems:?}");
+    let message = problems[0].to_string();
+    assert!(message.contains("keeps its last certificate"), "{message}");
+    assert!(message.contains("has expired"), "{message}");
 
     // Also when the site moves to other names.
     let moved = format!(

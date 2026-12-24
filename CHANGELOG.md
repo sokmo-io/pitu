@@ -65,6 +65,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A request waits when the server has no free local port to reach the application, as it does while the application restarts. Before, it got 502 at once ([#120](https://github.com/sokmo-io/pitu/issues/120)).
 - The end of a chunked request body counts as its end over HTTP/1.1. Before, such a connection kept the memory of the engine while it was unused, and a stop waited 5 seconds for it.
 - A connection to an application that stopped reading a request body ends with the request. Before, it stayed open until the application closed it, and an HTTP/1.1 client kept its connection too.
+- A reload no longer replaces a valid certificate with one that has expired or is not valid yet. The site keeps the valid one, and the message says so. Before, browsers refused the site until the files were right ([#124](https://github.com/sokmo-io/pitu/issues/124)).
 
 ### Docs
 

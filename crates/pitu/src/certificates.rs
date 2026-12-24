@@ -35,6 +35,9 @@ use crate::x509::Facts;
 pub const FOLDER: &str = "/var/lib/pitu/certs";
 /// A chain is a few KiB. This only keeps a wrong file out of memory.
 const MOST_BYTES: u64 = 256 * 1024;
+/// A certificate from an issuer may start this many seconds later, for a clock that
+/// is slow.
+pub(crate) const CLOCK_ERROR: u64 = 5 * 60;
 
 /// A folder with the certificates of all sites.
 #[derive(Debug)]
@@ -57,11 +60,14 @@ impl Folder {
     /// Read the certificate of every site.
     ///
     /// A site whose files have a problem keeps its certificate from `last`. If
-    /// it had none, it has no HTTPS. Every problem is in the result.
+    /// it had none, it has no HTTPS. Dates are such a problem only while the last
+    /// certificate is valid. Every problem is in the result.
     pub fn load(&self, config: &Config, last: &Certificates) -> (Certificates, Vec<Problem>) {
         let mut certificates = Certificates::new(&self.handshakes);
         let mut problems = Vec::new();
         let missing = self.missing(config);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now = now.unwrap_or_default().as_secs();
         // One message instead of the same one for every site.
         if let Some(kind) = missing {
             problems.push(Problem {
@@ -72,7 +78,7 @@ impl Folder {
         }
         for site in &config.sites {
             let read = missing.is_none();
-            let certificate = self.site(config, site, last, read, &mut problems);
+            let certificate = self.site(config, site, last, read, now, &mut problems);
             if let Some(certificate) = certificate {
                 certificates.insert(site.id().into_owned(), certificate);
             }
@@ -81,17 +87,18 @@ impl Folder {
     }
 
     /// Read the certificate of one site again, by its id. The other sites keep
-    /// theirs.
+    /// theirs. `now` is the time by which its order was checked.
     pub(crate) fn refresh(
         &self,
         config: &Config,
         last: &Certificates,
         id: &str,
+        now: u64,
     ) -> (Certificates, Vec<Problem>) {
         let mut certificates = last.clone();
         let mut problems = Vec::new();
         if let Some(site) = config.sites.iter().find(|site| site.id() == id) {
-            let certificate = self.site(config, site, last, true, &mut problems);
+            let certificate = self.site(config, site, last, true, now, &mut problems);
             certificates.remove(id);
             if let Some(certificate) = certificate {
                 certificates.insert(id.to_owned(), certificate);
@@ -123,6 +130,7 @@ impl Folder {
         site: &Site,
         last: &Certificates,
         read: bool,
+        now: u64,
         problems: &mut Vec<Problem>,
     ) -> Option<Certificate> {
         let id = site.id();
@@ -136,6 +144,19 @@ impl Folder {
             _ if !read => None,
             Some(_) => self.automatic(&source).transpose(),
             None => Some(self.read(&id, site)),
+        };
+        let found = match found {
+            Some(Ok(key)) => {
+                // As much as an order allows, or else a new certificate is not used.
+                let early = automatic.map_or(0, |_| CLOCK_ERROR);
+                match out_of_date(&key, now, early) {
+                    Some(fault) if old.as_ref().is_some_and(|old| is_good(old, site, now)) => {
+                        Some(Err((source.clone(), fault)))
+                    }
+                    _ => Some(Ok(key)),
+                }
+            }
+            found => found,
         };
         let found = match found {
             Some(Err((path, fault))) => {
@@ -167,7 +188,9 @@ impl Folder {
         if names.is_empty() {
             return None;
         }
-        if let Some(fault) = out_of_date(&key) {
+        // Nobody can say more about dates that cannot be read.
+        let fault = out_of_date(&key, now, 0).filter(|fault| *fault != Fault::NoDates);
+        if let Some(fault) = fault {
             problems.push(Problem {
                 subject: Subject::OutOfDate(id.to_string()),
                 path: source.clone(),
@@ -288,17 +311,24 @@ pub(crate) fn certified(
     })
 }
 
-/// Why browsers refuse a certificate today, if they do.
-fn out_of_date(key: &CertifiedKey) -> Option<Fault> {
-    let facts = Facts::read(key.cert.first()?)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+/// Why browsers refuse a certificate now, if they do. It may start `early` seconds
+/// later.
+fn out_of_date(key: &CertifiedKey, now: u64, early: u64) -> Option<Fault> {
+    let Some(facts) = key.cert.first().and_then(|first| Facts::read(first)) else {
+        return Some(Fault::NoDates);
+    };
     if facts.until < now {
         Some(Fault::Expired)
-    } else if facts.from > now {
+    } else if facts.from > now.saturating_add(early) {
         Some(Fault::TooEarly)
     } else {
         None
     }
+}
+
+/// Whether browsers accept a certificate now for a name of this site.
+fn is_good(key: &CertifiedKey, site: &Site, now: u64) -> bool {
+    out_of_date(key, now, 0).is_none() && !covered(key, site).0.is_empty()
 }
 
 /// The names of a site that its certificate covers, and those that it does not.
@@ -351,6 +381,7 @@ pub(crate) enum Fault {
     NotCovered,
     Expired,
     TooEarly,
+    NoDates,
 }
 
 impl fmt::Display for Problem {
@@ -387,6 +418,7 @@ impl fmt::Display for Problem {
             Fault::NotCovered => f.write_str("the certificate is for other names"),
             Fault::Expired => f.write_str("the certificate has expired"),
             Fault::TooEarly => f.write_str("the certificate is not valid yet"),
+            Fault::NoDates => f.write_str("its dates cannot be read"),
         }
     }
 }

@@ -13,14 +13,12 @@ use super::http::{Address, Http};
 use super::schedule::{self, Covered, DAY, HOUR, Life, MINUTE, Situation, needs_help};
 use super::store::{KEY, Open, Renewal, State, Store};
 use super::{Current, Shared, share};
-use crate::certificates::{certified, chain, covers};
+use crate::certificates::{CLOCK_ERROR, certified, chain, covers};
 use crate::config::Acme;
 use crate::x509::Facts;
 
 /// The longest that one refusal of a busy issuer stops the other sites.
 const LONGEST_HOLD: u64 = MINUTE;
-/// A certificate may start this much later, for a clock that is slow.
-const CLOCK_ERROR: u64 = 5 * MINUTE;
 /// Names can be refused one after the other. More rounds are not worth it.
 const MOST_ROUNDS: usize = 5;
 
@@ -390,7 +388,7 @@ impl Job {
         self.state.issued_at = self.shared.clock.now();
         self.state.renewal = None;
         self.store.save_state(&self.id, &self.state)?;
-        let problems = self.shared.live.refresh(&self.id);
+        let problems = self.shared.live.refresh(&self.id, self.shared.clock.now());
         let revision = self.shared.live.current();
         let used = Current::of(&revision, &self.id, &self.state.wanted);
         match problems.first() {
