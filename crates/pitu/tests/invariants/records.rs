@@ -421,7 +421,7 @@ fn connect(old: bool) -> (Records<Pipe>, Pipe, ClientConnection) {
     let name = "example.com".try_into().unwrap();
     let mut client = ClientConnection::new(Arc::clone(&settings.client), name).unwrap();
     let pipe = Pipe::new();
-    let mut accept = Box::pin(Records::accept(pipe.clone(), |_| {
+    let mut accept = std::pin::pin!(Records::accept(pipe.clone(), |_| {
         Some(Arc::clone(&settings.server))
     }));
     loop {
