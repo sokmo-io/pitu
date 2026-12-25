@@ -39,7 +39,7 @@ use std::future::{Future, poll_fn};
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker, ready};
-use std::{fmt, io};
+use std::{fmt, io, mem};
 
 use bytes::{Buf, Bytes, BytesMut};
 use http::{HeaderValue, Request, Response, StatusCode};
@@ -164,6 +164,8 @@ pub struct Connection<S> {
     unread: BytesMut,
     goodbye: Goodbye,
     date: Option<fn() -> HeaderValue>,
+    /// The rest of a `100 Continue` that began. It leaves before anything else.
+    rest_of_word: &'static [u8],
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
@@ -176,6 +178,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             unread: BytesMut::new(),
             goodbye: Goodbye::default(),
             date: None,
+            rest_of_word: b"",
         }
     }
 
@@ -246,6 +249,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     /// Returns [`Error::Io`] when the connection failed.
     pub async fn refuse(&mut self, status: StatusCode) -> Result<(), Error> {
         let mut outgoing = Outgoing::refuse(status, self.date.map(|date| date()));
+        outgoing.follow(mem::take(&mut self.rest_of_word));
         poll_fn(|cx| outgoing.poll_write(&mut self.io, cx)).await
     }
 
@@ -323,19 +327,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         // A visitor who never hears the word to go on may send its body or not.
         let word = incoming.end_word();
         let certain = word.is_some();
+        self.rest_of_word = word.unwrap_or_default();
         keep = keep && certain && !incoming.is_broken();
         keep = keep && !self.goodbye.is_said();
         let (parts, body) = response.into_parts();
         let (mut outgoing, stays) = Outgoing::new(&parts, body.size_hint().exact(), &asked, keep)?;
         // A header can hold all that was read from the application with it.
         drop(parts);
-        outgoing.follow(word.unwrap_or_default());
         let is_tunnel = outgoing.framing() == Framing::Tunnel;
         if is_tunnel && !(upgrade && incoming.is_end()) {
             return Err(Error::Answer(
                 "nobody asked to switch, or the request goes on",
             ));
         }
+        outgoing.follow(mem::take(&mut self.rest_of_word));
         self.write(&mut outgoing, pin!(Some(body)), &mut incoming)
             .await?;
         if is_tunnel {

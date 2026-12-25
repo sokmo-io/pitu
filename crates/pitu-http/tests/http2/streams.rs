@@ -1186,3 +1186,40 @@ fn a_refusal_names_its_reason() {
     );
     let _ = Response::new(());
 }
+
+/// The application asks for the upload, and answers before the word can leave.
+#[test]
+fn the_word_to_go_on_is_left_out_when_the_answer_is_there() {
+    let answer = Tap::default();
+    let told = answer.clone();
+    let mut server = Server::new(move |request| {
+        let mut told = told.clone();
+        async move {
+            if request.method() == "GET" {
+                return whole("first");
+            }
+            let mut upload = request.into_body();
+            std::future::poll_fn(|cx| {
+                assert!(Pin::new(&mut upload).poll_frame(cx).is_pending());
+                Pin::new(&mut told).poll_frame(cx).map(drop)
+            })
+            .await;
+            let mut answer = whole("");
+            *answer.status_mut() = StatusCode::UNAUTHORIZED;
+            answer
+        }
+    });
+    // The first answer waits for room, so nothing else can leave.
+    server.set_room(0);
+    server.get(1, "/");
+    server.request(3, "POST", "/", &[("expect", "100-continue")]);
+    answer.finish();
+    server.run();
+    server.set_room(usize::MAX);
+    let got = server.got();
+    let heads = got.iter().filter_map(|got| match got {
+        Got::Head { stream, status, .. } => Some((*stream, *status)),
+        _ => None,
+    });
+    assert_eq!(heads.collect::<Vec<_>>(), [(1, 200), (3, 401)]);
+}

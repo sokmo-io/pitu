@@ -10,6 +10,9 @@ use crate::fields::{Count, Limits, huffman, integer, text};
 /// The most changes of the table size before the first header of a block. The
 /// smallest size and the last one are enough to tell.
 const MOST_SIZE_UPDATES: usize = 2;
+/// The work for names in one block, for each byte that a list of headers may have. A list
+/// that is only too large stays far below.
+const MOST_NAMES: usize = 8;
 
 /// Unpacks the header blocks of one connection, in the order of their arrival.
 #[derive(Debug, Default)]
@@ -47,8 +50,8 @@ impl Decoder {
     /// Read a whole header block and give each header to `take`.
     ///
     /// Over a limit `take` gets nothing more, but the rest of the block is still read,
-    /// because the next block builds on it. That costs no more than the block has
-    /// bytes. [`Count::over`] tells it afterwards, and what `take` got until then is
+    /// because the next block builds on it. The work for that has a limit too.
+    /// [`Count::over`] tells it afterwards, and what `take` got until then is
     /// of no use.
     ///
     /// `unpacked` is memory for one header at a time, so one for each thread is
@@ -68,6 +71,7 @@ impl Decoder {
         let mut rest = block;
         self.read_size_updates(&mut rest)?;
         let mut count = Count::default();
+        let mut names = limits.bytes.saturating_mul(MOST_NAMES);
         while let Some(&first) = rest.first() {
             unpacked.clear();
             let mut take = |name: &[u8], value: &[u8], is_never_indexed| {
@@ -86,10 +90,14 @@ impl Decoder {
                     take(name, value, false);
                 }
                 0x40..0x80 => {
+                    let is_known = first != 0x40;
                     let name = self.read_name(&mut rest, 6, unpacked)?;
                     // The entry can push out the one that its name comes from.
                     let name = match name {
                         Place::There(name) => {
+                            if is_known {
+                                names = names.checked_sub(name.len()).ok_or(Error::Work)?;
+                            }
                             unpacked.extend_from_slice(name);
                             0..name.len()
                         }

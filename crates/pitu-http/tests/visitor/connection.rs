@@ -483,6 +483,9 @@ async fn an_answer_never_cuts_the_word_to_go_on() {
             let both = format!("{GET}{EXPECT}");
             visitor.write_all(both.as_bytes()).await.unwrap();
             tokio::time::sleep(Duration::from_secs(2)).await;
+            if fits > 0 {
+                visitor.write_all(b"abnonsense\r\n\r\n").await.unwrap();
+            }
             let mut heard = String::new();
             visitor.read_to_string(&mut heard).await.unwrap();
             drop(visitor);
@@ -494,13 +497,66 @@ async fn an_answer_never_cuts_the_word_to_go_on() {
             .expect("it ends");
         // A word that did not start is not needed any more.
         let word = if fits == 0 { "" } else { word };
-        // With it the visitor sends its body, and then this is not the last answer.
+        // With it the visitor sends its body, and then this is not the last answer. The
+        // word is not repeated before the next one.
         let end = if fits == 0 {
             last
         } else {
-            "HTTP/1.1 408 Request Timeout\r\ncontent-length: 0\r\n\r\n"
+            "HTTP/1.1 408 Request Timeout\r\ncontent-length: 0\r\n\r\n\
+             HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n"
         };
         assert_eq!(heard, format!("{first}{word}{end}"), "{fits} bytes fit");
+    }
+}
+
+/// The same when the answer cannot be written, and the caller refuses the request.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_never_cuts_the_word_to_go_on() {
+    let word = "HTTP/1.1 100 Continue\r\n\r\n";
+    let first = "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nab";
+    let last = "HTTP/1.1 502 Bad Gateway\r\nconnection: close\r\ncontent-length: 0\r\n\r\n";
+    for fits in 0..=word.len() {
+        let (mut visitor, io) = duplex(first.len() + fits);
+        let mut connection = Connection::new(io, Limits::default());
+        let serving = woken(async {
+            while let Some(head) = connection.head().await.unwrap() {
+                let application = |request: Request<Upload>| async move {
+                    if request.method() == "GET" {
+                        return text("ab");
+                    }
+                    let mut upload = request.into_body();
+                    let part = timeout(Duration::from_secs(1), upload.frame()).await;
+                    assert!(part.is_err());
+                    // Nobody asked to switch.
+                    empty(101)
+                };
+                match connection.answer(head, application).await {
+                    Ok(Next::Request) => {}
+                    Err(Error::Answer(_)) => {
+                        let refusal = http::StatusCode::BAD_GATEWAY;
+                        connection.refuse(refusal).await.unwrap();
+                        break;
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            connection.close().await.unwrap();
+        });
+        let talking = async {
+            let both = format!("{GET}{EXPECT}");
+            visitor.write_all(both.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let mut heard = String::new();
+            visitor.read_to_string(&mut heard).await.unwrap();
+            drop(visitor);
+            heard
+        };
+        let both = async { tokio::join!(serving, talking) };
+        let ((), heard) = timeout(Duration::from_secs(9), both)
+            .await
+            .expect("it ends");
+        let word = if fits == 0 { "" } else { word };
+        assert_eq!(heard, format!("{first}{word}{last}"), "{fits} bytes fit");
     }
 }
 

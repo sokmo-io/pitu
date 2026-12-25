@@ -84,6 +84,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A request that Pitu forwards always states the length of its body, or sends it in chunks, whatever its method is.
 - With `visitor_engine = "pitu-http"`, the end of a chunk always leaves before the next chunk, also when a visitor over HTTP/1.1 takes the answer slowly.
 - An upload that goes on after the answer is no longer ended by the limits for a connection without a request: `header_seconds` over HTTP/1.1, and `idle_seconds` over HTTP/2. With `visitor_engine = "pitu-http"`, `stream_idle_seconds` does not end it over HTTP/2 either. A client that sends the rest too slowly is still cut off ([#157](https://github.com/sokmo-io/pitu/issues/157)).
+- With `visitor_engine = "pitu-http"`, the work for the headers of one request over HTTP/2 has a limit.
+- With `visitor_engine = "pitu-http"`, `100 Continue` is left out over HTTP/2 when the answer is there already.
+- With `visitor_engine = "hyper"`, an HTTP/2 connection that Pitu ends without waiting for its open requests always closes within 5 seconds.
 - Fewer orders for certificates ([#129](https://github.com/sokmo-io/pitu/issues/129)). A restart goes on with the open order, remembers refused names, and finds a certificate that is in use already. A reload stops the order of a site or an issuer that is gone. A refused name puts off no renewal, and a `status.json` that cannot be written stops no order.
 
 ### Docs

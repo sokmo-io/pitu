@@ -34,6 +34,8 @@ pub enum Limit {
     Head,
     /// The time in which the visitor takes nothing of what is there.
     Patience,
+    /// The work for the headers of one request.
+    Headers,
 }
 
 /// The rules of HTTP/2 that a visitor can break.
@@ -118,7 +120,10 @@ impl From<Limit> for Fault {
 
 impl From<hpack::Error> for Fault {
     fn from(error: hpack::Error) -> Self {
-        Rule::Headers(error).into()
+        match error {
+            hpack::Error::Work => Limit::Headers.into(),
+            error => Rule::Headers(error).into(),
+        }
     }
 }
 
@@ -140,6 +145,7 @@ impl fmt::Display for Limit {
             Self::Frames => "too many frames did nothing",
             Self::Head => "a head took too long",
             Self::Patience => "nothing was taken for too long",
+            Self::Headers => "the headers of a request are too much work",
         })
     }
 }

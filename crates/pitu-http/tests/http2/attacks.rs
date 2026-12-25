@@ -161,6 +161,33 @@ fn small_headers_that_grow() {
     assert!((60..80).contains(&count.get()), "{}", count.get());
 }
 
+#[test]
+fn the_headers_of_a_request_have_a_limit_on_work() {
+    // Eight times the bytes that a list of headers may have.
+    const MOST: usize = 8 * (32 << 10);
+    let large = "x".repeat(2_048);
+    let flags = flag::END_HEADERS | flag::END_STREAM;
+    let asked = |names: usize| {
+        let mut server = Server::new(usual);
+        server.request(1, "GET", "/size/0", &[(&large, "")]);
+        assert!(matches!(server.got()[..], [Got::Head { status: 200, .. }]));
+        // The newest name of the table with no value, which makes it the newest again.
+        let block = [0x7e, 0].repeat(names);
+        server.send(&raw(kind::HEADERS, flags, 3, &block));
+        server
+    };
+    // A head that is only too large is answered, and the next one is read.
+    let mut server = asked(MOST / large.len());
+    assert!(matches!(server.got()[..], [Got::Head { status: 431, .. }]));
+    // Without the table, which this client does not know any more.
+    let next = [0x82, 0x86, 0x84, 0x01, 1, b'a'];
+    server.send(&raw(kind::HEADERS, flags, 5, &next));
+    assert!(matches!(server.got()[..], [Got::Head { status: 200, .. }]));
+
+    let mut server = asked(MOST / large.len() + 1);
+    assert_eq!(ended_by(&mut server), Limit::Headers);
+}
+
 /// Frames that cost work and bring nothing.
 #[test]
 fn floods() {
