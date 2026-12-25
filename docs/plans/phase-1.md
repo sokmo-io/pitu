@@ -2,7 +2,7 @@
 
 Phase 1 builds a server that can do what Caddy does for Sokmo. It ends when every
 [Must feature](../features.md#priorities-and-phases) has tests and every
-[parity check](../../README.md#parity-with-how-sokmo-uses-caddy) passes in CI
+[parity check](../status.md#parity-with-how-sokmo-uses-caddy) passes in CI
 and on a test server. This page splits the work into slices, one pull request
 each. The order can change. A slice that grows too big is split again.
 
