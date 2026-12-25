@@ -60,7 +60,7 @@ The table belongs to the `[[sites]]` entry above it.
 
 **Waiting for a restart.** When nothing listens on the port of the application, Pitu tries again every 250 ms. Requests that started to wait together are spread over that time, so the application does not get them all at once. No part of the request was sent, so this is safe for every method. A request that may have reached the application is never sent again. At most 1,000 requests of a site wait at once, and more get 502 immediately. `0` turns waiting off.
 
-**Slow uploads.** A request body must arrive at 500 bytes per second or more. A client that falls behind, or stops, has 20 seconds before it gets 408. Time in which the application is slow to read does not count. This is not a setting.
+**Slow uploads.** A request body must arrive at 500 bytes per second or more. A client that falls behind, or stops, has 20 seconds before it gets 408. Time in which the application is slow to read does not count. Over HTTP/2, neither does time in which Pitu holds as much of all uploads on the connection as it can, because then the client may not send. If that lasts for `stream_idle_seconds`, the client gets 504 and not 408. This is not a setting.
 
 ## Server
 
@@ -84,7 +84,7 @@ max_connections = 10000
 | `application_client` | `"pitu-http"` | `"pitu-http"` or `"hyper"` | The code that sends requests to the applications. Temporary, see [below](#the-client-for-applications). | |
 | `visitor_engine` | `"hyper"` | `"hyper"` or `"pitu-http"` | The code that reads the requests of visitors. Temporary, see [below](#the-engine-for-visitors). | |
 
-**Addresses.** Each address and port can be there once, in one of the two lists. `0.0.0.0` receives the connections for every IPv4 address and `[::]` those for every address, so Pitu refuses another address with the same port beside them. `[::]:80` is enough for IPv4 and IPv6, unless `net.ipv6.bindv6only` is 1 on a Linux system. Then it receives IPv6 only.
+**Addresses.** Each address and port can be there once, in one of the two lists. `0.0.0.0` receives the connections for every IPv4 address and `[::]` those for every address, so Pitu refuses another address with the same port beside them. `[::]:80` is enough for IPv4 and IPv6, unless `net.ipv6.bindv6only` is 1 on a Linux system. Then it receives IPv6 only, and Pitu still refuses `0.0.0.0:80` beside it. On such a system, use `0.0.0.0:80` and each IPv6 address of the server in place of `[::]:80`.
 
 A site cannot have a port on which Pitu itself receives connections for `127.0.0.1`, or it would send each request back to itself:
 

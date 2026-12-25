@@ -19,7 +19,7 @@ use tokio::time::Instant;
 use super::super::{Facts, Gateway, Origin, Reply, amount, seconds};
 use super::{Arriving, dated};
 use crate::dates;
-use crate::watch::{Alarm, Watch};
+use crate::watch::{Alarm, Uploads, Watch};
 
 impl Gateway {
     /// Serve HTTP/2 until the connection ends.
@@ -40,6 +40,8 @@ impl Gateway {
                 upload_grace: None,
             }
         };
+        let uploads = Arc::new(Uploads::default());
+        let mut is_held = false;
         let application = |request: Request<Upload>| async {
             let facts = Facts {
                 peer: origin.peer(),
@@ -47,7 +49,8 @@ impl Gateway {
                 tells_room: true,
                 agreed: None,
             };
-            let watch = Arc::new(Watch::of_request(self.view.current().server()));
+            let uploads = Arc::clone(&uploads);
+            let watch = Arc::new(Watch::of_request(self.view.current().server(), uploads));
             let request = request.map(Arriving::Own);
             dated(self.answer(request, facts, watch).await)
         };
@@ -69,6 +72,10 @@ impl Gateway {
                 // The visitor heard why it ended, or is gone.
                 if connection.poll(cx, Instant::now()).is_ready() {
                     return Poll::Ready(());
+                }
+                if connection.is_full() != is_held {
+                    is_held = !is_held;
+                    uploads.set_held(is_held);
                 }
                 connection.limit_head(|| self.view.live().head_time());
                 connection.limit_quiet(|| self.view.live().idle_time());

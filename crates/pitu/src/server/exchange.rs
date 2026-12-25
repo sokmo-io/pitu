@@ -30,7 +30,7 @@ use super::{amount, overdue, seconds};
 use crate::config::{ApplicationClient, Site};
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
 use crate::load::Taken;
-use crate::watch::Alarm;
+use crate::watch::{Alarm, Watch};
 
 type Exchange = pitu_http::Exchange<Socket, Upload<Arriving>>;
 
@@ -106,6 +106,7 @@ impl Gateway {
         many: bool,
         settings: Settings,
         agreed: Option<&Agreed>,
+        watch: &Watch,
     ) -> Result<Response<Answer>, Failure> {
         if agreed.is_some() {
             name_websocket(request.headers_mut());
@@ -138,7 +139,7 @@ impl Gateway {
                 }
                 let (limit, failure) = overdue(exchange.stage(), &site.limits);
                 ready!(alarm.poll(cx, transfer.progress().since + limit));
-                Poll::Ready(Err(failure))
+                Poll::Ready(Err(transfer.blame(failure, watch)))
             });
             match head.await? {
                 Ok(head) => break (exchange, head),

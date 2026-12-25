@@ -188,7 +188,7 @@ where
             Setting::NoRfc7540Priorities(true),
         ];
         write::settings(&mut output.control, &settings);
-        write::window_update(&mut output.control, 0, UPLOADS - USUAL_WINDOW);
+        output.open_window(UPLOADS - USUAL_WINDOW);
         Self {
             io,
             application,
@@ -517,6 +517,12 @@ where
         }
     }
 
+    /// The visitor may send no part of any upload, because this side holds as much as it
+    /// can for one connection. That lasts until the visitor could know that it is over.
+    pub fn is_full(&self) -> bool {
+        !self.streams.receiving.is_open_without(self.output.untold())
+    }
+
     /// Whether it is certain that a request follows. The type of a frame is known before
     /// the rest of its start.
     fn is_in_head(&self) -> bool {
@@ -595,7 +601,7 @@ where
             return;
         }
         let has_window = self.streams.sending.room() > 0;
-        let may_send = self.streams.receiving.is_open();
+        let may_send = !self.is_full();
         let (mut waits_for_all, mut waits) = (false, false);
         for stream in self.streams.iter_mut() {
             let has_more = match &stream.work.answer {

@@ -51,6 +51,7 @@ where
         let mut taken = 0;
         let sent = self.poll_batch(cx, now, &mut taken);
         self.socket.moved(taken, now);
+        self.output.left(taken);
         *written += taken;
         sent
     }

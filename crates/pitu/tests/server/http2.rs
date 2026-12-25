@@ -1,9 +1,11 @@
 //! HTTP/2: the same requests are refused as over HTTP/1.1, and the same limits
 //! hold.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::channel;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -12,11 +14,12 @@ use pitu::streams::{BUFFER, MOST_CANCELLED, MOST_OPEN};
 
 use crate::frames::{
     CANCEL, CONTINUATION, DATA, END, END_HEADERS, HEADERS, Http2, PING, PROTOCOL_ERROR,
-    REFUSED_STREAM, RESET, block, fields, frame,
+    REFUSED_STREAM, RESET, WINDOW, block, fields, frame,
 };
 use crate::secure::{Certificates, Client};
 use crate::support::{
-    App, Bystander, PATIENCE, Proxy, Wire, eventually, header, is_own_visitor, site, write_config,
+    App, Bystander, PATIENCE, Proxy, Wire, eventually, free_port, header, is_closed, is_own_visitor, site,
+    write_config,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -928,6 +931,226 @@ fn damaged_frames_reach_no_other_site_and_leave_nothing_behind() {
     }
     bystander.assert_served();
     proxy.assert_settles(3);
+}
+
+/// How a client uses the window that all its uploads share.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Use {
+    /// It sends every byte that it may.
+    All,
+    /// It never sends the last one.
+    AllButOne,
+    /// It announces the last one, and sends that only when there is room for more.
+    AnnouncesOne,
+}
+
+/// A client with 90 uploads on one connection. The buffers of the applications take the
+/// first parts of many of them.
+struct Uploads {
+    http2: Http2,
+    of_window: Use,
+    streams: Vec<u32>,
+    /// What the client may send, on each stream and with 0 on all together.
+    windows: HashMap<u32, usize>,
+    /// The streams that could send nothing yet.
+    held_back: Vec<u32>,
+    /// The last byte of a frame is missing.
+    owes: bool,
+}
+
+impl Uploads {
+    const FIRST_WINDOW: usize = 65_535;
+
+    fn start(proxy: &Proxy, client: &Client, of_window: Use) -> Self {
+        // Without a memory for fields, so that every status arrives in full.
+        let mut http2 = Http2::with_settings(client, proxy, &[(1, 0)]);
+        http2.settle();
+        http2.wire = http2.wire.patient(SECOND / 5);
+        let request = fields("POST", "/");
+        let streams: Vec<_> = (0..90).map(|_| http2.start(&request)).collect();
+        let windows = std::iter::once(&0).chain(&streams);
+        let windows = windows.map(|&id| (id, Self::FIRST_WINDOW)).collect();
+        Self {
+            http2,
+            of_window,
+            held_back: streams.clone(),
+            streams,
+            windows,
+            owes: false,
+        }
+    }
+
+    fn send(&mut self) {
+        let windows = &mut self.windows;
+        let spare = usize::from(self.of_window == Use::AllButOne);
+        if self.owes && windows[&0] > 0 {
+            self.http2.wire.send("a");
+            self.owes = false;
+        }
+        for stream in &self.streams {
+            loop {
+                let room = windows[&0] - spare.min(windows[&0]);
+                let size = room.min(windows[stream]).min(1 << 14);
+                // Nothing fits between the parts of a frame.
+                if size == 0 || self.owes {
+                    break;
+                }
+                *windows.get_mut(&0).unwrap() -= size;
+                *windows.get_mut(stream).unwrap() -= size;
+                self.held_back.retain(|id| id != stream);
+                let mut data = frame(DATA, 0, *stream, &vec![b'a'; size]);
+                if self.of_window == Use::AnnouncesOne && windows[&0] == 0 {
+                    data.pop();
+                    self.owes = true;
+                }
+                self.http2.wire.send(data);
+            }
+        }
+    }
+
+    /// Read one frame, if there is one soon. The connection has to stay.
+    fn read(&mut self) {
+        match self.http2.frame() {
+            Ok(frame) if frame.kind == WINDOW => {
+                let more = u32::from_be_bytes(frame.payload[..4].try_into().unwrap());
+                *self.windows.get_mut(&frame.stream).unwrap() += usize::try_from(more).unwrap();
+            }
+            Ok(_) => {}
+            Err(error) => assert!(!is_closed(&error), "{:?} {error}", self.of_window),
+        }
+        assert_eq!(self.http2.leaving, None);
+    }
+
+    /// Whether any upload has an answer or was reset.
+    fn is_over(&self) -> bool {
+        let mut answers = self.http2.answers.values();
+        answers.any(|answer| answer.heads > 0 || answer.reset.is_some())
+    }
+
+    /// Go on until the first upload is over.
+    fn wait(&mut self, patience: Duration) {
+        let start = Instant::now();
+        while !self.is_over() && start.elapsed() < patience {
+            self.send();
+            self.read();
+        }
+    }
+
+    fn statuses(&self) -> Vec<u16> {
+        let answers = self.streams.iter().map(|id| self.http2.answers.get(id));
+        answers.filter_map(|answer| answer?.status).collect()
+    }
+
+    /// Finish an upload that had to wait for the others. Returns its status.
+    fn finish_last(mut self) -> Option<u16> {
+        let last = *self.held_back.last().unwrap();
+        // The others could take every window that opens.
+        self.streams = vec![last];
+        let start = Instant::now();
+        while self.held_back.contains(&last) {
+            assert!(start.elapsed() < PATIENCE, "no window");
+            self.read();
+            self.send();
+        }
+        self.http2.send(DATA, END, last, "");
+        self.http2.wire = self.http2.wire.patient(PATIENCE);
+        self.http2.answer(last).status
+    }
+}
+
+/// Send the uploads to an application that reads nothing at first.
+fn upload_to_busy_application(name: &str, of_window: Use) {
+    let goes_on = Arc::new(AtomicBool::new(false));
+    let told = Arc::clone(&goes_on);
+    let app = App::start(move |wire, head| {
+        let start = Instant::now();
+        // Longer than the grace of a slow upload.
+        while !told.load(Ordering::Relaxed) && start.elapsed() < SECOND * 50 {
+            sleep(SECOND / 50);
+        }
+        if wire.body(head).is_ok() {
+            ok(wire);
+        }
+        false
+    });
+    let (proxy, client, _certificates) = serve(name, &site(app.port, ""));
+    let mut uploads = Uploads::start(&proxy, &client, of_window);
+    if of_window == Use::All {
+        uploads.wait(SECOND * 25);
+        assert!(!uploads.is_over(), "{:?}", uploads.http2.answers);
+        goes_on.store(true, Ordering::Relaxed);
+        assert_eq!(uploads.finish_last(), Some(200));
+    } else {
+        // Whoever could send and does not is as slow as any other client.
+        uploads.wait(SECOND * 45);
+        assert_eq!(uploads.statuses(), [408], "{of_window:?}");
+    }
+}
+
+#[test]
+fn an_upload_that_gets_no_window_is_not_too_slow() {
+    // Each client has its own application. More connections at once than the system lets
+    // wait for one would be reset.
+    std::thread::scope(|scope| {
+        scope.spawn(|| upload_to_busy_application("no-window", Use::All));
+        scope.spawn(|| upload_to_busy_application("one-left", Use::AllButOne));
+        scope.spawn(|| upload_to_busy_application("one-announced", Use::AnnouncesOne));
+    });
+}
+
+/// The time without a byte still ends an upload, but nobody blames the visitor for it.
+#[test]
+fn an_upload_that_was_held_up_is_the_fault_of_the_application() {
+    let app = App::start(|_, _| {
+        sleep(SECOND * 12);
+        false
+    });
+    let limits = site(app.port, "stream_idle_seconds = 6");
+    let (proxy, client, _certificates) = serve("held-up", &limits);
+    let mut uploads = Uploads::start(&proxy, &client, Use::All);
+    let start = Instant::now();
+    uploads.wait(SECOND * 10);
+    assert!(start.elapsed() > SECOND * 5);
+    let held = *uploads.held_back.last().unwrap();
+    while !uploads.http2.answers.contains_key(&held) {
+        assert!(start.elapsed() < SECOND * 10, "no answer");
+        uploads.read();
+    }
+    assert_eq!(uploads.http2.answers[&held].status, Some(504));
+    let statuses = uploads.statuses();
+    assert!(statuses.iter().all(|&status| status == 504), "{statuses:?}");
+}
+
+/// Also with the smallest limit, and when the window opens again shortly before the end.
+#[test]
+fn an_upload_that_was_held_up_most_of_the_time_is_not_too_slow() {
+    // Uploads that wait for an application stay in Pitu, so nothing opens the window.
+    let app = App::start(|_, _| {
+        sleep(SECOND * 12);
+        false
+    });
+    let waits = site(free_port(), "restart_wait_seconds = 60");
+    let (proxy, client, certificates) = serve("held-up-briefly", &waits);
+    let mut uploads = Uploads::start(&proxy, &client, Use::All);
+    // 64 KiB of each fit into the 1 MiB for the connection.
+    while uploads.windows[&0] > 0 || uploads.held_back.len() > 90 - 16 {
+        uploads.send();
+        uploads.read();
+    }
+    eventually("all of them wait", || proxy.load.waiting.count() == 90);
+    // The others keep the application and the limits that they began with.
+    let next = certificates.path().join("next.toml");
+    write_config(&next, &site(app.port, "stream_idle_seconds = 1"));
+    proxy.live.reload(&next).unwrap();
+    let start = Instant::now();
+    let held = uploads.http2.start(&fields("POST", "/"));
+    sleep(SECOND * 7 / 10);
+    for stream in &uploads.streams {
+        uploads.http2.send(RESET, 0, *stream, 8_u32.to_be_bytes());
+    }
+    uploads.http2.wire = uploads.http2.wire.patient(PATIENCE);
+    assert_eq!(uploads.http2.answer(held).status, Some(504));
+    assert!(start.elapsed() > SECOND * 9 / 10);
 }
 
 /// Give a running server another value for one key of its table.

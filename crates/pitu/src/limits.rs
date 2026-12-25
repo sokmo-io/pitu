@@ -16,6 +16,12 @@ use crate::config::Server;
 pub const LOWEST_RATE: u64 = 500;
 /// How long a request body may stand still before its speed matters.
 pub const RATE_GRACE: Duration = Duration::from_secs(20);
+/// How often to look whether a [`Hold`] is over, at the most. So an upload can end this
+/// much too late, but never too early.
+const HOLD_CHECK: Duration = Duration::from_secs(1);
+/// A shorter hold is no excuse for a visitor who sends nothing, except when it was most
+/// of the time.
+pub const LONG_HOLD: Duration = Duration::from_secs(1);
 /// Pause between two attempts to reach an application that restarts.
 pub const RETRY_PAUSE: Duration = Duration::from_millis(250);
 /// How many requests of one site may wait for its application at once.
@@ -60,6 +66,53 @@ impl Pace {
         let earned = Duration::from_micros(bytes.saturating_mul(1_000_000 / LOWEST_RATE));
         let credit = self.credit.saturating_sub(waited).saturating_add(earned);
         self.credit = credit.min(RATE_GRACE);
+    }
+}
+
+/// The clock for the pace of uploads that share the window of one HTTP/2 connection.
+///
+/// It stands still while that window is used up. Then no visitor may send, and the
+/// uploads that wait are not slow. Time that passed before stays counted.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Hold {
+    /// How far this clock is behind.
+    behind: Duration,
+    /// Since when it stands still.
+    since: Option<Instant>,
+}
+
+impl Hold {
+    /// Stop the clock or let it go on.
+    pub fn set(&mut self, now: Instant, is_held: bool) {
+        match self.since {
+            None if is_held => self.since = Some(now),
+            Some(since) if !is_held => {
+                self.behind += now.saturating_duration_since(since);
+                self.since = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn behind(&self, now: Instant) -> Duration {
+        let held = self.since.map(|since| now.saturating_duration_since(since));
+        self.behind + held.unwrap_or_default()
+    }
+
+    /// What this clock shows.
+    pub fn read(&self, now: Instant) -> Instant {
+        now.checked_sub(self.behind(now)).unwrap_or(now)
+    }
+
+    /// When this clock can show `end` at the earliest. While it stands still, that is
+    /// always later than `now`.
+    pub fn reaches(&self, now: Instant, end: Instant) -> Instant {
+        let at = end + self.behind(now);
+        if self.since.is_some() {
+            at.max(now + HOLD_CHECK)
+        } else {
+            at
+        }
     }
 }
 
@@ -297,6 +350,33 @@ mod tests {
             pace.arrived(Duration::ZERO, bytes);
             assert_eq!(pace.credit(), RATE_GRACE);
         }
+    }
+
+    #[test]
+    fn the_clock_of_uploads_stands_still_while_nobody_may_send() {
+        let start = Instant::now();
+        let at = |second| start + SECOND * second;
+        let mut hold = Hold::default();
+        assert_eq!(hold.read(at(5)), at(5));
+        assert_eq!(hold.reaches(at(5), at(20)), at(20));
+        hold.set(at(15), true);
+        hold.set(at(16), true);
+        for now in [15, 16, 1_000] {
+            // The 15 seconds before stay counted.
+            assert_eq!(hold.read(at(now)), at(15));
+            assert_eq!(hold.reaches(at(now), at(20)), at(now + 5));
+            // Never the past, or somebody would ask again and again.
+            assert_eq!(hold.reaches(at(now), at(15)), at(now + 1));
+            assert_eq!(hold.reaches(at(now), at(3)), at(now + 1));
+        }
+        hold.set(at(100), false);
+        hold.set(at(200), false);
+        assert_eq!(hold.read(at(103)), at(18));
+        assert_eq!(hold.reaches(at(103), at(20)), at(105));
+        // A clock that goes back changes nothing.
+        hold.set(at(300), true);
+        hold.set(at(299), false);
+        assert_eq!(hold.read(at(300)), at(215));
     }
 
     #[test]

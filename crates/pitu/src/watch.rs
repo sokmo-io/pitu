@@ -13,15 +13,49 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep, sleep_until};
 
 use crate::config::Server;
-use crate::limits::Activity;
+use crate::limits::{Activity, Hold, LONG_HOLD};
 
 /// The activity of an HTTP/1.1 connection, shared by its socket and its bodies.
 /// Over HTTP/2, the activity of one request.
 #[derive(Debug)]
 pub struct Watch {
     activity: Mutex<Activity>,
-    /// The socket belongs to other requests too, so the bodies report bytes.
-    shares_socket: bool,
+    /// Only over HTTP/2. The socket belongs to other requests too, so the bodies report
+    /// bytes.
+    uploads: Option<Arc<Uploads>>,
+}
+
+/// The time of all uploads of one HTTP/2 connection. See [`Hold`].
+#[derive(Debug, Default)]
+pub struct Uploads(Mutex<Hold>);
+
+impl Uploads {
+    fn hold(&self) -> MutexGuard<'_, Hold> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The window that they share is used up, or open again.
+    pub fn set_held(&self, is_held: bool) {
+        self.hold().set(Instant::now(), is_held);
+    }
+}
+
+/// A moment by two clocks.
+#[derive(Debug, Clone, Copy)]
+pub struct Moment {
+    now: Instant,
+    /// By the clock for the pace of uploads. See [`Hold`].
+    pub upload: Instant,
+}
+
+impl Moment {
+    /// Whether the visitor sent nothing since an `earlier` moment because it was not
+    /// allowed to.
+    pub fn was_held_since(self, earlier: Self) -> bool {
+        let time = self.now - earlier.now;
+        let held = time.saturating_sub(self.upload - earlier.upload);
+        held > LONG_HOLD.min(time / 2)
+    }
 }
 
 impl Watch {
@@ -29,14 +63,14 @@ impl Watch {
     pub fn new(server: &Server) -> Self {
         Self {
             activity: Mutex::new(Activity::new(Instant::now(), server)),
-            shares_socket: false,
+            uploads: None,
         }
     }
 
     /// Watch one request of a connection that has several.
-    pub fn of_request(server: &Server) -> Self {
+    pub fn of_request(server: &Server, uploads: Arc<Uploads>) -> Self {
         Self {
-            shares_socket: true,
+            uploads: Some(uploads),
             ..Self::new(server)
         }
     }
@@ -45,16 +79,32 @@ impl Watch {
         self.activity.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The time for the pace of an upload.
+    pub fn upload_time(&self) -> Moment {
+        let now = Instant::now();
+        let uploads = self.uploads.as_ref();
+        Moment {
+            now,
+            upload: uploads.map_or(now, |uploads| uploads.hold().read(now)),
+        }
+    }
+
+    /// When that clock can show `end` at the earliest.
+    pub fn upload_ends(&self, end: Instant) -> Instant {
+        let uploads = self.uploads.as_ref();
+        uploads.map_or(end, |uploads| uploads.hold().reaches(Instant::now(), end))
+    }
+
     /// A part of the request body arrived.
     pub fn body_received(&self) {
-        if self.shares_socket {
+        if self.uploads.is_some() {
             self.activity().received(Instant::now());
         }
     }
 
     /// The client took a part of the response body.
     pub fn body_sent(&self) {
-        if self.shares_socket {
+        if self.uploads.is_some() {
             self.activity().sent(Instant::now());
         }
     }
@@ -107,8 +157,8 @@ impl Watch {
 pub trait Observe {
     /// Bytes from the client arrived.
     fn received(&self, bytes: &[u8]);
-    /// The client took some bytes.
-    fn sent(&self);
+    /// The client took these bytes, or all that waited below them.
+    fn sent(&self, bytes: &[u8]);
     /// The client did not take bytes that are ready.
     fn blocked(&self);
     /// The connection is about to close. Returns whether the client may still
@@ -121,7 +171,7 @@ impl Observe for Watch {
         self.activity().received(Instant::now());
     }
 
-    fn sent(&self) {
+    fn sent(&self, _bytes: &[u8]) {
         self.activity().sent(Instant::now());
     }
 
@@ -187,9 +237,22 @@ impl<S, W: Observe> Watched<S, W> {
         self.socket
     }
 
-    fn report(&self, written: Poll<io::Result<usize>>) -> Poll<io::Result<usize>> {
+    fn report(
+        &self,
+        parts: &[io::IoSlice<'_>],
+        written: Poll<io::Result<usize>>,
+    ) -> Poll<io::Result<usize>> {
         match &written {
-            Poll::Ready(Ok(bytes)) if *bytes > 0 => self.watch.sent(),
+            Poll::Ready(Ok(bytes)) => {
+                let mut left = *bytes;
+                for part in parts {
+                    let taken = left.min(part.len());
+                    if taken > 0 {
+                        self.watch.sent(&part[..taken]);
+                    }
+                    left -= taken;
+                }
+            }
             Poll::Ready(_) => {}
             Poll::Pending => self.watch.blocked(),
         }
@@ -220,7 +283,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin, W: Observe> AsyncWrite for Watched<S, W>
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
         let written = Pin::new(&mut self.socket).poll_write(cx, bytes);
-        self.report(written)
+        self.report(&[io::IoSlice::new(bytes)], written)
     }
 
     fn poll_write_vectored(
@@ -229,7 +292,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin, W: Observe> AsyncWrite for Watched<S, W>
         bytes: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let written = Pin::new(&mut self.socket).poll_write_vectored(cx, bytes);
-        self.report(written)
+        self.report(bytes, written)
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -244,7 +307,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin, W: Observe> AsyncWrite for Watched<S, W>
             self.watch.blocked();
         } else if self.flushing {
             self.flushing = false;
-            self.watch.sent();
+            self.watch.sent(&[]);
         }
         flushed
     }
@@ -273,6 +336,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin, W: Observe> AsyncWrite for Watched<S, W>
 #[cfg(test)]
 mod tests {
     use std::future::poll_fn;
+    use std::io::IoSlice;
+    use std::task::Waker;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
     use tokio::time::sleep;
@@ -280,6 +345,119 @@ mod tests {
     use super::*;
 
     const SECOND: Duration = Duration::from_secs(1);
+
+    /// A socket that takes so many bytes at once, and none after that.
+    struct Socket(usize);
+
+    impl AsyncRead for Socket {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Socket {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            match std::mem::take(&mut self.0).min(bytes.len()) {
+                0 => Poll::Pending,
+                taken => Poll::Ready(Ok(taken)),
+            }
+        }
+
+        fn poll_write_vectored(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            parts: &[IoSlice<'_>],
+        ) -> Poll<io::Result<usize>> {
+            let all: Vec<u8> = parts.iter().flat_map(|part| part.to_vec()).collect();
+            self.poll_write(cx, &all)
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[derive(Default)]
+    struct Heard(Mutex<Vec<u8>>);
+
+    impl Observe for Heard {
+        fn received(&self, _: &[u8]) {}
+
+        fn sent(&self, bytes: &[u8]) {
+            self.0.lock().unwrap().extend(bytes);
+        }
+
+        fn blocked(&self) {}
+
+        fn closing(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_visitor_was_held_up_for_long_or_for_most_of_the_time() {
+        let now = Instant::now();
+        // The time that passed and the part in which the visitor could send, in
+        // hundredths of a second.
+        for (time, free, was_held) in [
+            (0, 0, false),
+            (99, 0, true),
+            (100, 45, true),
+            (100, 50, false),
+            (100, 99, false),
+            (200, 100, false),
+            (600, 0, true),
+            (600, 499, true),
+            (600, 500, false),
+            (600, 600, false),
+            (360_000, 1_900, true),
+        ] {
+            let part = |hundredths: u64| now + Duration::from_millis(hundredths * 10);
+            let start = Moment { now, upload: now };
+            let end = Moment {
+                now: part(time),
+                upload: part(free),
+            };
+            assert_eq!(end.was_held_since(start), was_held, "{free} of {time}");
+        }
+    }
+
+    #[test]
+    fn the_watch_hears_the_bytes_that_the_socket_took() {
+        let parts = [&b"ab"[..], b"", b"cde", b"f"].map(IoSlice::new);
+        let cx = &mut Context::from_waker(Waker::noop());
+        for (room, all, one) in [
+            (0, "", ""),
+            (1, "a", "x"),
+            (2, "ab", "xy"),
+            (3, "abc", "xyz"),
+            (9, "abcdef", "xyz"),
+        ] {
+            for (is_vectored, expected) in [(true, all), (false, one)] {
+                let heard = Arc::new(Heard::default());
+                let mut socket = Watched::new(Socket(room), Arc::clone(&heard));
+                let socket = Pin::new(&mut socket);
+                let _ = if is_vectored {
+                    socket.poll_write_vectored(cx, &parts)
+                } else {
+                    socket.poll_write(cx, b"xyz")
+                };
+                assert_eq!(*heard.0.lock().unwrap(), expected.as_bytes(), "{room}");
+            }
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn an_alarm_follows_its_deadline_in_both_directions() {
