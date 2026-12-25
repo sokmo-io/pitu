@@ -2,17 +2,19 @@
 //!
 //! The differences between the two are here, each with its reason.
 
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::Shutdown;
 use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use crate::frames::{DATA, END, Http2, fields};
 use crate::secure::Certificates;
 use crate::support::{
-    App, Bystander, PATIENCE, Proxy, Wire, eventually, file, get, header, is_own, is_own_visitor,
-    site, status, write_config,
+    App, Bystander, PATIENCE, Proxy, Wire, eventually, file, free_port, get, header, is_own,
+    is_own_visitor, site, status, write_config,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -168,7 +170,9 @@ fn an_interim_answer_stays_behind_and_the_final_one_arrives() {
 fn every_method_can_have_a_body_in_chunks() {
     let app = App::start(|wire, head| {
         let body = String::from_utf8(wire.body(head).unwrap()).unwrap();
-        wire.send(format!("HTTP/1.1 200 OK\r\nX-Got: {body}\r\nContent-Length: 0\r\n\r\n"));
+        wire.send(format!(
+            "HTTP/1.1 200 OK\r\nX-Got: {body}\r\nContent-Length: 0\r\n\r\n"
+        ));
         true
     });
     let proxy = Proxy::start(app.port);
@@ -218,34 +222,56 @@ fn an_answer_without_a_length_ends_with_its_connection() {
 #[test]
 fn a_connection_is_used_again_unless_a_body_may_follow() {
     let app = App::start(|wire, head| {
-        let status = if head.starts_with("GET /304") {
-            "304 Not Modified"
-        } else {
-            "200 OK"
+        let path = head.split(' ').nth(1).unwrap();
+        let status = match &path[1..4] {
+            "204" => "204 No Content",
+            "304" => "304 Not Modified",
+            _ => "200 OK",
         };
-        let body = if head.starts_with("GET /200") {
-            "abc"
-        } else {
-            ""
+        let length = match &path[4..] {
+            "/open" => "",
+            "/nothing" => "Content-Length: 0\r\n",
+            "/zeros" => "Content-Length: 00\r\n",
+            "/twice" => "Content-Length: 0\r\nContent-Length: 0\r\n",
+            _ => "Content-Length: 3\r\n",
         };
-        wire.send(format!(
-            "HTTP/1.1 {status}\r\nContent-Length: 3\r\n\r\n{body}"
-        ));
+        let has_body = head.starts_with("GET /200");
+        let body = if has_body { "abc" } else { "" };
+        wire.send(format!("HTTP/1.1 {status}\r\n{length}\r\n{body}"));
         true
     });
     let proxy = Proxy::start(app.port);
     let mut client = proxy.connect();
     for (first, opened) in [
         ("GET /200", 1),
-        // Some applications send the body of these answers all the same. The own
-        // client does not give anybody the chance to take it for the next answer.
-        ("HEAD /", if is_own() { 5 } else { 1 }),
-        ("GET /304", if is_own() { 5 } else { 1 }),
+        ("HEAD /200/nothing", 1),
+        ("HEAD /200/zeros", 1),
+        ("HEAD /200/twice", 1),
+        ("GET /204/open", 1),
+        ("GET /304/open", 1),
+        ("GET /304/nothing", 1),
+        ("GET /304/zeros", 1),
+        ("GET /304/twice", 1),
+        // Some applications send the body of these answers all the same. Nobody gets
+        // the chance to take it for the next answer.
+        ("HEAD /200", 5),
+        ("HEAD /200/open", 5),
+        ("GET /204", 5),
+        ("GET /304", 5),
     ] {
+        // hyper ends the connection of a visitor in place of an answer without a body
+        // that names its length twice.
+        if first.ends_with("/twice") && !is_own() && !is_own_visitor() {
+            continue;
+        }
         let before = app.connections();
         for _ in 0..5 {
             client.send(request(first, ""));
             let head = client.head().unwrap();
+            assert!(
+                first.contains(&format!("/{}", status(&head))),
+                "{first}: {head}"
+            );
             if first == "GET /200" {
                 assert_eq!(client.body(&head).unwrap(), b"abc");
             }
@@ -358,7 +384,11 @@ fn a_websocket_passes_bytes_both_ways_and_only_through_the_own_client() {
         ASK.replace(", Upgrade", ""),
     ] {
         let mut client = proxy.connect();
-        let body = if headers.contains("chunked") { "3\r\nabc\r\n0\r\n\r\n" } else { "abc" };
+        let body = if headers.contains("chunked") {
+            "3\r\nabc\r\n0\r\n\r\n"
+        } else {
+            "abc"
+        };
         client.send(request("GET /", &headers) + body);
         assert_eq!(client.response().unwrap().0, 502, "{headers}");
         let asked = app.heads().pop().unwrap();
@@ -465,7 +495,9 @@ fn unused_connections_close_when_nobody_wants_them() {
     let start = Instant::now();
     let new = App::echo("");
     let path = file("wanted.toml");
-    write_config(&path, &(config + &named("moves", new.port)));
+    // Another site can get a port that is free now.
+    let after = config + &named("moves", new.port) + &named("joins", leaves.port);
+    write_config(&path, &after);
     proxy.live.reload(&path).unwrap();
     assert_eq!(proxy.load.upstreams.count(), 3);
     if is_own() {
@@ -484,6 +516,172 @@ fn unused_connections_close_when_nobody_wants_them() {
     assert!(start.elapsed() > SECOND * 20, "{:?}", start.elapsed());
     ask(&mut client, "stays");
     assert_eq!(stays.connections(), 2);
+}
+
+fn sites(ports: &[(&str, u16)]) -> String {
+    let site = |(name, port)| format!("[[sites]]\nhost = '{name}'\nport = {port}\n");
+    ports.iter().copied().map(site).collect()
+}
+
+fn ask_site(client: &mut Wire, name: &str) -> u16 {
+    client
+        .ask(request("GET /", "").replace("example.com", name))
+        .0
+}
+
+#[test]
+fn a_connection_stays_with_its_site_when_two_sites_change_ports() {
+    // Which sites the requests on each connection were for.
+    let seen = Arc::new(Mutex::new(HashMap::<_, Vec<String>>::new()));
+    let (go_on, waits) = channel::<()>();
+    let waits = Arc::new(Mutex::new(waits));
+    let [first, second] = [(); 2].map(|()| {
+        let (seen, waits) = (Arc::clone(&seen), Arc::clone(&waits));
+        App::start(move |wire, head| {
+            let stream = wire.stream();
+            // Two connections to different ports can have the same port at the other end.
+            let connection = (stream.local_addr().unwrap(), stream.peer_addr().unwrap());
+            let name = header(head, "host").unwrap().to_owned();
+            seen.lock()
+                .unwrap()
+                .entry(connection)
+                .or_default()
+                .push(name);
+            wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no");
+            if head.starts_with("GET /slow") {
+                waits.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+            }
+            wire.send("k");
+            true
+        })
+    });
+    let before = sites(&[("one", first.port), ("two", second.port)]);
+    let proxy = Proxy::on_cores(1, &before, PATIENCE);
+    let (mut client, mut slow) = (proxy.connect(), proxy.connect());
+    for name in ["one", "two"] {
+        assert_eq!(ask_site(&mut client, name), 200);
+    }
+    // This answer is on its way during the reload, and `one` needs a new connection.
+    slow.send(request("GET /slow", "").replace("example.com", "one"));
+    let head = slow.head().unwrap();
+    assert_eq!(status(&head), 200);
+    assert_eq!(ask_site(&mut client, "one"), 200);
+    assert_eq!(first.connections(), 2);
+
+    let path = file("changed.toml");
+    write_config(&path, &sites(&[("two", first.port), ("one", second.port)]));
+    proxy.live.reload(&path).unwrap();
+    for name in ["one", "two"] {
+        assert_eq!(ask_site(&mut client, name), 200);
+    }
+    go_on.send(()).unwrap();
+    assert_eq!(slow.body(&head).unwrap(), b"ok");
+    drop(slow);
+    eventually("the slow answer ends", || {
+        proxy.load.connections.count() == 1
+    });
+    for _ in 0..3 {
+        for name in ["one", "two"] {
+            assert_eq!(ask_site(&mut client, name), 200);
+        }
+    }
+    for names in seen.lock().unwrap().values() {
+        assert!(names.iter().all(|name| *name == names[0]), "{names:?}");
+    }
+    // Those from before the reload, and one for each site after it.
+    assert_eq!((first.connections(), second.connections()), (3, 2));
+}
+
+#[test]
+fn a_reload_that_changes_nothing_for_a_site_keeps_its_connection() {
+    let (app, other) = (App::echo(""), App::echo(""));
+    let proxy = Proxy::on_cores(1, &sites(&[("one", app.port)]), PATIENCE);
+    let mut client = proxy.connect();
+    let path = file("kept.toml");
+    for revision in [
+        sites(&[("one", app.port)]),
+        // It is not the first one any more.
+        sites(&[("two", other.port), ("one", app.port)]),
+        sites(&[("one", app.port)]) + "aliases = ['alias']\nlimits = { connect_seconds = 1 }\n",
+        // Its name changes, and it is the same site.
+        sites(&[("new", app.port)]) + "id = 'one'\n",
+    ] {
+        let name = if revision.contains("'new'") {
+            "new"
+        } else {
+            "one"
+        };
+        write_config(&path, &revision);
+        proxy.live.reload(&path).unwrap();
+        assert_eq!(ask_site(&mut client, name), 200);
+        assert_eq!(app.connections(), 1);
+    }
+}
+
+#[test]
+fn a_request_that_waits_for_its_application_never_reaches_another_site() {
+    for is_given_away in [true, false] {
+        let port = free_port();
+        let elsewhere = App::echo("");
+        let limits = "limits = { restart_wait_seconds = 10 }\n";
+        let proxy = Proxy::on_cores(1, &(sites(&[("one", port)]) + limits), PATIENCE);
+        let mut client = proxy.connect();
+        client.send(request("GET /", "").replace("example.com", "one"));
+        eventually("the request waits", || proxy.load.waiting.count() == 1);
+
+        // Its site moves, and another site can get the port.
+        let next = if is_given_away { port } else { elsewhere.port };
+        let path = file("given.toml");
+        write_config(&path, &sites(&[("one", elsewhere.port), ("two", next)]));
+        proxy.live.reload(&path).unwrap();
+        let app = App::echo_on(port, "");
+        let (status, _) = client.response().unwrap();
+        assert_eq!(
+            (status, app.heads().len()),
+            if is_given_away { (502, 0) } else { (200, 1) }
+        );
+        assert_eq!(ask_site(&mut client, "one"), 200);
+        assert_eq!(elsewhere.heads().len(), 1);
+    }
+}
+
+#[test]
+fn a_late_body_is_never_the_answer_to_the_next_request() {
+    // Sends the body of an answer that has none as soon as the next request comes.
+    for (first, head) in [
+        ("HEAD /", "200 OK\r\n"),
+        ("HEAD /", "200 OK\r\nContent-Length: 40\r\n"),
+        ("HEAD /", "200 OK\r\nTransfer-Encoding: chunked\r\n"),
+        ("GET /empty", "304 Not Modified\r\nContent-Length: 40\r\n"),
+        (
+            "GET /empty",
+            "304 Not Modified\r\nTransfer-Encoding: chunked\r\n",
+        ),
+        ("GET /empty", "204 No Content\r\nContent-Length: 40\r\n"),
+    ] {
+        let late = Arc::new(Mutex::new(HashSet::new()));
+        let app = App::start(move |wire, asked| {
+            let connection = wire.stream().peer_addr().unwrap();
+            if late.lock().unwrap().remove(&connection) {
+                wire.send("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nlate");
+            }
+            if asked.starts_with("GET /next") {
+                wire.send("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nnext");
+            } else {
+                late.lock().unwrap().insert(connection);
+                wire.send(format!("HTTP/1.1 {head}\r\n"));
+            }
+            true
+        });
+        let proxy = Proxy::on_cores(1, &site(app.port, ""), PATIENCE);
+        let mut client = proxy.connect();
+        client.send(request(first, ""));
+        let expected: u16 = head[..3].parse().unwrap();
+        assert_eq!(status(&client.head().unwrap()), expected, "{first} {head}");
+        let answer = client.ask(request("GET /next", ""));
+        assert_eq!(answer, (200, "next".into()), "{first} {head}");
+        assert_eq!(app.connections(), 2, "{first} {head}");
+    }
 }
 
 #[test]

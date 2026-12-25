@@ -9,7 +9,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use tokio::time::Instant;
 
-/// Unused connections, by what a request needs, such as the port of its
+/// Unused connections, by what a request needs, such as its site and the port of the
 /// application.
 ///
 /// The pools of all cores are neighbours in memory. As with a gauge in
@@ -29,7 +29,7 @@ impl<K, T> Default for Pool<K, T> {
     }
 }
 
-impl<K: Copy + Eq + Hash + Ord, T> Pool<K, T> {
+impl<K: Clone + Eq + Hash + Ord, T> Pool<K, T> {
     fn kinds(&self) -> MutexGuard<'_, HashMap<K, VecDeque<(Instant, T)>>> {
         self.kinds.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -41,12 +41,12 @@ impl<K: Copy + Eq + Hash + Ord, T> Pool<K, T> {
     }
 
     /// The connection used last, because it is the least likely to be closed.
-    pub fn take(&self, kind: K) -> Option<T> {
+    pub fn take(&self, kind: &K) -> Option<T> {
         let mut kinds = self.kinds();
-        let unused = kinds.get_mut(&kind)?;
+        let unused = kinds.get_mut(kind)?;
         let connection = unused.pop_back();
         if unused.is_empty() {
-            kinds.remove(&kind);
+            kinds.remove(kind);
         }
         connection.map(|(_, connection)| connection)
     }
@@ -69,11 +69,10 @@ impl<K: Copy + Eq + Hash + Ord, T> Pool<K, T> {
 
     fn take_oldest(&self) -> Option<T> {
         let mut kinds = self.kinds();
-        let first = |(kind, unused): (&K, &VecDeque<(Instant, T)>)| {
-            let (since, _) = unused.front()?;
-            Some((*since, *kind))
-        };
-        let (_, kind) = kinds.iter().filter_map(first).min()?;
+        let first = kinds
+            .iter()
+            .filter_map(|(kind, unused)| Some((unused.front()?.0, kind)));
+        let kind = first.min()?.1.clone();
         let unused = kinds.get_mut(&kind)?;
         let connection = unused.pop_front();
         if unused.is_empty() {
@@ -111,18 +110,18 @@ mod tests {
             pool.put(port, at(seconds), seconds);
         }
         other.put(1, at(1), 1);
-        assert_eq!(pool.take(1), Some(5));
-        assert_eq!(pool.take(3), None);
+        assert_eq!(pool.take(&1), Some(5));
+        assert_eq!(pool.take(&3), None);
         // 0, and then the one in the other pool.
         assert_eq!(Pool::evict(&pools), Some(0));
         assert_eq!(Pool::evict(&pools), Some(1));
-        assert_eq!(other.take(1), None);
+        assert_eq!(other.take(&1), None);
         pool.expire(at(3));
         // 2 expired, and 3 was still in time.
-        assert_eq!(pool.take(1), Some(3));
-        assert_eq!(pool.take(1), None);
-        assert_eq!(pool.take(2), Some(4));
-        assert_eq!(pool.take(2), None);
+        assert_eq!(pool.take(&1), Some(3));
+        assert_eq!(pool.take(&1), None);
+        assert_eq!(pool.take(&2), Some(4));
+        assert_eq!(pool.take(&2), None);
         assert!(pool.kinds().is_empty());
         assert_eq!(Pool::evict(&pools), None);
     }
@@ -171,7 +170,7 @@ mod tests {
                 );
                 oldest.put(Self::Oldest, *START, 0);
             } else {
-                oldest.take(Self::Oldest);
+                oldest.take(&Self::Oldest);
             }
             std::cmp::Ordering::Equal
         }

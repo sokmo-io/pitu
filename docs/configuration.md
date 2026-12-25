@@ -114,8 +114,11 @@ Your sites should work the same with both. These are the differences on purpose:
 | --- | --- | --- |
 | WebSockets | No: the application gets a normal request | Work, and close after `stream_idle_seconds` without a byte |
 | Unused connections to applications | `max_connections` for all cores together | An equal share of `max_connections` for each core, at least 4 |
-| Unused connections to a port that no site has any more | Close within 35 seconds | Close within 5 seconds after a reload |
-| After an answer to `HEAD`, or a 304, that names a length | The connection to the application is used again | The connection closes, because some applications send a body there by mistake |
+| Unused connections to a port that their site does not have any more | Close within 35 seconds | Close within 5 seconds after a reload |
+
+With both, a connection to an application serves one site only.
+
+With both, the connection to the application closes after an answer to `HEAD`, unless that says `Content-Length: 0`, and after a 204 or 304 that announces a body. Some applications send a body there by mistake, and it must not become the answer to the next request.
 
 When Pitu stops, an open WebSocket closes only at the end of the time that open requests get.
 
@@ -282,7 +285,8 @@ The check also looks at the [certificates](#https). It prints every problem with
 Send `SIGHUP` to load the file again. Pitu checks the whole file first, then changes all sites in one step.
 
 - Connections stay open, and a request that has started keeps its application.
-- A request that waits for a restart keeps waiting for the port it started with.
+- A request that waits for a restart keeps waiting for the port it started with. If another site gets that port, the request gets 502.
+- A site that keeps its `id` and its `port` keeps its connections to the application.
 - New limits apply from the next request on a connection. A request that has begun to arrive keeps its `header_seconds`, also behind one that is still open. Only if its first bytes came together with the request before it, its time starts after that answer, with the new limit. The new `idle_seconds` counts at the latest after the answer to the next one. `header_kib` applies to new connections, and to open ones over HTTP/1.1 at the latest after 250 ms without a request.
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
 - A new or changed site gets its certificate after the reload, without another signal.

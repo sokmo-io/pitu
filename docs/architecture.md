@@ -231,7 +231,8 @@ setting for. Then [one task](../crates/pitu/src/server/visitor/http2.rs) serves 
 connection with all of its requests, and one timer all limits on time. The upload of a
 request keeps its own pace, so a slow one still gets 408.
 
-Connections to applications are separate for HTTP/1.1 and HTTP/2 clients. For HTTP/2
+Connections to applications are separate for each site, also when two sites have the same
+port. With hyper they are separate for HTTP/1.1 and HTTP/2 clients too. For HTTP/2
 they read at most 64 KiB at once, because one client can have 100 responses open. This
 is also the largest size for the headers of such a response.
 
@@ -379,7 +380,7 @@ changing different ones.
   have too many, a core does not keep the next one, and closes some of its own at its
   check every 5 seconds. Until then there can be more than `max_connections`. The
   same check closes connections that were unused for 30 seconds, that the application
-  closed, and those to a port that no site has any more.
+  closed, and those to a port that their site does not have any more.
 - **Room for a new connection to an application.** It counts before Pitu opens it. If there
   are more than `max_connections` then, or the system lets Pitu open no more files, Pitu
   first closes the connection of this core that has been unused for the longest time. If

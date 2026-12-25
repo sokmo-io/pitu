@@ -290,6 +290,10 @@ fn check_accepted(head: &Head, bytes: &[u8], asked: &Asked, settings: &Settings)
     if head.keep {
         assert!(!has("close") && !matches!(expected, Framing::Close | Framing::Tunnel));
         assert!(status_line.starts_with("HTTP/1.1") || has("keep-alive"));
+        // Nothing may follow an answer without a body.
+        let is_named = !codings.is_empty() || numbers.iter().any(|&number| number > 0);
+        let is_open = asked.head && numbers.is_empty();
+        assert!(code / 100 == 1 || !no_body || !(is_named || is_open));
     }
 }
 

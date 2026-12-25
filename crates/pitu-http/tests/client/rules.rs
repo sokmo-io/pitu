@@ -333,12 +333,17 @@ fn an_answer_without_a_body_ends_with_its_head() {
     table(
         HEAD,
         &[
-            ("HTTP/1.1 200 OK\r\n\r\n", Again(200, "")),
             (
                 "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n",
                 Again(200, ""),
             ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 00, 0\r\n\r\n",
+                Again(200, ""),
+            ),
             // The body may come all the same, and later than the next request.
+            ("HTTP/1.1 200 OK\r\n\r\n", Once(200, "")),
+            ("HTTP/1.1 204 No Content\r\n\r\n", Once(204, "")),
             (
                 "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
                 Once(200, ""),

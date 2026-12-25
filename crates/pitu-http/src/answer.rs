@@ -173,11 +173,26 @@ fn decide(
         return Ok((Framing::Empty, keep));
     }
     if asked.head || matches!(status, StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED) {
-        // An application that sends the body all the same may do so late, when the
-        // next request is already on its way. Its answer would be that body.
-        return Ok((Framing::Empty, keep && !has_body));
+        return Ok((Framing::Empty, keep && ends_with_head(asked.head, headers)));
     }
     Ok((announced, keep && announced != Framing::Close))
+}
+
+/// Whether nothing follows an answer that has no body, so that its connection can take
+/// another request.
+///
+/// An application that sends the body all the same may do so late, when the next request
+/// is already on its way. Its answer would be that body. A 204 or 304 without a length is
+/// normal, but for `HEAD` that length was left open.
+pub fn ends_with_head(head: bool, headers: &HeaderMap) -> bool {
+    if headers.contains_key(header::TRANSFER_ENCODING) {
+        return false;
+    }
+    match length(members(headers, header::CONTENT_LENGTH)) {
+        Ok(Some((length, _))) => length == 0,
+        Ok(None) => !head,
+        Err(_) => false,
+    }
 }
 
 /// The body that the headers announce, whether the answer has one or not.
