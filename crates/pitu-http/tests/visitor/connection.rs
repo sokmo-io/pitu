@@ -721,6 +721,51 @@ async fn a_large_answer_arrives_whole() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn the_end_of_a_chunk_leaves_before_the_next_chunk() {
+    let start = "HTTP/1.1 200 OK\r\nconnection: close\r\ntransfer-encoding: chunked\r\n\r\n";
+    let large = "x".repeat(5_000);
+    // Nothing follows, or a part that is copied, or one that is not.
+    for second in ["", "world", &"y".repeat(5_000)] {
+        let first = format!("{start}1388\r\n{large}");
+        let next = if second.is_empty() {
+            String::new()
+        } else {
+            format!("{:x}\r\n{second}\r\n", second.len())
+        };
+        let expected = format!("{first}\r\n{next}0\r\n\r\n");
+        // How much of the end the stream has room for.
+        for fits in 0..=2 {
+            let (mut visitor, io) = duplex(first.len() + fits);
+            let application = |_| {
+                let parts = [&large[..], second].into_iter();
+                let parts = parts.filter(|part| !part.is_empty());
+                let parts = parts.map(|part| Bytes::copy_from_slice(part.as_bytes()));
+                let body = Parts(parts.collect()).map_err(never).boxed_unsync();
+                async move { Response::new(body) }
+            };
+            let talking = async {
+                visitor.write_all(LAST.as_bytes()).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let mut heard = String::new();
+                visitor.read_to_string(&mut heard).await.unwrap();
+                drop(visitor);
+                heard
+            };
+            let both = async { tokio::join!(serve(io, application), talking) };
+            let (result, heard) = timeout(Duration::from_secs(9), both)
+                .await
+                .expect("it ends");
+            assert!(result.is_ok(), "{result:?}");
+            let place = heard.bytes().zip(expected.bytes());
+            let place = place.take_while(|(one, other)| one == other).count();
+            let is_same = heard == expected;
+            let rest: String = heard[place..].chars().take(20).collect();
+            assert!(is_same, "{fits} bytes fit, other at {place}: {rest:?}");
+        }
+    }
+}
+
 /// Notices how much was read from it.
 async fn left_in(visitor: &mut DuplexStream) -> bool {
     timeout(

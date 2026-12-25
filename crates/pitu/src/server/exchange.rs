@@ -26,7 +26,7 @@ use tokio::time::{Instant, sleep};
 
 use super::tunnel::Tunnel;
 use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Transfer, Upload};
-use super::{amount, overdue, seconds};
+use super::{amount, overdue, rest, seconds};
 use crate::config::{ApplicationClient, Site};
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
 use crate::load::Taken;
@@ -173,7 +173,7 @@ impl Gateway {
                 return Err(Failure::Broken);
             };
             name_websocket(response.headers_mut());
-            let tunnel = Box::new(Tunnel::new(socket, unread, idle));
+            let tunnel = Box::new(Tunnel::new(socket, unread, idle, transfer));
             *agreed.lock().unwrap_or_else(PoisonError::into_inner) = Some(tunnel);
             return Ok(response.map(|()| Answer::Text(Full::default())));
         }
@@ -189,12 +189,13 @@ impl Gateway {
             }));
         }
         let announced = exchange.size_hint();
+        let rest = rest(&site.limits);
         if exchange.is_end_stream() {
-            tokio::spawn(async move { finish(&mut exchange, &transfer, idle).await });
+            tokio::spawn(async move { finish(&mut exchange, &transfer, rest).await });
             return Ok(response.map(|()| Answer::Text(Full::default())));
         }
         let (parts, next) = mpsc::channel(1);
-        tokio::spawn(both_ways(exchange, transfer, idle, parts));
+        tokio::spawn(both_ways(exchange, transfer, rest, parts));
         Ok(response.map(|()| {
             Answer::Early(EarlyAnswer {
                 next,
@@ -379,7 +380,7 @@ async fn others_first() {
 async fn both_ways(
     mut exchange: Box<Exchange>,
     transfer: Arc<Transfer>,
-    idle: Duration,
+    rest: Duration,
     parts: mpsc::Sender<Result<Bytes, Error>>,
 ) {
     while !exchange.is_end_stream() {
@@ -415,7 +416,7 @@ async fn both_ways(
         }
     }
     drop(parts);
-    finish(&mut exchange, &transfer, idle).await;
+    finish(&mut exchange, &transfer, rest).await;
 }
 
 /// Poll an exchange. It can ask the body for more while it still has bytes, and then
@@ -430,16 +431,29 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
     B: Body<Data = Bytes> + Unpin,
 {
+    let sent = exchange.sent_bytes();
     let polled = poll(exchange, cx);
     if exchange.stage() == Stage::Sending {
         transfer.held();
+        // One part can take many writes, and each one is progress.
+        if exchange.sent_bytes() != sent {
+            transfer.took();
+        }
     }
     polled
 }
 
 /// Let the application read the rest of a request that it answered already, for as
-/// long as it takes a part of it every `idle`.
-async fn finish(exchange: &mut Exchange, transfer: &Transfer, idle: Duration) {
+/// long as it takes some of it every `rest`.
+pub(super) async fn finish<S, B>(
+    exchange: &mut pitu_http::Exchange<S, Upload<B>>,
+    transfer: &Transfer,
+    rest: Duration,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+    B: Body<Data = Bytes> + Unpin,
+{
+    let answered = Instant::now();
     let mut alarm = Alarm::default();
     poll_fn(|cx| {
         let sent = advance(exchange, transfer, cx, |exchange, cx| {
@@ -448,7 +462,11 @@ async fn finish(exchange: &mut Exchange, transfer: &Transfer, idle: Duration) {
         if sent.is_ready() {
             return Poll::Ready(());
         }
-        alarm.poll(cx, transfer.progress().since + idle)
+        // While the client is slow, the alarm of its upload wakes this task.
+        let Some(deadline) = transfer.rest_ends(answered, rest) else {
+            return Poll::Pending;
+        };
+        alarm.poll(cx, deadline)
     })
     .await;
 }

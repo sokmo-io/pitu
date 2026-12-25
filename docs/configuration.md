@@ -62,6 +62,8 @@ The table belongs to the `[[sites]]` entry above it.
 
 **Slow uploads.** A request body must arrive at 500 bytes per second or more. A client that falls behind, or stops, has 20 seconds before it gets 408. Time in which the application is slow to read does not count. Over HTTP/2, neither does time in which Pitu holds as much of all uploads on the connection as it can, because then the client may not send. If that lasts for `stream_idle_seconds`, the client gets 504 and not 408. This is not a setting.
 
+**An answer before the end of the request.** An application can answer while the client still sends. Pitu then passes on the rest of the body, for as long as the application takes some of it within `response_seconds`, or within `stream_idle_seconds` if that is less. After that Pitu closes the connection to the application. Pitu only sees that the application reads when the system has room for more, and that can be once for about 1 MB. So with a short limit, the application has to read at least that much in that time. Until then the request keeps its place in `max_connections`, also when the client has left. For now, Pitu can still end such an upload earlier: over HTTP/1.1, `header_seconds` after the first byte that follows the answer ([#157](https://github.com/sokmo-io/pitu/issues/157)).
+
 ## Server
 
 The `[server]` table holds what Pitu needs before it knows the site.
@@ -77,7 +79,7 @@ max_connections = 10000
 | --- | --- | --- | --- | --- |
 | `http` | `["[::]:80"]` | 1 to 16 addresses | Where Pitu listens without TLS. `[::]` also accepts IPv4. | |
 | `https` | `["[::]:443"]` | 1 to 16 addresses | Where Pitu listens with TLS | |
-| `max_connections` | 10,000 | 1 to 1,000,000 | Client connections in total, and open requests in total | 503, and the connection closes. A connection above the cap on an `https` address closes without an answer. |
+| `max_connections` | 10,000 | 1 to 1,000,000 | Client connections in total, and open requests in total. A request is open until its answer and its body are both over, and a WebSocket until it ends. | 503, and the connection closes. A connection above the cap on an `https` address closes without an answer. |
 | `header_seconds` | 10 | 1 to 60 | Time to finish the TLS handshake, and then to send the request line and headers, each from the first byte | The connection closes |
 | `header_kib` | 32 | 8 to 256 | Size of the request line and headers together. There can be at most 100 headers. | 431 |
 | `idle_seconds` | 60 | 1 to 600 | Time a connection stays open without a request | The connection closes |

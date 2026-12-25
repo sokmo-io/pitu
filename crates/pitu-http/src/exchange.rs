@@ -183,6 +183,12 @@ where
         }
     }
 
+    /// How many bytes of the request the application's socket took so far, with the head.
+    /// While they grow, an application that is slow is not one that stopped.
+    pub fn sent_bytes(&self) -> u64 {
+        self.outgoing.sent()
+    }
+
     /// The request, if nothing of it left. Only then may it be sent again, and only
     /// with [`Connection::send`]: its extensions hold what its body gave already.
     pub fn into_request(self) -> Option<Request<B>> {

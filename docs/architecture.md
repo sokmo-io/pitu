@@ -349,6 +349,9 @@ Slots are atomic numbers, so every limit is exact for the whole process. Each
 number has its own cache line, so two cores do not slow each other down by
 changing different ones.
 
+- **Requests.** A request has its slot until its answer and its body are both over. An
+  application can answer an upload early and go on reading it, and both need their
+  sockets for as long as that takes. A WebSocket has the slot of its request.
 - **Connections to applications with hyper.** Each core keeps its own unused ones, at most
   30 seconds. A quiet site can thus have one unused connection for each core in
   place of one. All together never pass `max_connections`. When a core needs a

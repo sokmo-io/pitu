@@ -60,6 +60,9 @@ use visitor::Arriving;
 const IDLE_LIMIT: Duration = Duration::from_secs(30);
 /// How often Pitu looks for unused connections to close.
 const IDLE_CHECK: Duration = Duration::from_secs(5);
+/// How often Pitu looks whether a slow client has sent more of a request that was
+/// answered already.
+const CLIENT_CHECK: Duration = Duration::from_secs(1);
 /// Pause after a failed accept, which usually means too many open files.
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 /// The most that Pitu reads from an application at once for a request over
@@ -446,7 +449,8 @@ impl Gateway {
         let revision = self.view.current();
         let server = revision.server();
         watch.asked(!request.body().is_end_stream(), server);
-        let place = self.load.requests.take(amount(server.connections()));
+        let mut place = self.load.requests.take(amount(server.connections()));
+        let mut transfer = None;
         // Bounds an answer of Pitu itself that the client does not read.
         let mut stream_idle = seconds(server.idle_seconds);
         let mut lease = None;
@@ -482,7 +486,9 @@ impl Gateway {
                 }
                 Ok(Action::Proxy(site)) => {
                     let request = Request::from_parts(parts, body);
-                    let request = upload(request, site, &watch);
+                    let shared = Arc::new(Transfer::new(place.take()));
+                    transfer = Some(Arc::clone(&shared));
+                    let request = upload(request, site, &watch, shared);
                     let forwarded = if own {
                         let mut settings = pitu_http::Settings {
                             // hyper remembers header values for as long as a connection
@@ -526,6 +532,7 @@ impl Gateway {
             lease,
             watch,
             _place: place,
+            _transfer: transfer,
         })
     }
 
@@ -543,13 +550,14 @@ impl Gateway {
             many,
         };
         let transfer = Arc::clone(&request.body().transfer);
+        name_chunks(&mut request);
         loop {
             let (mut connection, reused) = match self.reuse(site, route).await {
                 Some(connection) => (connection, true),
                 None => (self.connect(site, route).await?, false),
             };
-            transfer.moved();
             connection.current.set(&transfer);
+            transfer.moved();
             let sent = connection.sender.try_send_request(request);
             let answer = tokio::select! {
                 answer = sent => answer,
@@ -571,6 +579,7 @@ impl Gateway {
                         route,
                         transfer,
                         gateway: Arc::clone(self),
+                        rest: rest(&site.limits),
                     };
                     return Ok((response, lease));
                 }
@@ -661,6 +670,11 @@ fn seconds(number: u32) -> Duration {
     Duration::from_secs(number.into())
 }
 
+/// How long an application that has answered may take nothing of the rest of a request.
+fn rest(limits: &Limits) -> Duration {
+    seconds(limits.response_seconds.min(limits.stream_idle_seconds))
+}
+
 /// How a connection of a client came to its end with the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum End {
@@ -677,6 +691,7 @@ fn upload(
     mut request: Request<Arriving>,
     site: &Site,
     watch: &Arc<Watch>,
+    transfer: Arc<Transfer>,
 ) -> Request<Upload<Arriving>> {
     // The target of most requests is a path already.
     if request.uri().authority().is_some() || request.uri().scheme().is_some() {
@@ -701,7 +716,7 @@ fn upload(
         left: site.limits.body_bytes(),
         pace: Pace::default(),
         alarm: Alarm::default(),
-        transfer: Arc::default(),
+        transfer,
         watch: Arc::clone(watch),
     })
 }
@@ -758,9 +773,12 @@ enum Cut {
 #[derive(Debug)]
 struct Transfer {
     progress: Mutex<Progress>,
-    /// Tells [`Transfer::overdue`] that another limit applies.
+    /// Tells who waits that the request is over, or that the application took some of it.
     done: Notify,
     cut: OnceLock<Cut>,
+    /// Its place among the open requests. The upload and the answer share this
+    /// transfer, so the place is free when both are over.
+    _place: Option<Taken>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -769,6 +787,8 @@ struct Progress {
     stage: Stage,
     /// Since when Pitu waits for the client.
     waiting: Option<Moment>,
+    /// hyper goes on to collect parts while the application takes nothing.
+    collects: bool,
 }
 
 /// How long this side may take, and whose fault it is after that. An open body has
@@ -782,33 +802,35 @@ fn overdue(stage: Stage, limits: &Limits) -> (Duration, Failure) {
     (seconds(limit), failure)
 }
 
-impl Default for Transfer {
-    fn default() -> Self {
+impl Transfer {
+    fn new(place: Option<Taken>) -> Self {
         let progress = Progress {
             since: Instant::now(),
             stage: Stage::Sending,
             waiting: None,
+            collects: false,
         };
         Self {
             progress: Mutex::new(progress),
             done: Notify::new(),
             cut: OnceLock::new(),
+            _place: place,
         }
     }
-}
 
-impl Transfer {
     fn progress(&self) -> MutexGuard<'_, Progress> {
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// A part of the request is on its way.
+    /// A part of the request is on its way. If the application takes nothing, that is no
+    /// progress, or else a client could put off the end with one byte after the other.
     fn moved(&self) {
-        *self.progress() = Progress {
-            since: Instant::now(),
-            stage: Stage::Sending,
-            waiting: None,
-        };
+        let mut progress = self.progress();
+        if !progress.collects {
+            progress.since = Instant::now();
+        }
+        progress.stage = Stage::Sending;
+        progress.waiting = None;
     }
 
     /// The application would take more, and the client has not sent it. Returns since
@@ -829,13 +851,25 @@ impl Transfer {
         }
     }
 
+    /// The application did not take what was there, and now it took some of it.
+    fn took(&self) {
+        let mut progress = self.progress();
+        progress.since = Instant::now();
+        progress.collects = false;
+        drop(progress);
+        self.done.notify_one();
+    }
+
     /// The request is complete, or was cut off.
     fn finish(&self) {
-        *self.progress() = Progress {
-            since: Instant::now(),
-            stage: Stage::Sent,
-            waiting: None,
-        };
+        let mut progress = self.progress();
+        // hyper can have the last bytes long before the application takes them.
+        if !progress.collects {
+            progress.since = Instant::now();
+        }
+        progress.stage = Stage::Sent;
+        progress.waiting = None;
+        drop(progress);
         self.done.notify_one();
     }
 
@@ -843,18 +877,25 @@ impl Transfer {
         self.cut.get().copied()
     }
 
-    /// Wait until the request is complete or cut off, or nothing moved for `idle`.
-    async fn settled(&self, idle: Duration) {
+    /// When the application has to take some more of a request that it answered at
+    /// `answered`, if it is its turn. A slow client has a limit of its own, see [`Pace`].
+    fn rest_ends(&self, answered: Instant, rest: Duration) -> Option<Instant> {
+        let Progress { since, stage, .. } = *self.progress();
+        (stage != Stage::Receiving).then(|| since.max(answered) + rest)
+    }
+
+    /// Wait until an application that has answered took nothing for `rest`.
+    async fn stalled(&self, rest: Duration) {
+        let answered = Instant::now();
         loop {
-            let Progress { since, stage, .. } = *self.progress();
-            let deadline = since + idle;
-            if stage == Stage::Sent || Instant::now() >= deadline {
-                return;
-            }
-            tokio::select! {
-                () = sleep_until(deadline) => {}
-                () = self.done.notified() => {}
-            }
+            let now = Instant::now();
+            let deadline = match self.rest_ends(answered, rest) {
+                Some(deadline) if now >= deadline => return,
+                Some(deadline) => deadline,
+                // Nobody says when the turn of the application comes.
+                None => now + CLIENT_CHECK,
+            };
+            sleep_until(deadline).await;
         }
     }
 
@@ -871,7 +912,16 @@ impl Transfer {
     /// Wait until one side takes too long.
     async fn overdue(&self, limits: &Limits, watch: &Watch) -> Failure {
         loop {
-            let Progress { since, stage, .. } = *self.progress();
+            let Progress {
+                since,
+                mut stage,
+                collects,
+                ..
+            } = *self.progress();
+            // The time to answer begins when the application took the end.
+            if stage == Stage::Sent && collects {
+                stage = Stage::Sending;
+            }
             let (limit, failure) = overdue(stage, limits);
             let deadline = since + limit;
             if Instant::now() >= deadline {
@@ -923,6 +973,10 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
                 }
             }
         };
+        if frame.is_none() {
+            // The application has to take the last chunk too.
+            this.transfer.moved();
+        }
         let frame = match frame {
             Some(Ok(frame)) => frame,
             Some(Err(_)) => return Poll::Ready(Some(Err(this.cut(Cut::Unreadable)))),
@@ -975,17 +1029,25 @@ struct Application {
     task: Option<AbortHandle>,
 }
 
+/// Wait until all of a request has left hyper, or the connection is closed.
+async fn all_left<B>(sender: &mut client::SendRequest<B>, current: &Current, transfer: &Transfer) {
+    while sender.ready().await.is_ok() && current.is_held() {
+        transfer.done.notified().await;
+    }
+}
+
 impl Application {
     /// Let the application read the rest of a request that it answered already,
-    /// for as long as it takes a part of it every `idle`.
-    fn finish(mut self, transfer: Arc<Transfer>, idle: Duration) {
+    /// for as long as it takes some of it every `rest`.
+    fn finish(mut self, transfer: Arc<Transfer>, rest: Duration) {
         let Some(task) = self.task.take() else {
             return;
         };
         tokio::spawn(async move {
-            transfer.settled(idle).await;
-            // What the engine has in its buffers can still be on the way.
-            sleep(idle).await;
+            tokio::select! {
+                () = all_left(&mut self.sender, &self.current, &transfer) => {}
+                () = transfer.stalled(rest) => {}
+            }
             task.abort();
         });
     }
@@ -1005,20 +1067,41 @@ struct Lease {
     route: Route,
     transfer: Arc<Transfer>,
     gateway: Arc<Gateway>,
+    /// See [`rest`].
+    rest: Duration,
+}
+
+/// Say that a body of unknown length comes in chunks. hyper sends a GET or HEAD without
+/// its body otherwise.
+fn name_chunks<B: Body>(request: &mut Request<B>) {
+    let body = request.body();
+    let is_known = body.is_end_stream() || body.size_hint().exact().is_some();
+    if !is_known && !request.headers().contains_key(header::CONTENT_LENGTH) {
+        let chunked = HeaderValue::from_static("chunked");
+        request
+            .headers_mut()
+            .insert(header::TRANSFER_ENCODING, chunked);
+    }
+}
+
+/// Whether all of a request left hyper, so that its connection can take another one.
+fn is_sent(transfer: &Transfer, current: &Current) -> bool {
+    transfer.progress().stage == Stage::Sent && !current.is_held()
 }
 
 impl Lease {
-    /// Keep the connection for another request. `idle` limits the time without a
-    /// byte.
-    fn give_back(self, idle: Duration) {
-        let stage = self.transfer.progress().stage;
-        if stage != Stage::Sent {
-            // An application can answer before it read the whole request.
-            self.connection.finish(self.transfer, idle);
-        } else if self.transfer.cut().is_none() {
+    /// Keep the connection for another request.
+    fn give_back(self) {
+        if self.transfer.cut().is_some() {
+            return;
+        }
+        if is_sent(&self.transfer, &self.connection.current) {
             let now = Instant::now();
             let pool = &self.gateway.pools[self.gateway.core];
             pool.put(self.route, now, self.connection);
+        } else {
+            // An application can answer before it took the whole request.
+            self.connection.finish(self.transfer, self.rest);
         }
     }
 }
@@ -1082,7 +1165,10 @@ struct Reply {
     error: Option<BoxError>,
     lease: Option<Lease>,
     watch: Arc<Watch>,
+    /// The place of a request that Pitu answers itself.
     _place: Option<Taken>,
+    /// Has the place of any other request.
+    _transfer: Option<Arc<Transfer>>,
 }
 
 impl Body for Reply {
@@ -1128,7 +1214,7 @@ impl Drop for Reply {
         // A connection with half a response on it is of no use.
         if complete {
             if let Some(lease) = self.lease.take() {
-                lease.give_back(self.watch.result().1);
+                lease.give_back();
             }
             let body = mem::replace(&mut self.body, Answer::Text(Full::default()));
             if let Answer::Own(body) = body {
@@ -1195,6 +1281,7 @@ fn status(code: StatusCode) -> Response<Answer> {
 #[cfg(test)]
 mod tests {
     use http_body_util::BodyExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
     use crate::config::Server as Settings;
@@ -1208,6 +1295,8 @@ mod tests {
         pause: Duration,
         next: Pin<Box<tokio::time::Sleep>>,
         left: usize,
+        /// The end comes a pause after the last part.
+        ends_late: bool,
     }
 
     impl Trickle {
@@ -1217,6 +1306,7 @@ mod tests {
                 pause,
                 next: Box::pin(sleep(pause)),
                 left: parts,
+                ends_late: false,
             }
         }
     }
@@ -1230,6 +1320,9 @@ mod tests {
             cx: &mut Context<'_>,
         ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
             if self.left == 0 {
+                if self.ends_late {
+                    ready!(self.next.as_mut().poll(cx));
+                }
                 return Poll::Ready(None);
             }
             ready!(self.next.as_mut().poll(cx));
@@ -1241,6 +1334,10 @@ mod tests {
             let part = Bytes::from(vec![b'.'; self.size]);
             Poll::Ready(Some(Ok(Frame::data(part))))
         }
+
+        fn is_end_stream(&self) -> bool {
+            self.left == 0 && !self.ends_late
+        }
     }
 
     fn upload(body: Trickle, limit: u64) -> Upload<Trickle> {
@@ -1249,7 +1346,7 @@ mod tests {
             left: limit,
             pace: Pace::default(),
             alarm: Alarm::default(),
-            transfer: Arc::default(),
+            transfer: Arc::new(Transfer::new(None)),
             watch: Arc::new(Watch::new(&Settings::default())),
         }
     }
@@ -1376,10 +1473,15 @@ mod tests {
         current.set(&transfer);
         let socket = TokioIo::new(Reported::new(near, current));
         let (mut sender, connection) = client::handshake(socket).await.unwrap();
+        let over = async {
+            while transfer.progress().stage != Stage::Sent {
+                transfer.done.notified().await;
+            }
+        };
         tokio::select! {
             _ = connection => {}
             _ = sender.send_request(request) => {}
-            () = transfer.done.notified() => {}
+            () = over => {}
         }
         transfer.cut().is_none()
     }
@@ -1422,6 +1524,185 @@ mod tests {
         }
     }
 
+    const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n";
+
+    /// Send a request whose answer is there at once, and then let the application read
+    /// the rest. Returns whether the request was still on its way then.
+    async fn finish_through(
+        client: ApplicationClient,
+        near: tokio::io::DuplexStream,
+        request: Request<Upload<Trickle>>,
+        rest: Duration,
+    ) -> bool {
+        let transfer = Arc::clone(&request.body().transfer);
+        if client == ApplicationClient::PituHttp {
+            let connection = pitu_http::Connection::new(near);
+            let settings = pitu_http::Settings::default();
+            let mut exchange = connection.send(request, settings).unwrap();
+            let head = poll_fn(|cx| {
+                exchange::advance(&mut exchange, &transfer, cx, |exchange, cx| {
+                    exchange.poll_head(cx)
+                })
+            });
+            head.await.unwrap();
+            exchange::finish(&mut exchange, &transfer, rest).await;
+            return true;
+        }
+        let current = Current::default();
+        current.set(&transfer);
+        let socket = TokioIo::new(Reported::new(near, current.clone()));
+        let (mut sender, connection) = client::handshake(socket).await.unwrap();
+        let task = tokio::spawn(connection);
+        sender.send_request(request).await.unwrap();
+        sleep(Duration::from_millis(1)).await;
+        let is_sending = !is_sent(&transfer, &current);
+        tokio::select! {
+            () = all_left(&mut sender, &current, &transfer) => {
+                assert!(is_sent(&transfer, &current));
+            }
+            () = transfer.stalled(rest) => {}
+        }
+        task.abort();
+        is_sending
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_application_that_has_answered_has_its_time_for_every_piece() {
+        const LONG: usize = 400;
+        // It reads 32 bytes every 800 ms and has a second for each. Without a break, it
+        // gets everything. After five pieces, the second ends after five seconds.
+        for (pieces, is_whole) in [(usize::MAX, true), (5, false)] {
+            for (client, in_head) in [
+                (ApplicationClient::PituHttp, false),
+                (ApplicationClient::PituHttp, true),
+                (ApplicationClient::Hyper, false),
+                // hyper is ready for another request before a head has left.
+                (ApplicationClient::Hyper, true),
+            ] {
+                let body = Trickle::new(LONG, Duration::ZERO, usize::from(!in_head));
+                let body = upload(body, u64::MAX);
+                let (near, mut far) = tokio::io::duplex(64);
+                let request = Request::post("/").header("host", "a");
+                let request = if in_head {
+                    request.header("x-long", ".".repeat(LONG))
+                } else {
+                    request.header("content-length", LONG)
+                };
+                let request = request.body(body).unwrap();
+                let start = Instant::now();
+                let reading = async {
+                    // hyper refuses one that comes before the request.
+                    sleep(Duration::from_millis(1)).await;
+                    far.write_all(ANSWER).await.unwrap();
+                    let mut read = Vec::new();
+                    for _ in 0..pieces {
+                        sleep(SECOND * 4 / 5).await;
+                        let mut piece = [0; 32];
+                        match far.read(&mut piece).await.unwrap() {
+                            0 => break,
+                            taken => read.extend_from_slice(&piece[..taken]),
+                        }
+                    }
+                    read
+                };
+                let sending = async {
+                    let was_sending = finish_through(client, near, request, SECOND).await;
+                    (was_sending, start.elapsed().as_secs())
+                };
+                let (read, (was_sending, end)) = tokio::join!(reading, sending);
+                assert!(was_sending, "{client:?} {in_head}");
+                let has_all = read.windows(LONG).any(|part| part == [b'.'; LONG]);
+                assert_eq!(has_all, is_whole, "{client:?} {in_head}");
+                if is_whole {
+                    assert!(end > 5, "{client:?} {in_head} {end}");
+                } else {
+                    assert_eq!(end, 5, "{client:?} {in_head}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_cannot_put_off_the_end_for_an_application_that_takes_nothing() {
+        for client in [ApplicationClient::PituHttp, ApplicationClient::Hyper] {
+            // The first part fills the way, and the others come before each limit. The end
+            // of a short body does too.
+            for parts in [2, 30] {
+                let body = upload(Trickle::new(100, SECOND * 9 / 10, parts), u64::MAX);
+                let transfer = Arc::clone(&body.transfer);
+                let (near, mut far) = tokio::io::duplex(64);
+                let request = Request::post("/").header("host", "a");
+                let request = request.header("content-length", 100 * parts);
+                let request = request.body(body).unwrap();
+                let start = Instant::now();
+                let answering = async {
+                    sleep(Duration::from_millis(1)).await;
+                    far.write_all(ANSWER).await.unwrap();
+                };
+                tokio::join!(finish_through(client, near, request, SECOND), answering);
+                assert_eq!(start.elapsed().as_millis() / 100, 19, "{client:?} {parts}");
+                assert_eq!(transfer.cut(), None, "{client:?} {parts}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_late_upload_has_its_time_too() {
+        const LAST: &[u8] = b"0\r\n\r\n";
+        for client in [ApplicationClient::PituHttp, ApplicationClient::Hyper] {
+            // The first round measures what comes before the last chunk. In the second one
+            // that fills the way, and the application reads on just after the end came.
+            let mut room = 1024;
+            for round in ["wide", "narrow"] {
+                let body = Trickle {
+                    next: Box::pin(sleep(Duration::ZERO)),
+                    ends_late: true,
+                    ..Trickle::new(40, SECOND * 3, 1)
+                };
+                let (near, mut far) = tokio::io::duplex(room);
+                let request = Request::post("/").header("host", "a");
+                let request = request.body(upload(body, u64::MAX)).unwrap();
+                let reading = async {
+                    sleep(Duration::from_millis(1)).await;
+                    far.write_all(ANSWER).await.unwrap();
+                    sleep(SECOND * 31 / 10).await;
+                    let mut read = Vec::new();
+                    far.read_to_end(&mut read).await.unwrap();
+                    read
+                };
+                let sending = finish_through(client, near, request, SECOND);
+                let (read, _) = tokio::join!(reading, sending);
+                assert!(read.ends_with(LAST), "{client:?} {round}");
+                room = read.len() - LAST.len();
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_ends_when_the_application_closes_the_connection() {
+        for client in [ApplicationClient::PituHttp, ApplicationClient::Hyper] {
+            let body = upload(Trickle::new(0, Duration::ZERO, 0), u64::MAX);
+            let (near, mut far) = tokio::io::duplex(64);
+            let request = Request::post("/").header("host", "a");
+            // More than fits on the way.
+            let request = request
+                .header("x-long", ".".repeat(400))
+                .body(body)
+                .unwrap();
+            let start = Instant::now();
+            let closing = async move {
+                sleep(Duration::from_millis(1)).await;
+                far.write_all(ANSWER).await.unwrap();
+                sleep(SECOND / 2).await;
+                drop(far);
+            };
+            let sending = finish_through(client, near, request, SECOND * 300);
+            let (was_sending, ()) = tokio::join!(sending, closing);
+            assert!(was_sending, "{client:?}");
+            assert_eq!(start.elapsed().as_secs(), 0, "{client:?}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_body_passes_up_to_its_limit_and_not_a_byte_more() {
         for (size, parts, limit, expected) in [
@@ -1442,7 +1723,7 @@ mod tests {
             stream_idle_seconds: 60,
             ..Limits::default()
         };
-        let transfer = Arc::<Transfer>::default();
+        let transfer = Arc::new(Transfer::new(None));
         let watch = Watch::new(&Settings::default());
         let overdue = async {
             let start = Instant::now();
@@ -1460,11 +1741,23 @@ mod tests {
         assert_eq!(elapsed, 155);
         assert!(matches!(failure, Failure::TimedOut));
 
+        // hyper has the end of the request, and the application does not take it.
+        let start = Instant::now();
+        let transfer = Transfer::new(None);
+        transfer.progress().collects = true;
+        let ending = async {
+            sleep(SECOND * 30).await;
+            transfer.finish();
+        };
+        let (failure, ()) = tokio::join!(transfer.overdue(&limits, &watch), ending);
+        assert_eq!(start.elapsed().as_secs(), 60);
+        assert!(matches!(failure, Failure::TimedOut));
+
         // An application that reads nothing, and then a client that sends
         // nothing.
         for starved in [false, true] {
             let start = Instant::now();
-            let transfer = Transfer::default();
+            let transfer = Transfer::new(None);
             if starved {
                 transfer.starved(|| watch.upload_time());
             }

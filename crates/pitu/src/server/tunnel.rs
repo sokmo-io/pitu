@@ -8,6 +8,7 @@ use std::time::Duration;
 use hyper::body::Bytes;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy, split};
 
+use super::Transfer;
 use super::exchange::Socket;
 use crate::early::Early;
 use crate::watch::{Alarm, Watch, Watched};
@@ -17,14 +18,22 @@ pub(super) struct Tunnel {
     application: Early<Socket>,
     /// The longest time without a byte in any direction.
     idle: Duration,
+    /// Keeps the place of the request that started it.
+    _transfer: Arc<Transfer>,
 }
 
 impl Tunnel {
     /// `unread` is what the application sent right behind its answer.
-    pub(super) fn new(socket: Socket, unread: Bytes, idle: Duration) -> Self {
+    pub(super) fn new(
+        socket: Socket,
+        unread: Bytes,
+        idle: Duration,
+        transfer: Arc<Transfer>,
+    ) -> Self {
         Self {
             application: Early::new(socket, unread.into()),
             idle,
+            _transfer: transfer,
         }
     }
 
