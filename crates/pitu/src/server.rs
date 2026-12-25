@@ -116,15 +116,12 @@ impl Server {
         }
     }
 
-    /// Wait less long than usual for a visitor who takes too little, so that a test
-    /// does not have to. This is not a setting.
+    /// Wait less long than usual for a visitor who allows too little, and for a socket that
+    /// takes too little, so that a test does not have to. This is not a setting.
     #[doc(hidden)]
     #[must_use]
-    pub fn with_patience(self, patience: Duration) -> Self {
-        let patience = Longest {
-            window: patience,
-            socket: patience,
-        };
+    pub fn with_patience(self, window: Duration, socket: Duration) -> Self {
+        let patience = Longest { window, socket };
         Self { patience, ..self }
     }
 

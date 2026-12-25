@@ -389,13 +389,19 @@ pub struct Proxy {
 }
 
 thread_local! {
-    static SHORT_PATIENCE: Cell<Option<Duration>> = const { Cell::new(None) };
+    static SHORT_PATIENCE: Cell<Option<(Duration, Duration)>> = const { Cell::new(None) };
 }
 
 /// Let the next proxy of this test wait less than a minute for a visitor who takes too
 /// little.
 pub fn shorten_patience(patience: Duration) {
-    SHORT_PATIENCE.set(Some(patience));
+    shorten_patience_apart(patience, patience);
+}
+
+/// The same with another time for a socket that takes no more. macOS says that it takes more
+/// only after megabytes left, which a slow machine needs seconds for.
+pub fn shorten_patience_apart(window: Duration, socket: Duration) {
+    SHORT_PATIENCE.set(Some((window, socket)));
 }
 
 impl Proxy {
@@ -456,8 +462,8 @@ impl Proxy {
     ) -> Self {
         let live = Arc::new(live);
         let mut server = Server::new(Arc::clone(&live), cores);
-        if let Some(patience) = SHORT_PATIENCE.take() {
-            server = server.with_patience(patience);
+        if let Some((window, socket)) = SHORT_PATIENCE.take() {
+            server = server.with_patience(window, socket);
         }
         let load = server.load();
         let address = listeners[0].local_addr().unwrap();

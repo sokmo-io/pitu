@@ -20,7 +20,7 @@ use crate::frames::{CANCEL, DATA, END, HEADERS, Http2, SETTINGS, fields};
 use crate::issue::{KINDS, issue};
 use crate::secure::{Certificates, Client};
 use crate::support::{
-    App, PATIENCE, Proxy, Wire, eventually, get, header, is_own, is_own_visitor, shorten_patience,
+    App, PATIENCE, Proxy, Wire, eventually, get, header, is_own, is_own_visitor, shorten_patience, shorten_patience_apart,
     site, status,
 };
 
@@ -94,9 +94,13 @@ fn app() -> App {
 }
 
 fn serve(test: &str, port: u16) -> (Proxy, Client, Certificates) {
+    serve_apart(test, port, SHORT)
+}
+
+fn serve_apart(test: &str, port: u16, socket: Duration) -> (Proxy, Client, Certificates) {
     let certificates = Certificates::new(test);
     let client = certificates.issue("example.com", &["example.com"]);
-    shorten_patience(SHORT);
+    shorten_patience_apart(SHORT, socket);
     let proxy = Proxy::secured(&site(port, ""), certificates.path(), PATIENCE);
     (proxy, client, certificates)
 }
@@ -388,7 +392,8 @@ fn answers_that_wait_behind_others_have_time_while_these_are_taken() {
 fn answers_that_nobody_takes_end_beside_a_slow_download() {
     const COUNT: usize = 99;
     let app = app();
-    let (proxy, client, _certificates) = serve("patience-beside", app.port);
+    // The download fills the socket, and here only the time of the others counts.
+    let (proxy, client, _certificates) = serve_apart("patience-beside", app.port, SHORT * 30);
     let mut http2 = Http2::with_settings(&client, &proxy, &[(FIRST_WINDOW, 0)]);
     http2.settle();
     http2.allow(0, 1 << 30);
