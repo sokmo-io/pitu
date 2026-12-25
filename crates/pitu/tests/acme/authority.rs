@@ -41,6 +41,8 @@ pub struct Faults {
     pub names: HashSet<String>,
     /// Refuse orders and name a time to wait.
     pub busy: Option<u64>,
+    /// Refuse orders for one of `names`, say which one it is, and name a time to wait.
+    pub limited: Option<u64>,
     /// Never finish a check.
     pub hold: bool,
     /// Do not wait for Pitu to come back before a check.
@@ -437,6 +439,16 @@ impl Server {
             .iter()
             .map(|name| name["value"].as_str().unwrap().to_owned())
             .collect();
+        let bad = names.iter().find(|name| state.faults.names.contains(*name));
+        if let (Some(wait), Some(name)) = (state.faults.limited, bad) {
+            let body = json!({
+                "type": "urn:ietf:params:acme:error:rateLimited",
+                "detail": "Too many orders.",
+                "subproblems": [{ "detail": "Later.", "identifier": { "type": "dns", "value": name } }],
+            });
+            let wait = vec![("Retry-After", wait.to_string())];
+            return (429, wait, body.to_string());
+        }
         state.orders.push(Order {
             checks: names
                 .iter()

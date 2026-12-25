@@ -379,7 +379,7 @@ fn answers_that_nobody_takes() {
     assert!(server.ended.is_none());
 }
 
-/// The visitor slowly takes one large answer, and others wait beside it all the time.
+/// The visitor slowly takes one large answer, and never opens the window of others.
 #[test]
 fn answers_that_nobody_takes_beside_a_slow_one() {
     // What the socket takes and what the window of the connection grows, each second.
@@ -394,12 +394,6 @@ fn answers_that_nobody_takes_beside_a_slow_one() {
         assert_eq!(server.connection.open(), 100);
         server.set_room(0);
         server.send(&window(1, 1 << 30));
-        if room == usize::MAX {
-            // They have a window of their own, and only the one of the connection is shut.
-            for number in 1..100 {
-                server.queue(&window(2 * number + 1, 1 << 20));
-            }
-        }
         let mut ended = None;
         for second in 1..=700 {
             server.set_room(room);
@@ -414,6 +408,57 @@ fn answers_that_nobody_takes_beside_a_slow_one() {
         assert!(server.ended.is_none() && !server.is_shut());
         assert_eq!(server.connection.open(), 1);
     }
+}
+
+/// The same with open windows. The others would leave if there was room, so only the limit
+/// of the whole connection counts.
+#[test]
+fn answers_that_wait_for_their_turn() {
+    // What the socket takes and what the window of the connection grows, each second. Then
+    // both when it is too little for all together, and the time for that.
+    for ([room, by], [less_room, less], patience) in [
+        ([5_000, 1 << 14], [100, 1 << 14], 180),
+        ([usize::MAX, 5_000], [usize::MAX, 100], 60),
+    ] {
+        let grow = |by| window(0, u32::try_from(by).unwrap());
+        let mut server = Server::new(usual);
+        server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(1 << 30)]));
+        server.request(1, "GET", "/size/100000000", &[("priority", "u=0")]);
+        for number in 1..100 {
+            server.get(2 * number + 1, "/size/100000");
+        }
+        for _ in 0..2_000 {
+            server.set_room(room);
+            server.send(&grow(by));
+            server.wait(SECOND);
+        }
+        assert_eq!(server.connection.open(), 100, "{room} {by}");
+        let mut seconds = 0;
+        while server.connection.open() > 0 {
+            assert!(seconds <= 2 * patience, "{room} {by}");
+            server.set_room(less_room);
+            server.send(&grow(less));
+            server.wait(SECOND);
+            seconds += 1;
+        }
+        // Nobody takes the last bytes.
+        server.wait(SECOND * 6);
+        let end = server.end();
+        assert!(matches!(end, Err(Error::Limit(Limit::Patience))), "{end:?}");
+    }
+}
+
+/// Both windows have the same size at first, so one answer uses up both. Nobody else waits
+/// for the one of the connection.
+#[test]
+fn a_download_that_somebody_pauses() {
+    let mut server = Server::new(usual);
+    server.get(1, "/size/1000000");
+    server.wait(SECOND * 59);
+    assert_eq!(server.connection.open(), 1);
+    server.wait(SECOND * 2);
+    assert_eq!(server.connection.open(), 0);
+    assert!(!server.is_shut());
 }
 
 #[test]

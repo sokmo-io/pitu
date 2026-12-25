@@ -246,7 +246,9 @@ only the time for 30,000 bytes counts. The time for the window of the connection
 still while the socket is full, because no window can open before the client has what waits
 there. The time of a single answer runs at a tenth of its speed while the socket is full or
 that window is used up. It may only wait for its turn, but an answer that nobody wants must
-not keep its place for as long as the client slowly takes another one.
+not keep its place for as long as the client slowly takes another one. `pitu-http` knows
+the window of each answer, so there this is only for one whose own window is shut too. The
+time of the others stands still, and they end with the connection.
 
 Before Pitu closes a connection it says so (`GOAWAY`) and waits 5 seconds. A request that
 was on its way then is answered as usual. If the client dropped or held up too much, it is

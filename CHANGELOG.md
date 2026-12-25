@@ -49,8 +49,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - An answer that waits for its visitor must move at least 30,000 bytes in time, over HTTP/1.1 and HTTP/2 and with both engines for visitors. That is 60 seconds when the browser takes no more, and 180 seconds when the connection does not. Before, one byte within `stream_idle_seconds` was enough, except over HTTP/2 with `visitor_engine = "pitu-http"`. A paused download ends after one to three minutes, and the browser has to ask for the rest. Quiet event streams, WebSockets and slow applications keep [all of their time](docs/configuration.md#limits-of-a-site).
-- An answer over HTTP/2 that its visitor does not take gives its place back after 10 minutes at the latest, also while the visitor slowly takes another one on the same connection. Before, it could wait for as long as the other one lasted.
-- When the issuer refuses a name at a renewal and the earlier certificate of that name ends within four days, Pitu asks for it again more often than once a day.
+- An answer over HTTP/2 that its visitor does not take gives its place back after 10 minutes at the latest, also while the visitor slowly takes another one on the same connection. Before, it could wait for as long as the other one lasted. With `visitor_engine = "pitu-http"`, an answer that only waits for its turn has no such limit.
+- When the issuer refuses a name at a renewal and the earlier certificate of that name ends within three days, Pitu asks for it again more often than once a day, also after a restart. A new certificate for the other names is no reason to wait. If the issuer names a time for such a name, Pitu waits for that.
 - Over HTTP/2 with hyper, a request keeps its place in `max_connections` until the last byte of its answer left, and not only until Pitu passed it on.
 - Plain HTTP answers 308 to HTTPS for each name that has a certificate.
 - `pitu --check` and a reload report a certificate that has expired or is not valid yet.

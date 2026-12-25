@@ -11,11 +11,12 @@ use rustls::sign::CertifiedKey;
 use super::client::{Account, Client, Failure, Status};
 use super::encoding::{new_key, pem, request};
 use super::http::{Address, Http};
-use super::schedule::{self, Covered, DAY, HOUR, Life, MINUTE, Situation, needs_help};
+use super::schedule::{self, DAY, HOUR, Life, MINUTE, Situation, needs_help};
 use super::store::{KEY, Open, Refused, Renewal, State, Store};
 use super::{Current, Shared, share, wanted_site};
 use crate::certificates::{CLOCK_ERROR, MOST_BYTES, certified, chain, covers};
 use crate::config::Acme;
+use crate::tls::Certificates;
 use crate::x509::Facts;
 
 /// The longest that one refusal of a busy issuer stops the other sites.
@@ -98,22 +99,25 @@ impl State {
         self.directory.as_ref() == Some(&acme.directory) && self.wanted.iter().all(covered)
     }
 
+    /// When to renew this certificate at the earliest.
+    fn renew_at(&self, current: &Current) -> Option<u64> {
+        let least = self.issued_at + schedule::least_age(current.life);
+        Some(self.renewal.as_ref()?.at.max(least))
+    }
+
     pub(super) fn order_at(&self, current: Option<&Current>, acme: &Acme) -> u64 {
         let covered = current.filter(|current| self.is_covered(current, acme));
-        let covered = covered.zip(self.renewal.as_ref());
         let is_refused = !self.refused.is_empty();
         // After a success only the refused names wait for the next attempt. That is no
         // reason to wait for a certificate that is missing, or from another issuer.
         let (refused, not_before) = if is_refused && self.failures == 0 {
             (Some(self.next_try), self.wait_until)
         } else {
-            (is_refused.then_some(0), self.next_try)
+            let not_before = self.next_try.max(self.wait_until);
+            (is_refused.then_some(0), not_before)
         };
         schedule::order_at(Situation {
-            covered: covered.map(|(current, renewal)| Covered {
-                renew_at: renewal.at,
-                again_at: self.issued_at + schedule::least_age(current.life),
-            }),
+            renew_at: covered.and_then(|current| self.renew_at(current)),
             refused,
             not_before,
         })
@@ -137,20 +141,33 @@ impl State {
 
     /// The certificate of the open order can be in use already, if Pitu stopped before it
     /// noted that. Nobody has to ask the issuer, because every order has a key of its own.
-    pub(super) fn find_finished(&mut self, used: &CertifiedKey, share: u16) {
-        let Some(open) = self.order.take_if(|open| open.is_for(used)) else {
+    pub(super) fn find_finished(&mut self, id: &str, certificates: &Certificates, share: u16) {
+        let Some(used) = certificates.of_site(id) else {
+            return;
+        };
+        let Some(open) = self.order.take_if(|open| open.is_for(used.key())) else {
             return;
         };
         // The certificate can name an earlier time than that of its order.
         self.finished(open.directory, self.last_try);
         let so_far = self.so_far.take().unwrap_or_default();
         self.refuse(so_far);
+        self.succeeded(certificates, share);
+    }
+
+    /// Only refused names wait for another attempt, counted from the last one.
+    fn succeeded(&mut self, certificates: &Certificates, share: u16) {
         self.failures = 0;
-        self.next_try = if self.refused.is_empty() {
-            0
-        } else {
-            self.issued_at + schedule::refused_pause(None, share)
-        };
+        self.next_try = 0;
+        if !self.refused.is_empty() {
+            // The first of the earlier certificates that still serve them.
+            let served = self.refused.iter();
+            let end = served
+                .filter_map(|name| certificates.find(name)?.end())
+                .min();
+            let left = end.map(|end| end.saturating_sub(self.last_try));
+            self.next_try = self.last_try + schedule::refused_pause(left, share);
+        }
     }
 
     /// There is a new certificate, and its order needs nothing more.
@@ -270,33 +287,14 @@ impl Job {
         client
     }
 
-    /// When the first of the earlier certificates ends that still serve a refused name.
-    fn refused_until(&self) -> Option<u64> {
-        let revision = self.shared.live.current();
-        let served = self.state.refused.iter();
-        let served = served.filter_map(|name| revision.certificates().find(name)?.end());
-        served.min()
-    }
-
     /// Record the end of an attempt, and tell the operator.
     fn settle(&mut self, result: Result<Option<Life>, Failure>) {
         let now = self.shared.clock.now();
         match result {
             Ok(new) => {
-                self.state.failures = 0;
                 self.state.last_try = now;
-                self.state.wait_until = 0;
-                self.state.next_try = 0;
-                if !self.state.refused.is_empty() {
-                    let left = self.refused_until().map(|end| end.saturating_sub(now));
-                    let again = now + schedule::refused_pause(left, share());
-                    let renewal = self.state.renewal.as_ref().map(|renewal| renewal.at);
-                    let due = new
-                        .map(|life| schedule::renew_at(life, None, 0))
-                        .or(renewal);
-                    let soon = now + schedule::pause(1, share());
-                    self.state.next_try = due.map_or(again, |due| again.min(due.max(soon)));
-                }
+                let revision = self.shared.live.current();
+                self.state.succeeded(revision.certificates(), share());
                 if let Some(life) = new {
                     let names = |name: &&String| !self.state.refused.contains(name);
                     let names: Vec<_> = self.state.wanted.iter().filter(names).cloned().collect();
@@ -305,7 +303,6 @@ impl Job {
                     self.report(&format!("certificate for {names}, valid until {until}"));
                 }
                 if let Some(why) = &self.state.error {
-                    let revision = self.shared.live.current();
                     let is_served = |name: &&String| revision.certificates().find(name).is_some();
                     let refused = self.state.refused.iter().cloned();
                     let (served, none): (Vec<_>, Vec<_>) =
@@ -376,12 +373,16 @@ impl Job {
             names = good;
             so_far.names.extend(bad);
             so_far.why.push(failure.why);
-            // The certificate already covers the others and is not due.
             let now = self.shared.clock.now();
-            if let (Some(current), Some(renewal)) = (&self.current, &self.state.renewal) {
+            if let Some(wait) = failure.wait {
+                self.state.wait_until = now + wait;
+            }
+            // The certificate already covers the others and is not due.
+            if let Some(current) = &self.current {
                 let same = self.state.directory.as_ref() == Some(&self.acme.directory);
                 let covered = names.iter().all(|name| current.names.contains(name));
-                if same && covered && now < renewal.at {
+                let renew_at = self.state.renew_at(current);
+                if same && covered && renew_at.is_some_and(|at| now < at) {
                     self.state.refuse(so_far);
                     return Ok(None);
                 }
@@ -745,6 +746,9 @@ mod tests {
         }
         site.failures = 1;
         assert_eq!(site.order_at(None, &acme(ISSUER)), 1005 * DAY);
+        // The issuer named a time for a refused name, and then the others failed.
+        site.next_try = 1003 * DAY;
+        assert_eq!(site.order_at(None, &acme(ISSUER)), 1004 * DAY + 5);
     }
 
     #[test]

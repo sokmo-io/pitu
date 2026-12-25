@@ -88,8 +88,8 @@ fn a_slow_phone() {
     assert_eq!(server.body(1), (500_000, true));
 }
 
-/// 100 pictures side by side, on a line with 7 KB a second. Whole frames leave, and not
-/// always the same number of each in 10 minutes, so 5 KB would not be enough.
+/// 100 pictures side by side, on a line with 4 KB a second. The browser takes all that
+/// comes, and each picture gets only 40 bytes a second.
 #[test]
 fn a_page_with_pictures_on_a_very_slow_line() {
     let mut server = Server::new(usual);
@@ -102,8 +102,8 @@ fn a_page_with_pictures_on_a_very_slow_line() {
     }
     let mut seconds = 0;
     while server.connection.open() > 0 {
-        assert!(seconds < 1_300, "{} are open", server.connection.open());
-        server.set_room(7_000);
+        assert!(seconds < 2_000, "{} are open", server.connection.open());
+        server.set_room(4_000);
         server.wait(SECOND);
         seconds += 1;
     }
@@ -114,7 +114,7 @@ fn a_page_with_pictures_on_a_very_slow_line() {
         .filter(|got| matches!(got, Got::Data(_, _, true)));
     assert_eq!(whole.count(), 100);
     // Much longer than one that nobody takes would have.
-    assert!(seconds > 800, "{seconds}");
+    assert!(seconds > 1_400, "{seconds}");
     goes_on(&server);
 }
 

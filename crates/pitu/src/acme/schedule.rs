@@ -71,7 +71,8 @@ pub(super) fn refused_pause(left: Option<u64>, share: u16) -> u64 {
     between(pause, pause + pause / 4, share)
 }
 
-/// The least time between two certificates for the same names. A wrong clock or
+/// The least time between two certificates for the same names. It does not hold up a name
+/// that the last one lacks, because that makes another set of names. A wrong clock or
 /// a strange answer must not use up what the issuer allows in a week.
 pub(super) fn least_age(life: Life) -> u64 {
     (life.length() / 6).min(6 * HOUR)
@@ -80,29 +81,23 @@ pub(super) fn least_age(life: Life) -> u64 {
 /// What the schedule needs to know about a site.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Situation {
-    /// The time to renew the certificate and the time it was issued, if there
-    /// is one from this issuer that covers all names, except refused ones.
-    pub covered: Option<Covered>,
+    /// The time to renew the certificate, if there is one from this issuer that covers all
+    /// names, except refused ones.
+    pub renew_at: Option<u64>,
     /// When to ask again for names that were refused, if there are some.
     pub refused: Option<u64>,
     /// Not before this time, after a failure.
     pub not_before: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Covered {
-    pub renew_at: u64,
-    pub again_at: u64,
-}
-
 /// When to ask for a certificate.
 pub(super) fn order_at(situation: Situation) -> u64 {
-    let Some(covered) = situation.covered else {
+    let Some(renew_at) = situation.renew_at else {
         return situation.not_before;
     };
     // Whatever comes first. A refused name does not put off the renewal.
-    let due = situation.refused.unwrap_or(u64::MAX).min(covered.renew_at);
-    due.max(covered.again_at).max(situation.not_before)
+    let due = situation.refused.unwrap_or(u64::MAX).min(renew_at);
+    due.max(situation.not_before)
 }
 
 /// Whether a person should look at a site, while there is still time.
@@ -185,6 +180,8 @@ mod tests {
             assert_eq!(refused_pause(Some(left), 0), least, "{left}");
             assert_eq!(refused_pause(Some(left), u16::MAX), least + least / 4);
         }
+        // More often than once a day, as the documentation says.
+        assert!(refused_pause(Some(3 * DAY), u16::MAX) < DAY);
         // With a third of the lifetime left, and never close to what an issuer allows.
         for (life, attempts) in [(SHORT, 6..16), (LONG, 30..50)] {
             for share in [0, u16::MAX] {
@@ -217,11 +214,7 @@ mod tests {
 
     #[test]
     fn orders_when_something_is_missing_or_due() {
-        let covered = Covered {
-            renew_at: 500,
-            again_at: 100,
-        };
-        let covered = Some(covered);
+        let renew_at = Some(500);
         for (situation, expected) in [
             (Situation::default(), 0),
             (
@@ -233,14 +226,14 @@ mod tests {
             ),
             (
                 Situation {
-                    covered,
+                    renew_at,
                     ..Situation::default()
                 },
                 500,
             ),
             (
                 Situation {
-                    covered,
+                    renew_at,
                     not_before: 700,
                     ..Situation::default()
                 },
@@ -248,7 +241,7 @@ mod tests {
             ),
             (
                 Situation {
-                    covered,
+                    renew_at,
                     refused: Some(0),
                     not_before: 300,
                 },
@@ -257,7 +250,7 @@ mod tests {
             // The refused names alone.
             (
                 Situation {
-                    covered,
+                    renew_at,
                     refused: Some(300),
                     not_before: 0,
                 },
@@ -266,7 +259,7 @@ mod tests {
             // The renewal comes before them.
             (
                 Situation {
-                    covered,
+                    renew_at,
                     refused: Some(900),
                     not_before: 0,
                 },
@@ -274,7 +267,7 @@ mod tests {
             ),
             (
                 Situation {
-                    covered,
+                    renew_at,
                     refused: Some(900),
                     not_before: 700,
                 },
@@ -282,11 +275,11 @@ mod tests {
             ),
             (
                 Situation {
-                    covered,
+                    renew_at,
                     refused: Some(0),
                     not_before: 0,
                 },
-                100,
+                0,
             ),
         ] {
             assert_eq!(order_at(situation), expected, "{situation:?}");

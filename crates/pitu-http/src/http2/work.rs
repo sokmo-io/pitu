@@ -28,6 +28,21 @@ pub(super) struct Work<F, B> {
     pub(super) is_refusal: bool,
 }
 
+impl<F, B> Work<F, B> {
+    /// Something of the answer could leave if the visitor took it.
+    pub(super) fn has_more(&self) -> bool {
+        match &self.answer {
+            Answer::Body(body) => match body.progress() {
+                Progress::Part => true,
+                // The application has news and is not asked.
+                Progress::Unknown => self.is_awake,
+                Progress::End | Progress::Broken => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 /// `100 Continue`, without which the visitor may never send its body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Word {

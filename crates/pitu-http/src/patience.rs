@@ -16,10 +16,12 @@ pub const SOCKET_PATIENCE: Duration = Duration::from_secs(180);
 /// upload.
 pub const ENOUGH: usize = 30_000;
 /// How many times slower the time of a single answer runs while the visitor holds up the
-/// whole connection, because its window is used up or the socket takes no more. An answer
-/// then waits for the others, and with many pictures on a slow line that takes minutes. But
-/// one that the visitor does not want must not keep its place for as long as it slowly
-/// takes another one.
+/// whole connection, because its window is used up or the socket takes no more. The visitor
+/// may be busy with the others then. But an answer that it does not want must not keep its
+/// place for as long as it slowly takes another one.
+///
+/// An engine that knows the window of each answer uses this only for one that is shut. The
+/// others wait for their turn, and their time stands still.
 pub const HELD: u32 = 10;
 
 /// The time for each reason to wait.
@@ -84,7 +86,8 @@ impl Patience {
         self.run(false, now);
     }
 
-    /// The visitor holds up the whole connection, and this is a single answer. See [`HELD`].
+    /// The visitor holds up the whole connection too, and this is a single answer. See
+    /// [`HELD`].
     pub fn hold(&mut self, now: Instant) {
         self.run(true, now);
     }

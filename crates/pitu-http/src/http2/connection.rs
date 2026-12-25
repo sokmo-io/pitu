@@ -27,7 +27,7 @@ use super::hpack::{Decoder, Encoder};
 use super::news::{From, News, SLOTS};
 use super::output::Output;
 use super::streams::{MOST_OPEN, Stream, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
-use super::work::{Answer, Head, Incoming, Progress, Tell, Work};
+use super::work::{Answer, Head, Incoming, Tell, Work};
 use crate::patience::{Longest, Patience};
 use crate::room;
 use crate::visitor::{Goodbye, Upload};
@@ -637,29 +637,23 @@ where
         let may_send = !self.is_full();
         // No window can open before the visitor has what waits in the socket.
         let is_blocked = self.output.is_blocked();
-        let (mut waits_for_all, mut waits) = (false, false);
+        // Somebody who may send has to wait for the window of the connection.
+        let is_shut = !has_window
+            && (self.streams.iter()).any(|one| one.sending.room() > 0 && one.work.has_more());
+        let mut waits = false;
         for stream in self.streams.iter_mut() {
-            let has_more = match &stream.work.answer {
-                Answer::Body(body) => match body.progress() {
-                    Progress::Part => true,
-                    // The application has news and is not asked.
-                    Progress::Unknown => stream.work.is_awake,
-                    Progress::End | Progress::Broken => false,
-                },
-                _ => false,
-            };
+            let has_more = stream.work.has_more();
             waits |= has_more;
             if !has_more {
                 stream.patience.end();
-            } else if stream.sending.room() == 0 && !is_blocked {
-                stream.patience.wait(now);
+            } else if stream.sending.room() > 0 {
+                // It waits for its turn. The visitor takes all that comes, or else the time
+                // for the whole connection runs.
+                stream.patience.pause(now);
+            } else if is_blocked || is_shut {
+                stream.patience.hold(now);
             } else {
-                waits_for_all |= !is_blocked;
-                if is_blocked || !has_window {
-                    stream.patience.hold(now);
-                } else {
-                    stream.patience.pause(now);
-                }
+                stream.patience.wait(now);
             }
             let is_wanted = stream.work.upload.as_ref().is_some_and(Incoming::is_hungry);
             if is_wanted && stream.is_arriving && stream.receiving.is_open() && may_send {
@@ -668,7 +662,7 @@ where
                 stream.pace.pause(now);
             }
         }
-        if waits_for_all && !has_window {
+        if is_shut && !is_blocked {
             self.window.wait(now);
         } else if waits {
             self.window.pause(now);
