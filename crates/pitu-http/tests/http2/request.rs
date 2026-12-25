@@ -140,6 +140,21 @@ fn the_fields_of_the_first_line() {
             target,
         ),
         (
+            "another scheme",
+            vec![method, (":scheme", "ftp"), authority, path],
+            fine,
+        ),
+        (
+            "another scheme without an authority",
+            vec![method, (":scheme", "ftp"), path],
+            target,
+        ),
+        (
+            "http without an authority",
+            vec![method, (":scheme", "http"), path],
+            fine,
+        ),
+        (
             "a scheme with a space",
             vec![method, (":scheme", "ht tp"), path],
             target,

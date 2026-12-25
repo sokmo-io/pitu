@@ -218,8 +218,13 @@ impl Gather {
                 }
                 let scheme = Scheme::try_from(scheme).map_err(|_| Refusal::Target)?;
                 parts.path_and_query = Some(path(method, text.slice(path_range.clone()))?);
-                // Without an authority there is no way to write the scheme down.
-                parts.scheme = parts.authority.is_some().then_some(scheme);
+                // Without an authority there is no way to write the scheme down, and nobody
+                // else could refuse another one.
+                if parts.authority.is_some() {
+                    parts.scheme = Some(scheme);
+                } else if ![Scheme::HTTP, Scheme::HTTPS].contains(&scheme) {
+                    return Err(Refusal::Target);
+                }
             }
             _ => return Err(Refusal::Pseudo),
         }
