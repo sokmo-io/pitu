@@ -145,6 +145,7 @@ All limits in this file are the same with both. These are the differences on pur
 | A malformed name or value of a header | The connection closes, with all its requests | Only that request ends |
 | A space at the start or end of a value | Accepted | That request ends |
 | An address that is not a path, such as `GET *` | 400 | That request ends |
+| A scheme other than `http` or `https` in a request that names its host only in `Host` | Accepted as if it were `https`, because the h2 library does not pass the scheme on | That request ends |
 | Many frames that do nothing, such as `PING` | Accepted | The connection closes after [1,000 of them](rfcs/0005-http2-for-visitors.md#limits), with 10 more for each second |
 
 WebSockets work over HTTP/1.1 with both engines, and over HTTP/2 with neither. Browsers open an HTTP/1.1 connection for them.

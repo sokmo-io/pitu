@@ -89,6 +89,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With `visitor_engine = "hyper"`, an HTTP/2 connection that Pitu ends without waiting for its open requests always closes within 5 seconds.
 - When the clock of the server was ahead and goes back, the next attempt to get a certificate waits for 30 hours at most.
 - When Pitu has no room for another connection to an application, it closes one that nobody uses first.
+- With `visitor_engine = "pitu-http"`, an HTTP/2 request with a scheme other than `http` or `https` never reaches the application, also when only `Host` names the host. With hyper it still does, because the h2 library does not pass the scheme on ([#152](https://github.com/sokmo-io/pitu/issues/152)).
 - Fewer orders for certificates ([#129](https://github.com/sokmo-io/pitu/issues/129)). A restart goes on with the open order, remembers refused names, and finds a certificate that is in use already. A reload stops the order of a site or an issuer that is gone. A refused name puts off no renewal, and a `status.json` that cannot be written stops no order.
 
 ### Docs

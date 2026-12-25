@@ -65,7 +65,7 @@ does no input or output and does not depend on the engine.
 | A `Connection` header that names `Host`, `Content-Length` or `Transfer-Encoding` | 400 |
 | A target that is not a path or a full URL | 400 |
 | `CONNECT` | 501 |
-| A scheme other than `http` or `https`, or `https` on a connection without TLS | 400, 421 |
+| A scheme other than `http` or `https`, or `https` on a connection without TLS. `http` on a connection with TLS is accepted, because Pitu takes the scheme from the connection. Over HTTP/2 there is [one exception](configuration.md#the-engine-for-visitors) with hyper. | 400, 421 |
 | A well-formed host that no site uses | 421 |
 | A host that does not belong on [this TLS connection](#names-on-a-tls-connection) | 421 |
 | More than 100 headers. The parts of a split `Cookie` header count as one. | 431 |

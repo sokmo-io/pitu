@@ -161,6 +161,16 @@ fn hostile_requests_end_as_they_do_over_http1() {
             Status(400),
         ),
         (
+            "another scheme and only a Host header",
+            vec![method, (":scheme", "ftp"), path, ("host", "example.com")],
+            if is_own_visitor() {
+                Broken
+            } else {
+                // The h2 crate drops the scheme before Pitu sees the request.
+                Status(200)
+            },
+        ),
+        (
             "a scheme without TLS",
             vec![method, (":scheme", "http"), name, path],
             Status(200),
