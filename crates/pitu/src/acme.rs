@@ -349,9 +349,7 @@ impl Rounds {
                     // Else a restart would begin the pause again. That is all that a failure does.
                     let _ = store.save_state(&id, state);
                 }
-                if let Some(used) = revision.certificates().of_site(&id) {
-                    state.find_finished(used.key(), share());
-                }
+                state.find_finished(&id, revision.certificates(), share());
                 state.want(&wanted);
                 state.plan(current.as_ref(), share());
                 let at = state.next_step(current.as_ref(), acme, now);

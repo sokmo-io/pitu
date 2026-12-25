@@ -58,6 +58,10 @@ pub struct Http2 {
     pub answers: HashMap<u32, Answer>,
     /// The server said that it is leaving, with this code.
     pub leaving: Option<u32>,
+    /// The last request that the server named then. It takes none after that.
+    pub last: Option<u32>,
+    /// Leave each `PING` of the server without an answer.
+    pub ignores_pings: bool,
     pub settings: HashMap<u16, u32>,
     /// Bytes that the server allows for each stream, and for all with 0.
     window: HashMap<u32, usize>,
@@ -86,6 +90,8 @@ impl Http2 {
             wire,
             answers: HashMap::new(),
             leaving: None,
+            last: None,
+            ignores_pings: false,
             settings: HashMap::new(),
             window: HashMap::from([(0, FIRST_WINDOW)]),
             spent: HashMap::new(),
@@ -163,7 +169,10 @@ impl Http2 {
                 answer.ended = frame.flags & END != 0;
             }
             RESET => answer.reset = Some(number(payload)),
-            GOAWAY => self.leaving = Some(number(&payload[4..8])),
+            GOAWAY => {
+                self.last = Some(number(&payload[..4]));
+                self.leaving = Some(number(&payload[4..8]));
+            }
             SETTINGS if frame.flags & ACKNOWLEDGED == 0 => {
                 for setting in payload.chunks(6) {
                     let name = u16::from_be_bytes([setting[0], setting[1]]);
@@ -171,7 +180,7 @@ impl Http2 {
                 }
                 self.try_send(SETTINGS, ACKNOWLEDGED, 0, [])?;
             }
-            PING if frame.flags & ACKNOWLEDGED == 0 => {
+            PING if frame.flags & ACKNOWLEDGED == 0 && !self.ignores_pings => {
                 self.try_send(PING, ACKNOWLEDGED, 0, payload)?;
             }
             _ => {}
@@ -227,6 +236,11 @@ impl Http2 {
                 Err(_) => return false,
             }
         }
+    }
+
+    /// Whether the connection still works, as a new `PING` shows.
+    pub fn is_answered_now(&mut self) -> bool {
+        self.leaving.is_none() && self.try_send(PING, 0, 0, [0; 8]).is_ok() && self.is_answered()
     }
 
     /// Send a body as the windows of the server allow, and stop when it answers.

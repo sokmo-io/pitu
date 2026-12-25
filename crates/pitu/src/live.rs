@@ -72,7 +72,7 @@ impl Times {
 /// The current revision, shared by every connection.
 ///
 /// A revision is built completely before it is published in one step. Only two limits
-/// on time have a place of their own, see [`Times`]. A failed reload changes nothing.
+/// on time have a place of their own, see `Times`. A failed reload changes nothing.
 #[derive(Debug)]
 pub struct Live {
     current: RwLock<Arc<Revision>>,

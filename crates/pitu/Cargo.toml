@@ -14,6 +14,8 @@ categories = ["web-programming::http-server", "network-programming"]
 
 [dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys"] }
+# hyper has it too. Only its error can tell hyper the code of a reset.
+h2 = "0.4"
 http = "1"
 http-body-util = "0.1"
 httpdate = "1"

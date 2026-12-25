@@ -283,8 +283,10 @@ impl Outgoing {
     fn advance(&mut self, mut taken: usize) {
         let head = taken.min(self.waiting());
         self.written += head;
-        if self.waiting() == 0 {
-            self.head.clear();
+        // A visitor who is always a little behind never takes all of it. Less than this is not
+        // worth moving the rest.
+        if self.waiting() == 0 || self.written >= ENOUGH {
+            self.head.drain(..self.written);
             self.written = 0;
         }
         taken -= head;
@@ -312,4 +314,70 @@ fn line(head: &mut Vec<u8>, name: &str, value: &[u8]) {
     head.extend_from_slice(b": ");
     head.extend_from_slice(value);
     head.extend_from_slice(b"\r\n");
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Waker;
+
+    use super::*;
+
+    /// A socket that has room for a few bytes now and then.
+    #[derive(Default)]
+    struct Narrow {
+        room: usize,
+        got: Vec<u8>,
+    }
+
+    impl AsyncWrite for Narrow {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let taken = bytes.len().min(self.room);
+            if taken == 0 {
+                return Poll::Pending;
+            }
+            self.room -= taken;
+            self.got.extend_from_slice(&bytes[..taken]);
+            Poll::Ready(Ok(taken))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[test]
+    fn bytes_that_left_are_not_kept_behind_a_visitor_who_never_catches_up() {
+        for (size, room) in [(1, 100), (1_000, 900), (1_000, 7_001), (SMALL, 30_000)] {
+            let mut outgoing = Outgoing::with(Framing::Close);
+            let mut socket = Narrow::default();
+            let mut added = 0;
+            for _ in 0..3_000 {
+                while outgoing.has_room() {
+                    let part = Bytes::from(vec![u8::try_from(added % 251).unwrap(); size]);
+                    outgoing.add(part, false).unwrap();
+                    added += 1;
+                }
+                // Something always waits.
+                socket.room = room.min(outgoing.waiting() - 1);
+                let mut cx = Context::from_waker(Waker::noop());
+                assert!(outgoing.poll_write(&mut socket, &mut cx).is_pending());
+                assert!(outgoing.head.capacity() <= 4 * ENOUGH, "{size} {room}");
+            }
+            outgoing.end().unwrap();
+            socket.room = usize::MAX;
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(outgoing.poll_write(&mut socket, &mut cx).is_ready());
+            let expected =
+                (0..added).flat_map(|part| vec![u8::try_from(part % 251).unwrap(); size]);
+            assert!(socket.got.into_iter().eq(expected), "{size} {room}");
+        }
+    }
 }

@@ -469,7 +469,6 @@ where
         let is_answered = matches!(self.streams[index].work.answer, Answer::Done);
         self.close(index, now);
         if is_answered {
-            self.resets.earn(1);
             return Ok(());
         }
         let spent = self.resets.spend(1);

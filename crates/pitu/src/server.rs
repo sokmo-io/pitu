@@ -65,7 +65,7 @@ const IDLE_CHECK: Duration = Duration::from_secs(5);
 /// How often Pitu looks whether a slow client has sent more of a request that was
 /// answered already.
 const CLIENT_CHECK: Duration = Duration::from_secs(1);
-/// Pause after a failed accept, which usually means too many open files.
+/// Pause while every accept fails, which usually means too many open files.
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 /// The most that Linux keeps for a client before it sends it. Without this it takes up to
 /// 4 MiB after a fast start, and says only after a third of that has left that it takes
@@ -116,15 +116,12 @@ impl Server {
         }
     }
 
-    /// Wait less long than usual for a visitor who takes too little, so that a test
-    /// does not have to. This is not a setting.
+    /// Wait less long than usual for a visitor who allows too little, and for a socket that
+    /// takes too little, so that a test does not have to. This is not a setting.
     #[doc(hidden)]
     #[must_use]
-    pub fn with_patience(self, patience: Duration) -> Self {
-        let patience = Longest {
-            window: patience,
-            socket: patience,
-        };
+    pub fn with_patience(self, window: Duration, socket: Duration) -> Self {
+        let patience = Longest { window, socket };
         Self { patience, ..self }
     }
 
@@ -183,6 +180,7 @@ impl Server {
         let mut idle_check = interval(IDLE_CHECK);
         idle_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut next = 0;
+        let mut failures = 0_u32;
         loop {
             let (index, accepted) = tokio::select! {
                 () = &mut shutdown => break,
@@ -196,9 +194,13 @@ impl Server {
                 accepted = accept(&listeners, &mut next) => accepted,
             };
             let Ok((stream, client)) = accepted else {
-                sleep(ACCEPT_RETRY).await;
+                failures = failures.saturating_add(1);
+                if limits::accept_waits(failures) {
+                    sleep(ACCEPT_RETRY).await;
+                }
                 continue;
             };
+            failures = 0;
             // The core registers the socket with its own runtime.
             let Ok(stream) = stream.into_std() else {
                 continue;
@@ -524,6 +526,7 @@ impl Gateway {
         watch.asked(!request.body().is_end_stream(), server);
         let mut place = self.load.requests.take(amount(server.connections()));
         let mut transfer = None;
+        let mut is_refusal = true;
         // Bounds an answer of Pitu itself that the client does not read.
         let mut stream_idle = seconds(server.idle_seconds);
         let mut lease = None;
@@ -584,6 +587,7 @@ impl Gateway {
                     match forwarded {
                         Ok(response) => {
                             stream_idle = seconds(site.limits.stream_idle_seconds);
+                            is_refusal = false;
                             response
                         }
                         Err(failure) => failure.response(),
@@ -606,6 +610,7 @@ impl Gateway {
             error: None,
             lease,
             watch,
+            is_refusal,
             transfer: transfer.or(own),
         })
     }
@@ -1330,6 +1335,8 @@ struct Reply {
     error: Option<BoxError>,
     lease: Option<Lease>,
     watch: Arc<Watch>,
+    /// Pitu answers the request itself, and no application.
+    is_refusal: bool,
     /// Has the place of the request, unless there was none.
     transfer: Option<Arc<Transfer>>,
 }
@@ -1382,6 +1389,10 @@ impl Drop for Reply {
 }
 
 impl Reply {
+    fn is_refusal(&self) -> bool {
+        self.is_refusal
+    }
+
     /// The application sent all of the answer, so its connection can serve another
     /// request.
     fn give_back(&mut self) {

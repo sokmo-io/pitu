@@ -11,11 +11,12 @@ use rustls::sign::CertifiedKey;
 use super::client::{Account, Client, Failure, Status};
 use super::encoding::{new_key, pem, request};
 use super::http::{Address, Http};
-use super::schedule::{self, Covered, DAY, HOUR, Life, MINUTE, Situation, needs_help};
+use super::schedule::{self, DAY, HOUR, Life, MINUTE, Situation, needs_help};
 use super::store::{KEY, Open, Refused, Renewal, State, Store};
 use super::{Current, Shared, share, wanted_site};
 use crate::certificates::{CLOCK_ERROR, MOST_BYTES, certified, chain, covers};
 use crate::config::Acme;
+use crate::tls::Certificates;
 use crate::x509::Facts;
 
 /// The longest that one refusal of a busy issuer stops the other sites.
@@ -38,7 +39,8 @@ impl State {
 
     /// Saved times can lie far in the future, because the clock was ahead when Pitu wrote
     /// them. Nothing in the past is later than now, and no pause ends later than the
-    /// longest one. True if this changed something.
+    /// longest one. A wait that is over is forgotten, or it could begin again when the clock
+    /// goes back. True if this changed something.
     pub(super) fn correct(&mut self, now: u64) -> bool {
         let times = |state: &Self| {
             let check_at = state.renewal.as_ref().map(|renewal| renewal.check_at);
@@ -56,7 +58,11 @@ impl State {
         self.last_try = self.last_try.min(now);
         let latest = now + schedule::LONGEST;
         self.next_try = self.next_try.min(latest);
-        self.wait_until = self.wait_until.min(latest);
+        self.wait_until = if self.wait_until > now {
+            self.wait_until.min(latest)
+        } else {
+            0
+        };
         if let Some(renewal) = &mut self.renewal {
             renewal.check_at = renewal.check_at.min(latest);
         }
@@ -98,22 +104,25 @@ impl State {
         self.directory.as_ref() == Some(&acme.directory) && self.wanted.iter().all(covered)
     }
 
+    /// When to renew this certificate at the earliest.
+    fn renew_at(&self, current: &Current) -> Option<u64> {
+        let least = self.issued_at + schedule::least_age(current.life);
+        Some(self.renewal.as_ref()?.at.max(least))
+    }
+
     pub(super) fn order_at(&self, current: Option<&Current>, acme: &Acme) -> u64 {
         let covered = current.filter(|current| self.is_covered(current, acme));
-        let covered = covered.zip(self.renewal.as_ref());
         let is_refused = !self.refused.is_empty();
         // After a success only the refused names wait for the next attempt. That is no
         // reason to wait for a certificate that is missing, or from another issuer.
         let (refused, not_before) = if is_refused && self.failures == 0 {
             (Some(self.next_try), self.wait_until)
         } else {
-            (is_refused.then_some(0), self.next_try)
+            let not_before = self.next_try.max(self.wait_until);
+            (is_refused.then_some(0), not_before)
         };
         schedule::order_at(Situation {
-            covered: covered.map(|(current, renewal)| Covered {
-                renew_at: renewal.at,
-                again_at: self.issued_at + schedule::least_age(current.life),
-            }),
+            renew_at: covered.and_then(|current| self.renew_at(current)),
             refused,
             not_before,
         })
@@ -137,20 +146,33 @@ impl State {
 
     /// The certificate of the open order can be in use already, if Pitu stopped before it
     /// noted that. Nobody has to ask the issuer, because every order has a key of its own.
-    pub(super) fn find_finished(&mut self, used: &CertifiedKey, share: u16) {
-        let Some(open) = self.order.take_if(|open| open.is_for(used)) else {
+    pub(super) fn find_finished(&mut self, id: &str, certificates: &Certificates, share: u16) {
+        let Some(used) = certificates.of_site(id) else {
+            return;
+        };
+        let Some(open) = self.order.take_if(|open| open.is_for(used.key())) else {
             return;
         };
         // The certificate can name an earlier time than that of its order.
         self.finished(open.directory, self.last_try);
         let so_far = self.so_far.take().unwrap_or_default();
         self.refuse(so_far);
+        self.succeeded(certificates, share);
+    }
+
+    /// Only refused names wait for another attempt, counted from the last one.
+    fn succeeded(&mut self, certificates: &Certificates, share: u16) {
         self.failures = 0;
-        self.next_try = if self.refused.is_empty() {
-            0
-        } else {
-            self.issued_at + schedule::refused_pause(share)
-        };
+        self.next_try = 0;
+        if !self.refused.is_empty() {
+            // The first of the earlier certificates that still serve them.
+            let served = self.refused.iter();
+            let end = served
+                .filter_map(|name| certificates.find(name)?.end())
+                .min();
+            let left = end.map(|end| end.saturating_sub(self.last_try));
+            self.next_try = self.last_try + schedule::refused_pause(left, share);
+        }
     }
 
     /// There is a new certificate, and its order needs nothing more.
@@ -168,6 +190,11 @@ impl State {
         self.error = (!so_far.why.is_empty()).then(|| so_far.why.join(" "));
     }
 
+    /// The issuer names a time to wait. It does not end an earlier one that is longer.
+    fn wait(&mut self, until: u64) {
+        self.wait_until = self.wait_until.max(until);
+    }
+
     /// Count a failure and choose the time for the next attempt.
     pub(super) fn failed(&mut self, failure: &Failure, now: u64, share: u16) {
         self.failures = self.failures.saturating_add(1);
@@ -178,7 +205,7 @@ impl State {
             // The issuer knows best, but an issuer that is always busy must
             // not be asked every minute.
             Some(wait) => {
-                self.wait_until = now + wait;
+                self.wait(now + wait);
                 let least = if self.failures > 3 { own } else { MINUTE };
                 wait.max(least) + u64::from(share) * MINUTE / u64::from(u16::MAX)
             }
@@ -275,19 +302,9 @@ impl Job {
         let now = self.shared.clock.now();
         match result {
             Ok(new) => {
-                self.state.failures = 0;
                 self.state.last_try = now;
-                self.state.wait_until = 0;
-                self.state.next_try = 0;
-                if !self.state.refused.is_empty() {
-                    let again = now + schedule::refused_pause(share());
-                    let renewal = self.state.renewal.as_ref().map(|renewal| renewal.at);
-                    let due = new
-                        .map(|life| schedule::renew_at(life, None, 0))
-                        .or(renewal);
-                    let soon = now + schedule::pause(1, share());
-                    self.state.next_try = due.map_or(again, |due| again.min(due.max(soon)));
-                }
+                let revision = self.shared.live.current();
+                self.state.succeeded(revision.certificates(), share());
                 if let Some(life) = new {
                     let names = |name: &&String| !self.state.refused.contains(name);
                     let names: Vec<_> = self.state.wanted.iter().filter(names).cloned().collect();
@@ -296,7 +313,6 @@ impl Job {
                     self.report(&format!("certificate for {names}, valid until {until}"));
                 }
                 if let Some(why) = &self.state.error {
-                    let revision = self.shared.live.current();
                     let is_served = |name: &&String| revision.certificates().find(name).is_some();
                     let refused = self.state.refused.iter().cloned();
                     let (served, none): (Vec<_>, Vec<_>) =
@@ -322,7 +338,8 @@ impl Job {
                 }
                 self.state.failed(&failure, now, share());
                 let life = self.current.as_ref().map(|current| current.life);
-                self.report(&message(&self.state, life, now));
+                let next = self.state.order_at(self.current.as_ref(), &self.acme);
+                self.report(&message(&self.state, life, next, now));
             }
         }
     }
@@ -367,12 +384,16 @@ impl Job {
             names = good;
             so_far.names.extend(bad);
             so_far.why.push(failure.why);
-            // The certificate already covers the others and is not due.
             let now = self.shared.clock.now();
-            if let (Some(current), Some(renewal)) = (&self.current, &self.state.renewal) {
+            if let Some(wait) = failure.wait {
+                self.state.wait(now + wait);
+            }
+            // The certificate already covers the others and is not due.
+            if let Some(current) = &self.current {
                 let same = self.state.directory.as_ref() == Some(&self.acme.directory);
                 let covered = names.iter().all(|name| current.names.contains(name));
-                if same && covered && now < renewal.at {
+                let renew_at = self.state.renew_at(current);
+                if same && covered && renew_at.is_some_and(|at| now < at) {
                     self.state.refuse(so_far);
                     return Ok(None);
                 }
@@ -593,7 +614,7 @@ fn words(seconds: u64) -> String {
 }
 
 /// One line for the log about a failed attempt.
-fn message(state: &State, life: Option<Life>, now: u64) -> String {
+fn message(state: &State, life: Option<Life>, next: u64, now: u64) -> String {
     let what = if life.is_some() {
         "the certificate was not renewed"
     } else {
@@ -610,7 +631,7 @@ fn message(state: &State, life: Option<Life>, now: u64) -> String {
         Some(_) => " It has expired.".to_owned(),
         None => String::new(),
     };
-    let next = words(state.next_try.saturating_sub(now));
+    let next = words(next.saturating_sub(now));
     let help = if needs_help(state.failures, life, now) {
         " Please check this site."
     } else {
@@ -736,6 +757,9 @@ mod tests {
         }
         site.failures = 1;
         assert_eq!(site.order_at(None, &acme(ISSUER)), 1005 * DAY);
+        // The issuer named a time for a refused name, and then the others failed.
+        site.next_try = 1003 * DAY;
+        assert_eq!(site.order_at(None, &acme(ISSUER)), 1004 * DAY + 5);
     }
 
     #[test]
@@ -784,7 +808,9 @@ mod tests {
                 (site.issued_at, site.last_try),
                 (saved.min(now), saved.min(now))
             );
-            assert_eq!((site.next_try, site.wait_until), (expected, expected));
+            // A wait that is over does not come back when the clock goes back.
+            let wait = if saved > now { expected } else { 0 };
+            assert_eq!((site.next_try, site.wait_until), (expected, wait));
             // The dates of the certificate give this one, and not the clock.
             assert_eq!((renewal.check_at, renewal.at), (expected, renew_at));
             // More rounds move nothing.
@@ -799,7 +825,7 @@ mod tests {
         for failures in 1..20 {
             assert!(schedule::pause(failures, u16::MAX) <= schedule::LONGEST);
         }
-        assert_eq!(schedule::refused_pause(u16::MAX), schedule::LONGEST);
+        assert_eq!(schedule::refused_pause(None, u16::MAX), schedule::LONGEST);
         for wait in [0, MINUTE, DAY] {
             let mut site = State::default();
             for _ in 0..9 {
@@ -854,19 +880,24 @@ mod tests {
         let life = current(&[]).life;
         site.failed(&Failure::new("No route."), 1004 * DAY, 0);
         assert_eq!(
-            message(&site, Some(life), 1004 * DAY),
+            message(&site, Some(life), site.next_try, 1004 * DAY),
             "the certificate was not renewed: No route. It expires in 2 days. Next attempt in \
              10 minutes."
         );
         site.failures = 2;
         site.failed(&Failure::new("No route."), 1004 * DAY + 1, 0);
         assert_eq!(
-            message(&site, Some(life), 1004 * DAY + 1),
+            message(&site, Some(life), site.next_try, 1004 * DAY + 1),
             "the certificate was not renewed (3 failures in a row): No route. It expires in 47 \
              hours. Next attempt in 40 minutes. Please check this site."
         );
-        assert!(message(&site, None, 0).starts_with("there is no certificate yet (3 failures"));
-        assert!(message(&site, Some(life), 1006 * DAY).contains(" It has expired. "));
+        assert!(
+            message(&site, None, site.next_try, 0)
+                .starts_with("there is no certificate yet (3 failures")
+        );
+        assert!(
+            message(&site, Some(life), site.next_try, 1006 * DAY).contains(" It has expired. ")
+        );
     }
 
     #[test]

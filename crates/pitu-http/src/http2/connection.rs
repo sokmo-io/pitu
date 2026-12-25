@@ -15,7 +15,7 @@ use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{HeaderValue, Request, Response};
+use http::{HeaderValue, Request, Response, StatusCode};
 use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
@@ -27,7 +27,7 @@ use super::hpack::{Decoder, Encoder};
 use super::news::{From, News, SLOTS};
 use super::output::Output;
 use super::streams::{MOST_OPEN, Stream, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
-use super::work::{Answer, Head, Incoming, Progress, Tell, Work};
+use super::work::{Answer, Head, Incoming, Tell, Work};
 use crate::patience::{Longest, Patience};
 use crate::room;
 use crate::visitor::{Goodbye, Upload};
@@ -133,6 +133,7 @@ pub struct Connection<S, A, F, B> {
     limits: Limits,
     date: Option<fn() -> HeaderValue>,
     quiet_time: Option<fn(&B) -> Duration>,
+    is_refusal: Option<fn(&B) -> bool>,
     tell: Option<Tell<B>>,
     /// Says how many bytes left, if a write of `io` does not, and the last answer.
     left: Option<fn(&S) -> Option<u64>>,
@@ -203,6 +204,7 @@ where
             limits,
             date: None,
             quiet_time: None,
+            is_refusal: None,
             tell: None,
             left: None,
             was_left: 0,
@@ -247,6 +249,14 @@ where
     #[must_use]
     pub fn limited(mut self, quiet_time: fn(&B) -> Duration) -> Self {
         self.quiet_time = Some(quiet_time);
+        self
+    }
+
+    /// Ask each answer whether the caller refused the request. Such an answer does not make up
+    /// for a request that the visitor dropped, because the visitor gets it for nothing.
+    #[must_use]
+    pub fn refusing(mut self, is_refusal: fn(&B) -> bool) -> Self {
+        self.is_refusal = Some(is_refusal);
         self
     }
 
@@ -399,7 +409,12 @@ where
         };
         let limit = self.quiet_time.map(|limit| limit(answer.body()));
         stream.quiet.start(limit, now);
-        let head = Head::new(answer, method, self.date.map(|date| date()));
+        let is_refusal = self.is_refusal.is_some_and(|ask| ask(answer.body()));
+        let head = Head::new(answer, method);
+        // Whoever gave an answer that cannot leave, the visitor gets one of this engine.
+        stream.work.is_refusal = is_refusal || head.is_none();
+        let date = || self.date.map(|date| date());
+        let head = head.unwrap_or_else(|| Head::refuse(StatusCode::BAD_GATEWAY, date()));
         stream.work.answer = Answer::Head(Box::new(head));
         stream.work.is_awake = true;
         self.head_bytes -= std::mem::take(&mut stream.work.head_bytes);
@@ -420,9 +435,6 @@ where
         if stream.is_arriving {
             // Nobody wants the rest of the request. See RFC 9113, section 8.1.
             write::reset(&mut self.output.control, stream.id, Code::NoError);
-        }
-        if !stream.work.is_refusal {
-            self.resets.earn(1);
         }
         if let Some(upload) = &stream.work.upload {
             self.frames.earn(upload.held().small_frames * SMALL_FRAME);
@@ -625,25 +637,23 @@ where
         let may_send = !self.is_full();
         // No window can open before the visitor has what waits in the socket.
         let is_blocked = self.output.is_blocked();
-        let (mut waits_for_all, mut waits) = (false, false);
+        // Somebody who may send has to wait for the window of the connection.
+        let is_shut = !has_window
+            && (self.streams.iter()).any(|one| one.sending.room() > 0 && one.work.has_more());
+        let mut waits = false;
         for stream in self.streams.iter_mut() {
-            let has_more = match &stream.work.answer {
-                Answer::Body(body) => match body.progress() {
-                    Progress::Part => true,
-                    // The application has news and is not asked.
-                    Progress::Unknown => stream.work.is_awake,
-                    Progress::End | Progress::Broken => false,
-                },
-                _ => false,
-            };
+            let has_more = stream.work.has_more();
             waits |= has_more;
             if !has_more {
                 stream.patience.end();
-            } else if stream.sending.room() == 0 && !is_blocked {
-                stream.patience.wait(now);
-            } else {
-                waits_for_all |= !is_blocked;
+            } else if stream.sending.room() > 0 {
+                // It waits for its turn. The visitor takes all that comes, or else the time
+                // for the whole connection runs.
                 stream.patience.pause(now);
+            } else if is_blocked || is_shut {
+                stream.patience.hold(now);
+            } else {
+                stream.patience.wait(now);
             }
             let is_wanted = stream.work.upload.as_ref().is_some_and(Incoming::is_hungry);
             if is_wanted && stream.is_arriving && stream.receiving.is_open() && may_send {
@@ -652,7 +662,7 @@ where
                 stream.pace.pause(now);
             }
         }
-        if waits_for_all && !has_window {
+        if is_shut && !is_blocked {
             self.window.wait(now);
         } else if waits {
             self.window.pause(now);

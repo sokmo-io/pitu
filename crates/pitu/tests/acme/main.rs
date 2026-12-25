@@ -415,6 +415,188 @@ fn a_name_that_is_refused_at_a_renewal_keeps_its_certificate() {
 }
 
 #[test]
+fn a_refused_name_is_asked_for_again_before_its_certificate_ends() {
+    let setup = Setup::new("refused-soon");
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    let first = setup.secured(WWW).unwrap().0;
+    let ends = setup.status_of("shop")["expires_at"].as_u64().unwrap();
+    setup.authority.faults(refused(false, None));
+    setup.forward(4 * DAY + 60);
+    setup.wait_until_issued(2);
+    // The time of the next attempt, once the last one is over.
+    let next = || {
+        let next = || setup.status_of("shop")["next_attempt_at"].as_u64();
+        let now = setup.clock.now();
+        eventually("the next attempt has a time", || {
+            next().is_some_and(|next| next > now)
+        });
+        next().unwrap()
+    };
+    let mut attempts = 0;
+    while ends - setup.clock.now() > 5 * HOUR {
+        let (next, now) = (next(), setup.clock.now());
+        // A quarter of the time that is left, and up to a quarter of that more.
+        assert!(next - now <= (ends - now) * 5 / 16 + 60, "{attempts}");
+        let orders = setup.authority.count("/order");
+        setup.forward(next - now);
+        eventually("the name is asked for", || {
+            setup.authority.count("/order") > orders
+        });
+        attempts += 1;
+    }
+    assert!((5..12).contains(&attempts), "{attempts}");
+    // There is still time when the issuer takes the name again.
+    assert_eq!(setup.secured(WWW).unwrap().0, first);
+    let next = next();
+    setup.authority.faults(Faults::default());
+    setup.forward(next - setup.clock.now());
+    setup.wait_until_issued(3);
+    assert!(setup.clock.now() < ends);
+    assert_ne!(setup.secured(WWW).unwrap().0, first);
+}
+
+/// The time of the next attempt and the end of the certificate that ends first, once an
+/// attempt is over.
+fn next_and_end(setup: &Setup) -> (u64, u64) {
+    let time = |name: &str| setup.status_of("shop")[name].as_u64();
+    let now = setup.clock.now();
+    eventually("the next attempt has a time", || {
+        time("next_attempt_at").is_some_and(|next| next > now)
+    });
+    (
+        time("next_attempt_at").unwrap(),
+        time("expires_at").unwrap(),
+    )
+}
+
+/// A certificate for both names, `left` seconds before its end. Pitu was away until then.
+fn close_to_the_end(test: &str, left: u64) -> Setup {
+    let setup = Setup::new(test);
+    let manager = setup.start();
+    setup.wait_for_certificates(1);
+    setup.stop(manager);
+    let ends = setup.status_of("shop")["expires_at"].as_u64().unwrap();
+    setup.forward(ends - left - setup.clock.now());
+    setup
+}
+
+/// Pitu stopped after a renewal without one name, and before it noted that.
+#[test]
+fn a_restart_asks_as_early_for_a_name_whose_certificate_ends() {
+    let setup = close_to_the_end("used-early", 12 * HOUR);
+    // With the order for the other name alone, Pitu waits for its check.
+    let next = refused_until(Faults {
+        hold: true,
+        ..refused(false, None)
+    });
+    setup.authority.faults(Faults {
+        next: Some(Box::new(next)),
+        ..refused(false, None)
+    });
+    let manager = setup.start();
+    eventually("the name is asked for", || {
+        setup.authority.count("/challenge/2/0") == 1
+    });
+    let blocked = setup.storage.join("sites/.shop.json.new");
+    fs::create_dir(&blocked).unwrap();
+    setup.authority.faults(refused(false, None));
+    setup.wait_until_issued(2);
+    fs::remove_dir(&blocked).unwrap();
+    let tried = setup.clock.now();
+    let _manager = setup.restart(manager);
+    let (next, ends) = next_and_end(&setup);
+    assert_eq!(setup.authority.count("/order"), 3);
+    let left = ends - tried;
+    let expected = left / 4 - 60..=left * 5 / 16 + 60;
+    assert!(expected.contains(&(next - tried)), "{}", next - tried);
+}
+
+/// A certificate for the other name that is an hour old is no reason to wait. But it is
+/// not replaced for that, not even if the issuer wants it to be renewed at once.
+#[test]
+fn a_new_certificate_does_not_hold_up_a_refused_name() {
+    let setup = close_to_the_end("refused-young", 4 * HOUR);
+    let now = setup.clock.now();
+    setup.authority.state.lock().unwrap().window = Some((now - 60, now - 30));
+    setup.authority.faults(refused(false, None));
+    let _manager = setup.start();
+    setup.wait_until_issued(2);
+    let names = || setup.authority.orders(|order| order.names.clone());
+    let mut expected = vec![vec![SHOP, WWW], vec![SHOP, WWW], vec![SHOP]];
+    for _ in 0..2 {
+        let ((next, ends), now) = (next_and_end(&setup), setup.clock.now());
+        assert!(next < ends);
+        let pause = next - now;
+        assert!((HOUR - 60..=HOUR * 5 / 4 + 60).contains(&pause), "{pause}");
+        assert_eq!(names(), expected);
+        setup.forward(pause);
+        expected.push(vec![SHOP, WWW]);
+        eventually("the name is asked for", || names().len() >= expected.len());
+    }
+    let ((next, ends), now) = (next_and_end(&setup), setup.clock.now());
+    assert_eq!(names(), expected);
+    setup.authority.faults(Faults::default());
+    setup.forward(next - now);
+    setup.wait_until_issued(3);
+    assert!(setup.clock.now() < ends);
+}
+
+#[test]
+fn an_issuer_that_names_a_time_for_one_name_is_left_alone() {
+    let setup = close_to_the_end("limited", 4 * HOUR);
+    let limited = || Faults {
+        limited: Some(12 * HOUR),
+        ..refused(false, None)
+    };
+    setup.authority.faults(limited());
+    let mut manager = setup.start();
+    setup.wait_until_issued(2);
+    // The first attempt gets a certificate for the other name, and the next one nothing.
+    for orders in [3, 4] {
+        let tried = setup.clock.now();
+        manager = setup.restart(manager);
+        let (next, _) = next_and_end(&setup);
+        assert!((tried + 12 * HOUR - 60..).contains(&next), "{orders}");
+        setup.reload();
+        setup.forward(next - 60 - setup.clock.now());
+        setup.pause();
+        assert_eq!(setup.authority.count("/order"), orders);
+        if orders == 4 {
+            setup.authority.faults(Faults::default());
+        }
+        setup.forward(120);
+        eventually("the next attempt", || {
+            setup.authority.count("/order") == orders + 1
+        });
+    }
+    setup.wait_until_issued(3);
+}
+
+/// The issuer names 12 hours for one name, and then an hour for the order of the other one.
+#[test]
+fn the_longest_time_that_the_issuer_names_counts() {
+    let setup = close_to_the_end("limited-twice", 4 * HOUR);
+    let limited = |next| Faults {
+        limited: Some(12 * HOUR + 60),
+        next: Some(Box::new(next)),
+        ..refused(false, None)
+    };
+    let busy = Faults {
+        busy: Some(HOUR),
+        ..Faults::default()
+    };
+    setup.authority.faults(limited(limited(busy)));
+    let _manager = setup.start();
+    setup.wait_for_line("the certificate was not renewed: Too many orders.");
+    assert_eq!(setup.authority.count("/order"), 3);
+    let (next, _) = next_and_end(&setup);
+    assert!(next > setup.clock.now() + 12 * HOUR, "{next}");
+    // The log says the same.
+    setup.wait_for_line("Next attempt in 12 hours.");
+}
+
+#[test]
 fn an_earlier_certificate_that_cannot_be_saved_stops_no_renewal() {
     let setup = Setup::new("unsaved-earlier");
     let _manager = setup.start();

@@ -48,7 +48,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- An answer that waits for its visitor must move at least 30,000 bytes in time, over HTTP/1.1 and HTTP/2 and with both engines for visitors. That is 60 seconds when the browser takes no more, and 180 seconds when the connection does not. Before, one byte within `stream_idle_seconds` was enough, except over HTTP/2 with `visitor_engine = "pitu-http"`. A paused download ends after one to three minutes, and the browser has to ask for the rest. Quiet event streams, WebSockets and slow applications keep [all of their time](docs/configuration.md#limits-of-a-site).
+- An answer that waits for its visitor must move at least 30,000 bytes in time, over HTTP/1.1 and HTTP/2 and with both engines for visitors. That is 60 seconds when the browser takes no more, and 180 seconds when the connection does not. Before, one byte within `stream_idle_seconds` was enough, except over HTTP/2 with `visitor_engine = "pitu-http"`. A paused download ends after one to four minutes if nothing else is on the connection, and the browser has to ask for the rest. Quiet event streams, WebSockets and slow applications keep [all of their time](docs/configuration.md#limits-of-a-site).
+- An answer over HTTP/2 that its visitor does not take gives its place back after 10 minutes at the latest, also while the visitor slowly takes another one on the same connection. Before, it could wait for as long as the other one lasted. With `visitor_engine = "pitu-http"`, an answer that only waits for its turn has no such limit.
+- When the issuer refuses a name at a renewal and the earlier certificate of that name ends within three days, Pitu asks for it again more often than once a day, also after a restart. A new certificate for the other names is no reason to wait. If the issuer names a time for such a name, Pitu still orders the others in the same attempt, and the next attempt waits until then.
 - Over HTTP/2 with hyper, a request keeps its place in `max_connections` until the last byte of its answer left, and not only until Pitu passed it on.
 - Plain HTTP answers 308 to HTTPS for each name that has a certificate.
 - `pitu --check` and a reload report a certificate that has expired or is not valid yet.
@@ -64,6 +66,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Headers in which a client names its own address, scheme or port no longer reach the application when they are written with a dot or another sign in place of the hyphen. `Remote-Addr`, `Https` and `Server-Port` are removed as well.
+- Pitu starts no more requests of an HTTP/2 connection that used up its budget of 200 dropped requests. Before, with hyper, it still passed on what arrived in the last 5 seconds. Now such a request is refused in a way that tells the browser that it can safely send it again. Each complete answer of an application gives one back, also while its upload still goes on, and an answer of Pitu itself, such as 421, does not.
+- With `visitor_engine = "pitu-http"`, a long answer without a length uses the room of its small parts again as they leave, also when the visitor is always a little behind. Before, the buffer could grow with the answer.
+- One connection that cannot be accepted no longer holds up the next ones for 50 ms. Pitu waits only when that fails several times in a row, as with too many open files.
 - The application never takes an upload over HTTP/2 that is cut at the limit of `body_mib` for a complete one. Before, it could get the part up to the limit as the whole body, and the visitor its answer in place of 413, when the last bytes arrived together ([#125](https://github.com/sokmo-io/pitu/issues/125)).
 - A request waits when the server has no free local port to reach the application, as it does while the application restarts. Before, it got 502 at once ([#120](https://github.com/sokmo-io/pitu/issues/120)).
 - The end of a chunked request body counts as its end over HTTP/1.1. Before, such a connection kept the memory of the engine while it was unused, and a stop waited 5 seconds for it.

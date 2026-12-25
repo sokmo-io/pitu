@@ -88,6 +88,36 @@ fn a_slow_phone() {
     assert_eq!(server.body(1), (500_000, true));
 }
 
+/// 100 pictures side by side, on a line with 4 KB a second. The browser takes all that
+/// comes, and each picture gets only 40 bytes a second.
+#[test]
+fn a_page_with_pictures_on_a_very_slow_line() {
+    let mut server = Server::new(usual);
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(1 << 20)]));
+    server.open_window(0, 1 << 30);
+    server.set_room(0);
+    for number in 0..100 {
+        let more = [("priority", "u=5, i")];
+        server.request(2 * number + 1, "GET", "/size/60000", &more);
+    }
+    let mut seconds = 0;
+    while server.connection.open() > 0 {
+        assert!(seconds < 2_000, "{} are open", server.connection.open());
+        server.set_room(4_000);
+        server.wait(SECOND);
+        seconds += 1;
+    }
+    server.set_room(usize::MAX);
+    let got = server.got();
+    let whole = got
+        .iter()
+        .filter(|got| matches!(got, Got::Data(_, _, true)));
+    assert_eq!(whole.count(), 100);
+    // Much longer than one that nobody takes would have.
+    assert!(seconds > 1_400, "{seconds}");
+    goes_on(&server);
+}
+
 /// Two days with an event each 20 seconds.
 #[test]
 fn a_long_event_stream() {

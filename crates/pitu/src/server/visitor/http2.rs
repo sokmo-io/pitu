@@ -58,6 +58,7 @@ impl Gateway {
         };
         let connection = Connection::new(stream, limits, Instant::now(), application);
         let connection = connection.dated(dates::now).limited(quiet_time);
+        let connection = connection.refusing(Reply::is_refusal);
         let mut connection = connection.telling(Reply::tell_room).leaving(S::left);
         let goodbye = connection.goodbye();
         let mut stop = pin!(async {

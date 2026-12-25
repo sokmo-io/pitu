@@ -20,7 +20,7 @@ use crate::frames::{CANCEL, DATA, END, HEADERS, Http2, SETTINGS, fields};
 use crate::issue::{KINDS, issue};
 use crate::secure::{Certificates, Client};
 use crate::support::{
-    App, PATIENCE, Proxy, Wire, eventually, get, header, is_own, is_own_visitor, shorten_patience,
+    App, PATIENCE, Proxy, Wire, eventually, get, header, is_own, is_own_visitor, shorten_patience, shorten_patience_apart,
     site, status,
 };
 
@@ -94,9 +94,13 @@ fn app() -> App {
 }
 
 fn serve(test: &str, port: u16) -> (Proxy, Client, Certificates) {
+    serve_apart(test, port, SHORT)
+}
+
+fn serve_apart(test: &str, port: u16, socket: Duration) -> (Proxy, Client, Certificates) {
     let certificates = Certificates::new(test);
     let client = certificates.issue("example.com", &["example.com"]);
-    shorten_patience(SHORT);
+    shorten_patience_apart(SHORT, socket);
     let proxy = Proxy::secured(&site(port, ""), certificates.path(), PATIENCE);
     (proxy, client, certificates)
 }
@@ -381,6 +385,57 @@ fn answers_that_wait_behind_others_have_time_while_these_are_taken() {
         let answer = &http2.answers[&stream];
         assert_eq!((answer.body.len(), answer.reset), (2_000, None));
     }
+    assert_eq!(http2.leaving, None);
+}
+
+#[test]
+fn answers_that_nobody_takes_end_beside_a_slow_download() {
+    const COUNT: usize = 99;
+    let app = app();
+    // The download fills the socket, and here only the time of the others counts.
+    let (proxy, client, _certificates) = serve_apart("patience-beside", app.port, SHORT * 30);
+    let mut http2 = Http2::with_settings(&client, &proxy, &[(FIRST_WINDOW, 0)]);
+    http2.settle();
+    http2.allow(0, 1 << 30);
+    let download = http2.get(&fields("GET", "/download"));
+    http2.allow(download, 1 << 30);
+    for _ in 0..COUNT {
+        http2.get(&fields("GET", "/page"));
+    }
+    eventually("the requests are open", || {
+        proxy.load.requests.count() == COUNT + 1
+    });
+    // The download is always a little behind, so the socket is full nearly all of the time.
+    let mut taken = 0;
+    let mut take = |http2: &mut Http2| {
+        sleep(MS * 2);
+        let frame = http2.frame().expect("the download goes on");
+        if (frame.kind, frame.stream) == (DATA, download) {
+            taken += frame.payload.len();
+            http2.answers.remove(&download);
+        }
+        if taken >= 1 << 20 {
+            let more = u32::try_from(taken).unwrap();
+            http2.allow(0, more);
+            http2.allow(download, more);
+            taken = 0;
+        }
+    };
+    let start = Instant::now();
+    while proxy.load.requests.count() > 1 {
+        // Their time runs at a tenth of its speed.
+        assert!(start.elapsed() < SHORT * 10 + LONGER, "they keep their places");
+        take(&mut http2);
+    }
+    let elapsed = start.elapsed();
+    assert!(elapsed > SHORT, "{elapsed:?}");
+    for _ in 0..500 {
+        take(&mut http2);
+    }
+    let given_up = http2.answers.values();
+    let given_up = given_up.filter(|one| one.reset == Some(CANCEL)).count();
+    assert_eq!(given_up, COUNT);
+    assert_eq!(proxy.load.requests.count(), 1);
     assert_eq!(http2.leaving, None);
 }
 

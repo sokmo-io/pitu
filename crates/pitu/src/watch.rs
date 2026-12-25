@@ -145,6 +145,11 @@ impl Watch {
         self.activity().result()
     }
 
+    /// See [`Activity::is_refused`].
+    pub fn is_refused(&self) -> bool {
+        self.activity().is_refused()
+    }
+
     /// See [`Activity::deadline`].
     pub fn deadline(&self) -> Option<Instant> {
         let deadline = self.activity().deadline(Instant::now);
@@ -188,6 +193,11 @@ impl Watch {
     /// See [`Activity::answering`].
     pub fn answering(&self, stream: Duration) {
         self.activity().answering(Instant::now(), stream);
+    }
+
+    /// See [`Activity::refused`].
+    pub fn refused(&self) {
+        self.activity().refused();
     }
 
     /// See [`Activity::answered`].
@@ -270,7 +280,9 @@ impl Alarm {
         }
         loop {
             ready!(sleep.as_mut().poll(cx));
-            if sleep.deadline() >= deadline {
+            // A clock that is held says `now` when it is there, which is later each time. A
+            // timer for that never ends, because Tokio rounds up to the next millisecond.
+            if sleep.deadline() >= deadline || deadline <= Instant::now() {
                 return Poll::Ready(());
             }
             sleep.as_mut().reset(deadline);
@@ -670,6 +682,26 @@ mod tests {
             assert_eq!(rounded, u128::from(second) * 10);
         }
         assert!(start.elapsed() > SECOND * 19);
+    }
+
+    /// A clock that is held names the present as its end once it is there, and each look
+    /// names a later one. This needs the real clock: a paused one jumps from one whole
+    /// millisecond to the next, where Tokio's timers end.
+    #[tokio::test]
+    async fn an_alarm_rings_while_a_slow_clock_is_held() {
+        let start = Instant::now();
+        let mut hold = Hold::slower(10);
+        hold.set(start, true);
+        let end = start + Duration::from_nanos(2_345_678);
+        let (mut alarm, mut looks) = (Alarm::default(), 0);
+        let rings = poll_fn(|cx| {
+            looks += 1;
+            alarm.poll(cx, hold.reaches(Instant::now(), end))
+        });
+        let result = tokio::time::timeout(SECOND, rings).await;
+        assert!(result.is_ok(), "it was set again {looks} times");
+        assert!(start.elapsed() >= Duration::from_nanos(23_456_780));
+        assert!(looks < 10, "{looks}");
     }
 
     #[tokio::test(start_paused = true)]

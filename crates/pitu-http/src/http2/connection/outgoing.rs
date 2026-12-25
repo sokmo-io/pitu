@@ -13,7 +13,7 @@ use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::Instant;
 
-use super::super::credit::FOR_DATA;
+use super::super::credit::{Credit, FOR_DATA};
 use super::super::frame::{Code, HEAD_BYTES, MOST_PAYLOAD, write};
 use super::super::hpack::{Encoder, Indexing};
 use super::super::news::From;
@@ -125,10 +125,9 @@ where
             Answer::Head(head) => {
                 write_head(&mut self.encoder, head, id, batch);
                 stream.quiet.moved(now);
-                let body = head.body.take();
-                stream.work.answer = body.map_or(Answer::Done, Answer::Body);
-                if matches!(stream.work.answer, Answer::Done) {
-                    stream.quiet.end();
+                match head.body.take() {
+                    Some(body) => stream.work.answer = Answer::Body(body),
+                    None => complete(stream, &mut self.resets),
                 }
                 // The visitor does not expect the word any more.
                 stream.work.word = Word::Done;
@@ -179,8 +178,7 @@ where
                 stream.patience.moved(part, now);
                 stream.quiet.moved(now);
                 if is_end {
-                    stream.work.answer = Answer::Done;
-                    stream.quiet.end();
+                    complete(stream, &mut self.resets);
                 }
                 self.streams.sending.take(length);
                 self.window.moved(part, now);
@@ -192,6 +190,16 @@ where
         self.sent += 1;
         let stream = &mut self.streams[index];
         stream.served = self.sent;
+    }
+}
+
+/// The visitor gets the end of an answer. One of the application makes up for a request that
+/// the visitor dropped, whatever becomes of the upload after that.
+fn complete<F, B>(stream: &mut Stream<Work<F, B>>, resets: &mut Credit) {
+    stream.work.answer = Answer::Done;
+    stream.quiet.end();
+    if !stream.work.is_refusal {
+        resets.earn(1);
     }
 }
 
