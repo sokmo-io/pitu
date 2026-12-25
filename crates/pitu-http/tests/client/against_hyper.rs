@@ -173,7 +173,7 @@ enum Difference {
     /// hyper hands out a repeated length as often as it came.
     RepeatedLength,
     /// hyper uses the connection again although the headers announced a body that
-    /// the answer cannot have, the request asked for an upgrade, or an interim answer
+    /// the answer cannot have, or left its length open after HEAD, the request asked for an upgrade, or an interim answer
     /// wanted to end the connection.
     Again,
 }
@@ -229,6 +229,7 @@ fn difference(asked: Asked<'_>, answer: &[u8], close: bool) -> Option<Difference
             if mine.again != other.again {
                 let announced = *mine.lengths != ["0"] && !mine.lengths.is_empty();
                 let announced = announced || mine.rest.contains("\"transfer-encoding\"");
+                let announced = announced || asked.0 == "HEAD" && mine.lengths.is_empty();
                 let interim = ["HTTP/1.0 1", "HTTP/1.1 1"];
                 let interim = interim.iter().any(|start| text.starts_with(start));
                 let explained = interim || asked.1.is_some() || (announced && mine.body.is_empty());
@@ -336,6 +337,7 @@ fn every_disagreement_is_known() {
             "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n",
             Again,
         ),
+        (("HEAD", None), "HTTP/1.1 200 OK\r\n\r\n", Again),
         (GET, "HTTP/1.1 304 X\r\nContent-Length: 5\r\n\r\n", Again),
         (
             GET,

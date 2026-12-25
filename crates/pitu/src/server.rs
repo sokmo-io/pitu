@@ -33,6 +33,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use pitu_http::Stage;
+use pitu_http::answer::ends_with_head;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
@@ -279,10 +280,28 @@ fn amount(number: u32) -> usize {
     usize::try_from(number).unwrap_or(usize::MAX)
 }
 
-/// Which connections to an application can serve a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct Route {
+/// The application of a site. After a reload, the port can belong to another site, and
+/// a connection from before still leads to the application of this one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Owner {
     port: u16,
+    /// The `id` of the site.
+    site: Box<str>,
+}
+
+impl Owner {
+    fn new(site: &Site) -> Self {
+        Self {
+            port: site.port,
+            site: site.id().into(),
+        }
+    }
+}
+
+/// Which connections to an application can serve a request.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct Route {
+    owner: Owner,
     /// They read small parts, because the client can have many open requests.
     many: bool,
 }
@@ -555,15 +574,16 @@ impl Gateway {
         watch: &Watch,
     ) -> Result<(Response<Incoming>, Lease), Failure> {
         let route = Route {
-            port: site.port,
+            owner: Owner::new(site),
             many,
         };
+        let is_head = request.method() == Method::HEAD;
         let transfer = Arc::clone(&request.body().transfer);
         name_chunks(&mut request);
         loop {
-            let (mut connection, reused) = match self.reuse(site, route).await {
+            let (mut connection, reused) = match self.reuse(site, &route).await {
                 Some(connection) => (connection, true),
-                None => (self.connect(site, route).await?, false),
+                None => (self.connect(site, many).await?, false),
             };
             connection.current.set(&transfer);
             transfer.moved();
@@ -578,6 +598,7 @@ impl Gateway {
                     return Err(Failure::Broken);
                 }
                 Ok(mut response) => {
+                    let ends = !has_late_body(is_head, &response);
                     strip_hop_by_hop(response.headers_mut());
                     if many {
                         own(response.headers_mut());
@@ -586,6 +607,7 @@ impl Gateway {
                     let lease = Lease {
                         connection,
                         route,
+                        ends,
                         transfer,
                         gateway: Arc::clone(self),
                         rest: rest(&site.limits),
@@ -603,7 +625,7 @@ impl Gateway {
     }
 
     /// A connection that an earlier request left behind, if it still works.
-    async fn reuse(&self, site: &Site, route: Route) -> Option<Application> {
+    async fn reuse(&self, site: &Site, route: &Route) -> Option<Application> {
         while let Some(mut connection) = self.pools[self.core].take(route) {
             if connection.sender.is_ready() {
                 return Some(connection);
@@ -627,6 +649,9 @@ impl Gateway {
         let limit = seconds(site.limits.restart_wait_seconds);
         let mut wait = None;
         loop {
+            if self.is_given_away(site) {
+                return Err(Failure::Unreachable);
+            }
             // It counts before it is open, or many at once would not see each other.
             let place = self.load.upstreams.take(usize::MAX);
             let place = place.ok_or(Failure::Unreachable)?;
@@ -650,6 +675,18 @@ impl Gateway {
             };
             let pause = limits::retry_pause(now - *since, limit, place.number());
             sleep(pause.ok_or(Failure::Unreachable)?).await;
+        }
+    }
+
+    /// Whether a reload gave the port of this site to another one in the meantime. A port
+    /// that nobody else has is fine, because its application can still finish requests.
+    fn is_given_away(&self, site: &Site) -> bool {
+        let revision = self.view.current();
+        let sites = revision.config().sites.iter();
+        let mut owners = sites.filter(|other| other.port == site.port).peekable();
+        owners.peek().is_some() && {
+            let id = site.id();
+            owners.all(|other| !other.has_id(&id))
         }
     }
 
@@ -679,14 +716,14 @@ impl Gateway {
     }
 
     /// Open a connection for hyper.
-    async fn connect(&self, site: &Site, route: Route) -> Result<Application, Failure> {
+    async fn connect(&self, site: &Site, many: bool) -> Result<Application, Failure> {
         let (stream, place) = self.open(site).await?;
         // A reload can have lowered the limit in the meantime.
         if self.is_full() {
             drop(Pool::evict(&self.pools));
         }
         let mut builder = client::Builder::new();
-        if route.many {
+        if many {
             builder.max_buf_size(ANSWER_BUFFER);
         }
         let current = Current::default();
@@ -1133,6 +1170,8 @@ impl Drop for Application {
 struct Lease {
     connection: Application,
     route: Route,
+    /// Nothing can follow the answer.
+    ends: bool,
     transfer: Arc<Transfer>,
     gateway: Arc<Gateway>,
     /// See [`rest`].
@@ -1152,6 +1191,13 @@ fn name_chunks<B: Body>(request: &mut Request<B>) {
     }
 }
 
+/// Whether a body can follow an answer that has none. See [`ends_with_head`].
+fn has_late_body<B>(is_head: bool, response: &Response<B>) -> bool {
+    let bodiless = [StatusCode::NO_CONTENT, StatusCode::NOT_MODIFIED];
+    let bodiless = is_head || bodiless.contains(&response.status());
+    bodiless && !ends_with_head(is_head, response.headers())
+}
+
 /// Whether all of a request left hyper, so that its connection can take another one.
 fn is_sent(transfer: &Transfer, current: &Current) -> bool {
     transfer.progress().stage == Stage::Sent && !current.is_held()
@@ -1164,6 +1210,9 @@ impl Lease {
             return;
         }
         if is_sent(&self.transfer, &self.connection.current) {
+            if !self.ends {
+                return;
+            }
             let now = Instant::now();
             let pool = &self.gateway.pools[self.gateway.core];
             pool.put(self.route, now, self.connection);
@@ -1878,7 +1927,8 @@ mod tests {
             https: [].into(),
             core: 0,
         };
-        (gateway, site, Route { port, many: false })
+        let owner = Owner::new(&site);
+        (gateway, site, Route { owner, many: false })
     }
 
     fn is_pending(future: Pin<&mut impl Future>) -> bool {
@@ -1890,7 +1940,7 @@ mod tests {
     async fn a_connection_that_comes_back_during_the_wait_makes_room() {
         let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (gateway, site, route) = gateway("", &app);
-        let used = gateway.connect(&site, route).await.unwrap();
+        let used = gateway.connect(&site, false).await.unwrap();
         // The other core never answers.
         gateway.room.keeps(1);
         let mut room = pin!(gateway.make_room());
@@ -1906,12 +1956,12 @@ mod tests {
         let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
         for most in [2, 1] {
             let (gateway, site, route) = gateway("max_connections = 2", &app);
-            let unused = gateway.connect(&site, route).await.unwrap();
-            gateway.pools[0].put(route, Instant::now(), unused);
-            let mut connecting = pin!(gateway.connect(&site, route));
+            let unused = gateway.connect(&site, false).await.unwrap();
+            gateway.pools[0].put(route.clone(), Instant::now(), unused);
+            let mut connecting = pin!(gateway.connect(&site, false));
             assert!(is_pending(connecting.as_mut()));
             let file = std::env::temp_dir().join(format!("pitu-lower-{}", std::process::id()));
-            let port = route.port;
+            let port = site.port;
             let text = format!(
                 "[server]\nmax_connections = {most}\n[[sites]]\nhost = 'shop'\nport = {port}\n"
             );
@@ -1919,7 +1969,7 @@ mod tests {
             gateway.view.live().reload(&file).unwrap();
             std::fs::remove_file(&file).unwrap();
             assert!(connecting.await.is_ok());
-            assert_eq!(gateway.pools[0].take(route).is_some(), most == 2);
+            assert_eq!(gateway.pools[0].take(&route).is_some(), most == 2);
         }
     }
 }

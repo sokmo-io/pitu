@@ -29,7 +29,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Automatic certificates over ACME HTTP-01, turned on with an [`[acme]` table](docs/configuration.md#automatic-certificates). Pitu renews when the issuer suggests it or with a third of the lifetime left, and an open order survives a restart. Your own files win.
 - A `status.json` and a log line that report a failed renewal while there is time to act.
 - Property tests and fuzz targets for requests, configurations, certificates, TLS handshakes and the TLS records after them, run in CI.
-- The crate `pitu-http` with an HTTP/1.1 client for the application, the first part of [our own engine](docs/rfcs/0003-pitu-http.md). **Pitu uses it for every application now**, in place of hyper ([measured](docs/rfcs/0003-pitu-http.md#result-for-part-1)). It passes WebSockets, and it closes the connection after an answer to `HEAD`, or a 304, that names a length.
+- The crate `pitu-http` with an HTTP/1.1 client for the application, the first part of [our own engine](docs/rfcs/0003-pitu-http.md). **Pitu uses it for every application now**, in place of hyper ([measured](docs/rfcs/0003-pitu-http.md#result-for-part-1)). It passes WebSockets.
 - A temporary setting [`application_client`](docs/configuration.md#the-client-for-applications). `"hyper"` is the way back, for two releases.
 - The parts of an upload leave together, up to 64 KiB, with a length or without one. An upload of 100 KB with a length is 5% faster than with hyper over HTTP/2 and 11% over HTTP/1.1, and without a length 7% and 54%. Over HTTP/2 both ranges contain 100%, so the gain is not certain there.
 - Small answers over HTTP/1.1 are no longer slower than with hyper (1 KB, 16 connections): 107%, with a range of 99.7% to 109.1%. They were 4% slower.
@@ -94,6 +94,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - When Pitu has no room for another connection to an application, it closes one that nobody uses first.
 - With `visitor_engine = "pitu-http"`, an HTTP/2 request with a scheme other than `http` or `https` never reaches the application, also when only `Host` names the host. With hyper it still does, because the h2 library does not pass the scheme on ([#152](https://github.com/sokmo-io/pitu/issues/152)).
 - Fewer orders for certificates ([#129](https://github.com/sokmo-io/pitu/issues/129)). A restart goes on with the open order, remembers refused names, and finds a certificate that is in use already. A reload stops the order of a site or an issuer that is gone. A refused name puts off no renewal, and a `status.json` that cannot be written stops no order.
+- A connection to an application belongs to one site. When a reload gives the port of one site to another, the new owner never uses a connection from before, and a request that still waits for the port gets 502. A reload that keeps the `id` and the `port` of a site keeps its connections.
+- The connection to an application closes after an answer to `HEAD`, unless that says `Content-Length: 0`. With `application_client = "hyper"` it also closes after a 204 or 304 that announces a body, as it did before with `pitu-http`. A body that an application sends there by mistake never becomes the next answer.
 
 ### Docs
 

@@ -6,6 +6,7 @@
 //! both directions have to go on, whatever the client takes.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::future::poll_fn;
 use std::io::{self, IoSlice};
 use std::pin::Pin;
@@ -25,8 +26,8 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
 use super::tunnel::Tunnel;
-use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Transfer, Upload};
-use super::{amount, overdue, rest, seconds};
+use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Owner, Transfer};
+use super::{Upload, amount, overdue, rest, seconds};
 use crate::config::{ApplicationClient, Site};
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
 use crate::load::Taken;
@@ -36,9 +37,9 @@ use crate::watch::{Alarm, Watch};
 type Exchange = pitu_http::Exchange<Socket, Upload<Arriving>>;
 
 thread_local! {
-    /// The unused connections of this core, by the port of the application. A task
-    /// looks after them for as long as there are any.
-    static UNUSED: RefCell<Option<Idle<u16, Socket>>> = const { RefCell::new(None) };
+    /// The unused connections of this core, by the application. A task looks after
+    /// them for as long as there are any.
+    static UNUSED: RefCell<Option<Idle<Owner, Socket>>> = const { RefCell::new(None) };
 }
 
 /// Up to this many client connections for each core, the requests over HTTP/1.1 let
@@ -116,8 +117,9 @@ impl Gateway {
         let few = FEW_CLIENTS * self.load.cores.len();
         let takes_turns = !many && self.load.connections.count() <= few;
         let transfer = Arc::clone(&request.body().transfer);
+        let owner = Owner::new(site);
         let (mut exchange, head) = loop {
-            let unused = with_unused(|unused| unused.take(&site.port)).flatten();
+            let unused = with_unused(|unused| unused.take(&owner)).flatten();
             let reused = unused.is_some();
             let connection = match unused {
                 Some(connection) => connection,
@@ -180,12 +182,11 @@ impl Gateway {
         }
         if exchange.stage() == Stage::Sent {
             let gateway = Arc::clone(self);
-            let port = site.port;
             return Ok(response.map(|()| {
                 Answer::Own(Own {
                     exchange,
                     gateway,
-                    port,
+                    owner,
                 })
             }));
         }
@@ -215,7 +216,7 @@ impl Gateway {
     }
 
     /// Keep a connection for the next request on this core.
-    fn keep(self: &Arc<Self>, port: u16, connection: Connection<Socket>) {
+    fn keep(self: &Arc<Self>, owner: Owner, connection: Connection<Socket>) {
         let most = amount(self.view.current().server().connections());
         // Other cores have so many that all together are too many. They close some
         // at their next check.
@@ -228,7 +229,7 @@ impl Gateway {
             let first = unused.is_none();
             let unused = unused.get_or_insert_with(|| Idle::new(share));
             unused.limit(share);
-            unused.put(port, Instant::now(), connection);
+            unused.put(owner, Instant::now(), connection);
             first
         });
         if first == Ok(true) {
@@ -259,11 +260,14 @@ impl Gateway {
             let revision = self.view.current();
             let server = revision.server();
             let own = server.application_client == ApplicationClient::PituHttp;
-            let sites = &revision.config().sites;
-            let wanted = |port: &u16| own && sites.iter().any(|site| site.port == *port);
+            // A search through all sites for each connection would take its time with many.
+            let sites = revision.config().sites.iter().filter(|_| own);
+            let wanted: HashSet<_> = sites.map(Owner::new).collect();
             let now = Instant::now();
             let left = with_unused(|unused| {
-                unused.tidy(now.checked_sub(IDLE_LIMIT).unwrap_or(now), wanted);
+                unused.tidy(now.checked_sub(IDLE_LIMIT).unwrap_or(now), |owner| {
+                    wanted.contains(owner)
+                });
                 let most = amount(server.connections());
                 while self.load.upstreams.count() > most && unused.evict() {}
                 unused.len()
@@ -275,7 +279,7 @@ impl Gateway {
     }
 }
 
-fn with_unused<T>(act: impl FnOnce(&mut Idle<u16, Socket>) -> T) -> Option<T> {
+fn with_unused<T>(act: impl FnOnce(&mut Idle<Owner, Socket>) -> T) -> Option<T> {
     let act = |unused: &RefCell<Option<_>>| unused.borrow_mut().as_mut().map(act);
     UNUSED.try_with(act).ok().flatten()
 }
@@ -304,7 +308,7 @@ impl Drop for Tidying {
 pub(super) struct Own {
     exchange: Box<Exchange>,
     gateway: Arc<Gateway>,
-    port: u16,
+    owner: Owner,
 }
 
 impl Own {
@@ -316,7 +320,7 @@ impl Own {
     /// Keep the connection for another request, if it is still good.
     pub(super) fn give_back(self) {
         if let Some(connection) = self.exchange.into_connection() {
-            self.gateway.keep(self.port, connection);
+            self.gateway.keep(self.owner, connection);
         }
     }
 }

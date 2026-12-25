@@ -8,8 +8,8 @@ use tokio::time::Instant;
 
 use crate::Connection;
 
-/// Connections without a request, by what a request needs, such as the port of
-/// its application.
+/// Connections without a request, by what a request needs, such as its site and the
+/// port of the application.
 ///
 /// It has no lock, because a connection belongs to the core that opened it. Keep
 /// one for each core, for example in a `thread_local`.
@@ -87,12 +87,12 @@ impl<K: Clone + Eq + Hash, S: AsyncRead + Unpin> Idle<K, S> {
     /// Close the connection that was not used for the longest time. Returns whether
     /// there was one.
     pub fn evict(&mut self) -> bool {
-        let first = |(kind, unused): (&K, &VecDeque<(Instant, _)>)| {
-            let (since, _) = unused.front()?;
-            Some((*since, kind.clone()))
-        };
-        let oldest = self.kinds.iter().filter_map(first);
-        let Some((_, kind)) = oldest.min_by_key(|(since, _)| *since) else {
+        let first = self
+            .kinds
+            .iter()
+            .filter_map(|(kind, unused)| Some((unused.front()?.0, kind)));
+        let oldest = first.min_by_key(|(since, _)| *since);
+        let Some(kind) = oldest.map(|(_, kind)| kind.clone()) else {
             return false;
         };
         if let Some(unused) = self.kinds.get_mut(&kind) {

@@ -74,6 +74,15 @@ impl Site {
         }
     }
 
+    /// Whether this is its [`id`](Self::id), without making a copy.
+    pub fn has_id(&self, id: &str) -> bool {
+        if let Some(own) = &self.id {
+            return own == id;
+        }
+        let host = self.host.bytes().map(|byte| byte.to_ascii_lowercase());
+        host.eq(id.bytes())
+    }
+
     /// Names that route directly to the application.
     pub fn hosts(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.host.as_str()).chain(self.aliases.iter().map(String::as_str))
@@ -435,6 +444,31 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn a_site_knows_its_id_without_a_copy() {
+        let table = "[[sites]]\nport = 1\nhost =";
+        let text = format!("{table} 'Shop.Example.com'\n{table} 'b.example.com'\nid = 'other'\n");
+        let config = Config::parse(&text).unwrap();
+        let ids = [
+            "shop.example.com",
+            "Shop.Example.com",
+            "shop.example",
+            "other",
+            "b.example.com",
+            "",
+        ];
+        for site in &config.sites {
+            for id in ids {
+                assert_eq!(
+                    site.has_id(id),
+                    site.id() == id,
+                    "{id:?} of {:?}",
+                    site.host
+                );
+            }
+        }
+    }
 
     #[test]
     fn agent_can_round_trip_the_example() {
