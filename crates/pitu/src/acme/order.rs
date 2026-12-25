@@ -13,8 +13,8 @@ use super::encoding::{new_key, pem, request};
 use super::http::{Address, Http};
 use super::schedule::{self, Covered, DAY, HOUR, Life, MINUTE, Situation, needs_help};
 use super::store::{KEY, Open, Refused, Renewal, State, Store};
-use super::{Current, Shared, is_wanted, share};
-use crate::certificates::{CLOCK_ERROR, certified, chain, covers};
+use super::{Current, Shared, share, wanted_site};
+use crate::certificates::{CLOCK_ERROR, MOST_BYTES, certified, chain, covers};
 use crate::config::Acme;
 use crate::x509::Facts;
 
@@ -296,8 +296,19 @@ impl Job {
                     self.report(&format!("certificate for {names}, valid until {until}"));
                 }
                 if let Some(why) = &self.state.error {
-                    let refused = self.state.refused.join(", ");
-                    self.report(&format!("no certificate for {refused}: {why}"));
+                    let revision = self.shared.live.current();
+                    let is_served = |name: &&String| revision.certificates().find(name).is_some();
+                    let refused = self.state.refused.iter().cloned();
+                    let (served, none): (Vec<_>, Vec<_>) =
+                        refused.partition(|name| is_served(&name));
+                    if !none.is_empty() {
+                        let none = none.join(", ");
+                        self.report(&format!("no certificate for {none}: {why}"));
+                    }
+                    if !served.is_empty() {
+                        let served = served.join(", ");
+                        self.report(&format!("an earlier certificate stays for {served}: {why}"));
+                    }
                 }
             }
             Err(failure) => {
@@ -475,14 +486,20 @@ impl Job {
         let file = self.store.certificate(&self.id, &text)?;
         let shared = &self.shared;
         let now = shared.clock.now();
+        let mut unsaved = None;
         let problems = shared.live.replace(&self.id, now, || {
-            let is_wanted = is_wanted(&shared.live, &self.acme, &self.id);
-            if is_wanted {
-                file.finish().map(|()| true)
-            } else {
-                Ok(false)
+            let revision = shared.live.current();
+            match wanted_site(&revision, &shared.live, &self.acme, &self.id) {
+                Some(site) => {
+                    unsaved = self.store.place(file, site, &text, now)?;
+                    Ok(true)
+                }
+                None => Ok(false),
             }
         })?;
+        if let Some(why) = unsaved {
+            self.report(&why);
+        }
         let Some(problems) = problems else {
             self.is_stopped = true;
             return Err(Failure::new("The configuration changed"));
@@ -532,6 +549,9 @@ fn accept(
     let mut text = pem(KEY, key);
     for part in &chain {
         text.push_str(&pem("CERTIFICATE", part));
+    }
+    if text.len() as u64 > MOST_BYTES {
+        return Err("The issuer sent a certificate that is too large");
     }
     let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.to_vec()));
     let pair = certified(chain, key, &default_provider());
@@ -614,7 +634,7 @@ fn check_use(
 
 #[cfg(test)]
 #[path = "../../tests/issue/mod.rs"]
-mod issue;
+pub(super) mod issue;
 
 #[cfg(test)]
 mod tests {
@@ -669,6 +689,8 @@ mod tests {
             },
             renewal_id: Some("a.b".into()),
             names: names(covered),
+            earlier: Vec::new(),
+            lives: Vec::new(),
         }
     }
 
@@ -857,5 +879,31 @@ mod tests {
         ] {
             assert!(accept(answer.as_bytes(), &key, &[], 0).is_err(), "{answer}");
         }
+    }
+
+    #[test]
+    fn a_certificate_that_could_not_be_read_again_is_refused() {
+        let names = ["a.example.com"];
+        let dates = ["20260101000000Z", "20400101000000Z"];
+        let (certificate, key) = issue::issue_between(&names, dates);
+        let key = PrivatePkcs8KeyDer::from_pem_slice(key.as_bytes()).unwrap();
+        let key = key.secret_pkcs8_der();
+        let accepted = |count: usize| {
+            let answer = certificate.repeat(count);
+            accept(
+                answer.as_bytes(),
+                key,
+                &names.map(String::from),
+                1_800_000_000,
+            )
+        };
+        let saved = accepted(1).unwrap().0.len();
+        // The answer fits, but not together with its key.
+        let most = usize::try_from(MOST_BYTES).unwrap();
+        let count = most / certificate.len();
+        assert!(certificate.len() * count <= most && saved > certificate.len());
+        let error = accepted(count).unwrap_err();
+        assert_eq!(error, "The issuer sent a certificate that is too large");
+        assert!(accepted(count - 2).is_ok());
     }
 }

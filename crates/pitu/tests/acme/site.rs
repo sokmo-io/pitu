@@ -119,6 +119,13 @@ impl Setup {
         manager
     }
 
+    /// Start the whole server again. It knows only what is in its files.
+    pub fn restart_server(&mut self) {
+        let text = self.text.borrow().clone();
+        self.proxy = Proxy::secured(&text, self.certificates.path(), PATIENCE);
+        self.authority.check_at(self.proxy.address);
+    }
+
     pub fn sites(&self, count: usize) -> String {
         sites(count, self.app.port)
     }
@@ -126,6 +133,18 @@ impl Setup {
     /// Change the configuration for the next reload.
     pub fn set_config(&self, text: &str) {
         text.clone_into(&mut self.text.borrow_mut());
+    }
+
+    /// Add a name to the first site, for the next reload.
+    pub fn add_name(&self, name: &str) {
+        let text = self.text.borrow().clone();
+        self.set_config(&text.replace(&format!("'{WWW}'"), &format!("'{WWW}', '{name}'")));
+    }
+
+    /// Take the second name away from the first site, for the next reload.
+    pub fn remove_www(&self) {
+        let text = self.text.borrow().replace(&format!("'{WWW}'"), "");
+        self.set_config(&text);
     }
 
     pub fn set_sites(&self, count: usize) {

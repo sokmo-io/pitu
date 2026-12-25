@@ -18,10 +18,14 @@ use serde::{Deserialize, Serialize};
 
 use super::Failure;
 use super::encoding::{base64url, new_key, pem};
-use crate::certificates;
+use crate::certificates::{self, MOST_BYTES, MOST_EARLIER_BYTES};
+use crate::config::Site;
 
 const ACCOUNTS: &str = "accounts";
 const SITES: &str = "sites";
+/// Earlier certificates. They have a folder of their own, because every name of a file in
+/// the other one can be the id of a site.
+const EARLIER: &str = "earlier";
 /// The file for the Sokmo agent.
 const STATUS: &str = "status.json";
 pub(super) const KEY: &str = "PRIVATE KEY";
@@ -30,6 +34,12 @@ pub(super) const KEY: &str = "PRIVATE KEY";
 /// that they always belong together.
 pub(crate) fn certificate(storage: &Path, id: &str) -> PathBuf {
     storage.join(SITES).join(format!("{id}.pem"))
+}
+
+/// The file with earlier certificates of a site and their keys, for names that the current
+/// one lacks. Most sites have none.
+pub(crate) fn earlier(storage: &Path, id: &str) -> PathBuf {
+    storage.join(EARLIER).join(format!("{id}.pem"))
 }
 
 /// The folder of the `storage` setting.
@@ -145,23 +155,34 @@ fn failed(path: &Path, error: &io::Error) -> Failure {
     Failure::new(format!("{}: {error}", path.display()))
 }
 
+/// Create a folder if it does not exist, and check who can write to it.
+fn prepare(folder: &Path) -> Result<(), Failure> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)
+        .map_err(|error| failed(folder, &error))?;
+    let metadata = fs::metadata(folder).map_err(|error| failed(folder, &error))?;
+    // Whoever can write here can replace a key.
+    if metadata.permissions().mode() & 0o022 != 0 {
+        let why = "other users can write to this folder. Set the mode to 0700";
+        return Err(Failure::new(format!("{}: {why}", folder.display())));
+    }
+    Ok(())
+}
+
 impl Store {
     /// Create the folders if they do not exist.
     pub(super) fn open(root: &Path) -> Result<Self, Failure> {
-        for folder in [root.to_owned(), root.join(ACCOUNTS), root.join(SITES)] {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(&folder)
-                .map_err(|error| failed(&folder, &error))?;
-            let metadata = fs::metadata(&folder).map_err(|error| failed(&folder, &error))?;
-            // Whoever can write here can replace a key.
-            if metadata.permissions().mode() & 0o022 != 0 {
-                let why = "other users can write to this folder. Set the mode to 0700";
-                return Err(Failure::new(format!("{}: {why}", folder.display())));
-            }
+        for folder in [root, &root.join(ACCOUNTS), &root.join(SITES)] {
+            prepare(folder)?;
         }
         Ok(Self(root.to_owned()))
+    }
+
+    /// Create the folder for earlier certificates. Nothing but saving those needs it.
+    pub(super) fn prepare_earlier(&self) -> Result<(), Failure> {
+        prepare(&self.0.join(EARLIER))
     }
 
     /// The name is a hash, because the address of a directory is no file name.
@@ -220,8 +241,67 @@ impl Store {
         Unfinished::write(certificate(&self.0, id), text.as_bytes())
     }
 
+    /// Give a new certificate its own name. What the site still needs from earlier ones is
+    /// saved first, so a crash in between loses nothing. If that fails, the new one gets its
+    /// place all the same, and the result says why.
+    pub(super) fn place(
+        &self,
+        file: Unfinished,
+        site: &Site,
+        text: &str,
+        now: u64,
+    ) -> Result<Option<String>, Failure> {
+        let id = site.id();
+        let (path, others) = (certificate(&self.0, &id), earlier(&self.0, &id));
+        let read = |path: &Path, most| {
+            let text = certificates::read_saved(path, most);
+            text.map_err(|_| Failure::new(format!("{}: cannot be used", path.display())))
+        };
+        let current = read(&path, MOST_BYTES);
+        let earlier = self.prepare_earlier();
+        let earlier = earlier.and_then(|()| read(&others, MOST_EARLIER_BYTES));
+        let text_of = |read: &Result<Option<Vec<u8>>, Failure>| {
+            let text = read.as_ref().ok().cloned().flatten();
+            text.unwrap_or_default()
+        };
+        let (old, saved) = (text_of(&current), text_of(&earlier));
+        let kept = certificates::worth_keeping(&old, &saved, text.as_bytes(), site, now);
+        // Never replace a file that is there but cannot be read.
+        let is_saved = earlier.and_then(|_| {
+            if kept.before == saved {
+                Ok(())
+            } else {
+                replace(&others, &kept.before)
+            }
+        });
+        file.finish()?;
+        if is_saved.is_ok() && kept.after != kept.before {
+            // A key that nobody needs should not stay. The next certificate tries again.
+            let _ = replace(&others, &kept.after);
+        }
+        let failure = is_saved.and(current).err();
+        Ok(failure.filter(|_| !kept.missing.is_empty()).map(|failure| {
+            let names = kept.missing.join(", ");
+            format!(
+                "an earlier certificate for {names} could not be saved: {}",
+                failure.why
+            )
+        }))
+    }
+
     pub(super) fn save_status(&self, status: &impl Serialize) -> Result<(), Failure> {
         save(&self.0.join(STATUS), status)
+    }
+}
+
+/// Replace a file, or remove it if nothing is left for it.
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+    if !bytes.is_empty() {
+        return Unfinished::write(path.to_owned(), bytes)?.finish();
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failed(path, &error)),
+        _ => Ok(()),
     }
 }
 
@@ -297,7 +377,31 @@ impl Drop for Unfinished {
 mod tests {
     use std::env;
 
+    use super::super::order::issue;
     use super::*;
+    use crate::config::Config;
+
+    const NOW: u64 = 1_800_000_000;
+
+    /// A certificate with its key, as Pitu saves it, and `more` bytes that say nothing.
+    fn text(names: &[&str], more: usize) -> String {
+        let dates = ["20260101000000Z", "20400101000000Z"];
+        let (certificate, key) = issue::issue_between(names, dates);
+        key + &certificate + &"-\n".repeat(more / 2)
+    }
+
+    /// A site with the names a, b and c.
+    fn site() -> Site {
+        let names = "host = 'a.example.com'\naliases = ['b.example.com', 'c.example.com']";
+        let text = format!("[[sites]]\nid = 'shop'\n{names}\nport = 8002\n");
+        Config::parse(&text).unwrap().sites[0].clone()
+    }
+
+    fn put(path: &Path, mode: u32, text: &str) {
+        prepare(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
 
     fn folder(name: &str) -> PathBuf {
         let path = env::temp_dir().join(format!("pitu-store-{name}-{}", std::process::id()));
@@ -365,6 +469,144 @@ mod tests {
         assert_eq!(fs::read(store.account_file(directory)).unwrap(), b"{");
         fs::set_permissions(&root, fs::Permissions::from_mode(0o777)).unwrap();
         assert!(Store::open(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_crash_between_two_files_loses_no_certificate() {
+        let root = folder("crash");
+        let store = Store::open(&root).unwrap();
+        let [a, b] = ["a.example.com", "b.example.com"].map(|name| text(&[name], 0));
+        put(&certificate(&root, "shop"), 0o600, &a);
+        let others = earlier(&root, "shop");
+        put(&others, 0o600, &b);
+        // The issuer takes the other name now.
+        let new = text(&["b.example.com"], 0);
+        let file = store.certificate("shop", &new).unwrap();
+        // It ends before the new certificate has its name.
+        fs::remove_file(root.join("sites/.shop.pem.new")).unwrap();
+        assert!(store.place(file, &site(), &new, NOW).is_err());
+        assert_eq!(fs::read_to_string(certificate(&root, "shop")).unwrap(), a);
+        let saved = fs::read_to_string(&others).unwrap();
+        assert!(
+            saved.contains(&b),
+            "it is needed until the new one is there"
+        );
+        assert!(saved.contains(&a), "it is needed from then on");
+        // The next attempt ends well, and nothing useless stays.
+        let file = store.certificate("shop", &new).unwrap();
+        store.place(file, &site(), &new, NOW).unwrap();
+        assert_eq!(fs::read_to_string(certificate(&root, "shop")).unwrap(), new);
+        assert_eq!(fs::read_to_string(&others).unwrap(), a);
+        assert_eq!(mode(&others), 0o600);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_crash_keeps_the_one_that_works_while_the_current_one_has_expired() {
+        let root = folder("crash-expired");
+        let store = Store::open(&root).unwrap();
+        let dates = ["20250101000000Z", "20260101000000Z"];
+        let (certificate_text, key) = issue::issue_between(&["a.example.com"], dates);
+        let current = key + &certificate_text;
+        put(&certificate(&root, "shop"), 0o600, &current);
+        let working = text(&["a.example.com", "b.example.com"], 0);
+        let others = earlier(&root, "shop");
+        put(&others, 0o600, &working);
+        // Only one name is left, and the issuer takes it.
+        let names = "[[sites]]\nid = 'shop'\nhost = 'a.example.com'\nport = 8002\n";
+        let site = Config::parse(names).unwrap().sites[0].clone();
+        let new = text(&["a.example.com"], 0);
+        let file = store.certificate("shop", &new).unwrap();
+        fs::remove_file(root.join("sites/.shop.pem.new")).unwrap();
+        assert!(store.place(file, &site, &new, NOW).is_err());
+        assert_eq!(fs::read_to_string(&others).unwrap(), working);
+        let file = store.certificate("shop", &new).unwrap();
+        store.place(file, &site, &new, NOW).unwrap();
+        assert!(!others.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_crash_with_eight_earlier_certificates_loses_none() {
+        let root = folder("crash-eight");
+        let store = Store::open(&root).unwrap();
+        let names: Vec<_> = (0..9).map(|at| format!("n{at}.example.com")).collect();
+        let (host, aliases) = (&names[0], names[1..].join("', '"));
+        let config = format!("[[sites]]\nhost = '{host}'\naliases = ['{aliases}']\nport = 1\n");
+        let site = Config::parse(&config).unwrap().sites[0].clone();
+        let id = site.id();
+        let texts: Vec<_> = names.iter().map(|name| text(&[name], 0)).collect();
+        put(&certificate(&root, &id), 0o600, &texts[0]);
+        let others = earlier(&root, &id);
+        put(&others, 0o600, &texts[1..].concat());
+        // The last name gets the new one, so the first one needs an earlier one now.
+        let new = text(&[&names[8]], 0);
+        let file = store.certificate(&id, &new).unwrap();
+        fs::remove_file(root.join(format!("sites/.{id}.pem.new"))).unwrap();
+        assert!(store.place(file, &site, &new, NOW).is_err());
+        let saved = fs::read_to_string(&others).unwrap();
+        for (name, text) in names.iter().zip(&texts) {
+            assert!(saved.contains(text), "{name}");
+        }
+        let file = store.certificate(&id, &new).unwrap();
+        store.place(file, &site, &new, NOW).unwrap();
+        let saved = fs::read_to_string(&others).unwrap();
+        for (at, text) in texts.iter().enumerate() {
+            assert_eq!(saved.contains(text), at < 8, "{at}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_new_certificate_is_placed_whatever_is_with_the_earlier_ones() {
+        let root = folder("bad-earlier");
+        let store = Store::open(&root).unwrap();
+        let old = text(&["a.example.com", "b.example.com"], 0);
+        let other = text(&["c.example.com"], 0);
+        let others = earlier(&root, "shop");
+        for is_folder in [true, false] {
+            put(&certificate(&root, "shop"), 0o600, &old);
+            if is_folder {
+                fs::create_dir_all(&others).unwrap();
+            } else {
+                fs::remove_dir(&others).unwrap();
+                // It is there, but Pitu does not read it.
+                put(&others, 0o644, &other);
+            }
+            let new = text(&["a.example.com"], 0);
+            let file = store.certificate("shop", &new).unwrap();
+            let placed = store.place(file, &site(), &new, NOW);
+            let told = placed.unwrap();
+            assert!(told.is_some());
+            assert_eq!(fs::read_to_string(certificate(&root, "shop")).unwrap(), new);
+        }
+        // What cannot be read is not replaced.
+        assert_eq!(fs::read_to_string(&others).unwrap(), other);
+        // The same for the current one, which the new one replaces.
+        fs::remove_file(&others).unwrap();
+        put(&certificate(&root, "shop"), 0o644, &old);
+        let new = text(&["a.example.com"], 0);
+        let file = store.certificate("shop", &new).unwrap();
+        let told = store.place(file, &site(), &new, NOW).unwrap();
+        assert!(told.is_some());
+        assert!(!others.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn what_is_saved_of_earlier_certificates_can_be_read_again() {
+        let root = folder("large-earlier");
+        let store = Store::open(&root).unwrap();
+        let a = text(&["a.example.com"], 250 << 10);
+        put(&certificate(&root, "shop"), 0o600, &a);
+        let others = earlier(&root, "shop");
+        // Pitu wrote no such file. Together with the current one it would be too large.
+        put(&others, 0o600, &text(&["b.example.com"], 2200 << 10));
+        let new = text(&["c.example.com"], 0);
+        let file = store.certificate("shop", &new).unwrap();
+        store.place(file, &site(), &new, NOW).unwrap();
+        assert_eq!(fs::read_to_string(&others).unwrap(), a);
         fs::remove_dir_all(root).unwrap();
     }
 }

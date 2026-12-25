@@ -10,16 +10,17 @@
 //! No message contains anything from inside a file. Errors of the PEM reader
 //! can quote a line, so they are never passed on.
 
+use std::cmp::Reverse;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustls::client::verify_server_name;
 use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use rustls::server::ParsedCertificate;
@@ -27,14 +28,19 @@ use rustls::sign::CertifiedKey;
 use rustls::{Error, InconsistentKeys, RootCertStore};
 
 use crate::acme;
-use crate::config::{Config, Site, open_without_waiting};
-use crate::tls::{Certificate, Certificates, Handshakes, Names};
+use crate::config::{Acme, Config, Site, open_without_waiting};
+use crate::tls::{Certificate, Certificates, Handshakes, Names, seconds_now};
 use crate::x509::Facts;
 
 /// Where certificates are, unless the operator names another folder.
 pub const FOLDER: &str = "/var/lib/pitu/certs";
 /// A chain is a few KiB. This only keeps a wrong file out of memory.
-const MOST_BYTES: u64 = 256 * 1024;
+pub(crate) const MOST_BYTES: u64 = 256 * 1024;
+/// Earlier certificates of a site that Pitu keeps for names which the current one lacks.
+const MOST_EARLIER: usize = 8;
+/// The size of a file with all of them. Each can be as large as a file with one.
+/// While a new one takes its place, the file has one more.
+pub(crate) const MOST_EARLIER_BYTES: u64 = (MOST_EARLIER as u64 + 1) * MOST_BYTES;
 /// A certificate from an issuer may start this many seconds later, for a clock that
 /// is slow.
 pub(crate) const CLOCK_ERROR: u64 = 5 * 60;
@@ -62,17 +68,19 @@ impl Folder {
     /// A site whose files have a problem keeps its certificate from `last`. If
     /// it had none, it has no HTTPS. Dates are such a problem only while the last
     /// certificate is valid. Every problem is in the result.
+    ///
+    /// A name that a new certificate does not cover keeps an earlier one as long as that
+    /// is valid.
     pub fn load(&self, config: &Config, last: &Certificates) -> (Certificates, Vec<Problem>) {
         let mut certificates = Certificates::new(&self.handshakes);
         let mut problems = Vec::new();
         let missing = self.missing(config);
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.unwrap_or_default().as_secs();
+        let now = seconds_now();
         // One message instead of the same one for every site.
         if let Some(kind) = missing {
             problems.push(Problem {
                 subject: Subject::AllSites,
-                path: self.path.clone(),
+                path: Some(self.path.clone()),
                 fault: Fault::Unreadable(kind),
             });
         }
@@ -84,7 +92,7 @@ impl Folder {
             if let Err(fault) = authorities(path) {
                 problems.push(Problem {
                     subject: Subject::Directory,
-                    path: path.clone(),
+                    path: Some(path.clone()),
                     fault,
                 });
             }
@@ -92,8 +100,8 @@ impl Folder {
         for site in &config.sites {
             let read = missing.is_none();
             let certificate = self.site(config, site, last, read, now, &mut problems);
-            if let Some(certificate) = certificate {
-                certificates.insert(site.id().into_owned(), certificate);
+            if let Some((current, earlier)) = certificate {
+                certificates.insert(site.id().into_owned(), current, earlier);
             }
         }
         (certificates, problems)
@@ -113,8 +121,8 @@ impl Folder {
         if let Some(site) = config.sites.iter().find(|site| site.id() == id) {
             let certificate = self.site(config, site, last, true, now, &mut problems);
             certificates.remove(id);
-            if let Some(certificate) = certificate {
-                certificates.insert(id.to_owned(), certificate);
+            if let Some((current, earlier)) = certificate {
+                certificates.insert(id.to_owned(), current, earlier);
             }
         }
         (certificates, problems)
@@ -145,68 +153,96 @@ impl Folder {
         read: bool,
         now: u64,
         problems: &mut Vec<Problem>,
-    ) -> Option<Certificate> {
+    ) -> Option<(Certificate, Vec<Certificate>)> {
         let id = site.id();
-        let old = last.of_site(&id).map(|old| Arc::clone(old.key()));
+        let last_one = last.of_site(&id);
+        let old = last_one.map(|old| Arc::clone(old.key()));
         let automatic = config.acme.as_ref().filter(|_| !self.provides(&id));
         let source = match automatic {
             Some(acme) => acme::certificate_file(&acme.storage, &id),
             None => self.file(&id, "crt"),
         };
-        let found = match automatic {
-            _ if !read => None,
-            Some(_) => self.automatic(&source).transpose(),
-            None => Some(self.read(&id, site)),
+        let found = if read {
+            self.current(site, automatic, &source, old.as_deref(), now)
+        } else {
+            Ok(None)
         };
-        let found = match found {
-            Some(Ok(key)) => {
-                // As much as an order allows, or else a new certificate is not used.
-                let early = automatic.map_or(0, |_| CLOCK_ERROR);
-                match out_of_date(&key, now, early) {
-                    Some(fault) if old.as_ref().is_some_and(|old| is_good(old, site, now)) => {
-                        Some(Err((source.clone(), fault)))
-                    }
-                    _ => Some(Ok(key)),
-                }
+        let (found, mut trouble) = match found {
+            Ok(found) => (found, None),
+            Err(trouble) => (None, Some(trouble)),
+        };
+        // The file is not the reason for anything that is wrong with the last certificate.
+        let reason = found.is_some().then(|| source.clone());
+        // One that was an earlier one still ends at its time.
+        let mut until = last_one
+            .filter(|_| found.is_none())
+            .and_then(|old| old.end());
+        let mut key = found.or_else(|| old.clone());
+        let fault = key
+            .as_ref()
+            .and_then(|key| out_of_date(key, now, early(automatic)));
+        // If one from an issuer begins later, the clock is wrong. Then nobody can say which
+        // of the earlier ones are valid.
+        let is_clock = |fault: &Fault| automatic.is_some() && *fault == Fault::TooEarly;
+        let fault = fault.filter(|fault| !is_clock(fault));
+        let in_memory = last.earlier(&id).iter().map(|earlier| earlier.key());
+        let mut candidates: Vec<_> = old.iter().chain(in_memory).cloned().collect();
+        let mut broken = None;
+        let is_enough = |key| fault.is_none() && covered(key, site).1.is_empty();
+        if let Some(acme) = automatic.filter(|_| read && !key.as_deref().is_some_and(is_enough)) {
+            match self.saved(&acme::earlier_file(&acme.storage, &id)) {
+                Ok(saved) => candidates.extend(saved),
+                Err(error) => broken = Some(error),
             }
-            found => found,
-        };
-        let found = match found {
-            Some(Err((path, fault))) => {
-                let subject = if old.is_some() {
-                    Subject::KeepsLast(id.to_string())
-                } else {
-                    Subject::NoHttps(id.to_string())
-                };
-                problems.push(Problem {
-                    subject,
-                    path,
-                    fault,
-                });
-                None
-            }
-            Some(Ok(key)) => Some(key),
-            None => None,
-        };
-        let key = found.or(old)?;
-        let (names, others) = covered(&key, site);
-        // Pitu itself takes care of names that an automatic certificate lacks.
-        if !others.is_empty() && automatic.is_none() {
-            problems.push(Problem {
-                subject: Subject::Names(id.to_string(), others),
-                path: source.clone(),
-                fault: Fault::NotCovered,
-            });
+        }
+        // One outside its dates is only for names that no valid one has.
+        let valid = |other: &&Arc<_>| fault.is_some() && out_of_date(other, now, 0).is_none();
+        let better: Vec<_> = candidates.iter().filter(valid).collect();
+        let (mut names, mut others) = divide(key.as_deref(), &better, site);
+        let mut subject = Subject::NoHttps(id.to_string());
+        if old.is_some() {
+            subject = Subject::KeepsLast(id.to_string());
         }
         if names.is_empty() {
-            return None;
+            // The current one is gone, or the configuration changed.
+            if let Some((index, end)) = useful(&others, &candidates, now).first() {
+                trouble = trouble.or_else(|| Some((reason.clone()?, fault?)));
+                key = Some(Arc::clone(&candidates[*index]));
+                until = Some(*end);
+                (names, others) = divide(key.as_deref(), &[], site);
+                let served = site.names().map(str::to_ascii_lowercase);
+                let served = served.filter(|name| names.allow(name)).collect();
+                subject = Subject::KeepsEarlier(id.to_string(), served);
+            }
         }
+        problems.extend(trouble.map(|(path, fault)| Problem {
+            subject,
+            path: Some(path),
+            fault,
+        }));
+        let earlier = self.earlier(site, &others, &candidates, now);
+        let is_kept = |name: &String| earlier.iter().any(|kept| kept.names().allow(name));
+        let (kept, missing): (Vec<_>, Vec<_>) = others.into_iter().partition(is_kept);
+        if automatic.is_some() {
+            // Pitu itself takes care of names that an automatic certificate lacks. Only
+            // a file that it cannot use is a matter for the operator.
+            if let Some((path, fault)) = broken.filter(|_| !missing.is_empty()) {
+                problems.push(Problem {
+                    subject: Subject::Names(id.to_string(), missing),
+                    path: Some(path),
+                    fault,
+                });
+            }
+        } else if key.is_some() {
+            problems.extend(not_covered(&id, kept, missing, reason.as_ref()));
+        }
+        let key = key.filter(|_| !names.is_empty())?;
         // Nobody can say more about dates that cannot be read.
         let fault = out_of_date(&key, now, 0).filter(|fault| *fault != Fault::NoDates);
         if let Some(fault) = fault {
             problems.push(Problem {
                 subject: Subject::OutOfDate(id.to_string()),
-                path: source.clone(),
+                path: reason,
                 fault,
             });
         }
@@ -215,11 +251,53 @@ impl Folder {
             let path = automatic.map_or_else(|| self.file(&id, "key"), |_| source);
             problems.push(Problem {
                 subject: Subject::NoHttps(id.to_string()),
-                path,
+                path: Some(path),
                 fault: Fault::Unusable,
             });
         }
-        certificate.ok()
+        Some((certificate.ok()?.until(until), earlier))
+    }
+
+    /// Read the current certificate of a site. One outside its dates is a fault as long as
+    /// the last one is good. There can be no automatic one.
+    fn current(
+        &self,
+        site: &Site,
+        automatic: Option<&Acme>,
+        source: &Path,
+        last: Option<&CertifiedKey>,
+        now: u64,
+    ) -> Result<Option<Arc<CertifiedKey>>, (PathBuf, Fault)> {
+        let found = match automatic {
+            Some(_) => self.automatic(source)?,
+            None => Some(self.read(&site.id(), site)?),
+        };
+        let fault = found
+            .as_ref()
+            .and_then(|key| out_of_date(key, now, early(automatic)));
+        match fault.filter(|_| last.is_some_and(|last| is_good(last, site, now))) {
+            Some(fault) => Err((source.to_owned(), fault)),
+            None => Ok(found),
+        }
+    }
+
+    /// Those of the `candidates` that still serve one of the `missing` names, for which
+    /// an earlier candidate is no help.
+    fn earlier(
+        &self,
+        site: &Site,
+        missing: &[String],
+        candidates: &[Arc<CertifiedKey>],
+        now: u64,
+    ) -> Vec<Certificate> {
+        let useful = useful(missing, candidates, now).into_iter();
+        let made = useful.filter_map(|(index, until)| {
+            let key = Arc::clone(&candidates[index]);
+            let names = covered(&key, site).0;
+            let certificate = Certificate::new(key, names, &self.handshakes);
+            Some(certificate.ok()?.until(Some(until)))
+        });
+        made.collect()
     }
 
     /// An id has only lower-case letters, digits, hyphens and dots, so with an
@@ -254,21 +332,151 @@ impl Folder {
     /// The certificate that Pitu got for a site, with its key in one file.
     /// There is none until the first one is issued.
     fn automatic(&self, path: &Path) -> Result<Option<Arc<CertifiedKey>>, (PathBuf, Fault)> {
-        let text = match read(path, true) {
-            Err(Fault::Unreadable(io::ErrorKind::NotFound)) => return Ok(None),
-            text => text,
-        };
+        let text = read_saved(path, MOST_BYTES);
         let key = text.and_then(|text| {
-            let key = private_key(&text)?;
-            certified(chain(&text)?, key, self.handshakes.provider())
+            let key = text.map(|text| pair(&text, self.handshakes.provider()));
+            key.transpose()
         });
-        key.map(|key| Some(Arc::new(key)))
+        key.map(|key| key.map(Arc::new))
             .map_err(|fault| (path.to_owned(), fault))
+    }
+
+    /// All certificates in a file that Pitu wrote, each with its key. Without a file there
+    /// is none.
+    fn saved(&self, path: &Path) -> Result<Vec<Arc<CertifiedKey>>, (PathBuf, Fault)> {
+        let provider = self.handshakes.provider();
+        let pairs = read_saved(path, MOST_EARLIER_BYTES).and_then(|text| {
+            let text = text.unwrap_or_default();
+            let pairs = pairs(&text).into_iter();
+            pairs
+                .map(|text| pair(text, provider).map(Arc::new))
+                .collect()
+        });
+        pairs.map_err(|fault| (path.to_owned(), fault))
+    }
+}
+
+/// What the operator should know about names that the certificate of a site lacks: those
+/// that an earlier one still serves, and those without HTTPS.
+fn not_covered(
+    id: &str,
+    kept: Vec<String>,
+    missing: Vec<String>,
+    path: Option<&PathBuf>,
+) -> impl Iterator<Item = Problem> {
+    let subjects = [
+        (Subject::KeepsEarlier as fn(_, _) -> _, kept),
+        (Subject::Names, missing),
+    ];
+    let subjects = subjects.into_iter().filter(|(_, names)| !names.is_empty());
+    subjects.map(move |(subject, names)| Problem {
+        subject: subject(id.to_owned(), names),
+        path: path.cloned(),
+        fault: Fault::NotCovered,
+    })
+}
+
+/// Which of the `candidates` are valid now and needed for the `missing` names, and when each
+/// ends. A name gets the one that lasts longest, so none has to take over from another.
+fn useful(missing: &[String], candidates: &[Arc<CertifiedKey>], now: u64) -> Vec<(usize, u64)> {
+    let valid = candidates.iter().enumerate().filter_map(|(index, key)| {
+        let facts = Facts::read(key.cert.first()?)?;
+        let is_valid = out_of_date(key, now, 0).is_none();
+        is_valid.then_some((index, facts.until))
+    });
+    let mut useful: Vec<_> = valid.collect();
+    // Of two that end together, the newer one stays first.
+    useful.sort_by_key(|(_, until)| Reverse(*until));
+    let mut missing: Vec<_> = missing.iter().collect();
+    useful.retain(|(index, _)| {
+        let (covers, before) = (covers(&candidates[*index]), missing.len());
+        missing.retain(|name| !covers(name));
+        missing.len() < before
+    });
+    useful.truncate(MOST_EARLIER);
+    useful
+}
+
+/// What to save of the certificates that a site had, when it gets a new one.
+#[derive(Debug)]
+pub(crate) struct Kept {
+    /// The names that the new one lacks.
+    pub missing: Vec<String>,
+    /// Until the new one has its place. It is enough for the names before and after that.
+    pub before: Vec<u8>,
+    /// From then on.
+    pub after: Vec<u8>,
+}
+
+/// Choose from the text of the `current` certificate and those of the `earlier` ones.
+/// Whatever cannot be read is no help.
+pub(crate) fn worth_keeping(
+    current: &[u8],
+    earlier: &[u8],
+    new: &[u8],
+    site: &Site,
+    now: u64,
+) -> Kept {
+    let provider = default_provider();
+    // One that has expired covers no name, or the only good one for it could go.
+    let is_good = |key: &_| out_of_date(key, now, 0) != Some(Fault::Expired);
+    let missing = |text| match pair(text, &provider) {
+        Ok(key) if is_good(&key) => covered(&key, site).1,
+        _ => site.names().map(str::to_ascii_lowercase).collect(),
+    };
+    let texts = pairs(current).into_iter().chain(pairs(earlier));
+    let texts = texts.filter(|text| text.len() as u64 <= MOST_BYTES);
+    let read = texts.filter_map(|text| Some((text, Arc::new(pair(text, &provider).ok()?))));
+    let (texts, keys): (Vec<_>, Vec<_>) = read.unzip();
+    let needed = |missing: &[String]| {
+        let useful = useful(missing, &keys, now).into_iter();
+        useful.map(|(index, _)| texts[index]).collect::<Vec<_>>()
+    };
+    let lacks = missing(new);
+    let after = needed(&lacks);
+    let mut before = after.clone();
+    let others = needed(&missing(current)).into_iter();
+    before.extend(others.filter(|text| !after.contains(text)));
+    // The current one can be needed from then on, and all others until then.
+    before.truncate(MOST_EARLIER + 1);
+    Kept {
+        missing: lacks,
+        before: before.concat(),
+        after: after.concat(),
+    }
+}
+
+/// Cut a text into parts that each start with a private key.
+fn pairs(text: &[u8]) -> Vec<&[u8]> {
+    const START: &[u8] = b"-----BEGIN PRIVATE KEY-----";
+    let windows = text.windows(START.len()).enumerate();
+    let starts = windows.filter_map(|(at, part)| (part == START).then_some(at));
+    let starts: Vec<_> = starts.collect();
+    let ends = starts.iter().skip(1).copied().chain([text.len()]);
+    let parts = starts.iter().zip(ends);
+    parts.map(|(&start, end)| &text[start..end]).collect()
+}
+
+/// A certificate and its key from one text.
+fn pair(text: &[u8], provider: &CryptoProvider) -> Result<CertifiedKey, Fault> {
+    let key = private_key(text)?;
+    certified(chain(text)?, key, provider)
+}
+
+/// Read a file with keys that Pitu wrote, of `most` bytes. There can be none.
+pub(crate) fn read_saved(path: &Path, most: u64) -> Result<Option<Vec<u8>>, Fault> {
+    match read_most(path, true, most) {
+        Err(Fault::Unreadable(io::ErrorKind::NotFound)) => Ok(None),
+        text => text.map(Some),
     }
 }
 
 /// Read a small file. A private one must not be open to other users.
 pub(crate) fn read(path: &Path, private: bool) -> Result<Vec<u8>, Fault> {
+    read_most(path, private, MOST_BYTES)
+}
+
+fn read_most(path: &Path, private: bool, most: u64) -> Result<Vec<u8>, Fault> {
     let unreadable = |error: io::Error| Fault::Unreadable(error.kind());
     let file = open_without_waiting(path).map_err(unreadable)?;
     let metadata = file.metadata().map_err(unreadable)?;
@@ -280,12 +488,12 @@ pub(crate) fn read(path: &Path, private: bool) -> Result<Vec<u8>, Fault> {
         return Err(Fault::OpenToOthers(mode));
     }
     let mut bytes = Vec::new();
-    let mut start = file.take(MOST_BYTES + 1);
+    let mut start = file.take(most + 1);
     start.read_to_end(&mut bytes).map_err(unreadable)?;
-    if u64::try_from(bytes.len()).is_ok_and(|length| length <= MOST_BYTES) {
+    if u64::try_from(bytes.len()).is_ok_and(|length| length <= most) {
         Ok(bytes)
     } else {
-        Err(Fault::TooLarge)
+        Err(Fault::TooLarge(most))
     }
 }
 
@@ -346,6 +554,12 @@ fn out_of_date(key: &CertifiedKey, now: u64, early: u64) -> Option<Fault> {
     }
 }
 
+/// How many seconds later a certificate may start. For an automatic one it is as much as an
+/// order allows, or else a new one is not used.
+fn early(automatic: Option<&Acme>) -> u64 {
+    automatic.map_or(0, |_| CLOCK_ERROR)
+}
+
 /// Whether browsers accept a certificate now for a name of this site.
 fn is_good(key: &CertifiedKey, site: &Site, now: u64) -> bool {
     out_of_date(key, now, 0).is_none() && !covered(key, site).0.is_empty()
@@ -353,8 +567,22 @@ fn is_good(key: &CertifiedKey, site: &Site, now: u64) -> bool {
 
 /// The names of a site that its certificate covers, and those that it does not.
 fn covered(key: &CertifiedKey, site: &Site) -> (Names, Vec<String>) {
-    let covers = covers(key);
-    let (names, others): (Vec<_>, Vec<_>) = site.names().partition(|name| covers(name));
+    divide(Some(key), &[], site)
+}
+
+/// The names of a site that get this certificate, and the others. A name for which there
+/// is a `better` one is among the others.
+fn divide(
+    key: Option<&CertifiedKey>,
+    better: &[&Arc<CertifiedKey>],
+    site: &Site,
+) -> (Names, Vec<String>) {
+    let has = key.map(covers);
+    let better: Vec<_> = better.iter().map(|key| covers(key)).collect();
+    let gets = |name: &&str| {
+        has.as_ref().is_some_and(|has| has(name)) && !better.iter().any(|has| has(name))
+    };
+    let (names, others): (Vec<_>, Vec<_>) = site.names().partition(gets);
     let others = others.into_iter().map(str::to_ascii_lowercase).collect();
     (names.into_iter().collect(), others)
 }
@@ -374,7 +602,8 @@ pub(crate) fn covers(key: &CertifiedKey) -> impl Fn(&str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     subject: Subject,
-    path: PathBuf,
+    /// Absent if it is about a certificate that Pitu only has in memory.
+    path: Option<PathBuf>,
     fault: Fault,
 }
 
@@ -385,6 +614,7 @@ enum Subject {
     Directory,
     NoHttps(String),
     KeepsLast(String),
+    KeepsEarlier(String, Vec<String>),
     Names(String, Vec<String>),
     OutOfDate(String),
 }
@@ -393,7 +623,7 @@ enum Subject {
 pub(crate) enum Fault {
     Unreadable(io::ErrorKind),
     NotAFile,
-    TooLarge,
+    TooLarge(u64),
     OpenToOthers(u32),
     NoCertificate,
     KeyInChain,
@@ -418,16 +648,26 @@ impl fmt::Display for Problem {
             Subject::OutOfDate(id) => {
                 write!(f, "Browsers refuse the certificate of site {id}")?;
             }
+            Subject::KeepsEarlier(id, names) => {
+                let names = names.join(", ");
+                write!(f, "Site {id} keeps an earlier certificate for {names}")?;
+            }
             Subject::Names(id, names) => {
                 write!(f, "Site {id} has no HTTPS for {}", names.join(", "))?;
             }
         }
-        write!(f, ": {}: ", self.path.display())?;
+        let certificate = if let Some(path) = &self.path {
+            write!(f, ": {}: ", path.display())?;
+            "the certificate"
+        } else {
+            f.write_str(": ")?;
+            "its last certificate"
+        };
         match self.fault {
             Fault::Unreadable(io::ErrorKind::NotFound) => f.write_str("it does not exist"),
             Fault::Unreadable(kind) => write!(f, "{kind}"),
             Fault::NotAFile => f.write_str("this is not a file"),
-            Fault::TooLarge => write!(f, "the file is larger than {} KiB", MOST_BYTES / 1024),
+            Fault::TooLarge(most) => write!(f, "the file is larger than {} KiB", most / 1024),
             Fault::OpenToOthers(mode) => write!(
                 f,
                 "other users can use this key (mode {mode:04o}). Set the mode to 0600, and \
@@ -440,9 +680,9 @@ impl fmt::Display for Problem {
             Fault::NoKey => f.write_str("there must be exactly one PEM private key in it"),
             Fault::OtherKey => f.write_str("the key does not belong to the certificate"),
             Fault::Unusable => f.write_str("this type of key is not supported"),
-            Fault::NotCovered => f.write_str("the certificate is for other names"),
-            Fault::Expired => f.write_str("the certificate has expired"),
-            Fault::TooEarly => f.write_str("the certificate is not valid yet"),
+            Fault::NotCovered => write!(f, "{certificate} is for other names"),
+            Fault::Expired => write!(f, "{certificate} has expired"),
+            Fault::TooEarly => write!(f, "{certificate} is not valid yet"),
             Fault::NoDates => f.write_str("its dates cannot be read"),
         }
     }

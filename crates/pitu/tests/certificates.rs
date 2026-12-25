@@ -215,8 +215,12 @@ const REVERSED: [&str; 2] = ["20900101000000Z", "20210101000000Z"];
 
 /// A time from now on, in the format of a certificate.
 fn in_minutes(minutes: u64) -> String {
+    at(SystemTime::now() + Duration::from_secs(minutes * 60))
+}
+
+fn at(time: SystemTime) -> String {
     // `Fri, 25 Dec 2026 10:00:00 GMT`
-    let text = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(minutes * 60));
+    let text = httpdate::fmt_http_date(time);
     let months = "JanFebMarAprMayJunJulAugSepOctNovDec";
     let month = months.find(&text[8..11]).unwrap() / 3 + 1;
     let time = text[17..25].replace(':', "");
@@ -274,7 +278,7 @@ impl Shop {
         let (certificates, problems) = self.folder.load(&self.config, last);
         let is_good = certificates
             .find("shop.example.com")
-            .map(|_| certificates.find("good.example.com").is_some());
+            .map(|found| found.names().allow("good.example.com"));
         let problems: Vec<_> = problems.iter().map(ToString::to_string).collect();
         (certificates, is_good, problems.join("\n"))
     }
@@ -395,6 +399,182 @@ fn a_last_certificate_for_other_names_is_not_kept() {
     assert!(problems.starts_with(start), "{problems}");
 }
 
+const THREE: &str = "[[sites]]\nid = 'shop'\nhost = 'a.example.com'\n\
+    aliases = ['b.example.com', 'c.example.com']\nport = 8002\n";
+
+/// Which certificate each of the three names has, by the number of names that it covers.
+fn covers(certificates: &Certificates) -> [usize; 3] {
+    let names = ["a.example.com", "b.example.com", "c.example.com"];
+    names.map(|name| {
+        let found = certificates.find(name);
+        found.map_or(0, |found| {
+            names
+                .iter()
+                .filter(|name| found.names().allow(name))
+                .count()
+        })
+    })
+}
+
+#[test]
+fn a_name_that_a_new_certificate_lacks_keeps_an_earlier_one() {
+    const NAMES: [&str; 3] = ["a.example.com", "b.example.com", "c.example.com"];
+    for (test, automatic) in [("fewer", false), ("fewer-automatic", true)] {
+        let mut shop = Shop::new(test, automatic);
+        let acme = shop.automatic.as_ref();
+        let storage = acme.map_or_else(String::new, |_| {
+            format!("[acme]\nstorage = '{}'\n", shop.path.join("acme").display())
+        });
+        let of = |sites: &str| Config::parse(&(storage.clone() + sites)).unwrap();
+        shop.config = of(THREE);
+        let mut last = Certificates::default();
+        let earlier = shop.path.join("acme/earlier");
+        let mut all = String::new();
+        for (count, expected) in [(3, [3, 3, 3]), (2, [2, 2, 3]), (1, [1, 2, 3])] {
+            let new = issue(&NAMES[..count]);
+            if automatic {
+                // As Pitu does it before a new one takes its place.
+                fs::create_dir_all(&earlier).unwrap();
+                write(&earlier.join("shop.pem"), 0o600, &all);
+                all.insert_str(0, &saved(new.clone()));
+            }
+            shop.store(new);
+            // Also at the next reload, with the same files.
+            for _ in 0..2 {
+                let (next, _, problems) = shop.load(&last);
+                assert_eq!(covers(&next), expected, "{test}: {problems}");
+                // Pitu takes care of its own ones without the operator.
+                let is_told = problems.contains("Site shop keeps an earlier certificate for ");
+                assert_eq!(is_told, count < 3 && !automatic, "{problems}");
+                assert!(!problems.contains("no HTTPS"), "{problems}");
+                last = next;
+            }
+        }
+        // A name that the operator takes away is gone.
+        let fewer = "[[sites]]\nid = 'shop'\nhost = 'a.example.com'\n\
+            aliases = ['b.example.com']\nport = 8002\n";
+        shop.config = of(fewer);
+        let (without, ..) = shop.load(&last);
+        assert_eq!(covers(&without), [1, 2, 0], "{test}");
+        shop.config = of(THREE);
+        let (back, _, problems) = shop.load(&without);
+        // If it comes back, it uses what Pitu saved. For files of the operator, Pitu saves
+        // nothing.
+        let again = if automatic { 3 } else { 0 };
+        assert_eq!(covers(&back), [1, 2, again], "{test}: {problems}");
+        // One that covers all names replaces every other one.
+        shop.store(issue(&NAMES));
+        assert_eq!(covers(&shop.load(&last).0), [3, 3, 3], "{test}");
+    }
+}
+
+#[test]
+fn a_site_keeps_eight_earlier_certificates_at_most() {
+    let mut shop = Shop::new("eight", false);
+    let names: Vec<_> = (0..10)
+        .map(|number| format!("n{number}.example.com"))
+        .collect();
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let config = format!(
+        "[[sites]]\nid = 'shop'\nhost = '{}'\naliases = ['{}']\nport = 8002\n",
+        names[0],
+        names[1..].join("', '")
+    );
+    shop.config = Config::parse(&config).unwrap();
+    let mut last = Certificates::default();
+    for count in (1..=10).rev() {
+        shop.store(issue(&names[..count]));
+        last = shop.load(&last).0;
+    }
+    // The oldest one goes first.
+    let found = names.iter().map(|name| last.find(name).is_some());
+    assert!(found.eq((0..10).map(|number| number < 9)));
+}
+
+#[test]
+fn a_broken_file_with_earlier_certificates_is_named() {
+    let shop = Shop::new("broken", true);
+    let folder = shop.path.join("acme/earlier");
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("shop.pem");
+    shop.store(issue(&["shop.example.com"]));
+    let (certificate, key) = issue(&["good.example.com"]);
+    let good = key + &certificate;
+    let (_, other_key) = issue(&["good.example.com"]);
+    for (mode, content, reason) in [
+        (0o600, String::new(), None),
+        (0o600, "nothing".to_owned(), None),
+        (0o600, format!("{good}{good}"), Some("")),
+        (0o644, good.clone(), Some("other users can use this key")),
+        (
+            0o600,
+            format!("{good}{other_key}"),
+            Some("no valid PEM certificate"),
+        ),
+        (0o600, other_key + &certificate, Some("does not belong")),
+        (0o600, "x".repeat(3 << 20), Some("larger than 2304 KiB")),
+    ] {
+        write(&file, mode, &content);
+        let (found, _, problems) = shop.load(&Certificates::default());
+        assert!(found.find("shop.example.com").is_some(), "{problems}");
+        let is_used = found.find("good.example.com").is_some();
+        assert_eq!(is_used, reason == Some(""), "{problems}");
+        let reason = reason.filter(|reason| !reason.is_empty());
+        let start = format!(
+            "Site shop has no HTTPS for good.example.com: {}",
+            file.display()
+        );
+        assert_eq!(problems.starts_with(&start), reason.is_some(), "{problems}");
+        assert!(problems.contains(reason.unwrap_or_default()), "{problems}");
+    }
+}
+
+#[test]
+fn an_earlier_certificate_is_used_until_it_ends() {
+    let shop = Shop::new("ends", false);
+    let names = ["shop.example.com", "good.example.com"];
+    let end = SystemTime::now() + Duration::from_secs(3);
+    shop.store(issue_between(&names, ["20200101000000Z", &at(end)]));
+    let (last, ..) = shop.load(&Certificates::default());
+    shop.store(issue(&names[..1]));
+    let (next, _, problems) = shop.load(&last);
+    assert!(next.find("good.example.com").is_some(), "{problems}");
+    let left = end.duration_since(SystemTime::now()).unwrap_or_default();
+    std::thread::sleep(left + Duration::from_secs(2));
+    assert!(next.find("good.example.com").is_none());
+    assert!(next.find("shop.example.com").is_some());
+    // One that has ended is not kept either.
+    let (_, _, problems) = shop.load(&last);
+    let expected = "Site shop has no HTTPS for good.example.com: ";
+    assert!(problems.starts_with(expected), "{problems}");
+}
+
+#[test]
+fn a_problem_of_the_last_certificate_is_not_blamed_on_the_new_file() {
+    let shop = Shop::new("blame", false);
+    shop.store(issue(&["shop.example.com"]));
+    let (last, ..) = shop.load(&Certificates::default());
+    // It covers more, but nobody can use it.
+    let both = ["shop.example.com", "good.example.com"];
+    shop.store(issue_between(&both, EXPIRED));
+    let (_, _, problems) = shop.load(&last);
+    let file = shop.path.join("shop.crt");
+    let expected = format!(
+        "Site shop keeps its last certificate: {}: the certificate has expired\n\
+         Site shop has no HTTPS for good.example.com: its last certificate is for other names",
+        file.display()
+    );
+    assert_eq!(problems, expected);
+    // The same for its dates.
+    let shop = Shop::new("blame-dates", false);
+    shop.store_with(EXPIRED);
+    let (last, ..) = shop.load(&Certificates::default());
+    write(&shop.path.join("shop.crt"), 0o644, "nothing");
+    let (_, _, problems) = shop.load(&last);
+    let expected = "Browsers refuse the certificate of site shop: its last certificate has expired";
+    assert!(problems.ends_with(expected), "{problems}");
+}
+
 #[test]
 fn a_missing_folder_is_one_problem_for_all_sites() {
     let path = folder("missing");
@@ -413,4 +593,208 @@ fn a_missing_folder_is_one_problem_for_all_sites() {
     let (kept, problems) = load(&path, &before);
     assert!(kept.find("shop.example.com").is_some());
     assert_eq!(problems.len(), 1);
+}
+
+/// A certificate with its key, as Pitu saves it.
+fn saved((certificate, key): (String, String)) -> String {
+    key + &certificate
+}
+
+#[test]
+fn an_earlier_certificate_takes_over_when_its_name_is_the_only_one() {
+    let names = ["shop.example.com", "good.example.com"];
+    for (test, automatic, is_cold) in [
+        ("left", false, false),
+        ("left-automatic", true, false),
+        ("left-cold", true, true),
+    ] {
+        let mut shop = Shop::new(test, automatic);
+        shop.store_good();
+        let (last, ..) = shop.load(&Certificates::default());
+        if automatic {
+            let folder = shop.path.join("acme/earlier");
+            fs::create_dir(&folder).unwrap();
+            write(&folder.join("shop.pem"), 0o600, saved(issue(&names)));
+        }
+        shop.store(issue(&names[..1]));
+        let (mut last, _, problems) = shop.load(&last);
+        assert!(last.find("good.example.com").is_some(), "{problems}");
+        // Now the site has only the name that the new certificate lacks.
+        let storage = shop.path.join("acme");
+        let mut config = String::new();
+        if automatic {
+            config = format!("[acme]\nstorage = '{}'\n", storage.display());
+        }
+        config += "[[sites]]\nid = 'shop'\nhost = 'good.example.com'\nport = 8002\n";
+        shop.config = Config::parse(&config).unwrap();
+        if is_cold {
+            last = Certificates::default();
+        }
+        // Also at the next reload.
+        for _ in 0..2 {
+            let (next, _, problems) = shop.load(&last);
+            assert!(
+                next.find("good.example.com").is_some(),
+                "{test}: {problems}"
+            );
+            assert!(next.find("shop.example.com").is_none(), "{test}");
+            last = next;
+        }
+    }
+}
+
+#[test]
+fn a_name_gets_the_earlier_certificate_that_lasts_longest() {
+    let mut shop = Shop::new("longest", false);
+    shop.config = Config::parse(THREE).unwrap();
+    let names = ["a.example.com", "b.example.com", "c.example.com"];
+    let start = "20200101000000Z";
+    shop.store(issue_between(&names, [start, "20900101000000Z"]));
+    let (last, ..) = shop.load(&Certificates::default());
+    shop.store(issue_between(&names[..2], [start, "20800101000000Z"]));
+    let (last, ..) = shop.load(&last);
+    shop.store(issue_between(&names[..1], [start, "20900101000000Z"]));
+    let (last, _, problems) = shop.load(&last);
+    // The second one ends first, so it is no help for the second name.
+    assert_eq!(covers(&last), [1, 3, 3], "{problems}");
+}
+
+#[test]
+fn eight_earlier_certificates_of_any_allowed_size_can_be_read() {
+    let mut shop = Shop::new("large", true);
+    let names: Vec<_> = (0..9)
+        .map(|number| format!("n{number}.example.com"))
+        .collect();
+    let config = format!(
+        "[acme]\nstorage = '{}'\n[[sites]]\nid = 'shop'\nhost = '{}'\naliases = ['{}']\nport = 8002\n",
+        shop.path.join("acme").display(),
+        names[0],
+        names[1..].join("', '")
+    );
+    shop.config = Config::parse(&config).unwrap();
+    shop.store(issue(&[&names[0]]));
+    let folder = shop.path.join("acme/earlier");
+    fs::create_dir(&folder).unwrap();
+    let large = |name: &String| {
+        let mut text = saved(issue(&[name]));
+        text.push_str(&"-\n".repeat((256 * 1024 - text.len()) / 2));
+        text
+    };
+    // While a new certificate takes its place, there is one more than eight.
+    let all: String = names.iter().map(large).collect();
+    write(&folder.join("shop.pem"), 0o600, all);
+    let (found, _, problems) = shop.load(&Certificates::default());
+    for name in &names {
+        assert!(found.find(name).is_some(), "{name}: {problems}");
+    }
+}
+
+/// The shop with other names, of which the first one is its host.
+fn with_names(shop: &mut Shop, names: &[&str]) {
+    let storage = shop.path.join("acme");
+    let acme = shop.automatic.as_ref();
+    let acme = acme.map(|_| format!("[acme]\nstorage = '{}'\n", storage.display()));
+    let (acme, host) = (acme.unwrap_or_default(), names[0]);
+    let aliases: Vec<_> = names[1..].iter().map(|name| format!("'{name}'")).collect();
+    let aliases = aliases.join(", ");
+    let site = format!("id = 'shop'\nhost = '{host}'\naliases = [{aliases}]\nport = 8002\n");
+    shop.config = Config::parse(&format!("{acme}[[sites]]\n{site}")).unwrap();
+}
+
+fn store_earlier(shop: &Shop, certificate: (String, String)) {
+    let folder = shop.path.join("acme/earlier");
+    fs::create_dir_all(&folder).unwrap();
+    write(&folder.join("shop.pem"), 0o600, saved(certificate));
+}
+
+const SHOP: &str = "shop.example.com";
+const GOOD: &str = "good.example.com";
+
+#[test]
+fn an_earlier_certificate_that_took_over_is_used_until_it_ends() {
+    let end = SystemTime::now() + Duration::from_secs(4);
+    let end_text = at(end);
+    let short = |names: &[&str]| issue_between(names, ["20200101000000Z", &end_text]);
+    let mut all = Vec::new();
+    for (test, automatic) in [("took-over", false), ("took-over-automatic", true)] {
+        let mut shop = Shop::new(test, automatic);
+        shop.store(short(&[SHOP, GOOD]));
+        let (last, ..) = shop.load(&Certificates::default());
+        shop.store(issue(&[SHOP]));
+        let (last, ..) = shop.load(&last);
+        with_names(&mut shop, &[GOOD]);
+        let (first, _, problems) = shop.load(&last);
+        assert!(first.find(GOOD).is_some(), "{test}: {problems}");
+        // Also through later reloads.
+        let (second, ..) = shop.load(&first);
+        let (third, ..) = shop.load(&second);
+        all.extend([(test, 1, first), (test, 2, second), (test, 3, third)]);
+    }
+    // The current file is gone, and the earlier one is there.
+    let shop = Shop::new("took-over-cold", true);
+    store_earlier(&shop, short(&[GOOD]));
+    let (cold, _, problems) = shop.load(&Certificates::default());
+    assert!(cold.find(GOOD).is_some(), "{problems}");
+    all.push(("cold", 1, cold));
+    let left = end.duration_since(SystemTime::now()).unwrap_or_default();
+    std::thread::sleep(left + Duration::from_secs(2));
+    for (test, reload, certificates) in all {
+        assert!(certificates.find(GOOD).is_none(), "{test} {reload}");
+    }
+}
+
+#[test]
+fn a_valid_earlier_certificate_goes_before_one_outside_its_dates() {
+    const OTHER: &str = "other.example.com";
+    // The operator replaces the files, and changes the names of the site.
+    let mut shop = Shop::new("before-expired", false);
+    with_names(&mut shop, &[SHOP, GOOD, OTHER]);
+    shop.store(issue(&[SHOP, GOOD, OTHER]));
+    let (last, ..) = shop.load(&Certificates::default());
+    shop.store(issue(&[SHOP]));
+    let (last, ..) = shop.load(&last);
+    with_names(&mut shop, &[GOOD, OTHER]);
+    shop.store(issue_between(&[GOOD], EXPIRED));
+    let (found, _, problems) = shop.load(&last);
+    let names = found.find(GOOD).unwrap().names();
+    assert!(names.allow(OTHER), "{problems}");
+    let expected = format!(
+        "Site shop keeps an earlier certificate for {GOOD}, {OTHER}: {}: the certificate has expired",
+        shop.path.join("shop.crt").display()
+    );
+    assert_eq!(problems, expected);
+
+    // The same after a restart, for one of the names of the certificate.
+    let shop = Shop::new("before-expired-cold", true);
+    shop.store(issue_between(&[SHOP, GOOD], EXPIRED));
+    store_earlier(&shop, issue(&[GOOD]));
+    let (found, _, problems) = shop.load(&Certificates::default());
+    let covers = |host: &str, name| found.find(host).unwrap().names().allow(name);
+    assert!(!covers(GOOD, SHOP), "{problems}");
+    // Without a valid one it is used.
+    assert!(covers(SHOP, SHOP) && !covers(SHOP, GOOD), "{problems}");
+}
+
+#[test]
+fn an_earlier_certificate_works_without_the_current_file() {
+    for (test, current) in [("no-current", None), ("broken-current", Some("nothing"))] {
+        let shop = Shop::new(test, true);
+        let file = shop.path.join("acme/sites/shop.pem");
+        if let Some(text) = current {
+            write(&file, 0o600, text);
+        }
+        assert!(shop.load(&Certificates::default()).0.find(GOOD).is_none());
+        store_earlier(&shop, issue(&[GOOD]));
+        let (found, _, problems) = shop.load(&Certificates::default());
+        assert!(found.find(GOOD).is_some(), "{test}: {problems}");
+        assert!(found.find(SHOP).is_none(), "{test}");
+        let expected = current.map(|_| {
+            format!(
+                "Site shop keeps an earlier certificate for {GOOD}: {}: there must be exactly \
+                 one PEM private key in it",
+                file.display()
+            )
+        });
+        assert_eq!(problems, expected.unwrap_or_default(), "{test}");
+    }
 }
