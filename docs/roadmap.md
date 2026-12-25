@@ -1,6 +1,6 @@
 # Roadmap
 
-Sokmo will let you choose between Caddy, nginx and Pitu. It recommends Pitu only when it meets every [target](../README.md#targets). The phases have no dates. Each one ends when its checks pass.
+Sokmo will let you choose between Caddy, nginx and Pitu. It recommends Pitu only when it meets every [target](status.md#targets). The phases have no dates. Each one ends when its checks pass.
 
 | Phase | Goal | Status |
 | --- | --- | --- |

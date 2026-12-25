@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Banner of Pitu</title>
+<style>
+    @font-face { font-family: Geist; font-weight: 100 900; src: url('fonts/geist.woff2') }
+    @font-face { font-family: Mono; font-weight: 100 900; src: url('fonts/geist-mono.woff2') }
+    :root { --bg: #0b0f13; --card: #11171d; --line: #232c35; --fg: #f4f6f8; --dim: #97a3af; --key: #2bcbb4; --text: #e8c37a; --num: #8ab4f8; --bad: #ff8f8f }
+    .light { --bg: #fbfcfc; --card: #fff; --line: #d9e0e6; --fg: #10161c; --dim: #586673; --key: #027a6c; --text: #8a5a00; --num: #1d5fc4; --bad: #c0332f }
+    * { box-sizing: border-box; margin: 0 }
+    body { width: 1280px; height: 640px; background: var(--bg); color: var(--fg); font-family: Geist, system-ui, sans-serif; display: grid; grid-template-columns: 540px 1fr; gap: 56px; align-items: center; padding: 0 72px }
+    .logo { height: 112px; display: block; margin-left: -4px }
+    h1 { font-size: 40px; line-height: 1.18; font-weight: 560; letter-spacing: -.022em; margin-top: 36px; text-wrap: balance }
+    p { font-size: 23px; line-height: 1.45; color: var(--dim); margin-top: 20px }
+    .file { background: var(--card); border: 1px solid var(--line); border-radius: 14px; font: 21px/1.62 Mono, monospace; overflow: hidden }
+    .name { font: 500 18px/1 Geist; color: var(--dim); padding: 18px 26px; border-bottom: 1px solid var(--line) }
+    pre { font: inherit; padding: 20px 26px 22px }
+    pre + pre { border-top: 1px solid var(--line); font-size: 18px; color: var(--dim) }
+    k { color: var(--key) } s { color: var(--text); text-decoration: none } n { color: var(--num) } b { color: var(--fg); font-weight: 500 }
+</style>
+<body>
+    <div>
+        <img class="logo" alt="Pitu">
+        <h1>A web server and reverse proxy, written in Rust</h1>
+        <p>HTTP/1.1, HTTP/2 and automatic certificates.<br>By Sokmo.</p>
+    </div>
+    <div class="file">
+        <div class="name">pitu.toml</div>
+<pre><k>[[sites]]</k>
+host = <s>"example.com"</s>
+redirect_from = [<s>"www.example.com"</s>]
+port = <n>8001</n>
+
+<k>[[sites]]</k>
+host = <s>"shop.example.com"</s>
+port = <n>8002</n></pre>
+<pre><b>$ pitu --check pitu.toml</b>
+pitu.toml: configuration is valid</pre>
+    </div>
+    <script>
+        const theme = new URLSearchParams(location.search).get('theme') === 'light' ? 'light' : 'dark';
+        document.documentElement.className = theme;
+        document.querySelector('img').src = `../logo/svg/pitu-${theme}.svg`;
+    </script>
+</body>
