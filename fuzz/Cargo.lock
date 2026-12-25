@@ -356,6 +356,7 @@ name = "pitu"
 version = "0.0.2"
 dependencies = [
  "aws-lc-rs",
+ "h2",
  "http",
  "http-body-util",
  "httpdate",

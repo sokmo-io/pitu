@@ -436,9 +436,6 @@ where
             // Nobody wants the rest of the request. See RFC 9113, section 8.1.
             write::reset(&mut self.output.control, stream.id, Code::NoError);
         }
-        if !stream.work.is_refusal {
-            self.resets.earn(1);
-        }
         if let Some(upload) = &stream.work.upload {
             self.frames.earn(upload.held().small_frames * SMALL_FRAME);
         }
@@ -658,7 +655,11 @@ where
                 stream.patience.wait(now);
             } else {
                 waits_for_all |= !is_blocked;
-                stream.patience.pause(now);
+                if is_blocked || !has_window {
+                    stream.patience.hold(now);
+                } else {
+                    stream.patience.pause(now);
+                }
             }
             let is_wanted = stream.work.upload.as_ref().is_some_and(Incoming::is_hungry);
             if is_wanted && stream.is_arriving && stream.receiving.is_open() && may_send {

@@ -302,19 +302,25 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_time_of_a_request_stands_still_while_the_connection_is_the_reason() {
+    async fn the_time_of_a_request_runs_slowly_while_the_connection_is_the_reason() {
         let streams = Arc::new(Streams::new(&Server::default(), Longest::default()));
         let watch = watch(&streams);
         let _part = part(&watch, 10);
         advance(SECOND * 20).await;
         streams.blocked();
-        for _ in 0..3 {
+        // The connection can go on at once, so this is the least that it still has.
+        for expected in [30, 20, 10] {
             advance(SECOND * 100).await;
-            assert_eq!(left(&watch), Some(40));
+            assert_eq!(left(&watch), Some(expected));
         }
         streams.caught_up();
-        advance(SECOND * 30).await;
-        assert_eq!(left(&watch), Some(10));
+        advance(SECOND * 5).await;
+        assert_eq!(left(&watch), Some(5));
+        streams.blocked();
+        advance(SECOND * 49).await;
+        assert!(watch.waiting().unwrap().deadline().unwrap() > Instant::now());
+        advance(SECOND).await;
+        assert!(watch.waiting().unwrap().deadline().unwrap() <= Instant::now());
     }
 
     #[tokio::test(start_paused = true)]

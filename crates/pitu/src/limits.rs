@@ -74,21 +74,33 @@ impl Pace {
 ///
 /// It stands still while that window is used up. Then no visitor may send, and the
 /// uploads that wait are not slow. Time that passed before stays counted.
+///
+/// The one for single answers only runs [slower](Self::slower).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Hold {
     /// How far this clock is behind.
     behind: Duration,
-    /// Since when it stands still.
+    /// Since when it is held.
     since: Option<Instant>,
+    /// How many times slower it runs while it is held, or `None` if it stands still.
+    slower: Option<u32>,
 }
 
 impl Hold {
-    /// Stop the clock or let it go on.
+    /// A clock that goes on while it is held, so many times slower.
+    pub fn slower(by: u32) -> Self {
+        Self {
+            slower: Some(by),
+            ..Self::default()
+        }
+    }
+
+    /// Hold the clock or let it go on.
     pub fn set(&mut self, now: Instant, is_held: bool) {
         match self.since {
             None if is_held => self.since = Some(now),
-            Some(since) if !is_held => {
-                self.behind += now.saturating_duration_since(since);
+            Some(_) if !is_held => {
+                self.behind = self.behind(now);
                 self.since = None;
             }
             _ => {}
@@ -97,7 +109,9 @@ impl Hold {
 
     fn behind(&self, now: Instant) -> Duration {
         let held = self.since.map(|since| now.saturating_duration_since(since));
-        self.behind + held.unwrap_or_default()
+        let held = held.unwrap_or_default();
+        let shown = self.slower.map_or(Duration::ZERO, |by| held / by);
+        self.behind + held.saturating_sub(shown)
     }
 
     /// What this clock shows.
@@ -109,11 +123,14 @@ impl Hold {
     /// always later than `now`.
     pub fn reaches(&self, now: Instant, end: Instant) -> Instant {
         let at = end + self.behind(now);
-        if self.since.is_some() {
-            at.max(now + HOLD_CHECK)
-        } else {
-            at
+        if self.since.is_none() {
+            return at;
         }
+        // The hold can end at any moment, so somebody has to look before the clock is there.
+        let check = now + HOLD_CHECK;
+        let left = at.saturating_duration_since(now);
+        let slowly = self.slower.map(|by| now + left.saturating_mul(by));
+        at.max(slowly.map_or(check, |slowly| slowly.min(check)))
     }
 }
 
@@ -500,6 +517,42 @@ mod tests {
         hold.set(at(300), true);
         hold.set(at(299), false);
         assert_eq!(hold.read(at(300)), at(215));
+    }
+
+    #[test]
+    fn the_clock_of_answers_runs_slowly_while_the_visitor_holds_up_all() {
+        let start = Instant::now();
+        let at = |second| start + SECOND * second;
+        let mut hold = Hold::slower(10);
+        assert_eq!(hold.reaches(at(5), at(60)), at(60));
+        hold.set(at(20), true);
+        hold.set(at(25), true);
+        // The 20 seconds before stay counted.
+        for (now, shown) in [(20, 20), (30, 21), (120, 30), (420, 60), (1_020, 120)] {
+            assert_eq!(hold.read(at(now)), at(shown), "{now}");
+        }
+        // It could go on at once, so somebody has to look then.
+        for (now, left) in [(20, 40), (120, 30), (320, 10), (410, 1), (420, 0)] {
+            assert_eq!(hold.reaches(at(now), at(60)), at(now + left), "{now}");
+        }
+        // Close to the end nobody looks all the time.
+        let half = at(415);
+        assert_eq!(hold.reaches(half, at(60)), half + SECOND);
+        assert_eq!(hold.reaches(at(500), at(60)), at(500));
+        hold.set(at(120), false);
+        assert_eq!(hold.read(at(125)), at(35));
+        assert_eq!(hold.reaches(at(125), at(60)), at(150));
+        // Whoever looks each time finds the end, and does not look often.
+        let (mut now, mut looks) = (at(200), 0);
+        hold.set(now, true);
+        let end = hold.read(now) + SECOND * 60;
+        while hold.reaches(now, end) > now {
+            now = hold.reaches(now, end);
+            looks += 1;
+        }
+        let taken = now - at(200);
+        assert!(taken.abs_diff(SECOND * 600) < SECOND / 1_000, "{taken:?}");
+        assert!(looks < 60, "{looks}");
     }
 
     #[test]

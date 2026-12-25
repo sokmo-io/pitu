@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use pitu_http::patience::{Longest, Patience};
+use pitu_http::patience::{HELD, Longest, Patience};
 use tokio::time::Instant;
 
 use crate::config::Server;
@@ -206,7 +206,8 @@ struct Taking {
     socket: Patience,
     /// The most that each of them gets.
     longest: Longest,
-    /// The clock for the time of a single answer, which stands still during both.
+    /// The clock for the time of a single answer. It runs slowly while all wait for the
+    /// window or for the socket. See [`HELD`].
     hold: Hold,
 }
 
@@ -284,6 +285,7 @@ impl Requests {
             new_quiet: false,
             taking: Taking {
                 longest,
+                hold: Hold::slower(HELD),
                 ..Taking::default()
             },
         }
@@ -320,7 +322,6 @@ impl Requests {
         // No window can open before the client has what waits in the socket.
         if taking.behind {
             taking.window.pause(now);
-            taking.shrunk.pause(now);
         } else if taking.waiting > 0 && is_shut {
             taking.window.wait(now);
         } else if taking.waiting > 0 {
@@ -330,7 +331,9 @@ impl Requests {
         }
         // Nothing but the connection watches their time, and what others take is no
         // progress of theirs.
-        if taking.forgotten > 0 && !taking.behind {
+        if taking.forgotten > 0 && taking.behind {
+            taking.shrunk.hold(now);
+        } else if taking.forgotten > 0 {
             taking.shrunk.wait(now);
         }
         if taking.behind {
@@ -546,7 +549,7 @@ impl Streams {
         self.requests().has_room(size)
     }
 
-    /// The time for a single answer. It stands still while the client holds up all.
+    /// The time for a single answer. It runs slowly while the client holds up all.
     pub fn answer_time(&self, now: Instant) -> Instant {
         self.requests().taking.hold.read(now)
     }
@@ -1180,7 +1183,8 @@ mod tests {
         let mut requests = started(start);
         requests.opened();
         requests.taking.waiting = 1;
-        requests.taking.forgotten = 1;
+        // The whole window of the connection.
+        requests.sent(start, &data(65_535), 65_544);
         requests.look_at_patience(start);
         assert_eq!(requests.deadline(), Some(at(60)));
         requests.blocked(at(50));
@@ -1189,6 +1193,31 @@ mod tests {
         requests.caught_up(at(200));
         requests.look_at_patience(at(200));
         assert_eq!(requests.deadline(), Some(at(200 + 10)));
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_answer_behind_others_has_ten_times_as_long() {
+        // Its own bytes each second, and the second in which the connection is asked to go.
+        for (bytes, expected) in [(0, Some(600)), (49, Some(600)), (51, None)] {
+            let start = Instant::now();
+            let mut requests = started(start);
+            requests.opened();
+            requests.taking.waiting = 2;
+            requests.taking.forgotten = 1;
+            requests.blocked(start);
+            requests.look_at_patience(start);
+            let ended = (1..=2_000).find(|&second| {
+                let now = start + SECOND * second;
+                requests.look_at_patience(now);
+                let is_late = requests.deadline().is_some_and(|deadline| deadline <= now);
+                // The visitor slowly takes another one.
+                requests.received(now, &update(5_000));
+                requests.sent(now, &data(5_000), 5_009);
+                requests.taking.shrunk.moved(bytes, now);
+                is_late
+            });
+            assert_eq!(ended, expected, "{bytes}");
+        }
     }
 
     #[test]

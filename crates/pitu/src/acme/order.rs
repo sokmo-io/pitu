@@ -149,7 +149,7 @@ impl State {
         self.next_try = if self.refused.is_empty() {
             0
         } else {
-            self.issued_at + schedule::refused_pause(share)
+            self.issued_at + schedule::refused_pause(None, share)
         };
     }
 
@@ -270,6 +270,14 @@ impl Job {
         client
     }
 
+    /// When the first of the earlier certificates ends that still serve a refused name.
+    fn refused_until(&self) -> Option<u64> {
+        let revision = self.shared.live.current();
+        let served = self.state.refused.iter();
+        let served = served.filter_map(|name| revision.certificates().find(name)?.end());
+        served.min()
+    }
+
     /// Record the end of an attempt, and tell the operator.
     fn settle(&mut self, result: Result<Option<Life>, Failure>) {
         let now = self.shared.clock.now();
@@ -280,7 +288,8 @@ impl Job {
                 self.state.wait_until = 0;
                 self.state.next_try = 0;
                 if !self.state.refused.is_empty() {
-                    let again = now + schedule::refused_pause(share());
+                    let left = self.refused_until().map(|end| end.saturating_sub(now));
+                    let again = now + schedule::refused_pause(left, share());
                     let renewal = self.state.renewal.as_ref().map(|renewal| renewal.at);
                     let due = new
                         .map(|life| schedule::renew_at(life, None, 0))
@@ -799,7 +808,7 @@ mod tests {
         for failures in 1..20 {
             assert!(schedule::pause(failures, u16::MAX) <= schedule::LONGEST);
         }
-        assert_eq!(schedule::refused_pause(u16::MAX), schedule::LONGEST);
+        assert_eq!(schedule::refused_pause(None, u16::MAX), schedule::LONGEST);
         for wait in [0, MINUTE, DAY] {
             let mut site = State::default();
             for _ in 0..9 {

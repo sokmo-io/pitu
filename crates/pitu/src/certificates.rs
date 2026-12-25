@@ -4,7 +4,7 @@
 //! the certificate and its chain, and `shop.key` with the private key. A
 //! problem with the files of one site leaves the others alone.
 //!
-//! A site without these files uses the certificate that [`acme`](crate::acme)
+//! A site without these files uses the certificate that [`crate::acme`]
 //! got for it, if the configuration turns that on.
 //!
 //! No message contains anything from inside a file. Errors of the PEM reader

@@ -216,7 +216,7 @@ passes, only that request is reset. These limits are for the
 | Data held for one request | 64 KiB of its body, and 64 KiB of its response |
 | Request bodies held for the connection | 1 MiB. While that is used up, no upload on it counts as slow. |
 | Headers of a request | `header_kib` |
-| Answers that wait for the client | At least 30,000 bytes in 60 seconds if a window is the reason, and in 180 seconds if the socket is. If the window of one request is the reason, that request ends, and otherwise the connection. |
+| Answers that wait for the client | At least 30,000 bytes in 60 seconds if a window is the reason, and in 180 seconds if the socket is. If the window of one request is the reason, that request ends, and otherwise the connection. Meanwhile the time of each single request goes on at a tenth of its speed. |
 | A head or another frame that is not complete, with no request open | `header_seconds` from its first byte. Only a head may take longer than `idle_seconds`, and its fourth byte tells what it is. |
 | Time without an open request | `idle_seconds`, as it is when the last one ends, with its upload and the last byte of its answer. A `PING` does not count as use. |
 | Requests that the client drops | A budget of 200 for the connection. Each one costs 1, and each complete answer of an application gives 1 back, up to 200. An answer of Pitu itself gives nothing back. When the budget is used up, Pitu starts no request of this connection. |
@@ -242,17 +242,24 @@ An application can answer before it has the whole request. When such an answer i
 Bytes count as taken when the socket took them, not when TLS did. TLS keeps up to 64 KiB
 for a client who is behind, so Pitu [asks it](../crates/pitu/src/watch.rs) how much left.
 When the application has sent all of an answer, `stream_idle_seconds` is over for it, and
-only the time for 30,000 bytes counts. The time for a window stands still while the socket
-is full, because no window can open before the client has what waits there.
+only the time for 30,000 bytes counts. The time for the window of the connection stands
+still while the socket is full, because no window can open before the client has what waits
+there. The time of a single answer runs at a tenth of its speed while the socket is full or
+that window is used up. It may only wait for its turn, but an answer that nobody wants must
+not keep its place for as long as the client slowly takes another one.
 
-Before Pitu closes a connection it says so (`GOAWAY`) and waits 5 seconds, so that a
-request on its way is not lost.
+Before Pitu closes a connection it says so (`GOAWAY`) and waits 5 seconds. A request that
+was on its way then is answered as usual. If the client dropped or held up too much, it is
+refused (`REFUSED_STREAM`), and no application sees it. So the client can safely send it
+again on another connection.
 
 With [`visitor_engine`](configuration.md#the-engine-for-visitors) `= "pitu-http"` these
 limits hold too, and [more](rfcs/0005-http2-for-visitors.md#limits) that hyper has no
 setting for. Then [one task](../crates/pitu/src/server/visitor/http2.rs) serves the
 connection with all of its requests, and one timer all limits on time. The upload of a
-request keeps its own pace, so a slow one still gets 408.
+request keeps its own pace, so a slow one still gets 408. If the client dropped or held up
+too much, the connection ends at once. Its `GOAWAY` names the last request that Pitu took,
+and the client can safely send later ones again.
 
 Connections to applications are separate for each site, also when two sites have the same
 port. With hyper they are separate for HTTP/1.1 and HTTP/2 clients too. For HTTP/2

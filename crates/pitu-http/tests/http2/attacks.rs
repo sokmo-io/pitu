@@ -122,6 +122,60 @@ fn refusals_between_requests_that_are_reset() {
     }
 }
 
+/// An answer that is complete makes up for one dropped request at once, and only once.
+#[test]
+fn a_complete_answer_whose_upload_goes_on() {
+    // What becomes of the upload.
+    for end in ["goes on", "ends", "is dropped"] {
+        for is_refusal in [false, true] {
+            let uploads = Rc::new(RefCell::new(Vec::new()));
+            let taken = Rc::clone(&uploads);
+            let server = Server::new(move |request: Request<Upload>| {
+                let uploads = Rc::clone(&taken);
+                async move {
+                    if request.uri().path() == "/never" {
+                        std::future::pending::<()>().await;
+                    }
+                    uploads.borrow_mut().push(request.into_body());
+                    whole(Vec::new())
+                }
+            });
+            let ask: fn(&_) -> bool = if is_refusal { |_| true } else { |_| false };
+            let mut server = server.change(|old| old.refusing(ask));
+            // Whether the connection stays when one more is dropped.
+            let stays = |server: &mut Server, stream| {
+                server.get(stream, "/never");
+                server.send(&reset(stream));
+                !server.is_shut()
+            };
+            // The answer leaves when one more would be too many.
+            for number in 0..199 {
+                assert!(stays(&mut server, 2 * number + 1));
+            }
+            server.request(1_001, "POST", "/", &[]);
+            assert!(matches!(
+                server.got()[..],
+                [.., Got::Head { status: 200, .. }]
+            ));
+            assert_eq!(server.connection.open(), 1);
+            match end {
+                "ends" => {
+                    server.data(1_001, b"rest", true);
+                    uploads.borrow_mut().clear();
+                    server.run();
+                    assert_eq!(server.connection.open(), 0);
+                }
+                "is dropped" => server.send(&reset(1_001)),
+                _ => {}
+            }
+            assert!(!server.is_shut());
+            assert_eq!(stays(&mut server, 1_003), !is_refusal, "{end}");
+            assert!(is_refusal || !stays(&mut server, 1_005), "{end}");
+            assert_eq!(ended_by(&mut server), Limit::Resets);
+        }
+    }
+}
+
 /// The visitor makes the server reset its requests, which its own resets would count.
 #[test]
 fn requests_that_the_server_has_to_reset() {
@@ -323,6 +377,43 @@ fn answers_that_nobody_takes() {
         .filter(|got| matches!(got, Got::Reset(_, CANCEL)));
     assert_eq!(resets.count(), 100);
     assert!(server.ended.is_none());
+}
+
+/// The visitor slowly takes one large answer, and others wait beside it all the time.
+#[test]
+fn answers_that_nobody_takes_beside_a_slow_one() {
+    // What the socket takes and what the window of the connection grows, each second.
+    for (room, by) in [(5_000, 1 << 20), (usize::MAX, 5_000)] {
+        let mut server = Server::new(usual);
+        server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(0)]));
+        // The visitor wants the first one before all others.
+        server.request(1, "GET", "/size/100000000", &[("priority", "u=0")]);
+        for number in 1..100 {
+            server.get(2 * number + 1, "/size/100000");
+        }
+        assert_eq!(server.connection.open(), 100);
+        server.set_room(0);
+        server.send(&window(1, 1 << 30));
+        if room == usize::MAX {
+            // They have a window of their own, and only the one of the connection is shut.
+            for number in 1..100 {
+                server.queue(&window(2 * number + 1, 1 << 20));
+            }
+        }
+        let mut ended = None;
+        for second in 1..=700 {
+            server.set_room(room);
+            server.send(&window(0, by));
+            server.wait(SECOND);
+            if server.connection.open() == 1 {
+                ended.get_or_insert(second);
+            }
+        }
+        let ended = ended.expect("they keep their places");
+        assert!((590..=620).contains(&ended), "{room} {by}: {ended}");
+        assert!(server.ended.is_none() && !server.is_shut());
+        assert_eq!(server.connection.open(), 1);
+    }
 }
 
 #[test]

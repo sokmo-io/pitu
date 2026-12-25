@@ -58,6 +58,8 @@ pub struct Http2 {
     pub answers: HashMap<u32, Answer>,
     /// The server said that it is leaving, with this code.
     pub leaving: Option<u32>,
+    /// The last request that the server named then. It takes none after that.
+    pub last: Option<u32>,
     /// Leave each `PING` of the server without an answer.
     pub ignores_pings: bool,
     pub settings: HashMap<u16, u32>,
@@ -88,6 +90,7 @@ impl Http2 {
             wire,
             answers: HashMap::new(),
             leaving: None,
+            last: None,
             ignores_pings: false,
             settings: HashMap::new(),
             window: HashMap::from([(0, FIRST_WINDOW)]),
@@ -166,7 +169,10 @@ impl Http2 {
                 answer.ended = frame.flags & END != 0;
             }
             RESET => answer.reset = Some(number(payload)),
-            GOAWAY => self.leaving = Some(number(&payload[4..8])),
+            GOAWAY => {
+                self.last = Some(number(&payload[..4]));
+                self.leaving = Some(number(&payload[4..8]));
+            }
             SETTINGS if frame.flags & ACKNOWLEDGED == 0 => {
                 for setting in payload.chunks(6) {
                     let name = u16::from_be_bytes([setting[0], setting[1]]);

@@ -807,13 +807,28 @@ fn a_client_that_opens_and_drops_requests_is_sent_away() {
     proxy.assert_settles(MOST_OPEN as usize);
 }
 
-/// Open a request and drop it after Pitu saw it. Returns whether the connection is open.
-fn drop_one(http2: &mut Http2, stream: u32) -> bool {
-    let head = block(&fields("GET", "/dropped"));
-    let opened = http2.try_send(HEADERS, END_HEADERS | END, stream, head);
-    let dropping = http2.try_send(RESET, 0, stream, CANCEL.to_be_bytes());
-    let asked = http2.try_send(PING, 0, 0, [0; 8]);
-    opened.and(dropping).and(asked).is_ok() && http2.is_answered()
+/// Open a request that cannot be complete, and drop it when it is under way. The others of
+/// the connection stay. Nothing about this one is open after that.
+fn drop_one(http2: &mut Http2, proxy: &Proxy) {
+    let others = proxy.load.requests.count();
+    let mut upload = fields("POST", "/dropped");
+    upload.push(("content-length", "5"));
+    let stream = http2.start(&upload);
+    eventually("the request is open", || {
+        proxy.load.requests.count() == others + 1
+    });
+    http2.send(RESET, 0, stream, CANCEL.to_be_bytes());
+    // The last one that a connection can afford takes the others with it.
+    eventually("the request is over", || {
+        proxy.load.requests.count() <= others
+    });
+}
+
+/// Read until Pitu says that it leaves.
+fn is_sent_away(http2: &mut Http2) {
+    while http2.leaving.is_none() {
+        http2.frame().expect("nobody said goodbye");
+    }
 }
 
 #[test]
@@ -823,21 +838,31 @@ fn nothing_is_passed_on_for_a_client_that_dropped_too_much() {
     let mut http2 = Http2::open(&client, &proxy);
     // While it says nothing about the end that Pitu announces, it could send more.
     http2.ignores_pings = true;
-    let mut dropped = 0;
-    while http2.leaving.is_none() && dropped < MOST_CANCELLED * 2 {
-        dropped += 1;
-        if !drop_one(&mut http2, dropped * 2 - 1) {
-            break;
-        }
+    for _ in 1..MOST_CANCELLED {
+        drop_one(&mut http2, &proxy);
     }
-    assert!((MOST_CANCELLED..MOST_CANCELLED * 2).contains(&dropped), "{dropped}");
-    for number in dropped..dropped + 50 {
+    assert!(http2.is_answered_now());
+    drop_one(&mut http2, &proxy);
+    is_sent_away(&mut http2);
+    let mut late = Vec::new();
+    for number in 0..50 {
+        let stream = 2 * (MOST_CANCELLED + number) + 1;
         let head = block(&fields("GET", "/late"));
-        if http2.try_send(HEADERS, END_HEADERS | END, number * 2 + 1, head).is_err() {
+        if http2.try_send(HEADERS, END_HEADERS | END, stream, head).is_err() {
             break;
         }
+        late.push(stream);
     }
+    assert_ne!(late.len(), 0, "nothing was sent");
     while http2.frame().is_ok() {}
+    // The client has to know that it can send them again. Either the last request that
+    // Pitu names comes before them, or each one is refused.
+    let last = http2.last.unwrap();
+    for &stream in &late {
+        let answer = http2.answers.get(&stream).cloned().unwrap_or_default();
+        let expected = (stream <= last).then_some(REFUSED_STREAM);
+        assert_eq!((answer.status, answer.reset), (None, expected), "{stream} {last}");
+    }
     let late = app.requests().into_iter().filter(|line| line == "GET /late");
     assert_eq!(late.count(), 0);
     proxy.assert_settles(MOST_OPEN as usize);
@@ -845,56 +870,59 @@ fn nothing_is_passed_on_for_a_client_that_dropped_too_much() {
 
 #[test]
 fn only_answers_of_an_application_make_up_for_dropped_requests() {
-    let app = App::start(|wire, head| {
+    let (sender, uploads) = channel();
+    let sender = Mutex::new(sender);
+    let app = App::start(move |wire, head| {
         if head.starts_with("POST /early") {
             // Before the body is there, and without one of its own.
             wire.send("HTTP/1.1 204 No Content\r\n\r\n");
-            return wire.exactly(3).is_ok();
+            let body = wire.body(head);
+            let is_whole = body.is_ok();
+            sender.lock().unwrap().send(body.unwrap_or_default()).unwrap();
+            return is_whole;
+        }
+        // One that is dropped is never complete.
+        if wire.body(head).is_err() {
+            return false;
         }
         wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
         true
     });
     let (proxy, client, _certificates) = serve("dropped-refused", &site(app.port, ""));
-    for (method, path, host, status, stays) in [
+    for (method, path, host, status, counts) in [
         ("GET", "/", "example.com", 200, true),
         ("POST", "/early", "example.com", 204, true),
         ("GET", "/", "example.org", 421, false),
     ] {
         // Without a memory for fields, so that each status can be read.
         let mut http2 = Http2::with_settings(&client, &proxy, &[(1, 0)]);
+        for _ in 1..MOST_CANCELLED {
+            drop_one(&mut http2, &proxy);
+        }
+        // One more would be too many now.
         let mut fields = fields(method, path);
         fields.iter_mut().find(|(name, _)| *name == ":authority").unwrap().1 = host;
-        let mut rounds = 0;
-        while rounds < MOST_CANCELLED * 2 {
-            let stream = rounds * 4 + 3;
-            if !drop_one(&mut http2, stream - 2) || http2.leaving.is_some() {
-                break;
-            }
-            let end = if method == "GET" { END } else { 0 };
-            http2.send(HEADERS, END_HEADERS | end, stream, block(&fields));
-            let answer = http2.answer(stream);
-            // Pitu can decide to leave right before this request.
-            while answer.reset.is_some() && http2.leaving.is_none() {
-                http2.frame().unwrap();
-            }
-            if http2.leaving.is_some() {
-                break;
-            }
-            assert_eq!((answer.status, answer.ended), (Some(status), true));
-            if method == "POST" {
+        let is_upload = method == "POST";
+        let stream = if is_upload { http2.start(&fields) } else { http2.get(&fields) };
+        let answer = http2.answer(stream);
+        assert_eq!((answer.status, answer.ended), (Some(status), true));
+        eventually("only an upload goes on", || {
+            proxy.load.requests.count() == usize::from(is_upload)
+        });
+        assert!(http2.is_answered_now(), "{path} {host}");
+        drop_one(&mut http2, &proxy);
+        if counts {
+            assert!(http2.is_answered_now(), "{path} {host}");
+            if is_upload {
                 http2.send(DATA, END, stream, b"abc");
+                assert_eq!(uploads.recv_timeout(PATIENCE).unwrap(), b"abc");
+                eventually("the upload is over", || proxy.load.requests.count() == 0);
+                // It counted before, and does not count again.
+                assert!(http2.is_answered_now(), "{path} {host}");
             }
-            // Only a round with a complete answer counts.
-            rounds += 1;
+            drop_one(&mut http2, &proxy);
         }
-        let expected = if stays {
-            MOST_CANCELLED * 2..=MOST_CANCELLED * 2
-        } else {
-            MOST_CANCELLED - 1..=MOST_CANCELLED * 2 - 1
-        };
-        assert!(expected.contains(&rounds), "{path} {host}: {rounds}");
-        assert_eq!(http2.leaving.is_none(), stays, "{path} {host}: {rounds}");
-        assert_eq!(http2.is_answered_now(), stays, "{path} {host}: {rounds}");
+        is_sent_away(&mut http2);
     }
     proxy.assert_settles(MOST_OPEN as usize);
 }

@@ -116,8 +116,10 @@ impl Gateway {
             let streams = Arc::clone(&streams);
             async move {
                 // hyper takes requests until the client confirms that the connection ends.
+                // This word tells the client that no application saw this one, so that it
+                // can safely ask again.
                 if streams.is_spent() {
-                    return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
+                    return Err(h2::Error::from(h2::Reason::REFUSED_STREAM));
                 }
                 let watch = REQUEST.with(Arc::clone);
                 let facts = Facts {

@@ -62,9 +62,13 @@ pub(super) fn pause(failures: u32, share: u16) -> u64 {
     between(pause, pause + pause / 4, share)
 }
 
-/// The pause before Pitu asks again for names that were refused.
-pub(super) fn refused_pause(share: u16) -> u64 {
-    between(REFUSED_PAUSE, REFUSED_PAUSE + REFUSED_PAUSE / 4, share)
+/// The pause before Pitu asks again for names that were refused. `left` is how long an
+/// earlier certificate still serves one of them, if there is one. A short disturbance must
+/// not last until that ends, so the pauses become shorter towards it.
+pub(super) fn refused_pause(left: Option<u64>, share: u16) -> u64 {
+    let sooner = left.map_or(u64::MAX, |left| (left / 4).max(HOUR));
+    let pause = REFUSED_PAUSE.min(sooner);
+    between(pause, pause + pause / 4, share)
 }
 
 /// The least time between two certificates for the same names. A wrong clock or
@@ -164,7 +168,35 @@ mod tests {
             assert_eq!(pause(failures, 0), least, "{failures}");
             assert_eq!(pause(failures, u16::MAX), least + least / 4, "{failures}");
         }
-        assert_eq!(refused_pause(0), DAY);
+        assert_eq!(refused_pause(None, 0), DAY);
+    }
+
+    #[test]
+    fn asks_more_often_for_a_refused_name_whose_certificate_ends() {
+        for (left, least) in [
+            (u64::MAX, DAY),
+            (30 * DAY, DAY),
+            (4 * DAY, DAY),
+            (2 * DAY, 12 * HOUR),
+            (4 * HOUR, HOUR),
+            (HOUR, HOUR),
+            (0, HOUR),
+        ] {
+            assert_eq!(refused_pause(Some(left), 0), least, "{left}");
+            assert_eq!(refused_pause(Some(left), u16::MAX), least + least / 4);
+        }
+        // With a third of the lifetime left, and never close to what an issuer allows.
+        for (life, attempts) in [(SHORT, 6..16), (LONG, 30..50)] {
+            for share in [0, u16::MAX] {
+                let mut now = renew_at(life, None, share);
+                let mut count = 0;
+                while now < life.until {
+                    count += 1;
+                    now += refused_pause(Some(life.until - now), share);
+                }
+                assert!(attempts.contains(&count), "{life:?}: {count}");
+            }
+        }
     }
 
     #[test]
