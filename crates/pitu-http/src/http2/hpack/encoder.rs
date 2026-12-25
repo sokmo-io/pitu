@@ -39,6 +39,8 @@ impl Indexing {
             b"age",
             b"content-length",
             b"content-range",
+            // One each second would fill the table within a minute.
+            b"date",
             b"etag",
             b"expires",
             b"last-modified",

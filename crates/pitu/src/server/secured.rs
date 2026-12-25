@@ -43,6 +43,33 @@ impl Gateway {
         mut origin: Origin,
         mut stopping: watch::Receiver<bool>,
     ) {
+        // On the heap, because the connection does not need that memory later.
+        let greeted = Box::pin(self.greeted(stream, &mut stopping)).await;
+        let Some((stream, certificate)) = greeted else {
+            return;
+        };
+        origin.certificate = Some(certificate);
+        if stream.protocol() == Some(b"h2") {
+            let engine = self.view.current().server().visitor_engine;
+            // Each on the heap, as in `http1`.
+            match engine {
+                VisitorEngine::Hyper => Box::pin(self.http2(stream, &origin, stopping)).await,
+                VisitorEngine::PituHttp => {
+                    Box::pin(self.visitor_http2(stream, &origin, stopping)).await;
+                }
+            }
+        } else {
+            self.http1(stream, &origin, stopping).await;
+        }
+    }
+
+    /// Wait until the client says something, and finish the handshake. `None` if the
+    /// connection ends before that.
+    async fn greeted(
+        &self,
+        stream: TcpStream,
+        stopping: &mut watch::Receiver<bool>,
+    ) -> Option<(Box<Records<TcpStream>>, Arc<Certificate>)> {
         let idle = seconds(self.view.current().server().idle_seconds);
         let speaks = tokio::select! {
             readable = stream.readable() => readable.is_ok(),
@@ -50,30 +77,16 @@ impl Gateway {
             _ = stopping.wait_for(|&stop| stop) => false,
         };
         if !speaks {
-            return;
+            return None;
         }
-        // An error here belongs to the client, who hears about it through TLS.
-        // On the heap, because the connection does not need that memory later.
+        // On the heap, so that a client that says nothing does not hold room for it.
         let handshake = Box::pin(self.handshake(stream));
         let limit = self.view.live().head_time();
-        let Ok(Ok((stream, certificate))) = timeout(limit, handshake).await else {
-            return;
-        };
+        // An error here belongs to the client, who hears about it through TLS.
+        let (stream, certificate) = timeout(limit, handshake).await.ok()?.ok()?;
         // rustls refuses a handshake without one. If that ever changes, the
         // connection must not pass for one without TLS.
-        if certificate.is_none() {
-            return;
-        }
-        origin.certificate = certificate;
-        if stream.protocol() == Some(b"h2") {
-            let engine = self.view.current().server().visitor_engine;
-            match engine {
-                VisitorEngine::Hyper => self.http2(stream, &origin, stopping).await,
-                VisitorEngine::PituHttp => self.visitor_http2(stream, &origin, stopping).await,
-            }
-        } else {
-            self.http1(stream, &origin, stopping).await;
-        }
+        Some((stream, certificate?))
     }
 
     /// Finish a handshake with the certificate for the name that the client asks
@@ -100,7 +113,7 @@ impl Gateway {
     }
 
     /// Serve HTTP/2 with hyper. Each request runs in a task of its own.
-    async fn http2(
+    pub(super) async fn http2(
         self: Arc<Self>,
         stream: Box<Records<TcpStream>>,
         origin: &Origin,

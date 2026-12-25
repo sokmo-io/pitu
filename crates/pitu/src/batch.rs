@@ -15,8 +15,13 @@ use std::task::{Context, Poll, ready};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-/// The most that waits to be sent, which is one full TLS record.
-const MOST: usize = 16 * 1024;
+/// One full TLS record.
+const RECORD: usize = 16 * 1024;
+/// The most that waits to be sent, which is what TLS takes at once.
+const MOST: usize = 4 * RECORD;
+/// A visitor keeps up once the socket took this much without a wait. The system takes 128 KiB
+/// before it sends anything, so less than that says nothing about the visitor.
+const KEEPS_UP: usize = 4 * MOST;
 
 /// A socket that gathers bytes until somebody calls [`Batch::poll_send`].
 #[derive(Debug)]
@@ -28,6 +33,8 @@ struct Gathered<S> {
     bytes: Vec<u8>,
     /// How many of `bytes` the socket took.
     sent: usize,
+    /// What the socket took since it last held something up.
+    at_once: usize,
     /// Not everything has left yet, so nothing may be added.
     sending: bool,
     /// The engine has more to write, and waits until the socket has room.
@@ -47,6 +54,7 @@ impl<S> Batch<S> {
             socket,
             bytes: Vec::new(),
             sent: 0,
+            at_once: 0,
             sending: false,
             refused: false,
         })))
@@ -70,12 +78,25 @@ impl<S: AsyncWrite + Unpin> Batch<S> {
 }
 
 impl<S> Gathered<S> {
-    /// Append `part`, for which there is room below [`MOST`].
+    /// How many bytes may wait now.
+    ///
+    /// What the socket has no room for stays in memory until the visitor takes it. So one
+    /// record has to be enough for a visitor who is behind, or who did not show yet that it
+    /// keeps up.
+    fn most(&self) -> usize {
+        if self.at_once < KEEPS_UP {
+            RECORD
+        } else {
+            MOST
+        }
+    }
+
+    /// Append `part`, for which there is room below [`Self::most`].
     fn add(&mut self, part: &[u8]) {
         let size = self.bytes.len() + part.len();
         if size > self.bytes.capacity() {
             // A vector that grows by itself doubles, also to twice of what may wait.
-            let size = size.max(2 * self.bytes.capacity()).min(MOST);
+            let size = size.max(2 * self.bytes.capacity()).min(self.most());
             self.bytes.reserve_exact(size - self.bytes.len());
         }
         self.bytes.extend_from_slice(part);
@@ -85,6 +106,9 @@ impl<S> Gathered<S> {
 impl<S: AsyncWrite + Unpin> Gathered<S> {
     fn poll_send(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         self.sending = true;
+        // Zero again if this has to wait.
+        let before = mem::take(&mut self.at_once);
+        let left = self.bytes.len() - self.sent;
         while self.sent < self.bytes.len() {
             let rest = &self.bytes[self.sent..];
             let taken = ready!(Pin::new(&mut self.socket).poll_write(cx, rest))?;
@@ -99,6 +123,7 @@ impl<S: AsyncWrite + Unpin> Gathered<S> {
         // TLS takes bytes that the socket below it has no room for. More of them
         // would only wait there.
         ready!(Pin::new(&mut self.socket).poll_flush(cx))?;
+        self.at_once = before.saturating_add(left);
         self.sending = false;
         // `poll_send` can find room after the engine did not.
         if mem::take(&mut self.refused) {
@@ -133,14 +158,14 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Batch<S> {
         parts: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let mut gathered = self.gathered();
-        if gathered.sending || gathered.bytes.len() >= MOST {
+        if gathered.sending || gathered.bytes.len() >= gathered.most() {
             let sent = gathered.poll_send(cx);
             gathered.refused = sent.is_pending();
             ready!(sent)?;
         }
-        let before = gathered.bytes.len();
+        let (before, most) = (gathered.bytes.len(), gathered.most());
         for part in parts {
-            let room = MOST - gathered.bytes.len();
+            let room = most - gathered.bytes.len();
             gathered.add(&part[..part.len().min(room)]);
         }
         Poll::Ready(Ok(gathered.bytes.len() - before))
@@ -295,19 +320,44 @@ mod tests {
     async fn no_more_waits_than_one_record() {
         let mut batch = batch(0);
         let large = vec![b'.'; MOST * 2];
-        assert_eq!(write(&mut batch, &large).await, Some(MOST));
+        assert_eq!(write(&mut batch, &large).await, Some(RECORD));
         assert_eq!(write(&mut batch, &large).await, None);
-        assert_eq!(batch.gathered().bytes.len(), MOST);
+        assert_eq!(batch.gathered().bytes.len(), RECORD);
+    }
+
+    #[tokio::test]
+    async fn a_visitor_who_keeps_up_gets_more_at_once_until_the_next_wait() {
+        let mut batch = batch(KEEPS_UP + 1000);
+        let large = vec![b'.'; MOST * 2];
+        for _ in 0..KEEPS_UP / RECORD {
+            assert_eq!(write(&mut batch, &large).await, Some(RECORD));
+            assert!(send(&batch).await);
+        }
+        assert_eq!(write(&mut batch, &large).await, Some(MOST));
+        assert_eq!(batch.gathered().bytes.capacity(), MOST);
+        // The socket has room for a small part of this.
+        assert!(!send(&batch).await);
+        assert_eq!(write(&mut batch, &large).await, None);
+        batch.gathered().socket.room = usize::MAX;
+        // What left before the wait does not count.
+        let mut taken = MOST - 1000;
+        while taken < KEEPS_UP {
+            assert_eq!(write(&mut batch, &large).await, Some(RECORD), "{taken}");
+            assert_eq!(batch.gathered().bytes.capacity(), RECORD);
+            assert!(send(&batch).await);
+            taken += RECORD;
+        }
+        assert_eq!(write(&mut batch, &large).await, Some(MOST));
     }
 
     #[tokio::test]
     async fn no_more_memory_is_taken_than_may_wait() {
         let mut batch = batch(0);
         // Nearly full, and then a little more.
-        let large = vec![b'.'; MOST - 100];
-        assert_eq!(write(&mut batch, &large).await, Some(MOST - 100));
+        let large = vec![b'.'; RECORD - 100];
+        assert_eq!(write(&mut batch, &large).await, Some(RECORD - 100));
         assert_eq!(write(&mut batch, &large).await, Some(100));
-        assert_eq!(batch.gathered().bytes.capacity(), MOST);
+        assert_eq!(batch.gathered().bytes.capacity(), RECORD);
     }
 
     #[tokio::test]

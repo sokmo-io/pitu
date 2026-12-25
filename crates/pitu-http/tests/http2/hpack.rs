@@ -199,6 +199,26 @@ fn a_table_takes_memory_when_it_is_used() {
 }
 
 #[test]
+fn old_dates_do_not_fill_the_table() {
+    let mut encoder = Encoder::default();
+    let mut sizes = Vec::new();
+    for second in 0..100 {
+        let (minute, second) = (second / 60, second % 60);
+        let date = format!("Fri, 25 Dec 2026 10:{minute:02}:{second:02} GMT");
+        let headers = [("cache-control", "no-cache, private"), ("date", &date)];
+        let mut packed = Vec::new();
+        let mut block = encoder.block(&mut packed);
+        for (name, value) in headers {
+            let (name, value) = (name.as_bytes(), value.as_bytes());
+            block.field(name, value, Indexing::of(name, value, false));
+        }
+        sizes.push(encoder.table_size());
+    }
+    // The other header is there, and nothing else.
+    assert_eq!(sizes, [13 + 17 + 32; 100]);
+}
+
+#[test]
 fn the_encoder_tells_every_smaller_size() {
     let written = |encoder: &mut Encoder| {
         let mut packed = Vec::new();
@@ -250,12 +270,11 @@ fn answers_get_smaller_and_secrets_stay_out() {
         }
         sizes.push(packed.len());
     }
-    // One byte for the status and for each of four headers. The other two have an index
+    // One byte for the status and for each of three headers. The other three have an index
     // of two bytes, a length and the value.
-    let length = 2 + 1 + fields::huffman::length(b"1024");
-    let cookie = 2 + 1 + fields::huffman::length(headers[4].1);
-    assert_eq!(sizes[1..], [5 + length + cookie; 2]);
-    assert!(sizes[0] > 2 * sizes[1], "{sizes:?}");
+    let in_full = [1, 3, 4].map(|number| 2 + 1 + fields::huffman::length(headers[number].1));
+    assert_eq!(sizes[1..], [4 + in_full.iter().sum::<usize>(); 2]);
+    assert!(sizes[0] > sizes[1] + 40, "{sizes:?}");
 }
 
 #[test]

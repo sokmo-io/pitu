@@ -42,6 +42,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, tim
 
 use crate::config::{ApplicationClient, Limits, Site, VisitorEngine};
 use crate::cores::Cores;
+use crate::dates;
 use crate::early::Early;
 use crate::forwarding::{Peer, is_websocket, strip_hop_by_hop};
 use crate::limits::{self, MAX_WAITING, Pace};
@@ -380,8 +381,7 @@ impl Gateway {
             certificate: None,
         };
         if secure {
-            // On the heap, so that plain connections do not need that memory.
-            Box::pin(self.secured(stream, origin, stopping)).await;
+            self.secured(stream, origin, stopping).await;
         } else {
             self.http1(stream, &origin, stopping).await;
         }
@@ -396,9 +396,10 @@ impl Gateway {
         stopping: watch::Receiver<bool>,
     ) {
         let engine = self.view.current().server().visitor_engine;
+        // Each on the heap, or every connection would keep room for the largest engine.
         match engine {
-            VisitorEngine::Hyper => self.hyper(stream, origin, stopping).await,
-            VisitorEngine::PituHttp => self.visitor(stream, origin, stopping).await,
+            VisitorEngine::Hyper => Box::pin(self.hyper(stream, origin, stopping)).await,
+            VisitorEngine::PituHttp => Box::pin(self.visitor(stream, origin, stopping)).await,
         }
     }
 
@@ -508,12 +509,15 @@ impl Gateway {
         }
     }
 
-    async fn answer(
+    /// Answer one request.
+    ///
+    /// It is taken apart before the future begins, which would keep it twice otherwise.
+    fn answer(
         self: &Arc<Self>,
         request: Request<Arriving>,
         facts: Facts<'_>,
         watch: Arc<Watch>,
-    ) -> Response<Reply> {
+    ) -> impl Future<Output = Response<Reply>> {
         let Facts {
             peer,
             many,
@@ -521,98 +525,102 @@ impl Gateway {
             agreed,
             uploading,
         } = facts;
-        let revision = self.view.current();
-        let server = revision.server();
-        watch.asked(!request.body().is_end_stream(), server);
-        let mut place = self.load.requests.take(amount(server.connections()));
-        let mut transfer = None;
-        let mut is_refusal = true;
-        // Bounds an answer of Pitu itself that the client does not read.
-        let mut stream_idle = seconds(server.idle_seconds);
-        let mut lease = None;
-
         let (mut parts, body) = request.into_parts();
-        let own = server.application_client == ApplicationClient::PituHttp;
-        // Without a body, because what follows belongs to the WebSocket.
-        let agreed = agreed.filter(|_| own && body.is_end_stream() && is_websocket(&parts));
-        let mut response = if place.is_none() {
-            refuse(StatusCode::SERVICE_UNAVAILABLE)
-        } else {
-            let certificates = revision.certificates();
-            let https = Https {
-                // Only a plain request can be sent there.
-                port: match peer.names {
-                    None => redirect_port(&server.https, &self.https),
-                    Some(_) => None,
-                },
-                covers: &|host| certificates.find(host).is_some(),
-                challenges: self.view.live().challenges(),
-            };
-            match proxy::decide(&revision, https, &mut parts, &peer) {
-                Ok(Action::Challenge(answer)) => {
-                    let mut response = status(StatusCode::OK);
-                    let answer = Bytes::copy_from_slice(answer.as_bytes());
-                    *response.body_mut() = Answer::Text(Full::from(answer));
-                    response
-                }
-                Ok(Action::Redirect(location)) => {
-                    let mut response = status(StatusCode::PERMANENT_REDIRECT);
-                    response.headers_mut().insert(header::LOCATION, location);
-                    response
-                }
-                Ok(Action::Proxy(site)) => {
-                    let request = Request::from_parts(parts, body);
-                    let shared = Arc::new(Transfer::new(place.take()));
-                    transfer = Some(Arc::clone(&shared));
-                    let request = upload(request, site, &watch, shared, uploading);
-                    let forwarded = if own {
-                        let mut settings = pitu_http::Settings {
-                            // hyper remembers header values for as long as a connection
-                            // over HTTP/2 is open, and each would keep a whole buffer.
-                            separate_values: many && !tells_room,
-                            ..Default::default()
-                        };
-                        if tells_room {
-                            settings.part_bytes = FIRST_PART;
-                        }
-                        self.exchange(request, site, many, settings, agreed, &watch)
-                            .await
-                    } else {
-                        let forwarded = self.forward(request, site, many, &watch).await;
-                        forwarded.map(|(response, used)| {
-                            lease = Some(used);
-                            response.map(Answer::Incoming)
-                        })
-                    };
-                    match forwarded {
-                        Ok(response) => {
-                            stream_idle = seconds(site.limits.stream_idle_seconds);
-                            is_refusal = false;
-                            response
-                        }
-                        Err(failure) => failure.response(),
+        async move {
+            let revision = self.view.current();
+            let server = revision.server();
+            watch.asked(!body.is_end_stream(), server);
+            let mut place = self.load.requests.take(amount(server.connections()));
+            let mut transfer = None;
+            let mut is_refusal = true;
+            // Bounds an answer of Pitu itself that the client does not read.
+            let mut stream_idle = seconds(server.idle_seconds);
+            let mut lease = None;
+
+            let own = server.application_client == ApplicationClient::PituHttp;
+            // Without a body, because what follows belongs to the WebSocket.
+            let agreed = agreed.filter(|_| own && body.is_end_stream() && is_websocket(&parts));
+            let mut response = if place.is_none() {
+                refuse(StatusCode::SERVICE_UNAVAILABLE)
+            } else {
+                let certificates = revision.certificates();
+                let https = Https {
+                    // Only a plain request can be sent there.
+                    port: match peer.names {
+                        None => redirect_port(&server.https, &self.https),
+                        Some(_) => None,
+                    },
+                    covers: &|host| certificates.find(host).is_some(),
+                    challenges: self.view.live().challenges(),
+                };
+                match proxy::decide(&revision, https, &mut parts, &peer) {
+                    Ok(Action::Challenge(answer)) => {
+                        let mut response = status(StatusCode::OK);
+                        let answer = Bytes::copy_from_slice(answer.as_bytes());
+                        *response.body_mut() = Answer::Text(Full::from(answer));
+                        response
                     }
+                    Ok(Action::Redirect(location)) => {
+                        let mut response = status(StatusCode::PERMANENT_REDIRECT);
+                        response.headers_mut().insert(header::LOCATION, location);
+                        response
+                    }
+                    Ok(Action::Proxy(site)) => {
+                        let request = Request::from_parts(parts, body);
+                        let shared = Arc::new(Transfer::new(place.take()));
+                        transfer = Some(Arc::clone(&shared));
+                        let request = upload(request, site, &watch, shared, uploading);
+                        let forwarded = if own {
+                            let mut settings = pitu_http::Settings {
+                                // hyper remembers header values for as long as a connection
+                                // over HTTP/2 is open, and each would keep a whole buffer.
+                                separate_values: many && !tells_room,
+                                ..Default::default()
+                            };
+                            if tells_room {
+                                settings.part_bytes = FIRST_PART;
+                            }
+                            self.exchange(request, site, many, settings, agreed, &watch)
+                                .await
+                        } else {
+                            // On the heap, or every request would keep room for this client.
+                            let forwarded =
+                                Box::pin(self.forward(request, site, many, &watch)).await;
+                            forwarded.map(|(response, used)| {
+                                lease = Some(Box::new(used));
+                                response.map(Answer::Incoming)
+                            })
+                        };
+                        match forwarded {
+                            Ok(response) => {
+                                stream_idle = seconds(site.limits.stream_idle_seconds);
+                                is_refusal = false;
+                                response
+                            }
+                            Err(failure) => failure.response(),
+                        }
+                    }
+                    Err(refusal) => refuse(refusal.status()),
                 }
-                Err(refusal) => refuse(refusal.status()),
+            };
+            if many {
+                // Only this request was refused, and not the connection.
+                response.headers_mut().remove(header::CONNECTION);
             }
-        };
-        if many {
-            // Only this request was refused, and not the connection.
-            response.headers_mut().remove(header::CONNECTION);
+            watch.answering(stream_idle);
+            // An answer of Pitu itself has its place in the same way.
+            let own = place.map(|place| Arc::new(Transfer::new(Some(place))));
+            dated(response.map(|body| Reply {
+                body,
+                complete: false,
+                under_way: false,
+                error: None,
+                lease,
+                watch,
+                is_refusal,
+                transfer: transfer.or(own),
+            }))
         }
-        watch.answering(stream_idle);
-        // An answer of Pitu itself has its place in the same way.
-        let own = place.map(|place| Arc::new(Transfer::new(Some(place))));
-        response.map(|body| Reply {
-            body,
-            complete: false,
-            under_way: false,
-            error: None,
-            lease,
-            watch,
-            is_refusal,
-            transfer: transfer.or(own),
-        })
     }
 
     /// Send a request to the application of a site with hyper, and wait for the
@@ -815,6 +823,13 @@ enum End {
     Served,
     /// The client left or was too slow.
     Cut,
+}
+
+/// Add the date, unless the application did. See RFC 9110, section 6.6.1.
+fn dated(mut response: Response<Reply>) -> Response<Reply> {
+    let date = response.headers_mut().entry(header::DATE);
+    date.or_insert_with(dates::now);
+    response
 }
 
 /// Prepare a request for the application of a site.
@@ -1333,7 +1348,8 @@ struct Reply {
     /// Why the body ends too early. The engine hears it one turn later, because it
     /// throws away what it did not write until then.
     error: Option<BoxError>,
-    lease: Option<Lease>,
+    /// Of the client that hyper is. On the heap, or every answer would have room for it.
+    lease: Option<Box<Lease>>,
     watch: Arc<Watch>,
     /// Pitu answers the request itself, and no application.
     is_refusal: bool,
@@ -1481,6 +1497,59 @@ mod tests {
         let (accepted, _) = listener.accept().await.unwrap();
         let limit = socket2::SockRef::from(&accepted).tcp_notsent_lowat();
         assert_eq!(limit.unwrap(), UNSENT);
+    }
+
+    /// The size of the future that a function returns. Nothing runs.
+    fn size<F: Future>(_: impl FnOnce() -> F) -> usize {
+        size_of::<F>()
+    }
+
+    /// Stands for an argument of such a function.
+    fn some<T>() -> T {
+        unreachable!("nobody calls the function")
+    }
+
+    /// Thousands of quiet connections keep these, so each limit is just above what it needs.
+    #[test]
+    fn connections_and_requests_keep_little_room() {
+        type Secure = Box<crate::records::Records<TcpStream>>;
+        for (name, size, most) in [
+            // What all of them have, whatever serves them.
+            (
+                "connection",
+                size(|| Gateway::connection(some(), some(), some())),
+                384,
+            ),
+            // One of these comes on top.
+            (
+                "HTTP/2",
+                size(|| Gateway::visitor_http2::<Secure>(some(), some(), some(), some())),
+                1_280,
+            ),
+            (
+                "HTTP/2 with hyper",
+                size(|| Gateway::http2(some(), some(), some(), some())),
+                2_048,
+            ),
+            (
+                "HTTP/1.1",
+                size(|| Gateway::visitor::<Secure>(some(), some(), some(), some())),
+                1_280,
+            ),
+            (
+                "HTTP/1.1 with hyper",
+                size(|| Gateway::hyper::<Secure>(some(), some(), some(), some())),
+                640,
+            ),
+            // And this for each request that waits for the application.
+            (
+                "request",
+                size(|| Gateway::answer(some(), some(), some(), some())),
+                1_024,
+            ),
+        ] {
+            assert!(size <= most, "{name}: {size} bytes");
+        }
     }
 
     /// A client that sends `size` bytes every `pause`, on schedule.

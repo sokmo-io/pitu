@@ -11,7 +11,7 @@ use std::pin::{Pin, pin};
 use std::sync::{Arc, PoisonError};
 use std::task::{Context, Poll};
 
-use http::{Request, Response, StatusCode, header};
+use http::{Request, Response, StatusCode};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::ext::ReasonPhrase;
 use pitu_http::answer::Reason;
@@ -184,11 +184,5 @@ fn finish(mut response: Response<Reply>) -> Response<Reply> {
             response.extensions_mut().insert(Reason::new(reason));
         }
     }
-    dated(response)
-}
-
-fn dated(mut response: Response<Reply>) -> Response<Reply> {
-    let date = response.headers_mut().entry(header::DATE);
-    date.or_insert_with(dates::now);
     response
 }

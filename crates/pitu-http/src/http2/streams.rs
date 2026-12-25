@@ -162,6 +162,11 @@ impl<W> Streams<W> {
     ) -> &mut Stream<W> {
         let slot = self.slots.trailing_ones();
         self.slots |= 1 << slot;
+        if self.open.is_empty() {
+            // Most connections have one request at a time, and a list begins with room for
+            // four by itself.
+            self.open.reserve_exact(1);
+        }
         self.open.push(Stream {
             id,
             slot: slot as usize,
@@ -411,6 +416,18 @@ mod tests {
         assert_eq!(streams.sending.room(), USUAL_WINDOW as usize);
         streams.grow(5, 1).unwrap();
         assert_eq!(broken(streams.resize(most)), Err((0, Rule::Overflow)));
+    }
+
+    #[test]
+    fn one_request_at_a_time_needs_room_for_one() {
+        let mut streams = Streams::new();
+        for id in [1, 3, 5] {
+            streams.headers(id, true).unwrap();
+            streams.open(id, None, false, ());
+            assert_eq!(streams.memory(), size_of::<Stream<()>>());
+            streams.close(0);
+            assert_eq!(streams.memory(), 0);
+        }
     }
 
     #[test]

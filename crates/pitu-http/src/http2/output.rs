@@ -13,6 +13,9 @@ use super::frame::write;
 pub(super) const RECORD: usize = 16 * 1024;
 /// A batch with this many bytes is full.
 pub(super) const BATCH: usize = 4 * RECORD;
+/// A visitor keeps up once the socket took this much without a wait. The system takes 128 KiB
+/// before it sends anything, so less than that says nothing about the visitor.
+const KEEPS_UP: usize = 4 * BATCH;
 
 thread_local! {
     /// A core fills one batch at a time.
@@ -27,6 +30,8 @@ pub(super) struct Output {
     rest: Vec<u8>,
     written: usize,
     is_unflushed: bool,
+    /// What the socket took since it last held something up.
+    at_once: usize,
     /// By how much frames that did not leave yet open the window of the connection.
     untold: u32,
     /// The bytes up to the end of the last of those frames.
@@ -37,6 +42,19 @@ impl Output {
     /// The socket holds up what was given to it.
     pub(super) fn is_blocked(&self) -> bool {
         !self.rest.is_empty() || self.is_unflushed
+    }
+
+    /// How many bytes make a batch full.
+    ///
+    /// What the socket has no room for stays in memory until the visitor takes it. So one
+    /// record has to be enough for a visitor who is behind, or who did not show yet that it
+    /// keeps up. The others get more with each system call.
+    pub(super) fn most(&self) -> usize {
+        if self.at_once < KEEPS_UP {
+            RECORD
+        } else {
+            BATCH
+        }
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -106,6 +124,8 @@ impl Output {
         taken: &mut usize,
     ) -> Poll<io::Result<()>> {
         let mut written = 0;
+        // Zero again if this one has to wait.
+        let before = std::mem::take(&mut self.at_once);
         let sent = poll_write(io, cx, &batch, &mut written);
         *taken += written;
         self.is_unflushed = written > 0;
@@ -118,7 +138,9 @@ impl Output {
         batch.shrink_to(2 * BATCH);
         let _ = ROOM.try_with(|room| room.set(batch));
         ready!(sent)?;
-        self.poll_flush(io, cx)
+        ready!(self.poll_flush(io, cx))?;
+        self.at_once = before.saturating_add(written);
+        Poll::Ready(Ok(()))
     }
 
     /// TLS takes bytes that the socket below it has no room for. More of them would

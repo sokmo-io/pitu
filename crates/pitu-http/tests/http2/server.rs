@@ -313,6 +313,12 @@ impl Server {
         self.wire.borrow_mut().layer = Some(message.to_vec());
     }
 
+    /// The bytes that wait in that layer.
+    #[allow(dead_code, reason = "not every user of this file needs it")]
+    pub fn in_layer(&self) -> usize {
+        self.wire.borrow().layer.as_ref().map_or(0, Vec::len)
+    }
+
     /// A request in one block.
     pub fn request(&mut self, stream: u32, method: &str, path: &str, more: &[(&str, &str)]) {
         let bytes = self.head(stream, method, path, more, method == "GET");
