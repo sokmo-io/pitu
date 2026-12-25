@@ -166,6 +166,7 @@ struct Requests {
     halfway: Option<Instant>,
     /// That began, and `header` is still the limit of something earlier.
     new_head: bool,
+    /// Requests without an end of their answer, and uploads that somebody passes on.
     open: usize,
     /// The last time a request ended, or a client that was behind took some
     /// bytes.
@@ -242,12 +243,17 @@ impl Requests {
         self.open += 1;
     }
 
-    /// A request ended. `stream` is its limit on time without a byte, or zero
-    /// if it had no response.
-    fn ended(&mut self, now: Instant, complete: bool, stream: Duration) {
+    /// A request or its upload is over.
+    fn closed(&mut self, now: Instant) {
         self.open = self.open.saturating_sub(1);
         self.new_quiet = self.open == 0;
         self.since = now;
+    }
+
+    /// A request ended. `stream` is its limit on time without a byte, or zero
+    /// if it had no response.
+    fn ended(&mut self, now: Instant, complete: bool, stream: Duration) {
+        self.closed(now);
         if !stream.is_zero() {
             self.stream = stream;
         }
@@ -352,6 +358,22 @@ impl Streams {
             watch,
         }
     }
+
+    /// Keep the connection in use until the result is dropped, because an upload can go
+    /// on after the answer.
+    pub fn upload(self: &Arc<Self>) -> Uploading {
+        self.requests().opened();
+        Uploading(Arc::clone(self))
+    }
+
+    /// Let the task of the connection ask for the deadline again.
+    fn wake(&self) {
+        let waker = &self.waker;
+        let waker = waker.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
 }
 
 impl Observe for Streams {
@@ -395,16 +417,26 @@ impl Drop for Open {
         let mut requests = self.streams.requests();
         requests.ended(Instant::now(), complete, stream);
         drop(requests);
-        let waker = &self.streams.waker;
-        let waker = waker.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(waker) = waker {
-            waker.wake();
-        }
+        self.streams.wake();
+    }
+}
+
+/// One upload that somebody passes on.
+#[derive(Debug)]
+pub struct Uploading(Arc<Streams>);
+
+impl Drop for Uploading {
+    fn drop(&mut self) {
+        self.0.requests().closed(Instant::now());
+        self.0.wake();
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::Wake;
+
     use super::*;
 
     const SECOND: Duration = Duration::from_secs(1);
@@ -621,6 +653,25 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_connection_hears_of_the_end_of_an_upload() {
+        struct Heard(AtomicBool);
+        impl Wake for Heard {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let streams = Arc::new(Streams::new(&Server::default()));
+        let heard = Arc::new(Heard(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&heard));
+        let uploading = streams.upload();
+        let deadline = || streams.deadline(&Context::from_waker(&waker), || SECOND, || SECOND);
+        assert_eq!(deadline(), None);
+        drop(uploading);
+        assert!(heard.0.load(Ordering::Relaxed));
+        assert!(deadline().is_some());
+    }
+
     /// One thing that happens to a connection.
     #[derive(Debug, Clone, Copy)]
     enum Event {
@@ -631,9 +682,10 @@ mod tests {
         Opened,
         Answered,
         Cancelled,
+        Uploaded,
         Leave,
     }
-    use Event::{Answered, Blocked, Cancelled, Halfway, Leave, Opened, Sent, Whole};
+    use Event::{Answered, Blocked, Cancelled, Halfway, Leave, Opened, Sent, Uploaded, Whole};
 
     fn apply(requests: &mut Requests, event: Event, now: Instant) {
         match event {
@@ -645,6 +697,7 @@ mod tests {
             Opened => requests.opened(),
             Answered => requests.ended(now, true, STREAM),
             Cancelled => requests.ended(now, false, STREAM),
+            Uploaded => requests.closed(now),
             Leave => requests.leaving = requests.leaving.or(Some(now)),
         }
     }
@@ -671,6 +724,10 @@ mod tests {
             (vec![Opened, Halfway], None),
             (vec![Opened, Halfway, Answered], Some(2 + 10)),
             (vec![Opened, Cancelled], Some(2 + 60)),
+            // An upload goes on after its answer.
+            (vec![Opened, Opened, Answered, Whole], None),
+            (vec![Opened, Opened, Answered, Uploaded], Some(4 + 60)),
+            (vec![Opened, Opened, Uploaded, Answered], Some(4 + 60)),
             (vec![Opened, Answered, Sent], Some(2 + 60)),
             (vec![Opened, Answered, Blocked], Some(2 + 100)),
             (vec![Opened, Answered, Blocked, Sent], Some(4 + 60)),

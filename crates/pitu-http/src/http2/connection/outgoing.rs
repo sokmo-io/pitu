@@ -114,6 +114,9 @@ where
                 stream.quiet.moved(now);
                 let body = head.body.take();
                 stream.work.answer = body.map_or(Answer::Done, Answer::Body);
+                if matches!(stream.work.answer, Answer::Done) {
+                    stream.quiet.end();
+                }
                 // The visitor does not expect the word any more.
                 stream.work.word = Word::Done;
             }
@@ -164,6 +167,7 @@ where
                 stream.quiet.moved(now);
                 if is_end {
                     stream.work.answer = Answer::Done;
+                    stream.quiet.end();
                 }
                 self.streams.sending.take(length);
                 self.window.moved(part, now);

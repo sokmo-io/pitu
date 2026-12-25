@@ -144,6 +144,9 @@ pub fn passes(failure: ErrorKind) -> bool {
     )
 }
 
+/// The shortest time between two looks at an upload that goes on after its answer.
+const LEAST_LOOK: Duration = Duration::from_secs(1);
+
 /// What a client connection is doing, and since when.
 #[derive(Debug)]
 pub struct Activity {
@@ -154,6 +157,10 @@ pub struct Activity {
     last: Last,
     /// Part of the current request body has not arrived.
     body_open: bool,
+    /// Somebody passes that body on, and it has limits of its own.
+    uploading: bool,
+    /// The number of the current request. An upload can end when another one is there.
+    request: u32,
     next: Next,
     /// The client does not take the bytes that are ready for it.
     blocked: bool,
@@ -178,6 +185,8 @@ enum Phase {
     Asked,
     /// A response body is open.
     Answering,
+    /// The response is over, and its request body still passes.
+    Uploading,
     /// Pitu reads and ignores what the client still sends.
     Lingering,
 }
@@ -206,6 +215,8 @@ impl Activity {
                 complete: false,
             },
             body_open: false,
+            uploading: false,
+            request: 0,
             next: Next::Missing,
             blocked: false,
         };
@@ -233,8 +244,15 @@ impl Activity {
     }
 
     /// When to close the connection, if nothing happens before that.
-    pub fn deadline(&self) -> Option<Instant> {
+    pub fn deadline(&self, now: impl FnOnce() -> Instant) -> Option<Instant> {
         let limit = match self.phase {
+            // Never reached, because it moves with each look. The body can end in another
+            // task, and nobody tells the connection. So it looks again before any of the
+            // limits that follow could be over.
+            Phase::Uploading => {
+                let next = self.header.min(self.idle).min(self.last.stream);
+                return Some(now() + next.max(LEAST_LOOK));
+            }
             Phase::Idle if self.blocked => self.last.stream,
             Phase::Idle => self.idle,
             Phase::Head => self.header,
@@ -261,7 +279,7 @@ impl Activity {
             }
             // The limit counts from the first byte, so more bytes buy no time.
             Phase::Head | Phase::Lingering => {}
-            Phase::Asked | Phase::Answering => {
+            Phase::Asked | Phase::Answering | Phase::Uploading => {
                 if !self.body_open && self.next == Next::Missing {
                     self.next = Next::New;
                 }
@@ -289,14 +307,45 @@ impl Activity {
     pub fn asked(&mut self, now: Instant, has_body: bool, server: &Server) {
         self.configure(server);
         self.body_open = has_body;
+        self.uploading = false;
+        self.request = self.request.wrapping_add(1);
         self.next = Next::Missing;
         self.last.complete = false;
         self.enter(Phase::Asked, now);
     }
 
-    /// The whole request body arrived.
-    pub fn body_ended(&mut self) {
-        self.body_open = false;
+    /// Somebody passes the request body on, until [`body_ended`](Self::body_ended) or
+    /// [`upload_ended`](Self::upload_ended). Returns the number of the request.
+    pub fn upload_began(&mut self) -> u32 {
+        self.uploading = true;
+        self.request
+    }
+
+    /// The whole body of the current request arrived.
+    pub fn body_ended(&mut self, now: impl FnOnce() -> Instant) {
+        self.upload_ended(self.request, true, now);
+    }
+
+    /// Nobody passes the body of a `request` on any more, and `is_whole` tells whether
+    /// all of it arrived. That says nothing about the next request.
+    pub fn upload_ended(&mut self, request: u32, is_whole: bool, now: impl FnOnce() -> Instant) {
+        if request != self.request {
+            return;
+        }
+        self.body_open &= !is_whole;
+        self.uploading = false;
+        if self.phase == Phase::Uploading {
+            self.enter(self.after(), now());
+        }
+    }
+
+    /// What follows a request that is over.
+    fn after(&self) -> Phase {
+        match self.next {
+            _ if self.uploading => Phase::Uploading,
+            Next::Missing => Phase::Idle,
+            Next::New | Next::Limited => Phase::Head,
+        }
     }
 
     /// A response starts, with its limit on time without a byte.
@@ -308,11 +357,7 @@ impl Activity {
     /// The response ended, and is `complete` unless something broke it off.
     pub fn answered(&mut self, now: Instant, complete: bool) {
         self.last.complete = complete;
-        let phase = match self.next {
-            Next::Missing => Phase::Idle,
-            Next::New | Next::Limited => Phase::Head,
-        };
-        self.enter(phase, now);
+        self.enter(self.after(), now);
     }
 
     /// Whether the last response was complete, and its limit on time without a
@@ -393,7 +438,7 @@ mod tests {
         activity.answered(now, true);
         // The rest of the body can still arrive.
         assert_eq!(activity.rest(), None);
-        activity.body_ended();
+        activity.body_ended(|| now);
         assert_eq!(activity.rest(), Some(now + REST));
         // The client did not take the whole answer yet.
         activity.blocked();
@@ -493,13 +538,20 @@ mod tests {
         Received,
         Sent,
         Blocked,
-        Asked { body: bool },
+        Asked {
+            body: bool,
+        },
+        UploadBegan,
+        UploadEnded,
+        /// The same of the request before.
+        LateEnd,
         BodyEnded,
         Answering,
         Answered,
         Closing,
     }
     use Event::{Answered, Answering, Asked, Blocked, BodyEnded, Closing, Received, Sent};
+    use Event::{LateEnd, UploadBegan, UploadEnded};
 
     const STREAM: Duration = Duration::from_secs(100);
 
@@ -509,7 +561,10 @@ mod tests {
             Sent => activity.sent(now),
             Blocked => activity.blocked(),
             Asked { body } => activity.asked(now, body, &Server::default()),
-            BodyEnded => activity.body_ended(),
+            UploadBegan => drop(activity.upload_began()),
+            UploadEnded => activity.upload_ended(activity.request, false, || now),
+            LateEnd => activity.upload_ended(activity.request.wrapping_sub(1), true, || now),
+            BodyEnded => activity.body_ended(|| now),
             Answering => activity.answering(now, STREAM),
             Answered => activity.answered(now, true),
             Closing => drop(activity.closing(now)),
@@ -535,18 +590,27 @@ mod tests {
                 }
                 activity.limit_head(never);
             }
-            assert_eq!(activity.deadline(), Some(now + SECOND * 3), "{before:?}");
+            assert_eq!(
+                activity.deadline(|| now),
+                Some(now + SECOND * 3),
+                "{before:?}"
+            );
             // The one behind it is another.
             apply(&mut activity, get, now);
             apply(&mut activity, Received, now);
             activity.limit_head(|| SECOND * 4);
             apply(&mut activity, Answered, now);
-            assert_eq!(activity.deadline(), Some(now + SECOND * 4), "{before:?}");
+            assert_eq!(
+                activity.deadline(|| now),
+                Some(now + SECOND * 4),
+                "{before:?}"
+            );
         }
     }
 
     /// Seconds from the start to the deadline, for events a second apart.
     #[tokio::test]
+    #[expect(clippy::too_many_lines, reason = "one table")]
     async fn every_phase_has_its_own_deadline() {
         let get = Asked { body: false };
         let post = Asked { body: true };
@@ -580,6 +644,94 @@ mod tests {
                 vec![Received, post, BodyEnded, Received, Answering, Answered],
                 Some(6 + 10),
             ),
+            // A body that goes on after the answer. The connection only looks again.
+            (
+                vec![Received, post, UploadBegan, Answering, Answered],
+                Some(5 + 10),
+            ),
+            (
+                vec![Received, post, UploadBegan, Answering, Answered, Received],
+                Some(6 + 10),
+            ),
+            // It is a quiet one from the end of the body, however that comes.
+            (
+                vec![Received, post, UploadBegan, Answering, Answered, BodyEnded],
+                Some(6 + 60),
+            ),
+            (
+                vec![
+                    Received,
+                    post,
+                    UploadBegan,
+                    Answering,
+                    Answered,
+                    UploadEnded,
+                ],
+                Some(6 + 60),
+            ),
+            (
+                vec![
+                    Received,
+                    post,
+                    UploadBegan,
+                    UploadEnded,
+                    Answering,
+                    Answered,
+                ],
+                Some(6 + 60),
+            ),
+            // Nobody said that the bytes with the end of the body were a head already.
+            (
+                vec![
+                    Received,
+                    post,
+                    UploadBegan,
+                    Answering,
+                    Answered,
+                    Received,
+                    UploadEnded,
+                ],
+                Some(7 + 60),
+            ),
+            (
+                vec![
+                    Received,
+                    post,
+                    UploadBegan,
+                    Answering,
+                    Answered,
+                    Received,
+                    UploadEnded,
+                    Received,
+                ],
+                Some(8 + 10),
+            ),
+            // The end of another one changes nothing.
+            (
+                vec![Received, post, UploadBegan, LateEnd, Answering, Answered],
+                Some(6 + 10),
+            ),
+            (
+                vec![Received, post, LateEnd, Received, Answering, Answered],
+                Some(6 + 60),
+            ),
+            // The next head has its time from its first byte. Neither more bytes nor the
+            // end of the upload in another task give it more.
+            (
+                vec![
+                    Received,
+                    post,
+                    UploadBegan,
+                    Answering,
+                    Answered,
+                    BodyEnded,
+                    Received,
+                    UploadEnded,
+                    Received,
+                    BodyEnded,
+                ],
+                Some(7 + 10),
+            ),
             (vec![Received, Closing, Received, Received], Some(2 + 5)),
         ] {
             let start = Instant::now();
@@ -589,19 +741,22 @@ mod tests {
                 now += SECOND;
                 apply(&mut activity, event, now);
             }
-            let deadline = activity.deadline().map(|at| (at - start).as_secs());
+            let deadline = activity.deadline(|| now).map(|at| (at - start).as_secs());
             assert_eq!(deadline, expected, "{events:?}");
         }
     }
 
     #[tokio::test]
     async fn no_order_of_events_leaves_a_connection_without_a_limit() {
-        const EVENTS: [Event; 9] = [
+        const EVENTS: [Event; 12] = [
             Received,
             Sent,
             Blocked,
             Asked { body: false },
             Asked { body: true },
+            UploadBegan,
+            UploadEnded,
+            LateEnd,
             BodyEnded,
             Answering,
             Answered,
@@ -616,8 +771,10 @@ mod tests {
                 rest /= EVENTS.len();
             }
             let asked = activity.phase == Phase::Asked;
-            assert_eq!(activity.deadline().is_none(), asked);
-            assert!(activity.deadline() <= Some(start + STREAM));
+            assert_eq!(activity.deadline(|| start).is_none(), asked);
+            assert!(activity.deadline(|| start) <= Some(start + STREAM));
+            // Only an upload that somebody passes on puts the limits off.
+            assert!(activity.phase != Phase::Uploading || activity.uploading);
         }
     }
 

@@ -83,6 +83,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A request counts for `max_connections` until its upload is over too, also when the application answers early, and a WebSocket counts until it ends. An application that has answered must take some more of the upload within `response_seconds`, and a client that sends the rest slowly is no longer cut off by the limits of the application ([#154](https://github.com/sokmo-io/pitu/issues/154)).
 - A request that Pitu forwards always states the length of its body, or sends it in chunks, whatever its method is.
 - With `visitor_engine = "pitu-http"`, the end of a chunk always leaves before the next chunk, also when a visitor over HTTP/1.1 takes the answer slowly.
+- An upload that goes on after the answer is no longer ended by the limits for a connection without a request: `header_seconds` over HTTP/1.1, and `idle_seconds` over HTTP/2. With `visitor_engine = "pitu-http"`, `stream_idle_seconds` does not end it over HTTP/2 either. A client that sends the rest too slowly is still cut off ([#157](https://github.com/sokmo-io/pitu/issues/157)).
 - Fewer orders for certificates ([#129](https://github.com/sokmo-io/pitu/issues/129)). A restart goes on with the open order, remembers refused names, and finds a certificate that is in use already. A reload stops the order of a site or an issuer that is gone. A refused name puts off no renewal, and a `status.json` that cannot be written stops no order.
 
 ### Docs

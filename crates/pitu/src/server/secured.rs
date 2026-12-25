@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
 use http::Request;
+use hyper::body::Body;
 use hyper::rt::Executor;
 use hyper::server::conn::http2;
 use hyper::service::service_fn;
@@ -110,6 +111,8 @@ impl Gateway {
         let service = service_fn(|request| {
             let gateway = Arc::clone(&self);
             let origin = origin.clone();
+            let has_body = !Body::is_end_stream(Request::body(&request));
+            let uploading = has_body.then(|| streams.upload());
             async move {
                 let watch = REQUEST.with(Arc::clone);
                 let facts = Facts {
@@ -117,6 +120,7 @@ impl Gateway {
                     many: true,
                     tells_room: false,
                     agreed: None,
+                    uploading,
                 };
                 let request = Request::map(request, Arriving::Hyper);
                 Ok::<_, Infallible>(gateway.answer(request, facts, watch).await)

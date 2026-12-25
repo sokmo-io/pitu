@@ -48,7 +48,7 @@ use crate::live::{Live, View};
 use crate::load::{Load, Taken};
 use crate::pool::Pool;
 use crate::proxy::{self, Action, Https, upstream};
-use crate::streams;
+use crate::streams::{self, Uploading};
 use crate::tls::Certificate;
 use crate::watch::{Alarm, Moment, Observe, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
@@ -228,6 +228,8 @@ struct Facts<'a> {
     tells_room: bool,
     /// For the socket to an application, if the connection can become a WebSocket.
     agreed: Option<&'a Agreed>,
+    /// Keeps the connection in use for as long as the upload goes on.
+    uploading: Option<Uploading>,
 }
 
 /// Wait for a connection on any listener. `next` moves on with every
@@ -353,6 +355,7 @@ impl Gateway {
                     many: false,
                     tells_room: false,
                     agreed: Some(agreed),
+                    uploading: None,
                 };
                 let request = Request::map(request, Arriving::Hyper);
                 Ok::<_, Infallible>(gateway.answer(request, facts, watch).await)
@@ -445,6 +448,7 @@ impl Gateway {
             many,
             tells_room,
             agreed,
+            uploading,
         } = facts;
         let revision = self.view.current();
         let server = revision.server();
@@ -488,7 +492,7 @@ impl Gateway {
                     let request = Request::from_parts(parts, body);
                     let shared = Arc::new(Transfer::new(place.take()));
                     transfer = Some(Arc::clone(&shared));
-                    let request = upload(request, site, &watch, shared);
+                    let request = upload(request, site, &watch, shared, uploading);
                     let forwarded = if own {
                         let mut settings = pitu_http::Settings {
                             // hyper remembers header values for as long as a connection
@@ -692,6 +696,7 @@ fn upload(
     site: &Site,
     watch: &Arc<Watch>,
     transfer: Arc<Transfer>,
+    uploading: Option<Uploading>,
 ) -> Request<Upload<Arriving>> {
     // The target of most requests is a path already.
     if request.uri().authority().is_some() || request.uri().scheme().is_some() {
@@ -711,6 +716,8 @@ fn upload(
             .headers_mut()
             .insert(header::CONTENT_LENGTH, nothing);
     }
+    let is_open = !request.body().is_end_stream();
+    let open = is_open.then(|| watch.upload_began());
     request.map(|body| Upload {
         body,
         left: site.limits.body_bytes(),
@@ -718,6 +725,8 @@ fn upload(
         alarm: Alarm::default(),
         transfer,
         watch: Arc::clone(watch),
+        open,
+        _uploading: uploading,
     })
 }
 
@@ -944,9 +953,19 @@ struct Upload<B> {
     alarm: Alarm,
     transfer: Arc<Transfer>,
     watch: Arc<Watch>,
+    /// The number of the request, until the end of the body arrives.
+    open: Option<u32>,
+    _uploading: Option<Uploading>,
 }
 
 impl<B> Upload<B> {
+    /// The whole body arrived.
+    fn end(&mut self) {
+        if let Some(request) = self.open.take() {
+            self.watch.upload_ended(request, true);
+        }
+    }
+
     fn cut(&self, reason: Cut) -> BoxError {
         let _ = self.transfer.cut.set(reason);
         format!("the request body was cut off: {reason:?}").into()
@@ -982,7 +1001,7 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
             Some(Err(_)) => return Poll::Ready(Some(Err(this.cut(Cut::Unreadable)))),
             None => {
                 // The end of a chunked body comes after its last part.
-                this.watch.body_ended();
+                this.end();
                 return Poll::Ready(None);
             }
         };
@@ -998,7 +1017,7 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
         this.transfer.moved();
         this.watch.body_received();
         if this.body.is_end_stream() {
-            this.watch.body_ended();
+            this.end();
         }
         Poll::Ready(Some(Ok(frame)))
     }
@@ -1014,6 +1033,9 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
 
 impl<B> Drop for Upload<B> {
     fn drop(&mut self) {
+        if let Some(request) = self.open {
+            self.watch.upload_ended(request, false);
+        }
         self.transfer.finish();
     }
 }
@@ -1348,6 +1370,8 @@ mod tests {
             alarm: Alarm::default(),
             transfer: Arc::new(Transfer::new(None)),
             watch: Arc::new(Watch::new(&Settings::default())),
+            open: Some(0),
+            _uploading: None,
         }
     }
 
@@ -1438,6 +1462,25 @@ mod tests {
             assert_eq!(cut, expected, "{first} {second}");
             assert_eq!(start.elapsed().as_secs(), end, "{first} {second}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upload_that_nobody_passes_on_is_over() {
+        let mut body = upload(Trickle::new(1, SECOND, 2), u64::MAX);
+        let watch = Arc::clone(&body.watch);
+        watch.asked(true, &Settings::default());
+        body.open = Some(watch.upload_began());
+        watch.answering(SECOND * 60);
+        watch.answered(true);
+        // As long as the upload goes on, the time without a request does not begin.
+        let first = watch.deadline();
+        sleep(SECOND).await;
+        assert_ne!(watch.deadline(), first);
+        drop(body);
+        let end = watch.deadline();
+        assert!(end.is_some());
+        sleep(SECOND).await;
+        assert_eq!(watch.deadline(), end);
     }
 
     #[tokio::test(start_paused = true)]

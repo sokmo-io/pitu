@@ -6,11 +6,12 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use http::{HeaderValue, Response, StatusCode};
+use http::{HeaderValue, Request, Response, StatusCode};
 use http_body::{Body, Frame};
 use pitu_http::Refusal;
 use pitu_http::http2::frame::{self, PREFACE, Setting, flag, kind, write};
 use pitu_http::http2::{Error, Limit, Limits, Rule};
+use pitu_http::visitor::Upload;
 
 use crate::hostile::Random;
 use crate::server::{
@@ -1121,6 +1122,37 @@ fn an_answer_that_stands_still() {
     assert_eq!(server.connection.open(), 0);
     assert_eq!(server.got().pop(), Some(Got::Reset(3, CANCEL)));
     assert!(server.ended.is_none());
+}
+
+/// The limit is one of the answer, and an upload can go on after that.
+#[test]
+fn an_upload_that_stands_still_after_its_answer() {
+    for with_body in [false, true] {
+        let limits = Limits {
+            upload_grace: None,
+            ..Limits::default()
+        };
+        let kept = Rc::new(RefCell::new(None));
+        let reads = Rc::clone(&kept);
+        let server = Server::silent(limits, move |request: Request<Upload>| {
+            *reads.borrow_mut() = Some(request.into_body());
+            async move { whole(if with_body { "abc" } else { "" }) }
+        });
+        let mut server = server.change(|old| old.limited(|_| SECOND * 10));
+        server.send(PREFACE);
+        server.frame(|output| write::settings(output, &[]));
+        server.request(1, "POST", "/", &[]);
+        server.got();
+        server.wait(SECOND * 30);
+        assert_eq!(server.connection.open(), 1, "{with_body}");
+        assert_eq!(server.got(), [], "{with_body}");
+        server.data(1, b"x", true);
+        // The application is done with it.
+        drop(kept.borrow_mut().take());
+        server.run();
+        assert_eq!(server.connection.open(), 0, "{with_body}");
+        assert!(server.ended.is_none());
+    }
 }
 
 #[test]

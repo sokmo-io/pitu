@@ -86,6 +86,12 @@ impl Quiet {
         self.0 = limit.map(|limit| (limit, now));
     }
 
+    /// The answer is over. An upload that goes on has its pace, and the application has
+    /// limits of its own.
+    pub(super) fn end(&mut self) {
+        self.0 = None;
+    }
+
     /// Something of the answer left, or of the request arrived.
     pub(super) fn moved(&mut self, now: Instant) {
         if let Some((_, since)) = &mut self.0 {

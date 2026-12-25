@@ -1,14 +1,16 @@
 //! Uploads that go on after the application has answered.
 
 use std::io::Write;
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use crate::frames::{DATA, END, Http2, fields};
 use crate::secure::Certificates;
-use crate::support::{App, PATIENCE, Proxy, Wire, eventually, header, site};
+use crate::support::{
+    App, PATIENCE, Proxy, Wire, eventually, get, header, is_own_visitor, site,
+};
 
 const SECOND: Duration = Duration::from_secs(1);
 /// More than all buffers on the way.
@@ -154,10 +156,7 @@ fn an_application_that_reads_slowly_gets_the_whole_upload() {
         false
     });
     // The whole upload takes longer than the limit, and no pause comes near it.
-    let limits = site(app.port, "response_seconds = 4, stream_idle_seconds = 4");
-    // On a slow machine, the upload can take longer than the usual 10 seconds.
-    let config = "[server]\nheader_seconds = 60\n".to_owned() + &limits;
-    let proxy = Proxy::serve(&config, PATIENCE);
+    let proxy = Proxy::with_limits(app.port, "response_seconds = 4, stream_idle_seconds = 4");
     let start = Instant::now();
     let client = answered(&proxy, LARGE);
     let sending = send_body(&client, LARGE);
@@ -237,4 +236,161 @@ fn a_connection_can_go_on_after_a_hundred_early_answers() {
     eventually("the uploads are over", || proxy.load.requests.count() == 0);
     assert_eq!(http2.status(&fields("GET", "/")), Some(200));
     drop((http2, close));
+}
+
+/// An application that answers every request at once. Of an upload it reads `bytes`, and
+/// then it says whether all of them came, and after which time.
+fn reading(bytes: usize) -> (App, Receiver<(bool, Duration)>) {
+    let (done, whole) = channel();
+    let app = App::start(move |wire, head| {
+        wire.send(DONE);
+        if head.starts_with("GET") {
+            return true;
+        }
+        wire.stream().set_read_timeout(Some(SECOND * 60)).unwrap();
+        let start = Instant::now();
+        let is_whole = wire.exactly(bytes).is_ok();
+        done.send((is_whole, start.elapsed())).unwrap();
+        false
+    });
+    (app, whole)
+}
+
+/// The time for the head of the next request begins after the upload.
+#[test]
+fn an_upload_after_its_answer_can_take_longer_than_a_head() {
+    let (app, whole) = reading(7);
+    let config = "[server]\nheader_seconds = 1\nidle_seconds = 4\n".to_owned();
+    let proxy = Proxy::serve(&(config + &site(app.port, "")), PATIENCE);
+    let mut client = answered(&proxy, 7);
+    for _ in 0..7 {
+        sleep(SECOND * 3 / 4);
+        // It fails when Pitu has closed the connection, and then the upload is not whole.
+        let _ = client.try_send("a");
+    }
+    assert!(whole.recv_timeout(PATIENCE).unwrap().0);
+    // Now it is a connection without a request, and has the time of one.
+    sleep(SECOND * 3 / 2);
+    assert_eq!(client.ask(get("/")), (200, String::new()));
+    let start = Instant::now();
+    client.assert_closed();
+    let quiet = start.elapsed();
+    assert!((SECOND * 3..SECOND * 12).contains(&quiet), "{quiet:?}");
+    proxy.assert_settles(1);
+}
+
+/// Nothing but the end of the upload tells the connection that it is unused now.
+#[test]
+fn a_connection_is_unused_after_an_upload_that_ended_last() {
+    let (app, whole) = reading(3);
+    let config = "[server]\nheader_seconds = 1\nidle_seconds = 2\n".to_owned();
+    let proxy = Proxy::serve(&(config + &site(app.port, "")), PATIENCE);
+    let mut client = answered(&proxy, 3);
+    sleep(SECOND * 3);
+    client.send("abc");
+    let start = Instant::now();
+    assert!(whole.recv_timeout(PATIENCE).unwrap().0);
+    client.assert_closed();
+    let quiet = start.elapsed();
+    assert!((SECOND..SECOND * 12).contains(&quiet), "{quiet:?}");
+    proxy.assert_settles(0);
+}
+
+#[test]
+fn the_end_of_an_upload_says_nothing_about_the_next_one() {
+    let (app, whole) = reading(6);
+    let config = "[server]\nheader_seconds = 1\nidle_seconds = 1\n".to_owned();
+    let proxy = Proxy::serve(&(config + &site(app.port, "")), PATIENCE);
+    let mut client = answered(&proxy, 6);
+    client.send("abcde");
+    sleep(SECOND / 10);
+    // The end of the first one and the next head in one packet.
+    client.send("fPOST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 6\r\n\r\n");
+    assert_eq!(client.response(), Some((200, String::new())));
+    for _ in 0..6 {
+        sleep(SECOND * 3 / 4);
+        let _ = client.try_send("a");
+    }
+    for _ in 0..2 {
+        assert!(whole.recv_timeout(PATIENCE).unwrap().0);
+    }
+}
+
+#[test]
+fn a_head_that_begins_with_the_end_of_an_upload_has_its_time() {
+    if !is_own_visitor() {
+        // hyper does not say that it has a part of the next head already.
+        return;
+    }
+    let (app, whole) = reading(1);
+    let config = "[server]\nheader_seconds = 10\nidle_seconds = 1\n".to_owned();
+    let proxy = Proxy::serve(&(config + &site(app.port, "")), PATIENCE);
+    let mut client = answered(&proxy, 1);
+    client.send("aGET / HT");
+    sleep(SECOND * 2);
+    client.send("TP/1.1\r\nHost: example.com\r\n\r\n");
+    assert_eq!(client.response(), Some((200, String::new())));
+    assert!(whole.recv_timeout(PATIENCE).unwrap().0);
+}
+
+/// Neither the time without a request counts for it, nor the one of the answer.
+#[test]
+fn an_upload_over_http2_can_go_on_after_its_answer() {
+    let (app, whole) = reading(9);
+    let certificates = Certificates::new("upload-later");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let limits = "response_seconds = 2, stream_idle_seconds = 2";
+    let config = "[server]\nidle_seconds = 2\n".to_owned() + &site(app.port, limits);
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let mut http2 = Http2::open(&client, &proxy);
+    let mut head = fields("POST", "/");
+    head.push(("content-length", "9"));
+    let stream = http2.start(&head);
+    assert_eq!(http2.answer(stream).status, Some(200));
+    for part in ["abc", "def", "ghi"] {
+        // Longer than a connection has that Pitu asked to go.
+        sleep(SECOND * 3);
+        let end = if part == "ghi" { END } else { 0 };
+        let _ = http2.try_send(DATA, end, stream, part);
+    }
+    assert!(whole.recv_timeout(PATIENCE).unwrap().0);
+    let start = Instant::now();
+    http2.read_to_end();
+    let quiet = start.elapsed();
+    assert!(quiet < SECOND * 15, "{quiet:?}");
+    drop(http2);
+    proxy.assert_settles(0);
+}
+
+#[test]
+fn a_client_that_stops_after_its_answer_is_too_slow() {
+    // The rate is not a setting, so this test takes as long as the grace.
+    let (app, whole) = reading(9);
+    let certificates = Certificates::new("upload-stops");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let server = "[server]\nheader_seconds = 3\nidle_seconds = 3\n".to_owned();
+    let config = server + &site(app.port, "");
+    let plain = Proxy::serve(&config, PATIENCE);
+    let secured = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let mut http1 = answered(&plain, 9);
+    http1.send("abc");
+    let mut http2 = Http2::open(&client, &secured);
+    let mut head = fields("POST", "/");
+    head.push(("content-length", "9"));
+    let stream = http2.start(&head);
+    assert_eq!(http2.answer(stream).status, Some(200));
+    http2.send(DATA, 0, stream, "abc");
+    for _ in 0..2 {
+        let (is_whole, after) = whole.recv_timeout(SECOND * 60).unwrap();
+        assert!(!is_whole);
+        assert!((SECOND * 19..SECOND * 40).contains(&after), "{after:?}");
+    }
+    http1.assert_closed();
+    // Pitu ends this one too, and does not wait for its client.
+    let start = Instant::now();
+    http2.read_to_end();
+    let quiet = start.elapsed();
+    assert!(quiet < SECOND * 15, "{quiet:?}");
+    plain.assert_settles(0);
+    secured.assert_settles(0);
 }

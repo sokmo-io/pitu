@@ -117,14 +117,14 @@ impl Watch {
 
     /// See [`Activity::deadline`].
     pub fn deadline(&self) -> Option<Instant> {
-        self.activity().deadline()
+        self.activity().deadline(Instant::now)
     }
 
     /// The same where a head can arrive. See [`Activity::limit_head`].
     pub fn deadline_with(&self, head_time: impl FnOnce() -> Duration) -> Option<Instant> {
         let mut activity = self.activity();
         activity.limit_head(head_time);
-        activity.deadline()
+        activity.deadline(Instant::now)
     }
 
     /// See [`Activity::rest`].
@@ -139,7 +139,18 @@ impl Watch {
 
     /// See [`Activity::body_ended`].
     pub fn body_ended(&self) {
-        self.activity().body_ended();
+        self.activity().body_ended(Instant::now);
+    }
+
+    /// See [`Activity::upload_began`].
+    pub fn upload_began(&self) -> u32 {
+        self.activity().upload_began()
+    }
+
+    /// See [`Activity::upload_ended`].
+    pub fn upload_ended(&self, request: u32, is_whole: bool) {
+        self.activity()
+            .upload_ended(request, is_whole, Instant::now);
     }
 
     /// See [`Activity::answering`].
