@@ -16,7 +16,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::super::{Facts, Gateway, Origin, Reply, amount, seconds};
-use super::{Arriving, dated};
+use super::Arriving;
 use crate::dates;
 use crate::watch::{Alarm, ClientSocket, Uploads, Watch};
 
@@ -42,7 +42,7 @@ impl Gateway {
         };
         let uploads = Arc::new(Uploads::default());
         let mut is_held = false;
-        let application = |request: Request<Upload>| async {
+        let application = |request: Request<Upload>| {
             let facts = Facts {
                 peer: origin.peer(),
                 many: true,
@@ -54,7 +54,7 @@ impl Gateway {
             let uploads = Arc::clone(&uploads);
             let watch = Arc::new(Watch::of_request(self.view.current().server(), uploads));
             let request = request.map(Arriving::Own);
-            dated(self.answer(request, facts, watch).await)
+            self.answer(request, facts, watch)
         };
         let connection = Connection::new(stream, limits, Instant::now(), application);
         let connection = connection.dated(dates::now).limited(quiet_time);

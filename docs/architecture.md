@@ -232,9 +232,10 @@ client made the windows smaller, has no request any more. The connection ends un
 30,000 bytes of such answers leave in 60 seconds, whatever other answers do.
 
 After hyper, the bytes go through buffers of the connection: up to 16 KiB in hyper itself,
-and a batch of 16 KiB, which TLS holds after that. The next batch begins when TLS has none
-left. So up to 32 KiB of bodies can wait for a socket without a place, and the heads of up
-to 100 answers. That is for each connection, however many requests it had.
+and a batch, which TLS holds after that. The next batch begins when TLS has none left. A
+batch has 16 KiB, and 64 KiB after the socket took 256 KiB without a wait. So 32 KiB of
+bodies can wait for a socket without a place, or 80 KiB when a fast client stops, and
+the heads of up to 100 answers. That is for each connection, however many requests it had.
 
 An application can answer before it has the whole request. When such an answer is given up,
 [its upload ends too](../crates/pitu/src/parts.rs), or else hyper would keep the request.

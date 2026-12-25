@@ -7,7 +7,9 @@
 
 use std::future::Future;
 use std::num::NonZero;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 use std::{io, thread};
 
@@ -153,10 +155,7 @@ where
             next = queue.recv() => {
                 let Some((connection, place)) = next else { break };
                 let serving = serve(connection, stopping.clone());
-                connections.spawn(async move {
-                    serving.await;
-                    drop(place);
-                });
+                connections.spawn(Placed { serving, _place: place });
             }
             // A connection that panicked ends here too, alone.
             Some(_) = connections.join_next() => {}
@@ -166,6 +165,25 @@ where
     let finished = async { while connections.join_next().await.is_some() {} };
     let _ = timeout(drain, finished).await;
     connections.len()
+}
+
+pin_project_lite::pin_project! {
+    /// A connection and its place on the core. An `async` block would do the same, but it
+    /// holds the connection twice.
+    struct Placed<F> {
+        #[pin]
+        serving: F,
+        // Dropped after the connection, which it counts.
+        _place: Taken,
+    }
+}
+
+impl<F: Future<Output = ()>> Future for Placed<F> {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        self.project().serving.poll(cx)
+    }
 }
 
 #[cfg(test)]

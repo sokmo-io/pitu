@@ -265,6 +265,62 @@ fn a_quiet_connection_is_small() {
 }
 
 #[test]
+fn little_waits_for_a_visitor_who_is_behind() {
+    // One record, and what an open request needs.
+    const LITTLE: usize = 18_000;
+    for has_layer in [false, true] {
+        let mut server = Server::new(usual);
+        server.open_window(0, 1 << 30);
+        server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(1 << 30)]));
+        server.got();
+        if has_layer {
+            server.add_layer(&[]);
+        }
+        let waits = |server: &Server| server.connection.memory() + server.in_layer();
+        let quiet = waits(&server);
+        // From the start, and also after the visitor kept up for a while.
+        for (id, fast) in [(1, 0), (3, 400_000)] {
+            server.set_room(fast);
+            server.get(id, "/size/1000000");
+            let mut largest = 0;
+            for turn in 0..40 {
+                // The first wait after a fast time can still hold a whole batch.
+                if fast == 0 || turn > 1 {
+                    largest = largest.max(waits(&server) - quiet);
+                }
+                server.set_room(40_000);
+            }
+            assert!(largest > 1_000, "{has_layer} {fast}: nothing waits");
+            assert!(largest <= LITTLE, "{has_layer} {fast}: {largest}");
+            assert_eq!(server.body(id), (1_000_000, true), "{has_layer} {fast}");
+        }
+    }
+}
+
+/// Two parts that are ready together and need more than one record.
+#[test]
+fn a_second_part_does_not_go_over_the_only_record() {
+    let tap = Tap::default();
+    let taken = tap.clone();
+    let mut server = Server::new(move |_| {
+        let tap = taken.clone();
+        async move { tap.answer() }
+    });
+    server.get(1, "/");
+    server.got();
+    let quiet = server.connection.memory();
+    server.set_room(0);
+    tap.give(vec![0; 13_000]);
+    tap.give(vec![0; 16_375]);
+    tap.finish();
+    server.run();
+    let waits = server.connection.memory() - quiet;
+    assert!((16_000..=16_384).contains(&waits), "{waits}");
+    server.set_room(usize::MAX);
+    assert_eq!(server.body(1), (13_000 + 16_375, true));
+}
+
+#[test]
 fn a_connection_can_move_between_threads() {
     fn is_send<T: Send>() {}
     type Body = http_body_util::Full<bytes::Bytes>;

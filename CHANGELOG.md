@@ -61,6 +61,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Small HTTP/2 answers that are ready together leave in one write. With 8 connections and 8 requests open on each, Pitu answers 27% more requests than before.
 - A quiet HTTPS connection needs about two thirds less memory over HTTP/1.1, which is less than in nginx, and a fifth less over HTTP/2. After 250 ms without a request, an HTTP/1.1 connection gives its buffers back until the next one arrives, and TLS uses one set of buffers for each core.
 - On Linux, Pitu gives its memory back within seconds when many clients leave. A minute after 1,000 HTTP/2 clients with large answers it holds 11 MiB, and more than 100 before. With 1,000 busy HTTP/2 connections and small answers it also answers 12% more requests. The allocator is now jemalloc, and the build needs `make`.
+- A quiet HTTPS connection needs less memory, because it has room only for the engine that serves it.
+- A request that waits for the application needs less memory, most of all over HTTP/2 with `visitor_engine = "pitu-http"`.
+- With `visitor_engine = "pitu-http"`, a visitor over HTTP/2 who is behind has one record of 16 KiB waiting in Pitu, and not four. Only the first batch that has to wait can still have four.
+- With `visitor_engine = "pitu-http"`, the header table of a visitor over HTTP/2 no longer fills up with old dates.
+- With `visitor_engine = "hyper"`, up to 64 KiB of large answers over HTTP/2 leave in one system call when the visitor keeps up, and not 16.
 - Release builds optimize the whole program as one unit.
 
 ### Fixed

@@ -105,8 +105,10 @@ A usual visitor is far below this. A browser with 20 open requests and answers t
 
 - **One record for many frames.** Frames of all streams go into one batch, up to four TLS records of 16 KiB. Pitu gathers one record today, and that brought 18.2% (112.5–124.2) more small answers with 8 connections. Batches of 48 KiB brought less.
 - **At most four records in one system call**, 64 KiB, as today.
+- **One record for a visitor who is behind.** What the socket does not take waits in Pitu, up to a whole batch. So a batch has one record until the socket took 256 KiB without a wait, and again after each wait. The first batch that has to wait can still have four. One record always would make large answers slower.
 - **Small answers wait for each other only inside a turn.** What is ready in the same turn leaves together. Pitu never waits for time to pass and never for another application to answer. The head of an answer leaves without its body when the body is not there yet.
-- **Large answers** use frames with 16,375 bytes at most. With the 9 bytes of its head such a frame is one record of 16,384, the largest one. A part that starts inside of a record is cut at its end, if at least 4 KiB fit. What this brings is not measured.
+- **The date is written in full.** It is new every second. In the table of headers, a minute of dates would push out all that does repeat.
+- **Large answers** use frames with 16,375 bytes at most. With the 9 bytes of its head such a frame is one record of 16,384, the largest one. A part that starts inside of a record is cut at its end, if at least 4 KiB fit or the batch has only this record. What this brings is not measured.
 - **Nothing is prepared while the socket is full.** No request is polled for more of its answer until the socket took what is there. So at most four records wait, however many streams there are.
 - **Control goes first.** Answers to `SETTINGS` and `PING`, resets and windows go to the front of the next batch. While 4 KiB of them wait, Pitu does not read, so a visitor who never takes the answers adds at most what one read brings.
 

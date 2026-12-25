@@ -17,7 +17,7 @@ use super::super::credit::{Credit, FOR_DATA};
 use super::super::frame::{Code, HEAD_BYTES, MOST_PAYLOAD, write};
 use super::super::hpack::{Encoder, Indexing};
 use super::super::news::From;
-use super::super::output::{BATCH, RECORD};
+use super::super::output::RECORD;
 use super::super::priority::{Candidate, choose};
 use super::super::streams::Stream;
 use super::super::work::{Answer, Head, Outgoing, Progress, Word, Work};
@@ -74,11 +74,12 @@ where
     ) -> Poll<io::Result<()>> {
         ready!(self.output.poll_rest(&mut self.io, cx, taken))?;
         let mut batch = self.output.batch();
-        while batch.len() < BATCH {
+        let most = self.output.most();
+        while batch.len() + HEAD_BYTES < most {
             let Some(index) = self.next_stream() else {
                 break;
             };
-            self.send(index, &mut batch, now);
+            self.send(index, &mut batch, most, now);
         }
         self.output.poll_batch(batch, &mut self.io, cx, taken)
     }
@@ -103,8 +104,9 @@ where
         is_first || ready.nth(1).is_none()
     }
 
-    /// Write one frame of a stream, or find out that it has none.
-    fn send(&mut self, index: usize, batch: &mut Vec<u8>, now: Instant) {
+    /// Write one frame of a stream, or find out that it has none. The batch is full with
+    /// `most` bytes.
+    fn send(&mut self, index: usize, batch: &mut Vec<u8>, most: usize, now: Instant) {
         let shared_room = self.streams.sending.room();
         let goes_on = self.goes_on(index);
         let stream = &mut self.streams[index];
@@ -137,7 +139,7 @@ where
                     stream.work.is_awake = false;
                     let waker = waker(&mut self.wakers, &self.news, stream.slot, From::Answer);
                     let room = stream.sending.room().min(shared_room);
-                    let room = can_leave(room, batch.len(), goes_on).max(LEAST_ASKED);
+                    let room = can_leave(room, batch.len(), most, goes_on).max(LEAST_ASKED);
                     let mut cx = Context::from_waker(waker);
                     if body.poll(&mut cx, room, self.tell).is_pending() {
                         return;
@@ -159,7 +161,7 @@ where
                 let room = stream.sending.room().min(shared_room);
                 // A visitor that opens its window by a few bytes gets no credit for that.
                 let is_starved = room < SMALL.min(body.part.len());
-                let part = cut(body.part.len().min(room), batch.len());
+                let part = cut(body.part.len().min(room), batch.len(), most);
                 let is_end = body.is_last() && part == body.part.len();
                 if part == 0 && !is_end {
                     // It was asked for its end, and there is more.
@@ -230,25 +232,27 @@ fn may_ask<B>(body: &Outgoing<B>, has_window: bool) -> bool {
     has_window || body.has_begun
 }
 
-/// How much of a part goes into a frame that starts after `filled` bytes of a batch.
-fn cut(part: usize, filled: usize) -> usize {
+/// How much of a part goes into a frame that starts after `filled` bytes of a batch. A batch
+/// of one record ends with it, however little fits, because what goes over it could wait too.
+fn cut(part: usize, filled: usize, most: usize) -> usize {
     let room = RECORD - filled % RECORD;
     let part = part.min(MOST_PART);
-    if part + HEAD_BYTES > room && room >= LEAST_PART + HEAD_BYTES {
-        room - HEAD_BYTES
+    let fits_enough = most == RECORD || room >= LEAST_PART + HEAD_BYTES;
+    if part + HEAD_BYTES > room && fits_enough {
+        room.saturating_sub(HEAD_BYTES)
     } else {
         part
     }
 }
 
 /// How many bytes of a part can leave with a batch that has `filled` bytes: those of one
-/// frame, or of all that follow if the stream `goes_on`.
-fn can_leave(room: usize, filled: usize, goes_on: bool) -> usize {
-    let first = cut(room, filled);
+/// frame, or of all that follow up to `most` if the stream goes on.
+fn can_leave(room: usize, filled: usize, most: usize, goes_on: bool) -> usize {
+    let first = cut(room, filled, most);
     if !goes_on {
         return first;
     }
-    let left = BATCH.saturating_sub(filled + HEAD_BYTES + first);
+    let left = most.saturating_sub(filled + HEAD_BYTES + first);
     let more = left.saturating_sub(left.div_ceil(RECORD) * HEAD_BYTES);
     (first + more).min(room)
 }
@@ -284,25 +288,28 @@ fn write_head<B>(encoder: &mut Encoder, head: &Head<B>, id: u32, batch: &mut Vec
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::output::BATCH;
     use super::*;
 
     #[test]
     fn what_can_leave_fits_a_batch() {
-        for (room, filled, goes_on, expected) in [
-            (0, 0, true, 0),
-            (100, 0, true, 100),
-            (100, 0, false, 100),
-            (1 << 20, 0, false, 16_375),
-            (1 << 20, 0, true, 4 * 16_375),
-            (40_000, 0, true, 40_000),
-            (1 << 20, RECORD, true, 3 * 16_375),
-            (1 << 20, 100, true, 4 * 16_375 - 100),
+        for (room, filled, most, goes_on, expected) in [
+            (0, 0, BATCH, true, 0),
+            (100, 0, BATCH, true, 100),
+            (100, 0, BATCH, false, 100),
+            (1 << 20, 0, BATCH, false, 16_375),
+            (1 << 20, 0, RECORD, true, 16_375),
+            (1 << 20, 13_009, RECORD, true, 3_366),
+            (1 << 20, 0, BATCH, true, 4 * 16_375),
+            (40_000, 0, BATCH, true, 40_000),
+            (1 << 20, RECORD, BATCH, true, 3 * 16_375),
+            (1 << 20, 100, BATCH, true, 4 * 16_375 - 100),
             // The last frame goes over the end.
-            (1 << 20, BATCH - 10, true, 16_375),
-            (1 << 20, BATCH - 10, false, 16_375),
+            (1 << 20, BATCH - 10, BATCH, true, 16_375),
+            (1 << 20, BATCH - 10, BATCH, false, 16_375),
         ] {
-            let found = can_leave(room, filled, goes_on);
-            assert_eq!(found, expected, "{room} {filled} {goes_on}");
+            let found = can_leave(room, filled, most, goes_on);
+            assert_eq!(found, expected, "{room} {filled} {most} {goes_on}");
         }
     }
 
@@ -322,7 +329,16 @@ mod tests {
             (5_000, RECORD - 4_104, 5_000),
             (100_000, RECORD - 1, 16_375),
         ] {
-            assert_eq!(cut(part, filled), expected, "{part} {filled}");
+            assert_eq!(cut(part, filled, BATCH), expected, "{part} {filled}");
+        }
+        // Nothing goes over the end of a batch of one record.
+        for (part, filled, expected) in [
+            (100_000, 0, 16_375),
+            (5_000, RECORD - 4_104, 4_095),
+            (5_000, RECORD - 10, 1),
+            (1, RECORD - 10, 1),
+        ] {
+            assert_eq!(cut(part, filled, RECORD), expected, "{part} {filled}");
         }
     }
 }
