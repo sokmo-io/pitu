@@ -48,6 +48,8 @@ impl Gateway {
                 many: true,
                 tells_room: true,
                 agreed: None,
+                // The engine sees the upload itself.
+                uploading: None,
             };
             let uploads = Arc::clone(&uploads);
             let watch = Arc::new(Watch::of_request(self.view.current().server(), uploads));

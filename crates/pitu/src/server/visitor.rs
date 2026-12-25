@@ -127,19 +127,23 @@ impl Gateway {
                     many: false,
                     tells_room: false,
                     agreed: Some(agreed),
+                    uploading: None,
                 };
                 let request = request.map(Arriving::Own);
                 finish(self.answer(request, facts, Arc::clone(watch)).await)
             };
             // On the heap, so that a quiet connection does not keep room for it.
             let answered = Box::pin(connection.answer(head, application)).await;
+            if matches!(answered, Ok(Next::Request)) {
+                // A chunked body does not know that its last part was the last.
+                watch.body_ended();
+            }
             if !connection.is_quiet() {
                 // The next request came with this one, so its time runs already.
                 watch.received(&[]);
             }
             match answered {
-                // A chunked body does not know that its last part was the last.
-                Ok(Next::Request) => watch.body_ended(),
+                Ok(Next::Request) => {}
                 Ok(Next::Close) => break,
                 Ok(Next::Tunnel) => {
                     let (socket, unread) = connection.into_tunnel();

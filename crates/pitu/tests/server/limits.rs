@@ -667,6 +667,10 @@ fn every_way_to_end_gives_everything_back() {
                 true,
             ),
         ] {
+            // Its upload has the grace of a slow client, so once is enough.
+            if reads && round > 0 && request.starts_with("POST /early") {
+                continue;
+            }
             let mut client = proxy.connect();
             client.send(&request);
             if reads {

@@ -167,7 +167,7 @@ more. Pitu holds little memory for them.
   built, and `_RJEM_MALLOC_CONF` changes it for one process.
 
 All limits go on while a connection rests. `idle_seconds` counts from the end of the last
-answer, a part of a TLS record is not a request and buys no time, and the first byte of a
+answer, or of its upload if that ends later, a part of a TLS record is not a request and buys no time, and the first byte of a
 request starts `header_seconds`. Pitu looks up that limit only when a head did not arrive
 in one piece. A head whose first bytes came together with the request before it counts from
 the end of that answer, with the limit of then. With hyper that can start 250 ms later,
@@ -209,7 +209,7 @@ passes, only that request is reset. These limits are for the
 | Request bodies held for the connection | 1 MiB. While that is used up, no upload on it counts as slow. |
 | Headers of a request | `header_kib` |
 | A head or another frame that is not complete, with no request open | `header_seconds` from its first byte. Only a head may take longer than `idle_seconds`, and its fourth byte tells what it is. |
-| Time without an open request | `idle_seconds`, as it is when the last one ends. A `PING` does not count as use. |
+| Time without an open request | `idle_seconds`, as it is when the last one ends, with its answer and its upload. A `PING` does not count as use. |
 | Requests that the client drops in a row | 200. Each complete one earns one back. |
 | Requests that the client drops before Pitu has seen them | 20 |
 | Requests that break the rules of HTTP/2 | 100 |
