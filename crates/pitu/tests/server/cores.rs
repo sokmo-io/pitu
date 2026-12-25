@@ -148,6 +148,42 @@ fn unused_connections_of_another_core_make_room() {
     }
 }
 
+/// Every request needs room that only another core can make, and all cores ask all the time.
+#[test]
+fn making_room_never_touches_a_connection_in_use() {
+    const CLIENTS: usize = 3 * CORES;
+    let apps: Vec<_> = (0..9).map(|_| App::echo("")).collect();
+    let sites = apps.iter().enumerate().map(|(index, app)| {
+        let port = app.port;
+        format!("[[sites]]\nhost = 'site{index}'\nport = {port}\n")
+    });
+    let server = format!("max_connections = {CLIENTS}");
+    let proxy = on_cores(&server, &sites.collect::<String>());
+    let start = Instant::now();
+    thread::scope(|scope| {
+        for number in 0..CLIENTS {
+            let proxy = &proxy;
+            scope.spawn(move || {
+                let mut client = proxy.connect();
+                for round in 0..50 {
+                    let host = (number * 5 + round * 7) % 9;
+                    // Nobody repeats a POST, so a connection that is cut gives 502.
+                    let request = format!(
+                        "POST / HTTP/1.1\r\nHost: site{host}\r\nContent-Length: 4\r\n\r\n{round:04}"
+                    );
+                    let (status, body) = client.ask(request);
+                    assert_eq!(status, 200, "{number} {round}");
+                    assert!(body.ends_with(&format!("{round:04}")), "{body}");
+                }
+            });
+        }
+    });
+    let after = start.elapsed();
+    assert!(after < PATIENCE, "{after:?}");
+    eventually("the oldest are closed", || proxy.load.upstreams.count() <= CLIENTS);
+    proxy.assert_settles(CLIENTS);
+}
+
 #[test]
 fn a_reload_reaches_every_core_and_no_request_mixes_two_revisions() {
     const RELOADS: usize = 60;

@@ -60,37 +60,43 @@ impl<K: Copy + Eq + Hash + Ord, T> Pool<K, T> {
         });
     }
 
-    /// The kind of the connection that was not used for the longest time.
-    fn oldest(&self) -> Option<(Instant, K)> {
+    /// Since when its oldest connection is unused.
+    fn oldest(&self) -> Option<Instant> {
         let kinds = self.kinds();
+        let first = |unused: &VecDeque<(Instant, T)>| Some(unused.front()?.0);
+        kinds.values().filter_map(first).min()
+    }
+
+    fn take_oldest(&self) -> Option<T> {
+        let mut kinds = self.kinds();
         let first = |(kind, unused): (&K, &VecDeque<(Instant, T)>)| {
             let (since, _) = unused.front()?;
             Some((*since, *kind))
         };
-        kinds.iter().filter_map(first).min()
+        let (_, kind) = kinds.iter().filter_map(first).min()?;
+        let unused = kinds.get_mut(&kind)?;
+        let connection = unused.pop_front();
+        if unused.is_empty() {
+            kinds.remove(&kind);
+        }
+        connection.map(|(_, connection)| connection)
     }
 
-    /// Close the connection in `pools` that was not used for the longest time.
-    pub fn evict(pools: &[Self]) {
-        let oldest = pools
-            .iter()
-            .filter_map(|pool| Some((pool.oldest()?, pool)))
-            .min_by_key(|(oldest, _)| *oldest);
-        let Some(((_, kind), pool)) = oldest else {
-            return;
-        };
-        let mut kinds = pool.kinds();
-        if let Some(unused) = kinds.get_mut(&kind) {
-            unused.pop_front();
-            if unused.is_empty() {
-                kinds.remove(&kind);
-            }
-        }
+    /// Take the connection out of `pools` that was not used for the longest time. If other
+    /// cores are faster, it is the oldest one of the next pool. Each pool has one turn.
+    pub fn evict(pools: &[Self]) -> Option<T> {
+        let first = |pool| Some((Self::oldest(pool)?, pool));
+        let mut pools: Vec<_> = pools.iter().filter_map(first).collect();
+        pools.sort_by_key(|(oldest, _)| *oldest);
+        pools.into_iter().find_map(|(_, pool)| pool.take_oldest())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::Ordering::Relaxed;
     use std::time::Duration;
 
     use super::*;
@@ -108,8 +114,8 @@ mod tests {
         assert_eq!(pool.take(1), Some(5));
         assert_eq!(pool.take(3), None);
         // 0, and then the one in the other pool.
-        Pool::evict(&pools);
-        Pool::evict(&pools);
+        assert_eq!(Pool::evict(&pools), Some(0));
+        assert_eq!(Pool::evict(&pools), Some(1));
         assert_eq!(other.take(1), None);
         pool.expire(at(3));
         // 2 expired, and 3 was still in time.
@@ -118,6 +124,71 @@ mod tests {
         assert_eq!(pool.take(2), Some(4));
         assert_eq!(pool.take(2), None);
         assert!(pool.kinds().is_empty());
-        Pool::evict(&pools);
+        assert_eq!(Pool::evict(&pools), None);
+    }
+
+    #[tokio::test]
+    async fn every_core_gets_another_connection_until_none_is_left() {
+        const CORES: u32 = 8;
+        const EACH: u32 = 50;
+        let pools: [_; 4] = std::array::from_fn(|_| Pool::default());
+        let now = Instant::now();
+        // One for each kind, so that all look for the same one.
+        for number in 0..CORES * EACH {
+            let pool = &pools[number as usize % pools.len()];
+            pool.put(number, now + Duration::from_nanos(number.into()), number);
+        }
+        std::thread::scope(|scope| {
+            for _ in 0..CORES {
+                scope.spawn(|| (0..EACH).for_each(|_| assert!(Pool::evict(&pools).is_some())));
+            }
+        });
+        assert_eq!(Pool::evict(&pools), None);
+    }
+
+    /// Two kinds are compared only while their pool is searched. These use that moment to
+    /// be the other cores: one gives back the oldest connection, and one takes it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    enum Moment {
+        Before(u8),
+        Oldest,
+        After(u8),
+    }
+
+    impl PartialOrd for Moment {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl Ord for Moment {
+        fn cmp(&self, _: &Self) -> std::cmp::Ordering {
+            let oldest = &POOLS[1];
+            if let Self::Before(_) = self {
+                assert!(
+                    LOOKS.fetch_add(1, Relaxed) < 100,
+                    "it looks again and again"
+                );
+                oldest.put(Self::Oldest, *START, 0);
+            } else {
+                oldest.take(Self::Oldest);
+            }
+            std::cmp::Ordering::Equal
+        }
+    }
+
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    static LOOKS: AtomicUsize = AtomicUsize::new(0);
+    static POOLS: LazyLock<[Pool<Moment, u32>; 3]> = LazyLock::new(Default::default);
+
+    #[test]
+    fn a_connection_that_others_always_take_first_is_not_waited_for() {
+        let later = *START + Duration::from_secs(1);
+        for (pool, kind) in [(0, Moment::Before as fn(_) -> _), (2, Moment::After)] {
+            for number in [1, 2] {
+                POOLS[pool].put(kind(number), later, number.into());
+            }
+        }
+        assert!(Pool::evict(&*POOLS).is_some());
     }
 }
