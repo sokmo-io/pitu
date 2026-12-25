@@ -16,13 +16,17 @@ const X_FORWARDED_PORT: HeaderName = HeaderName::from_static("x-forwarded-port")
 const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
 
 /// Other headers that applications read as facts about the client or the body.
-const CLAIMS: [&str; 10] = [
+const CLAIMS: [&str; 13] = [
     "cf-connecting-ip",
     "cf-connecting-ipv6",
     "cf-visitor",
     "client-ip",
     "content_length",
     "forwarded",
+    // Laravel Octane on Swoole takes these three for facts about the connection.
+    "https",
+    "remote-addr",
+    "server-port",
     "true-client-ip",
     "x-client-ip",
     "x-cluster-client-ip",
@@ -192,16 +196,19 @@ fn strip(headers: &mut HeaderMap, unwanted: impl Fn(&HeaderName) -> bool) {
 
 /// Whether an application could take this header for something that Pitu decides.
 ///
-/// Applications that read headers as CGI variables cannot tell `_` from `-`, so
-/// this also finds other spellings of the hop-by-hop headers.
+/// Applications that read headers as CGI variables see `-` and other signs, such
+/// as the dot, as `_`. So any sign counts as any other here, also in the names of
+/// the hop-by-hop headers.
 fn is_claim(name: &HeaderName) -> bool {
     let name = name.as_str();
     let same = |name: &str, known: &str| {
         name.len() == known.len()
-            && name
-                .bytes()
-                .zip(known.bytes())
-                .all(|(a, b)| a == b || (a == b'_' && b == b'-'))
+            && name.bytes().zip(known.bytes()).all(|(a, b)| match b {
+                b'-' => !a.is_ascii_alphanumeric(),
+                // Content-Length itself stays.
+                b'_' => a != b'-' && !a.is_ascii_alphanumeric(),
+                _ => a == b,
+            })
     };
     name.get(..X_FORWARDED.len())
         .is_some_and(|prefix| same(prefix, X_FORWARDED))
@@ -358,6 +365,21 @@ mod tests {
             "cf-visitor",
             "content_length",
             "transfer_encoding",
+            // PHP writes a dot as `_`, and other programs do so with every sign.
+            "x.forwarded.for",
+            "x.forwarded-host",
+            "x-real.ip",
+            "cf.connecting.ip",
+            "content.length",
+            "transfer.encoding",
+            "x~forwarded!proto",
+            // Laravel Octane on Swoole reads these as facts about the connection.
+            "remote-addr",
+            "remote_addr",
+            "remote.addr",
+            "https",
+            "server-port",
+            "server_port",
         ] {
             let forged = [
                 ("accept", "text/html"),
@@ -370,7 +392,15 @@ mod tests {
 
     #[test]
     fn leaves_similar_names_alone() {
-        for name in ["x-forwarded", "x-real-ipv6", "cf-ray", "content-length"] {
+        for name in [
+            "x-forwarded",
+            "x-real-ipv6",
+            "cf-ray",
+            "content-length",
+            "xaforwarded-for",
+            "x-https",
+            "upgrade-insecure-requests",
+        ] {
             assert!(!is_claim(&HeaderName::from_static(name)), "{name}");
         }
     }

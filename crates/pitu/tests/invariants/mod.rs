@@ -238,7 +238,9 @@ fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str) {
         .collect();
     assert!(count(after, "cookie") <= 1);
     for (name, value) in after {
-        let known = name.as_str().replace('_', "-");
+        let known = name
+            .as_str()
+            .replace(|sign: char| !sign.is_ascii_alphanumeric(), "-");
         match known.as_str() {
             "host" | "x-forwarded-host" => assert_eq!(simple_host(value.as_bytes()), host),
             "x-forwarded-for" => assert_eq!(value, "192.0.2.1"),
@@ -251,7 +253,9 @@ fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str) {
                 assert_eq!(value.matches(['"', ';', ',']).count(), 6);
             }
             "connection" | "upgrade" | "expect" | "te" | "transfer-encoding" | "x-real-ip"
-            | "cf-connecting-ip" => panic!("{name} was forwarded"),
+            | "cf-connecting-ip" | "https" | "remote-addr" | "server-port" => {
+                panic!("{name} was forwarded")
+            }
             "content-length" => assert_eq!(name.as_str(), "content-length"),
             other => {
                 assert!(!other.starts_with("x-forwarded-"), "{name} was forwarded");
