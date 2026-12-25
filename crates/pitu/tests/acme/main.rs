@@ -573,6 +573,29 @@ fn an_issuer_that_names_a_time_for_one_name_is_left_alone() {
     setup.wait_until_issued(3);
 }
 
+/// The issuer names 12 hours for one name, and then an hour for the order of the other one.
+#[test]
+fn the_longest_time_that_the_issuer_names_counts() {
+    let setup = close_to_the_end("limited-twice", 4 * HOUR);
+    let limited = |next| Faults {
+        limited: Some(12 * HOUR + 60),
+        next: Some(Box::new(next)),
+        ..refused(false, None)
+    };
+    let busy = Faults {
+        busy: Some(HOUR),
+        ..Faults::default()
+    };
+    setup.authority.faults(limited(limited(busy)));
+    let _manager = setup.start();
+    setup.wait_for_line("the certificate was not renewed: Too many orders.");
+    assert_eq!(setup.authority.count("/order"), 3);
+    let (next, _) = next_and_end(&setup);
+    assert!(next > setup.clock.now() + 12 * HOUR, "{next}");
+    // The log says the same.
+    setup.wait_for_line("Next attempt in 12 hours.");
+}
+
 #[test]
 fn an_earlier_certificate_that_cannot_be_saved_stops_no_renewal() {
     let setup = Setup::new("unsaved-earlier");

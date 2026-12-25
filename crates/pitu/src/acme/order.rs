@@ -39,7 +39,8 @@ impl State {
 
     /// Saved times can lie far in the future, because the clock was ahead when Pitu wrote
     /// them. Nothing in the past is later than now, and no pause ends later than the
-    /// longest one. True if this changed something.
+    /// longest one. A wait that is over is forgotten, or it could begin again when the clock
+    /// goes back. True if this changed something.
     pub(super) fn correct(&mut self, now: u64) -> bool {
         let times = |state: &Self| {
             let check_at = state.renewal.as_ref().map(|renewal| renewal.check_at);
@@ -57,7 +58,11 @@ impl State {
         self.last_try = self.last_try.min(now);
         let latest = now + schedule::LONGEST;
         self.next_try = self.next_try.min(latest);
-        self.wait_until = self.wait_until.min(latest);
+        self.wait_until = if self.wait_until > now {
+            self.wait_until.min(latest)
+        } else {
+            0
+        };
         if let Some(renewal) = &mut self.renewal {
             renewal.check_at = renewal.check_at.min(latest);
         }
@@ -185,6 +190,11 @@ impl State {
         self.error = (!so_far.why.is_empty()).then(|| so_far.why.join(" "));
     }
 
+    /// The issuer names a time to wait. It does not end an earlier one that is longer.
+    fn wait(&mut self, until: u64) {
+        self.wait_until = self.wait_until.max(until);
+    }
+
     /// Count a failure and choose the time for the next attempt.
     pub(super) fn failed(&mut self, failure: &Failure, now: u64, share: u16) {
         self.failures = self.failures.saturating_add(1);
@@ -195,7 +205,7 @@ impl State {
             // The issuer knows best, but an issuer that is always busy must
             // not be asked every minute.
             Some(wait) => {
-                self.wait_until = now + wait;
+                self.wait(now + wait);
                 let least = if self.failures > 3 { own } else { MINUTE };
                 wait.max(least) + u64::from(share) * MINUTE / u64::from(u16::MAX)
             }
@@ -328,7 +338,8 @@ impl Job {
                 }
                 self.state.failed(&failure, now, share());
                 let life = self.current.as_ref().map(|current| current.life);
-                self.report(&message(&self.state, life, now));
+                let next = self.state.order_at(self.current.as_ref(), &self.acme);
+                self.report(&message(&self.state, life, next, now));
             }
         }
     }
@@ -375,7 +386,7 @@ impl Job {
             so_far.why.push(failure.why);
             let now = self.shared.clock.now();
             if let Some(wait) = failure.wait {
-                self.state.wait_until = now + wait;
+                self.state.wait(now + wait);
             }
             // The certificate already covers the others and is not due.
             if let Some(current) = &self.current {
@@ -603,7 +614,7 @@ fn words(seconds: u64) -> String {
 }
 
 /// One line for the log about a failed attempt.
-fn message(state: &State, life: Option<Life>, now: u64) -> String {
+fn message(state: &State, life: Option<Life>, next: u64, now: u64) -> String {
     let what = if life.is_some() {
         "the certificate was not renewed"
     } else {
@@ -620,7 +631,7 @@ fn message(state: &State, life: Option<Life>, now: u64) -> String {
         Some(_) => " It has expired.".to_owned(),
         None => String::new(),
     };
-    let next = words(state.next_try.saturating_sub(now));
+    let next = words(next.saturating_sub(now));
     let help = if needs_help(state.failures, life, now) {
         " Please check this site."
     } else {
@@ -797,7 +808,9 @@ mod tests {
                 (site.issued_at, site.last_try),
                 (saved.min(now), saved.min(now))
             );
-            assert_eq!((site.next_try, site.wait_until), (expected, expected));
+            // A wait that is over does not come back when the clock goes back.
+            let wait = if saved > now { expected } else { 0 };
+            assert_eq!((site.next_try, site.wait_until), (expected, wait));
             // The dates of the certificate give this one, and not the clock.
             assert_eq!((renewal.check_at, renewal.at), (expected, renew_at));
             // More rounds move nothing.
@@ -867,19 +880,24 @@ mod tests {
         let life = current(&[]).life;
         site.failed(&Failure::new("No route."), 1004 * DAY, 0);
         assert_eq!(
-            message(&site, Some(life), 1004 * DAY),
+            message(&site, Some(life), site.next_try, 1004 * DAY),
             "the certificate was not renewed: No route. It expires in 2 days. Next attempt in \
              10 minutes."
         );
         site.failures = 2;
         site.failed(&Failure::new("No route."), 1004 * DAY + 1, 0);
         assert_eq!(
-            message(&site, Some(life), 1004 * DAY + 1),
+            message(&site, Some(life), site.next_try, 1004 * DAY + 1),
             "the certificate was not renewed (3 failures in a row): No route. It expires in 47 \
              hours. Next attempt in 40 minutes. Please check this site."
         );
-        assert!(message(&site, None, 0).starts_with("there is no certificate yet (3 failures"));
-        assert!(message(&site, Some(life), 1006 * DAY).contains(" It has expired. "));
+        assert!(
+            message(&site, None, site.next_try, 0)
+                .starts_with("there is no certificate yet (3 failures")
+        );
+        assert!(
+            message(&site, Some(life), site.next_try, 1006 * DAY).contains(" It has expired. ")
+        );
     }
 
     #[test]
