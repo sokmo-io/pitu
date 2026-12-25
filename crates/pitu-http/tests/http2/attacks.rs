@@ -11,7 +11,7 @@ use pitu_http::http2::frame::{PREFACE, Setting, flag, kind, write};
 use pitu_http::http2::{Error, Limit, Limits, Rule};
 use pitu_http::visitor::Upload;
 
-use crate::server::{Answer, Got, SECOND, Server, Tap, data, raw, usual, whole};
+use crate::server::{Answer, Got, Io, SECOND, Server, Tap, data, raw, usual, whole};
 
 const CANCEL: u32 = 8;
 const ENHANCE_YOUR_CALM: u32 = 11;
@@ -302,7 +302,7 @@ fn a_window_that_opens_a_little() {
 
 #[test]
 fn a_socket_that_takes_a_little() {
-    for (by, goes_on) in [(0, false), (400, false), (600, true)] {
+    for (by, goes_on) in [(0, false), (100, false), (200, true)] {
         let mut server = Server::new(usual);
         server.set_room(0);
         server.get(1, "/size/60000");
@@ -312,7 +312,7 @@ fn a_socket_that_takes_a_little() {
             server.run();
         }
         assert!(server.connection.memory() < 160 * 1024);
-        for _ in 0..70 {
+        for _ in 0..190 {
             server.wait(SECOND);
             server.set_room(by);
         }
@@ -326,6 +326,47 @@ fn a_socket_that_takes_a_little() {
                 Some(Err(Error::Limit(Limit::Patience)))
             ));
         }
+    }
+}
+
+#[test]
+fn a_socket_under_tls_that_takes_a_little() {
+    // TLS takes a whole batch at once. Only the socket below it knows when that leaves.
+    for (by, goes_on) in [(0, false), (100, false), (200, true)] {
+        let mut server = Server::new(usual).change(|server| server.leaving(Io::left));
+        server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(1 << 30)]));
+        server.send(&window(0, 1 << 30));
+        server.add_layer(&[]);
+        server.set_room(0);
+        server.get(1, "/size/1000000");
+        for _ in 0..600 {
+            server.wait(SECOND);
+            server.set_room(by);
+        }
+        assert_eq!(server.ended.is_none(), goes_on, "{by}");
+    }
+}
+
+#[test]
+fn a_window_waits_for_the_socket_in_front_of_it() {
+    // The visitor cannot open a window before it has what waits in the socket. So only the
+    // time of the socket counts, for one answer and for all of them.
+    for settings in [vec![], vec![Setting::InitialWindowSize(1_000)]] {
+        let mut server = Server::new(usual);
+        server.frame(|output| write::settings(output, &settings));
+        // After this, one write uses up the window of the connection.
+        server.get(1, "/size/1000");
+        server.set_room(0);
+        for stream in [3, 5, 7] {
+            server.get(stream, "/size/1000000");
+        }
+        server.wait(SECOND * 170);
+        assert_eq!(server.connection.open(), 3, "{settings:?}");
+        server.set_room(usize::MAX);
+        assert!(server.ended.is_none());
+        // From here on it is the visitor.
+        server.wait(SECOND * 70);
+        assert!(server.connection.open() == 0 || server.ended.is_some());
     }
 }
 

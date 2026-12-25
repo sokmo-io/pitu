@@ -11,6 +11,8 @@ use std::task::{Context, Poll, ready};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::watch::ClientSocket;
+
 /// Room for the head of most requests. What is longer stays in the socket.
 const FIRST: usize = 4096;
 
@@ -44,6 +46,12 @@ impl<S: AsyncRead + Unpin> Early<S> {
         let _ = ready!(Pin::new(&mut self.socket).poll_read(cx, &mut room));
         self.bytes.extend_from_slice(room.filled());
         Poll::Ready(())
+    }
+}
+
+impl<S: ClientSocket> ClientSocket for Early<S> {
+    fn left(&self) -> Option<u64> {
+        self.socket.left()
     }
 }
 

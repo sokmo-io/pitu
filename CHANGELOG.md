@@ -48,6 +48,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- An answer that waits for its visitor must move at least 30,000 bytes in time, over HTTP/1.1 and HTTP/2 and with both engines for visitors. That is 60 seconds when the browser takes no more, and 180 seconds when the connection does not. Before, one byte within `stream_idle_seconds` was enough, except over HTTP/2 with `visitor_engine = "pitu-http"`. A paused download ends after one to three minutes, and the browser has to ask for the rest. Quiet event streams, WebSockets and slow applications keep [all of their time](docs/configuration.md#limits-of-a-site).
+- Over HTTP/2 with hyper, a request keeps its place in `max_connections` until the last byte of its answer left, and not only until Pitu passed it on.
 - Plain HTTP answers 308 to HTTPS for each name that has a certificate.
 - `pitu --check` and a reload report a certificate that has expired or is not valid yet.
 - Pitu listens on port 443 too, unless `https`, `--listen` or `--listen-https` says otherwise.

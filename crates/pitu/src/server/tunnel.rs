@@ -6,12 +6,12 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use hyper::body::Bytes;
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy, split};
+use tokio::io::{AsyncWriteExt, copy, split};
 
 use super::Transfer;
 use super::exchange::Socket;
 use crate::early::Early;
-use crate::watch::{Alarm, Watch, Watched};
+use crate::watch::{Alarm, ClientSocket, Watch, Watched};
 
 /// The socket to an application that agreed to a WebSocket.
 pub(super) struct Tunnel {
@@ -43,10 +43,12 @@ impl Tunnel {
     /// a message, so nobody waits for more after that.
     pub(super) async fn run<S>(self: Box<Self>, client: Early<S>, watch: Arc<Watch>)
     where
-        S: AsyncRead + AsyncWrite + Unpin,
+        S: ClientSocket,
     {
         // Every byte passes the socket of the client, so its watch sees them all.
         watch.answering(self.idle);
+        // A quiet one keeps its place too, so one that does not read may do the same.
+        watch.limit_patience(None);
         let client = Watched::new(client, Arc::clone(&watch));
         let (mut from_client, mut to_client) = split(client);
         let (mut from_application, mut to_application) = split(self.application);

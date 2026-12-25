@@ -9,9 +9,10 @@ use std::ops::{Index, IndexMut};
 use super::error::{Fault, Rule};
 use super::frame::Data;
 use super::priority::Priority;
-use super::time::{Pace, Patience, Quiet};
+use super::time::{Pace, Quiet};
 use super::window::{Exceeded, Receiving, Sending};
 use crate::Refusal;
+use crate::patience::Patience;
 
 /// The most open streams.
 pub(super) const MOST_OPEN: usize = 100;

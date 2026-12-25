@@ -27,8 +27,8 @@ use super::hpack::{Decoder, Encoder};
 use super::news::{From, News, SLOTS};
 use super::output::Output;
 use super::streams::{MOST_OPEN, Stream, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
-use super::time::Patience;
 use super::work::{Answer, Head, Incoming, Progress, Tell, Work};
+use crate::patience::{Longest, Patience};
 use crate::room;
 use crate::visitor::{Goodbye, Upload};
 use incoming::Block;
@@ -69,6 +69,9 @@ pub struct Limits {
     /// bring 500 bytes a second. Then the request is reset. `None` leaves that to an
     /// application that watches its uploads itself and wants to answer.
     pub upload_grace: Option<Duration>,
+    /// How long bytes may wait for a visitor who takes less than
+    /// [`ENOUGH`](crate::patience::ENOUGH) of them.
+    pub patience: Longest,
 }
 
 impl Default for Limits {
@@ -78,6 +81,7 @@ impl Default for Limits {
             head_time: Duration::from_secs(10),
             idle_time: Duration::from_secs(60),
             upload_grace: Some(Duration::from_secs(20)),
+            patience: Longest::default(),
         }
     }
 }
@@ -88,7 +92,8 @@ impl Limits {
     fn of_stream<W>(&self, stream: &Stream<W>) -> Option<Instant> {
         let pace = self.upload_grace;
         let pace = pace.and_then(|grace| stream.pace.deadline(grace));
-        let others = [stream.patience.deadline(), stream.quiet.deadline()];
+        let patience = stream.patience.deadline(self.patience.window);
+        let others = [patience, stream.quiet.deadline()];
         others.into_iter().flatten().chain(pace).min()
     }
 }
@@ -129,6 +134,9 @@ pub struct Connection<S, A, F, B> {
     date: Option<fn() -> HeaderValue>,
     quiet_time: Option<fn(&B) -> Duration>,
     tell: Option<Tell<B>>,
+    /// Says how many bytes left, if a write of `io` does not, and the last answer.
+    left: Option<fn(&S) -> Option<u64>>,
+    was_left: u64,
     goodbye: Goodbye,
     stage: Stage,
     /// The visitor sent `GOAWAY`.
@@ -196,6 +204,8 @@ where
             date: None,
             quiet_time: None,
             tell: None,
+            left: None,
+            was_left: 0,
             goodbye: Goodbye::default(),
             stage: Stage::Open,
             is_left: false,
@@ -246,6 +256,14 @@ where
     #[must_use]
     pub fn telling(mut self, tell: fn(Pin<&mut B>, usize)) -> Self {
         self.tell = Some(tell);
+        self
+    }
+
+    /// Ask `left` for all bytes that left the socket until now. TLS takes bytes that wait
+    /// there for a visitor who is behind, and a write does not tell when they leave.
+    #[must_use]
+    pub fn leaving(mut self, left: fn(&S) -> Option<u64>) -> Self {
+        self.left = Some(left);
         self
     }
 
@@ -552,8 +570,8 @@ where
         let of_connection = [
             of_stage,
             self.halfway.map(|began| began.at + self.limits.head_time),
-            self.window.deadline(),
-            self.socket.deadline(),
+            self.window.deadline(self.limits.patience.window),
+            self.socket.deadline(self.limits.patience.socket),
         ];
         of_streams.chain(of_connection.into_iter().flatten()).min()
     }
@@ -567,7 +585,10 @@ where
         if is_late(head) {
             return self.fail(Error::Limit(Limit::Head), now);
         }
-        if is_late(self.window.deadline()) || is_late(self.socket.deadline()) {
+        let longest = self.limits.patience;
+        if is_late(self.window.deadline(longest.window))
+            || is_late(self.socket.deadline(longest.socket))
+        {
             return self.fail(Error::Limit(Limit::Patience), now);
         }
         let late = self.streams.iter();
@@ -602,6 +623,8 @@ where
         }
         let has_window = self.streams.sending.room() > 0;
         let may_send = !self.is_full();
+        // No window can open before the visitor has what waits in the socket.
+        let is_blocked = self.output.is_blocked();
         let (mut waits_for_all, mut waits) = (false, false);
         for stream in self.streams.iter_mut() {
             let has_more = match &stream.work.answer {
@@ -616,10 +639,10 @@ where
             waits |= has_more;
             if !has_more {
                 stream.patience.end();
-            } else if stream.sending.room() == 0 {
+            } else if stream.sending.room() == 0 && !is_blocked {
                 stream.patience.wait(now);
             } else {
-                waits_for_all = true;
+                waits_for_all |= !is_blocked;
                 stream.patience.pause(now);
             }
             let is_wanted = stream.work.upload.as_ref().is_some_and(Incoming::is_hungry);
@@ -636,7 +659,7 @@ where
         } else {
             self.window.end();
         }
-        if self.output.is_blocked() {
+        if is_blocked {
             self.socket.wait(now);
         } else {
             self.socket.end();

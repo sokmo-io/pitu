@@ -1062,7 +1062,7 @@ fn an_answer_does_not_stay_in_the_layer_below() {
 
     // Nobody takes that end, which is as if nobody took the answer.
     let mut server = start();
-    server.wait(SECOND * 70);
+    server.wait(SECOND * 190);
     assert!(matches!(
         server.ended,
         Some(Err(Error::Limit(Limit::Patience)))

@@ -19,6 +19,9 @@
 //! - [`http3`] has the first pieces for that version, and [`fields`] what it shares with
 //!   HTTP/2.
 //!
+//! [`patience`] says how long a visitor may leave bytes waiting. Pitu asks it for both
+//! engines.
+//!
 //! ```
 //! use bytes::Bytes;
 //! use http::Request;
@@ -61,6 +64,7 @@ pub mod http3;
 mod idle;
 mod lines;
 mod outgoing;
+pub mod patience;
 pub mod request;
 mod room;
 pub mod visitor;

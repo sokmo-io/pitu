@@ -10,10 +10,13 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
 use tokio::time::{Instant, Sleep, sleep_until};
 
 use crate::config::Server;
 use crate::limits::{Activity, Hold, LONG_HOLD};
+use crate::parts::{Waiting, earlier};
+use crate::streams::Streams;
 
 /// The activity of an HTTP/1.1 connection, shared by its socket and its bodies.
 /// Over HTTP/2, the activity of one request.
@@ -23,6 +26,8 @@ pub struct Watch {
     /// Only over HTTP/2. The socket belongs to other requests too, so the bodies report
     /// bytes.
     uploads: Option<Arc<Uploads>>,
+    /// Only over HTTP/2 with hyper. The other engine watches the time of its answers.
+    waiting: Option<Waiting>,
 }
 
 /// The time of all uploads of one HTTP/2 connection. See [`Hold`].
@@ -64,6 +69,7 @@ impl Watch {
         Self {
             activity: Mutex::new(Activity::new(Instant::now(), server)),
             uploads: None,
+            waiting: None,
         }
     }
 
@@ -73,6 +79,25 @@ impl Watch {
             uploads: Some(uploads),
             ..Self::new(server)
         }
+    }
+
+    /// The same for an engine that does not watch what waits of its answers.
+    pub fn of_answer(server: &Server, streams: Arc<Streams>) -> Self {
+        let uploads = Arc::clone(streams.uploads());
+        Self {
+            waiting: Some(Waiting::new(streams)),
+            ..Self::of_request(server, uploads)
+        }
+    }
+
+    /// The bytes of the answer that wait for the client, if somebody counts them.
+    pub fn waiting(&self) -> Option<&Waiting> {
+        self.waiting.as_ref()
+    }
+
+    /// See [`Activity::limit_patience`].
+    pub fn limit_patience(&self, longest: Option<Duration>) {
+        self.activity().limit_patience(longest);
     }
 
     fn activity(&self) -> MutexGuard<'_, Activity> {
@@ -105,8 +130,13 @@ impl Watch {
     /// The client took a part of the response body.
     pub fn body_sent(&self) {
         if self.uploads.is_some() {
-            self.activity().sent(Instant::now());
+            self.activity().sent(Instant::now(), 0);
         }
+    }
+
+    /// See [`Activity::passed_on`].
+    pub fn passed_on(&self) {
+        self.activity().passed_on();
     }
 
     /// Whether the last response was complete, and its limit on time without a
@@ -117,7 +147,9 @@ impl Watch {
 
     /// See [`Activity::deadline`].
     pub fn deadline(&self) -> Option<Instant> {
-        self.activity().deadline(Instant::now)
+        let deadline = self.activity().deadline(Instant::now);
+        let waiting = self.waiting.as_ref().and_then(Waiting::deadline);
+        earlier(deadline, waiting)
     }
 
     /// The same where a head can arrive. See [`Activity::limit_head`].
@@ -164,14 +196,33 @@ impl Watch {
     }
 }
 
+/// The socket of a client.
+pub trait ClientSocket: AsyncRead + AsyncWrite + Unpin {
+    /// All bytes that left until now, if a write does not say it. TLS takes bytes that wait
+    /// there for a client who is behind.
+    fn left(&self) -> Option<u64> {
+        None
+    }
+}
+
+impl ClientSocket for TcpStream {}
+
+impl<S: ClientSocket + ?Sized> ClientSocket for Box<S> {
+    fn left(&self) -> Option<u64> {
+        (**self).left()
+    }
+}
+
 /// Whoever wants to know what happens on a socket.
 pub trait Observe {
     /// Bytes from the client arrived.
     fn received(&self, bytes: &[u8]);
-    /// The client took these bytes, or all that waited below them.
-    fn sent(&self, bytes: &[u8]);
+    /// The socket took these bytes, and so many `left` for the client since the last call.
+    fn sent(&self, bytes: &[u8], left: usize);
     /// The client did not take bytes that are ready.
     fn blocked(&self);
+    /// It took all of them after that, also those that waited in TLS.
+    fn caught_up(&self);
     /// The connection is about to close. Returns whether the client may still
     /// be sending.
     fn closing(&self) -> bool;
@@ -182,12 +233,18 @@ impl Observe for Watch {
         self.activity().received(Instant::now());
     }
 
-    fn sent(&self, _bytes: &[u8]) {
-        self.activity().sent(Instant::now());
+    fn sent(&self, _bytes: &[u8], left: usize) {
+        if left > 0 {
+            self.activity().sent(Instant::now(), left);
+        }
     }
 
     fn blocked(&self) {
-        self.activity().blocked();
+        self.activity().blocked(Instant::now());
+    }
+
+    fn caught_up(&self) {
+        self.activity().caught_up(Instant::now());
     }
 
     fn closing(&self) -> bool {
@@ -226,48 +283,79 @@ impl Alarm {
 pub struct Watched<S, W> {
     socket: S,
     watch: Arc<W>,
-    /// TLS took bytes that the client has not.
-    flushing: bool,
+    /// The client has not taken all bytes. TLS can have some of them.
+    behind: bool,
+    /// The last answer of [`ClientSocket::left`].
+    left: u64,
     /// Pitu has sent everything and only reads to let the client finish.
     lingering: bool,
 }
 
 impl<S, W: Observe> Watched<S, W> {
-    /// Report what happens on `socket` to `watch`.
-    pub fn new(socket: S, watch: Arc<W>) -> Self {
-        Self {
-            socket,
-            watch,
-            flushing: false,
-            lingering: false,
-        }
-    }
-
     /// Stop to report what happens on the socket.
     pub fn into_socket(self) -> S {
         self.socket
     }
+}
+
+impl<S: ClientSocket, W: Observe> Watched<S, W> {
+    /// Report what happens on `socket` to `watch` from now on.
+    pub fn new(socket: S, watch: Arc<W>) -> Self {
+        Self {
+            // An earlier answer can have used the same socket.
+            left: socket.left().unwrap_or(0),
+            socket,
+            watch,
+            behind: false,
+            lingering: false,
+        }
+    }
+
+    /// The bytes that left since the last call, if the socket just took `written`.
+    fn newly_left(&mut self, written: usize) -> usize {
+        let Some(left) = self.socket.left() else {
+            return written;
+        };
+        let before = std::mem::replace(&mut self.left, left);
+        usize::try_from(left.saturating_sub(before)).unwrap_or(usize::MAX)
+    }
 
     fn report(
-        &self,
+        &mut self,
         parts: &[io::IoSlice<'_>],
         written: Poll<io::Result<usize>>,
     ) -> Poll<io::Result<usize>> {
         match &written {
             Poll::Ready(Ok(bytes)) => {
-                let mut left = *bytes;
+                let mut left = self.newly_left(*bytes);
+                let mut rest = *bytes;
                 for part in parts {
-                    let taken = left.min(part.len());
+                    let taken = rest.min(part.len());
                     if taken > 0 {
-                        self.watch.sent(&part[..taken]);
+                        self.watch.sent(&part[..taken], std::mem::take(&mut left));
                     }
-                    left -= taken;
+                    rest -= taken;
                 }
             }
             Poll::Ready(_) => {}
-            Poll::Pending => self.watch.blocked(),
+            Poll::Pending => self.waits(),
         }
         written
+    }
+
+    /// Report what left without a write.
+    fn report_left(&mut self) {
+        let left = self.newly_left(0);
+        if left > 0 {
+            self.watch.sent(&[], left);
+        }
+    }
+
+    /// The socket holds up bytes. Some of them can have left all the same.
+    fn waits(&mut self) {
+        self.report_left();
+        self.behind = true;
+        self.watch.blocked();
     }
 }
 
@@ -287,7 +375,7 @@ impl<S: AsyncRead + Unpin, W: Observe> AsyncRead for Watched<S, W> {
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin, W: Observe> AsyncWrite for Watched<S, W> {
+impl<S: ClientSocket, W: Observe> AsyncWrite for Watched<S, W> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -312,13 +400,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin, W: Observe> AsyncWrite for Watched<S, W>
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let flushed = Pin::new(&mut self.socket).poll_flush(cx);
-        // A plain socket keeps nothing back, so this is about TLS only.
+        // An engine flushes when it has nothing left to write. A plain socket keeps
+        // nothing back then, and TLS can.
         if flushed.is_pending() {
-            self.flushing = true;
-            self.watch.blocked();
-        } else if self.flushing {
-            self.flushing = false;
-            self.watch.sent(&[]);
+            self.waits();
+        } else if self.behind {
+            self.behind = false;
+            self.report_left();
+            self.watch.caught_up();
         }
         flushed
     }
@@ -350,7 +439,7 @@ mod tests {
     use std::io::IoSlice;
     use std::task::Waker;
 
-    use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
     use tokio::time::sleep;
 
     use super::*;
@@ -400,17 +489,114 @@ mod tests {
         }
     }
 
+    impl ClientSocket for Socket {}
+
+    impl ClientSocket for DuplexStream {}
+
+    /// A socket that keeps all bytes until a flush, as TLS can.
+    #[derive(Default)]
+    struct Keeping {
+        kept: u64,
+        left: u64,
+        /// The next flush has to wait.
+        is_full: bool,
+    }
+
+    impl AsyncRead for Keeping {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Keeping {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.kept += bytes.len() as u64;
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if std::mem::take(&mut self.is_full) {
+                return Poll::Pending;
+            }
+            self.left += std::mem::take(&mut self.kept);
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl ClientSocket for Keeping {
+        fn left(&self) -> Option<u64> {
+            Some(self.left)
+        }
+    }
+
+    #[derive(Default)]
+    struct Left(Mutex<Vec<usize>>);
+
+    impl Observe for Left {
+        fn received(&self, _: &[u8]) {}
+
+        fn sent(&self, _: &[u8], left: usize) {
+            self.0.lock().unwrap().push(left);
+        }
+
+        fn blocked(&self) {}
+
+        fn caught_up(&self) {
+            self.0.lock().unwrap().push(0);
+        }
+
+        fn closing(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn bytes_count_once_and_before_the_client_caught_up() {
+        let cx = &mut Context::from_waker(Waker::noop());
+        let heard = Arc::new(Left::default());
+        let mut keeping = Keeping::default();
+        // An engine that rests gives the socket back, and the next one wraps it again.
+        for size in [50_000, 7, 9] {
+            keeping.is_full = true;
+            let mut socket = Watched::new(keeping, Arc::clone(&heard));
+            assert!(
+                Pin::new(&mut socket)
+                    .poll_write(cx, &vec![0; size])
+                    .is_ready()
+            );
+            assert!(Pin::new(&mut socket).poll_flush(cx).is_pending());
+            assert!(Pin::new(&mut socket).poll_flush(cx).is_ready());
+            let calls = std::mem::take(&mut *heard.0.lock().unwrap());
+            assert_eq!(calls, [0, size, 0]);
+            keeping = socket.into_socket();
+        }
+    }
+
     #[derive(Default)]
     struct Heard(Mutex<Vec<u8>>);
 
     impl Observe for Heard {
         fn received(&self, _: &[u8]) {}
 
-        fn sent(&self, bytes: &[u8]) {
+        fn sent(&self, bytes: &[u8], _: usize) {
             self.0.lock().unwrap().extend(bytes);
         }
 
         fn blocked(&self) {}
+
+        fn caught_up(&self) {}
 
         fn closing(&self) -> bool {
             false

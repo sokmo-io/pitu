@@ -2,6 +2,7 @@
 //!
 //! [`secure`](crate::secure) adds TLS to the client.
 
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -387,6 +388,16 @@ pub struct Proxy {
     thread: thread::JoinHandle<usize>,
 }
 
+thread_local! {
+    static SHORT_PATIENCE: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Let the next proxy of this test wait less than a minute for a visitor who takes too
+/// little.
+pub fn shorten_patience(patience: Duration) {
+    SHORT_PATIENCE.set(Some(patience));
+}
+
 impl Proxy {
     /// Serve `example.com` from an application on `port`.
     pub fn start(port: u16) -> Self {
@@ -444,7 +455,10 @@ impl Proxy {
         drain: Duration,
     ) -> Self {
         let live = Arc::new(live);
-        let server = Server::new(Arc::clone(&live), cores);
+        let mut server = Server::new(Arc::clone(&live), cores);
+        if let Some(patience) = SHORT_PATIENCE.take() {
+            server = server.with_patience(patience);
+        }
         let load = server.load();
         let address = listeners[0].local_addr().unwrap();
         let https = secured.first().map(|first| first.local_addr().unwrap());

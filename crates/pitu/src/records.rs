@@ -19,6 +19,8 @@ use rustls::server::{Acceptor, ClientHello, UnbufferedServerConnection};
 use rustls::unbuffered::{ConnectionState, EncodeError, EncodeTlsData, UnbufferedStatus};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use crate::watch::ClientSocket;
+
 /// The most text in one record.
 const RECORD: usize = 16 * 1024;
 /// The most text that is encrypted at once, so that a large part of an answer
@@ -58,6 +60,8 @@ pub struct Records<S> {
     /// Records that the socket did not take yet, and how much of them it took.
     unsent: Vec<u8>,
     sent: usize,
+    /// All bytes that the socket took until now.
+    left: u64,
     /// The client said that nothing follows.
     ended: bool,
     /// The same from this side.
@@ -138,6 +142,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Records<S> {
             read: 0,
             unsent: Vec::new(),
             sent: 0,
+            left: 0,
             ended: false,
             closing: false,
             broken: false,
@@ -306,6 +311,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Records<S> {
                 return Poll::Ready(Err(ErrorKind::WriteZero.into()));
             }
             self.sent += taken;
+            self.count(taken);
         }
         if self.sent > 0 {
             self.unsent = Vec::new();
@@ -326,8 +332,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Records<S> {
                 }
             }
         }
+        self.count(taken);
         self.unsent.extend_from_slice(&records[taken..]);
         Ok(())
+    }
+
+    fn count(&mut self, taken: usize) {
+        self.left += u64::try_from(taken).unwrap_or(0);
     }
 }
 
@@ -346,6 +357,12 @@ fn receive<S: AsyncRead + Unpin>(
         bytes.extend_from_slice(room.filled());
         Poll::Ready(Ok(()))
     })
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> ClientSocket for Records<S> {
+    fn left(&self) -> Option<u64> {
+        Some(self.left)
+    }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Records<S> {

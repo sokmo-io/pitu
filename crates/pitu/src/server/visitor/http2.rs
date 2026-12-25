@@ -12,18 +12,17 @@ use std::time::Duration;
 use http::Request;
 use pitu_http::http2::{Connection, Limits};
 use pitu_http::visitor::Upload;
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::super::{Facts, Gateway, Origin, Reply, amount, seconds};
 use super::{Arriving, dated};
 use crate::dates;
-use crate::watch::{Alarm, Uploads, Watch};
+use crate::watch::{Alarm, ClientSocket, Uploads, Watch};
 
 impl Gateway {
     /// Serve HTTP/2 until the connection ends.
-    pub(in crate::server) async fn visitor_http2<S: AsyncRead + AsyncWrite + Unpin>(
+    pub(in crate::server) async fn visitor_http2<S: ClientSocket>(
         self: Arc<Self>,
         stream: S,
         origin: &Origin,
@@ -38,6 +37,7 @@ impl Gateway {
                 idle_time: seconds(server.idle_seconds),
                 // The upload of each request has a pace already, and its end is a 408.
                 upload_grace: None,
+                patience: self.patience,
             }
         };
         let uploads = Arc::new(Uploads::default());
@@ -58,7 +58,7 @@ impl Gateway {
         };
         let connection = Connection::new(stream, limits, Instant::now(), application);
         let connection = connection.dated(dates::now).limited(quiet_time);
-        let mut connection = connection.telling(Reply::tell_room);
+        let mut connection = connection.telling(Reply::tell_room).leaving(S::left);
         let goodbye = connection.goodbye();
         let mut stop = pin!(async {
             let _ = stopping.wait_for(|&stop| stop).await;

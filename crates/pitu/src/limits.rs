@@ -5,6 +5,7 @@
 use std::io::{self, ErrorKind};
 use std::time::Duration;
 
+use pitu_http::patience::{Patience, SOCKET_PATIENCE};
 use tokio::time::Instant;
 
 use crate::config::Server;
@@ -172,6 +173,10 @@ pub struct Activity {
     next: Next,
     /// The client does not take the bytes that are ready for it.
     blocked: bool,
+    /// The time that it had for them.
+    patience: Patience,
+    /// The most that it gets, or none if only the limits above count.
+    longest: Option<Duration>,
 }
 
 /// The last response.
@@ -193,6 +198,8 @@ enum Phase {
     Asked,
     /// A response body is open.
     Answering,
+    /// The application sent all of the response, and the engine keeps what did not leave.
+    Leaving,
     /// The response is over, and its request body still passes.
     Uploading,
     /// Pitu reads and ignores what the client still sends.
@@ -227,6 +234,8 @@ impl Activity {
             request: 0,
             next: Next::Missing,
             blocked: false,
+            patience: Patience::default(),
+            longest: Some(SOCKET_PATIENCE),
         };
         activity.configure(server);
         activity
@@ -235,6 +244,12 @@ impl Activity {
     fn configure(&mut self, server: &Server) {
         self.header = Duration::from_secs(server.header_seconds.into());
         self.idle = Duration::from_secs(server.idle_seconds.into());
+    }
+
+    /// How long bytes may wait for a client that takes too few of them. Without a limit,
+    /// only the time without a byte counts, as for a WebSocket.
+    pub fn limit_patience(&mut self, longest: Option<Duration>) {
+        self.longest = longest;
     }
 
     fn enter(&mut self, phase: Phase, now: Instant) {
@@ -253,6 +268,13 @@ impl Activity {
 
     /// When to close the connection, if nothing happens before that.
     pub fn deadline(&self, now: impl FnOnce() -> Instant) -> Option<Instant> {
+        let patience = self.longest.and_then(|time| self.patience.deadline(time));
+        let of_phase = self.phase_deadline(now);
+        // Everything waits for a client that takes nothing, also the application.
+        of_phase.into_iter().chain(patience).min()
+    }
+
+    fn phase_deadline(&self, now: impl FnOnce() -> Instant) -> Option<Instant> {
         let limit = match self.phase {
             // Never reached, because it moves with each look. The body can end in another
             // task, and nobody tells the connection. So it looks again before any of the
@@ -264,7 +286,7 @@ impl Activity {
             Phase::Idle if self.blocked => self.last.stream,
             Phase::Idle => self.idle,
             Phase::Head => self.header,
-            Phase::Asked => return None,
+            Phase::Asked | Phase::Leaving => return None,
             Phase::Answering => self.last.stream,
             Phase::Lingering => LINGER,
         };
@@ -287,7 +309,7 @@ impl Activity {
             }
             // The limit counts from the first byte, so more bytes buy no time.
             Phase::Head | Phase::Lingering => {}
-            Phase::Asked | Phase::Answering | Phase::Uploading => {
+            Phase::Asked | Phase::Answering | Phase::Leaving | Phase::Uploading => {
                 if !self.body_open && self.next == Next::Missing {
                     self.next = Next::New;
                 }
@@ -296,8 +318,9 @@ impl Activity {
         }
     }
 
-    /// The client took some bytes.
-    pub fn sent(&mut self, now: Instant) {
+    /// The client took some `bytes`.
+    pub fn sent(&mut self, now: Instant, bytes: usize) {
+        self.patience.moved(bytes, now);
         self.blocked = false;
         // The end of a response can still be on its way after it finished.
         if matches!(self.phase, Phase::Idle | Phase::Answering) {
@@ -306,8 +329,16 @@ impl Activity {
     }
 
     /// The client did not take bytes that are ready.
-    pub fn blocked(&mut self) {
+    pub fn blocked(&mut self, now: Instant) {
         self.blocked = true;
+        self.patience.wait(now);
+    }
+
+    /// The client took all that waited. The time that it had for that stays counted, or
+    /// else many small answers would each start it again.
+    pub fn caught_up(&mut self, now: Instant) {
+        self.sent(now, 0);
+        self.patience.pause(now);
     }
 
     /// A complete request head arrived. The limits of the current revision
@@ -360,6 +391,12 @@ impl Activity {
     pub fn answering(&mut self, now: Instant, stream: Duration) {
         self.last.stream = stream;
         self.enter(Phase::Answering, now);
+    }
+
+    /// The engine has all of the response. Only the time that its bytes wait for the client
+    /// counts from here on, and whoever counts them has that.
+    pub fn passed_on(&mut self) {
+        self.phase = Phase::Leaving;
     }
 
     /// The response ended, and is `complete` unless something broke it off.
@@ -449,9 +486,9 @@ mod tests {
         activity.body_ended(|| now);
         assert_eq!(activity.rest(), Some(now + REST));
         // The client did not take the whole answer yet.
-        activity.blocked();
+        activity.blocked(now);
         assert_eq!(activity.rest(), None);
-        activity.sent(now + SECOND);
+        activity.sent(now + SECOND, 1);
         assert_eq!(activity.rest(), Some(now + SECOND + REST));
         activity.closing(now);
         assert_eq!(activity.rest(), None);
@@ -546,6 +583,7 @@ mod tests {
         Received,
         Sent,
         Blocked,
+        CaughtUp,
         Asked {
             body: bool,
         },
@@ -559,15 +597,16 @@ mod tests {
         Closing,
     }
     use Event::{Answered, Answering, Asked, Blocked, BodyEnded, Closing, Received, Sent};
-    use Event::{LateEnd, UploadBegan, UploadEnded};
+    use Event::{CaughtUp, LateEnd, UploadBegan, UploadEnded};
 
     const STREAM: Duration = Duration::from_secs(100);
 
     fn apply(activity: &mut Activity, event: Event, now: Instant) {
         match event {
             Received => activity.received(now),
-            Sent => activity.sent(now),
-            Blocked => activity.blocked(),
+            Sent => activity.sent(now, 1),
+            Blocked => activity.blocked(now),
+            CaughtUp => activity.caught_up(now),
             Asked { body } => activity.asked(now, body, &Server::default()),
             UploadBegan => drop(activity.upload_began()),
             UploadEnded => activity.upload_ended(activity.request, false, || now),
@@ -637,9 +676,19 @@ mod tests {
                 vec![Received, get, Answering, Blocked, Answered],
                 Some(5 + 100),
             ),
+            // Some bytes of it left, and nobody said that more of it waits.
             (
                 vec![Received, get, Answering, Blocked, Answered, Sent],
                 Some(6 + 60),
+            ),
+            (
+                vec![Received, get, Answering, Blocked, Answered, CaughtUp],
+                Some(6 + 60),
+            ),
+            // The next request does not help a client that still holds up the last one.
+            (
+                vec![Received, get, Answering, Blocked, Answered, Received, get],
+                Some(4 + 180),
             ),
             // A second request that arrived early is a head, not idle time.
             (vec![Received, get, Received, Answering, Answered], Some(15)),
@@ -756,10 +805,11 @@ mod tests {
 
     #[tokio::test]
     async fn no_order_of_events_leaves_a_connection_without_a_limit() {
-        const EVENTS: [Event; 12] = [
+        const EVENTS: [Event; 13] = [
             Received,
             Sent,
             Blocked,
+            CaughtUp,
             Asked { body: false },
             Asked { body: true },
             UploadBegan,
@@ -779,11 +829,76 @@ mod tests {
                 rest /= EVENTS.len();
             }
             let asked = activity.phase == Phase::Asked;
-            assert_eq!(activity.deadline(|| start).is_none(), asked);
-            assert!(activity.deadline(|| start) <= Some(start + STREAM));
+            let waits = activity.patience.deadline(SOCKET_PATIENCE).is_some();
+            assert_eq!(activity.deadline(|| start).is_none(), asked && !waits);
+            // Whatever happens, waiting bytes have their limit.
+            assert!(!waits || activity.deadline(|| start) <= Some(start + SOCKET_PATIENCE));
+            assert!(waits || activity.deadline(|| start) <= Some(start + STREAM));
             // Only an upload that somebody passes on puts the limits off.
             assert!(activity.phase != Phase::Uploading || activity.uploading);
         }
+    }
+
+    /// Seconds until the end of a connection that takes `bytes` each `pause` seconds, in
+    /// parts that each leave as a whole or not.
+    fn takes(bytes: usize, pause: u32, in_whole_parts: bool) -> Option<u32> {
+        let start = Instant::now();
+        let mut activity = Activity::new(start, &Server::default());
+        activity.answering(start, STREAM * 36);
+        activity.blocked(start);
+        for second in (pause..=3_000).step_by(pause.try_into().unwrap()) {
+            let now = start + SECOND * second;
+            let end = activity.deadline(|| now).unwrap();
+            if end <= now {
+                return Some(u32::try_from((end - start).as_secs()).unwrap());
+            }
+            activity.sent(now, bytes);
+            if in_whole_parts {
+                activity.caught_up(now);
+            }
+            activity.blocked(now);
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn a_client_has_to_take_a_least_amount_of_what_waits() {
+        for (bytes, pause, end) in [
+            (0, 1, Some(180)),
+            (1, 1, Some(180)),
+            (1_000, 10, Some(180)),
+            (160, 1, Some(180)),
+            (170, 1, None),
+            // Rarely and much, as after a line became slow.
+            (29_999, 179, Some(180)),
+            (30_000, 179, None),
+            (1 << 20, 181, Some(180)),
+        ] {
+            for in_whole_parts in [false, true] {
+                let found = takes(bytes, pause, in_whole_parts);
+                assert_eq!(found, end, "{bytes} each {pause} s, {in_whole_parts}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_quiet_stream_and_a_websocket_have_all_of_their_time() {
+        let start = Instant::now();
+        let mut stream = Activity::new(start, &Server::default());
+        stream.answering(start, STREAM * 36);
+        for hour in 0..100 {
+            // An event an hour, which the client takes after a moment.
+            let now = start + SECOND * 3_599 * hour;
+            assert!(stream.deadline(|| now).unwrap() > now, "{hour}");
+            stream.blocked(now);
+            stream.sent(now + SECOND / 10, 50);
+            stream.caught_up(now + SECOND / 10);
+        }
+        let mut socket = Activity::new(start, &Server::default());
+        socket.answering(start, STREAM * 36);
+        socket.limit_patience(None);
+        socket.blocked(start);
+        assert_eq!(socket.deadline(|| start), Some(start + STREAM * 36));
     }
 
     #[tokio::test]
