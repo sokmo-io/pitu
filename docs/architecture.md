@@ -196,12 +196,15 @@ connection for every name in a certificate. Pitu's rule:
 | Another name of the same site that the certificate covers | Served, also for a redirect |
 | A name of the same site that the certificate does not cover | 421 |
 | A name of another site, even if the certificate covers it | 421 |
+| A name that a reload gave to another site since the handshake | 421, also for a redirect |
 | A name that no site uses | 421 |
 
 After 421 a browser opens a new connection and asks again. So one connection never
 reaches two sites, and rules for one site cannot be avoided with the certificate of
-another. A handshake without a name, or with an unknown one, is refused with a TLS
-error. There is no default site.
+another. That holds after a reload too: a connection belongs to the site with the `id`
+of its handshake, and a site without an `id` is another one when its `host` changes. A
+handshake without a name, or with an unknown one, is refused with a TLS error. There is
+no default site.
 
 ### Limits over HTTP/2
 
@@ -259,10 +262,11 @@ again on another connection.
 With [`visitor_engine`](configuration.md#the-engine-for-visitors) `= "pitu-http"` these
 limits hold too, and [more](rfcs/0005-http2-for-visitors.md#limits) that hyper has no
 setting for. Then [one task](../crates/pitu/src/server/visitor/http2.rs) serves the
-connection with all of its requests, and one timer all limits on time. The upload of a
-request keeps its own pace, so a slow one still gets 408. If the client dropped or held up
-too much, the connection ends at once. Its `GOAWAY` names the last request that Pitu took,
-and the client can safely send later ones again.
+connection with all of its requests, and one timer all limits on time. The place in
+`max_connections` is free when the socket took the last byte of the answer, so nothing
+waits without one. The upload of a request keeps its own pace, so a slow one still gets
+408. If the client dropped or held up too much, the connection ends at once. Its `GOAWAY`
+names the last request that Pitu took, and the client can safely send later ones again.
 
 Connections to applications are separate for each site, also when two sites have the same
 port. With hyper they are separate for HTTP/1.1 and HTTP/2 clients too. For HTTP/2

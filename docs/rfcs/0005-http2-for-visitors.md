@@ -224,6 +224,8 @@ From HTTP/1.1 for visitors, whose RFC is written at the same time:
 
 From the client for applications: a way to read at most as many bytes as the visitor can take now. `Exchange::limit_parts` is that way, and `Connection::telling` says the number.
 
+And for Pitu's count of open requests: `Connection::keeping` keeps the body of an answer until the socket took its last byte, or until the stream or the connection ended. The body hears earlier that nobody asks it for more, and gives the connection to the application back then.
+
 ### Shared with HTTP/3
 
 QPACK, the header compression of HTTP/3 (RFC 9204), uses some parts of HPACK. They are in `src/fields`, without a type of HTTP/2 in them, and **are meant to be shared**:

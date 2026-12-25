@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use rustls::NamedGroup;
 use rustls::version::{TLS12, TLS13};
 
+use crate::frames::{Http2, fields};
 use crate::issue::issue_between;
 use crate::secure::{Certificates, Client, connect};
 use crate::support::{
@@ -275,6 +276,80 @@ fn a_new_certificate_is_for_new_connections_only() {
     assert!(new.connect(&proxy, "example.com").is_err());
     // The old connection cannot reach a name that nobody has any more.
     assert_eq!(open.ask(ask("example.com")).0, 421);
+}
+
+#[test]
+fn a_name_that_moves_to_another_site_needs_a_new_connection() {
+    let (first, second) = (App::echo("first"), App::echo("second"));
+    let certificates = Certificates::new("moved");
+    let moving = ["blog.example.com", "www.example.com"];
+    let all = ["example.com", moving[0], moving[1]];
+    let client = certificates.issue("example.com", &all);
+    let other = certificates.issue("shop.example.com", &["shop.example.com", moving[0], moving[1]]);
+    // Which site has the two names, one that it serves and one that it redirects.
+    let config = |names_of_first: bool| {
+        let names = "aliases = ['blog.example.com']\nredirect_from = ['www.example.com']\n";
+        let (one, two) = if names_of_first { (names, "") } else { ("", names) };
+        format!(
+            "[[sites]]\nhost = 'example.com'\nport = {}\n{one}\
+             [[sites]]\nhost = 'shop.example.com'\nport = {}\n{two}",
+            first.port, second.port
+        )
+    };
+    let proxy = Proxy::secured(&config(true), certificates.path(), PATIENCE);
+    let path = certificates.path().join("next.toml");
+    let reload = |names_of_first| {
+        write_config(&path, &config(names_of_first));
+        let problems = proxy.live.reload(&path).unwrap().problems;
+        assert!(problems.is_empty(), "{problems:?}");
+    };
+
+    // Over HTTP/1.1 a refusal closes the connection, so each host has one of its own.
+    let hosts = [("example.com", 200), (moving[0], 200), (moving[1], 308)];
+    let mut wires = hosts.map(|_| client.connect(&proxy, "example.com").unwrap());
+    // Without a memory for fields, so that the client here can read every status.
+    let mut http2 = Http2::with_settings(&client, &proxy, &[(1, 0)]);
+    let ask_http2 = |http2: &mut Http2, host| {
+        let mut fields = fields("GET", "/");
+        fields[2].1 = host;
+        let stream = http2.get(&fields);
+        let answer = http2.answer(stream);
+        (answer.status.unwrap(), String::from_utf8(answer.body).unwrap())
+    };
+    // A reload that changes nothing disturbs nobody.
+    for _ in 0..2 {
+        for ((host, status), wire) in hosts.into_iter().zip(&mut wires) {
+            let body = if status == 200 { "first" } else { "" };
+            for (found, text) in [wire.ask(ask(host)), ask_http2(&mut http2, host)] {
+                assert_eq!(found, status, "{host}");
+                assert!(text.starts_with(body), "{host}: {text}");
+            }
+        }
+        reload(true);
+    }
+
+    reload(false);
+    for ((host, _), wire) in hosts.into_iter().zip(&mut wires) {
+        let expected = if host == "example.com" { 200 } else { 421 };
+        assert_eq!(wire.ask(ask(host)).0, expected, "{host}");
+        assert_eq!(ask_http2(&mut http2, host).0, expected, "{host} over HTTP/2");
+        if expected == 421 {
+            wire.assert_closed();
+        }
+    }
+    // A new connection has the certificate of the new site, and works.
+    for (host, status, body) in [(moving[0], 200, "second"), (moving[1], 308, "")] {
+        assert!(client.connect(&proxy, host).is_err(), "{host}");
+        let (found, text) = other.connect(&proxy, host).unwrap().ask(ask(host));
+        assert_eq!(found, status, "{host}");
+        assert!(text.starts_with(body), "{host}: {text}");
+    }
+
+    // The names come back, and the connection that stayed serves them again.
+    reload(true);
+    assert_eq!(ask_http2(&mut http2, moving[0]), (200, "first".into()));
+    assert_eq!(ask_http2(&mut http2, moving[1]).0, 308);
+    assert_eq!(http2.leaving, None);
 }
 
 #[test]

@@ -612,7 +612,7 @@ impl Gateway {
             let own = place.map(|place| Arc::new(Transfer::new(Some(place))));
             dated(response.map(|body| Reply {
                 body,
-                complete: false,
+                reading: Reading::Open,
                 under_way: false,
                 error: None,
                 lease,
@@ -1338,11 +1338,22 @@ impl Body for Answer {
     }
 }
 
+/// How far an engine is with a response body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// There can be more.
+    Open,
+    /// The application sent all of it.
+    Complete,
+    /// Nobody asks for more, and the application and the watch know it.
+    Over,
+}
+
 /// A response body on its way to the client. It holds everything that the
 /// request uses, and dropping it gives all of that back.
 struct Reply {
     body: Answer,
-    complete: bool,
+    reading: Reading,
     /// A part is with the engine. It asks for the next one when that is gone.
     under_way: bool,
     /// Why the body ends too early. The engine hears it one turn later, because it
@@ -1379,8 +1390,12 @@ impl Body for Reply {
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
-        this.complete = frame.is_none();
-        this.under_way = !this.complete;
+        this.under_way = frame.is_some();
+        this.reading = if this.under_way {
+            Reading::Open
+        } else {
+            Reading::Complete
+        };
         Poll::Ready(frame)
     }
 
@@ -1395,12 +1410,7 @@ impl Body for Reply {
 
 impl Drop for Reply {
     fn drop(&mut self) {
-        let complete = self.complete || self.body.is_end_stream();
-        self.watch.answered(complete);
-        // A connection with half a response on it is of no use.
-        if complete {
-            self.give_back();
-        }
+        self.end();
     }
 }
 
@@ -1409,10 +1419,33 @@ impl Reply {
         self.is_refusal
     }
 
+    /// Nobody asks for more. Everything goes back but the place of the request, which is free
+    /// when this is dropped.
+    fn end(&mut self) {
+        if self.reading == Reading::Over {
+            return;
+        }
+        let complete = self.reading == Reading::Complete || self.body.is_end_stream();
+        self.watch.answered(complete);
+        if complete {
+            self.give_back();
+        } else {
+            // A connection with half a response on it is of no use.
+            self.body = Answer::Text(Full::default());
+            self.lease = None;
+        }
+        self.reading = Reading::Over;
+    }
+
+    /// An engine read all of it, and the visitor may still wait for the rest.
+    fn read(self: Pin<&mut Self>) {
+        self.get_mut().end();
+    }
+
     /// The application sent all of the answer, so its connection can serve another
     /// request.
     fn give_back(&mut self) {
-        self.complete = true;
+        self.reading = Reading::Complete;
         if let Some(lease) = self.lease.take() {
             lease.give_back();
         }

@@ -235,7 +235,7 @@ mod tests {
 
     use super::*;
 
-    static NAMES: LazyLock<Names> = LazyLock::new(|| Names::from_iter(["example.com"]));
+    static NAMES: LazyLock<Names> = LazyLock::new(|| Names::new("example.com", ["example.com"]));
     static PEER: LazyLock<Peer<'static>> = LazyLock::new(|| Peer {
         address: Ipv4Addr::new(192, 0, 2, 1).into(),
         port: 443,

@@ -5,6 +5,7 @@
 
 use std::error::Error as StdError;
 use std::io;
+use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use bytes::{Buf, Bytes};
@@ -73,6 +74,8 @@ where
         taken: &mut usize,
     ) -> Poll<io::Result<()>> {
         ready!(self.output.poll_rest(&mut self.io, cx, taken))?;
+        // The last batch left with the end of these.
+        self.kept.clear();
         let mut batch = self.output.batch();
         let most = self.output.most();
         while batch.len() + HEAD_BYTES < most {
@@ -81,7 +84,9 @@ where
             };
             self.send(index, &mut batch, most, now);
         }
-        self.output.poll_batch(batch, &mut self.io, cx, taken)
+        ready!(self.output.poll_batch(batch, &mut self.io, cx, taken))?;
+        self.kept.clear();
+        Poll::Ready(Ok(()))
     }
 
     fn next_stream(&self) -> Option<usize> {
@@ -127,9 +132,10 @@ where
             Answer::Head(head) => {
                 write_head(&mut self.encoder, head, id, batch);
                 stream.quiet.moved(now);
-                match head.body.take() {
-                    Some(body) => stream.work.answer = Answer::Body(body),
-                    None => complete(stream, &mut self.resets),
+                if head.is_all() {
+                    self.kept.extend(complete(stream, &mut self.resets));
+                } else if let Some(body) = head.body.take() {
+                    stream.work.answer = Answer::Body(body);
                 }
                 // The visitor does not expect the word any more.
                 stream.work.word = Word::Done;
@@ -141,7 +147,7 @@ where
                     let room = stream.sending.room().min(shared_room);
                     let room = can_leave(room, batch.len(), most, goes_on).max(LEAST_ASKED);
                     let mut cx = Context::from_waker(waker);
-                    if body.poll(&mut cx, room, self.tell).is_pending() {
+                    if body.poll(&mut cx, room, self.tell, self.read).is_pending() {
                         return;
                     }
                     stream.work.is_awake = true;
@@ -180,7 +186,7 @@ where
                 stream.patience.moved(part, now);
                 stream.quiet.moved(now);
                 if is_end {
-                    complete(stream, &mut self.resets);
+                    self.kept.extend(complete(stream, &mut self.resets));
                 }
                 self.streams.sending.take(length);
                 self.window.moved(part, now);
@@ -196,13 +202,24 @@ where
 }
 
 /// The visitor gets the end of an answer. One of the application makes up for a request that
-/// the visitor dropped, whatever becomes of the upload after that.
-fn complete<F, B>(stream: &mut Stream<Work<F, B>>, resets: &mut Credit) {
-    stream.work.answer = Answer::Done;
+/// the visitor dropped, whatever becomes of the upload after that. Returns the body if it
+/// has to stay until this end left.
+fn complete<F, B>(
+    stream: &mut Stream<Work<F, B>>,
+    resets: &mut Credit,
+) -> Option<(u32, Pin<Box<B>>)> {
+    let answer = std::mem::replace(&mut stream.work.answer, Answer::Done);
     stream.quiet.end();
     if !stream.work.is_refusal {
         resets.earn(1);
     }
+    match answer {
+        Answer::Head(head) => head.body,
+        Answer::Body(body) => Some(body),
+        Answer::Waiting(..) | Answer::Done => None,
+    }
+    .and_then(Outgoing::into_body)
+    .map(|body| (stream.id, body))
 }
 
 /// Whether a stream may have a frame that can leave now.
@@ -258,7 +275,7 @@ fn can_leave(room: usize, filled: usize, most: usize, goes_on: bool) -> usize {
 }
 
 fn write_head<B>(encoder: &mut Encoder, head: &Head<B>, id: u32, batch: &mut Vec<u8>) {
-    write::headers(batch, id, head.body.is_none(), MOST_PAYLOAD, |output| {
+    write::headers(batch, id, head.is_all(), MOST_PAYLOAD, |output| {
         let mut block = encoder.block(output);
         block.status(head.parts.status);
         for (name, value) in &head.parts.headers {

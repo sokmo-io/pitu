@@ -92,13 +92,13 @@ impl App {
         };
         match self.router.resolve(authority) {
             None => Decision::Refuse(StatusCode::MISDIRECTED_REQUEST),
-            Some(Route::Redirect(host)) => {
+            Some(Route::Redirect(site)) => {
                 let path = uri
                     .path_and_query()
                     .map(PathAndQuery::as_str)
                     .filter(|path| path.starts_with('/'))
                     .unwrap_or("/");
-                Decision::Redirect(format!("https://{host}{path}"))
+                Decision::Redirect(format!("https://{}{path}", site.host))
             }
             Some(Route::Proxy(site)) => match Rewrite::new(headers, authority, client, self.port) {
                 Ok(rewrite) => self

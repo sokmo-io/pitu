@@ -27,7 +27,7 @@ use super::hpack::{Decoder, Encoder};
 use super::news::{From, News, SLOTS};
 use super::output::Output;
 use super::streams::{MOST_OPEN, Stream, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
-use super::work::{Answer, Head, Incoming, Tell, Work};
+use super::work::{Answer, Head, Incoming, Read, Tell, Work};
 use crate::patience::{Longest, Patience};
 use crate::room;
 use crate::visitor::{Goodbye, Upload};
@@ -135,6 +135,10 @@ pub struct Connection<S, A, F, B> {
     quiet_time: Option<fn(&B) -> Duration>,
     is_refusal: Option<fn(&B) -> bool>,
     tell: Option<Tell<B>>,
+    /// Tells an answer that all of it was read. Then it stays until its last byte left.
+    read: Option<Read<B>>,
+    /// Those whose last bytes are in the output, with their streams.
+    kept: Vec<(u32, Pin<Box<B>>)>,
     /// Says how many bytes left, if a write of `io` does not, and the last answer.
     left: Option<fn(&S) -> Option<u64>>,
     was_left: u64,
@@ -206,6 +210,8 @@ where
             quiet_time: None,
             is_refusal: None,
             tell: None,
+            read: None,
+            kept: Vec::new(),
             left: None,
             was_left: 0,
             goodbye: Goodbye::default(),
@@ -266,6 +272,15 @@ where
     #[must_use]
     pub fn telling(mut self, tell: fn(Pin<&mut B>, usize)) -> Self {
         self.tell = Some(tell);
+        self
+    }
+
+    /// Keep each answer until its last byte left or its request ended, for a caller who counts
+    /// what is open. `read` tells it before that when nobody asks it for more, so that a slow
+    /// visitor does not hold up whoever made it. Without this, the answer is dropped then.
+    #[must_use]
+    pub fn keeping(mut self, read: fn(Pin<&mut B>)) -> Self {
+        self.read = Some(read);
         self
     }
 
@@ -410,11 +425,14 @@ where
         let limit = self.quiet_time.map(|limit| limit(answer.body()));
         stream.quiet.start(limit, now);
         let is_refusal = self.is_refusal.is_some_and(|ask| ask(answer.body()));
-        let head = Head::new(answer, method);
+        let head = Head::new(answer, method, self.read);
         // Whoever gave an answer that cannot leave, the visitor gets one of this engine.
-        stream.work.is_refusal = is_refusal || head.is_none();
+        stream.work.is_refusal = is_refusal || head.is_err();
         let date = || self.date.map(|date| date());
-        let head = head.unwrap_or_else(|| Head::refuse(StatusCode::BAD_GATEWAY, date()));
+        let head = head.unwrap_or_else(|body| Head {
+            body,
+            ..Head::refuse(StatusCode::BAD_GATEWAY, date())
+        });
         stream.work.answer = Answer::Head(Box::new(head));
         stream.work.is_awake = true;
         self.head_bytes -= std::mem::take(&mut stream.work.head_bytes);
@@ -439,11 +457,18 @@ where
         if let Some(upload) = &stream.work.upload {
             self.frames.earn(upload.held().small_frames * SMALL_FRAME);
         }
-        self.close(index, now);
+        self.forget(index, now);
+    }
+
+    /// End a stream before its time. Its answer can be in the output while its upload goes on.
+    fn close(&mut self, index: usize, now: Instant) {
+        let id = self.streams[index].id;
+        self.kept.retain(|(stream, _)| *stream != id);
+        self.forget(index, now);
     }
 
     /// Forget a stream, and stop the work for it.
-    fn close(&mut self, index: usize, now: Instant) {
+    fn forget(&mut self, index: usize, now: Instant) {
         let stream = self.streams.close(index);
         self.head_bytes -= stream.work.head_bytes;
         let held = stream
@@ -520,7 +545,7 @@ where
         let ended = if is_late {
             Poll::Ready(Ok(()))
         } else {
-            poll_last(io, output, is_shut, cx)
+            poll_last(io, output, &mut self.kept, is_shut, cx)
         };
         // The connection is over already, so an error here changes nothing.
         let _ = ready!(ended);
@@ -680,6 +705,9 @@ where
     fn forget_unused(&mut self) {
         if self.streams.is_empty() {
             self.wakers = Vec::new();
+            if self.kept.is_empty() {
+                self.kept = Vec::new();
+            }
         }
         if self.output.control.is_empty() {
             self.output.control = Vec::new();
@@ -696,6 +724,7 @@ where
         let block = self.block.as_ref().map_or(0, Block::memory);
         let tables = self.decoder.memory() + self.encoder.memory();
         let wakers = self.wakers.capacity() * size_of::<Option<Waker>>();
+        let kept = self.kept.capacity() * size_of::<(u32, Pin<Box<B>>)>();
         uploads.map(Incoming::memory).sum::<usize>()
             + self.streams.memory()
             + self.unread.capacity()
@@ -703,6 +732,7 @@ where
             + block
             + tables
             + wakers
+            + kept
     }
 
     /// How many requests are open.
@@ -726,14 +756,17 @@ fn waker<'a>(
     wakers[place].get_or_insert_with(|| news.waker(slot, from))
 }
 
-fn poll_last<S: AsyncRead + AsyncWrite + Unpin>(
+fn poll_last<S: AsyncRead + AsyncWrite + Unpin, K>(
     io: &mut S,
     output: &mut Output,
+    kept: &mut Vec<K>,
     is_shut: &mut bool,
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<()>> {
     if !*is_shut {
         ready!(output.poll_rest(io, cx, &mut 0))?;
+        // All answers left, and what follows is about the connection.
+        kept.clear();
         let batch = output.batch();
         ready!(output.poll_batch(batch, io, cx, &mut 0))?;
         ready!(Pin::new(&mut *io).poll_shutdown(cx))?;

@@ -71,32 +71,43 @@ pub(super) struct Head<B> {
     pub(super) parts: Parts,
     /// The length to state.
     pub(super) length: Option<u64>,
-    /// `None` when there is no body.
+    /// `None` when there is no body. One that has no bytes can be here for the caller.
     pub(super) body: Option<Outgoing<B>>,
 }
 
+impl<B> Head<B> {
+    /// Nothing follows the head.
+    pub(super) fn is_all(&self) -> bool {
+        let body = self.body.as_ref();
+        body.is_none_or(|body| body.progress() == Progress::End)
+    }
+}
+
 impl<B: Body> Head<B> {
-    /// Take what the application gave. `None` for an answer that has two readings, and
-    /// nothing of it may leave.
-    pub(super) fn new(response: Response<B>, asked: &Method) -> Option<Self> {
+    /// Take what the application gave. An answer that has two readings is an error, and
+    /// nothing of it may leave. Then the body comes back if the caller wants to keep it.
+    pub(super) fn new(
+        response: Response<B>,
+        asked: &Method,
+        read: Option<Read<B>>,
+    ) -> Result<Self, Option<Outgoing<B>>> {
         let (parts, body) = response.into_parts();
-        let form = Form::of(&parts, body.size_hint().exact(), asked).ok()?;
+        let Ok(form) = Form::of(&parts, body.size_hint().exact(), asked) else {
+            return Err(Outgoing::over(body, read));
+        };
         let missing = match form.extent {
             Extent::Nothing | Extent::Length(0) => None,
             Extent::Length(length) => Some(Some(length)),
             Extent::Unknown if body.is_end_stream() => None,
             Extent::Unknown => Some(None),
         };
-        Some(Self {
+        Ok(Self {
             parts,
             length: form.length,
-            body: missing.map(|missing| Outgoing {
-                body: Some(Box::pin(body)),
-                part: Bytes::new(),
-                missing,
-                is_broken: false,
-                has_begun: false,
-            }),
+            body: match missing {
+                Some(missing) => Some(Outgoing::new(body, missing)),
+                None => Outgoing::over(body, read),
+            },
         })
     }
 
@@ -117,13 +128,17 @@ impl<B: Body> Head<B> {
 
 /// Tells the body of an answer how many bytes it should give at most.
 pub(super) type Tell<B> = fn(Pin<&mut B>, usize);
+/// Tells the body of an answer that nobody asks it for more.
+pub(super) type Read<B> = fn(Pin<&mut B>);
 
 /// The body of an answer. At most one part of it is here.
 #[derive(Debug)]
 pub(super) struct Outgoing<B> {
     /// `None` after its last part, so that a slow visitor does not hold up whoever
-    /// made it.
+    /// made it. A body that hears about its end stays.
     body: Option<Pin<Box<B>>>,
+    /// The last part came.
+    is_read: bool,
     pub(super) part: Bytes,
     /// The bytes that the application still owes, if the answer has a length.
     missing: Option<u64>,
@@ -152,16 +167,50 @@ impl<B> Outgoing<B> {
             Progress::Part
         } else if self.is_broken {
             Progress::Broken
-        } else if self.body.is_some() {
-            Progress::Unknown
-        } else {
+        } else if self.is_read {
             Progress::End
+        } else {
+            Progress::Unknown
         }
     }
 
     /// Nothing comes after the part that is there.
     pub(super) fn is_last(&self) -> bool {
-        self.body.is_none() && !self.is_broken
+        self.is_read && !self.is_broken
+    }
+
+    /// The body, if the caller wants to keep it until its last byte left.
+    pub(super) fn into_body(self) -> Option<Pin<Box<B>>> {
+        self.body
+    }
+
+    fn new(body: B, missing: Option<u64>) -> Self {
+        Self {
+            body: Some(Box::pin(body)),
+            is_read: false,
+            part: Bytes::new(),
+            missing,
+            is_broken: false,
+            has_begun: false,
+        }
+    }
+
+    /// A body of which nothing leaves. It is only here for a caller who keeps it.
+    fn over(body: B, read: Option<Read<B>>) -> Option<Self> {
+        read.map(|read| {
+            let mut body = Self::new(body, None);
+            body.finish(Some(read));
+            body
+        })
+    }
+
+    fn finish(&mut self, read: Option<Read<B>>) {
+        match (read, &mut self.body) {
+            (Some(read), Some(body)) => read(body.as_mut()),
+            _ => self.body = None,
+        }
+        self.is_read = true;
+        self.is_broken |= self.missing.is_some_and(|missing| missing > 0);
     }
 }
 
@@ -176,8 +225,9 @@ where
         cx: &mut Context<'_>,
         room: usize,
         tell: Option<Tell<B>>,
+        read: Option<Read<B>>,
     ) -> Poll<()> {
-        let Some(body) = &mut self.body else {
+        let Some(body) = self.body.as_mut().filter(|_| !self.is_read) else {
             return Poll::Ready(());
         };
         if let Some(tell) = tell {
@@ -200,21 +250,16 @@ where
                     }
                 }
                 if self.is_broken || self.missing == Some(0) || body.is_end_stream() {
-                    self.finish();
+                    self.finish(read);
                 }
             }
             Some(Err(_)) => {
                 self.is_broken = true;
-                self.finish();
+                self.finish(read);
             }
-            None => self.finish(),
+            None => self.finish(read),
         }
         Poll::Ready(())
-    }
-
-    fn finish(&mut self) {
-        self.body = None;
-        self.is_broken |= self.missing.is_some_and(|missing| missing > 0);
     }
 }
 

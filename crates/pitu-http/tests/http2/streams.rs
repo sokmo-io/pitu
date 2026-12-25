@@ -7,7 +7,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use http::{HeaderValue, Request, Response, StatusCode};
-use http_body::{Body, Frame};
+use http_body::{Body, Frame, SizeHint};
 use pitu_http::Refusal;
 use pitu_http::http2::frame::{self, PREFACE, Setting, flag, kind, write};
 use pitu_http::http2::{Error, Limit, Limits, Rule};
@@ -540,6 +540,183 @@ fn an_answer_hears_how_much_can_leave() {
         assert!(waiting <= 3 * 1_024, "{waiting}");
     }
     assert!(sent > 10_000_000, "{sent}");
+}
+
+thread_local! {
+    /// The answers that are not dropped, and those that heard that nobody asks for more.
+    static OPEN: Cell<usize> = const { Cell::new(0) };
+    static READ: Cell<usize> = const { Cell::new(0) };
+    /// Uploads that somebody still reads after the answer.
+    static UPLOADS: RefCell<Vec<Upload>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An answer that is counted for as long as it exists.
+struct Counted(AnyBody);
+
+impl Counted {
+    fn answer(answer: Response<AnyBody>) -> Response<AnyBody> {
+        OPEN.set(OPEN.get() + 1);
+        answer.map(|body| Box::pin(Self(body)) as AnyBody)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        OPEN.set(OPEN.get() - 1);
+    }
+}
+
+impl Body for Counted {
+    type Data = Bytes;
+    type Error = AnyError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, AnyError>>> {
+        self.0.as_mut().poll_frame(cx)
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.0.size_hint()
+    }
+}
+
+/// A connection that keeps its answers. The visitor allows `window` bytes of each.
+fn keeping(window: u32) -> Server {
+    OPEN.set(0);
+    READ.set(0);
+    let server = Server::silent(Limits::default(), |request: Request<Upload>| async move {
+        let answer = match request.uri().path() {
+            "/panic" => panic!("the application of a test"),
+            "/early" => {
+                UPLOADS.with_borrow_mut(|uploads| uploads.push(request.into_body()));
+                whole("")
+            }
+            // The engine gives a 502 in place of this one.
+            "/switch" => {
+                let mut answer = whole("");
+                *answer.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+                answer
+            }
+            "/short" => {
+                let tap = Tap::with_length(10);
+                tap.give("12345");
+                tap.finish();
+                tap.answer()
+            }
+            _ => usual(request).await,
+        };
+        Counted::answer(answer)
+    });
+    let mut server = server.change(|old| old.keeping(|_| READ.set(READ.get() + 1)));
+    server.send(PREFACE);
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(window)]));
+    server.got();
+    server
+}
+
+#[test]
+fn a_kept_answer_stays_until_the_visitor_allowed_all_of_it() {
+    let mut server = keeping(1);
+    for stream in [1, 3, 5] {
+        server.get(stream, "/size/5");
+    }
+    // Whoever made them is free at once.
+    assert_eq!((OPEN.get(), READ.get()), (3, 3));
+    server.open_window(1, 3);
+    assert_eq!(OPEN.get(), 3);
+    server.open_window(1, 1);
+    assert_eq!(OPEN.get(), 2);
+    // The visitor gives one up, and leaves before the end of the other.
+    server.send(&raw(kind::RST_STREAM, 0, 3, &CANCEL.to_be_bytes()));
+    assert_eq!(OPEN.get(), 1);
+    assert!(server.end().is_err());
+    drop(server);
+    assert_eq!((OPEN.get(), READ.get()), (0, 3));
+}
+
+#[test]
+fn a_kept_answer_stays_until_the_socket_took_its_last_byte() {
+    for has_layer in [false, true] {
+        for path in ["/size/0", "/size/5", "/size/16000", "/switch"] {
+            let what = format!("{path} {has_layer}");
+            let mut server = keeping(1 << 20);
+            if has_layer {
+                server.add_layer(b"");
+            }
+            server.set_room(0);
+            server.get(1, path);
+            assert_eq!((OPEN.get(), READ.get()), (1, 1), "{what}");
+            // The request is over for the engine, so nothing changes for this answer.
+            assert_eq!(server.connection.open(), 0, "{what}");
+            server.send(&raw(kind::RST_STREAM, 0, 1, &CANCEL.to_be_bytes()));
+            server.set_room(8);
+            assert_eq!(OPEN.get(), 1, "{what}");
+            server.set_room(1 << 20);
+            assert_eq!((OPEN.get(), READ.get()), (0, 1), "{what}");
+            // One that leaves at once is not here any more when the next request comes.
+            for stream in [3, 5, 7] {
+                server.get(stream, path);
+                assert_eq!(OPEN.get(), 0, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_kept_answer_goes_with_an_end_that_is_not_its_own() {
+    // The application gives less than it said.
+    let mut server = keeping(1 << 20);
+    server.get(1, "/short");
+    let got = server.got();
+    assert_eq!(got.last(), Some(&Got::Reset(1, INTERNAL_ERROR)), "{got:?}");
+    assert_eq!((OPEN.get(), READ.get()), (0, 1));
+
+    // The visitor breaks a rule while one answer is in the output and one waits.
+    let mut server = keeping(1);
+    server.get(1, "/size/5");
+    server.set_room(0);
+    server.get(3, "/size/0");
+    assert_eq!(OPEN.get(), 2);
+    server.send(&raw(kind::DATA, 0, 0, b""));
+    assert_eq!(OPEN.get(), 1);
+    server.set_room(1 << 20);
+    assert_eq!(OPEN.get(), 0);
+
+    // The same, and the socket takes the answer but not the goodbye after it.
+    let mut server = keeping(1 << 20);
+    server.add_layer(b"");
+    server.set_room(0);
+    server.get(1, "/size/5");
+    server.send(&raw(kind::DATA, 0, 0, b""));
+    assert_eq!(OPEN.get(), 1);
+    server.set_room(server.in_layer());
+    assert_eq!(OPEN.get(), 0);
+    assert!(!server.is_shut());
+    assert!(server.in_layer() > 0, "the goodbye waits");
+
+    // The visitor resets a stream whose answer is in the output and whose upload goes on.
+    // The end of another answer waits there too, and that one is not reset.
+    let mut server = keeping(1 << 20);
+    server.set_room(0);
+    let heads = [1, 3].map(|stream| server.head(stream, "POST", "/early", &[], false));
+    server.send(&heads.concat());
+    assert_eq!((OPEN.get(), server.connection.open()), (2, 2));
+    server.send(&raw(kind::RST_STREAM, 0, 1, &CANCEL.to_be_bytes()));
+    assert_eq!((OPEN.get(), server.connection.open()), (1, 1));
+    server.set_room(1 << 20);
+    assert_eq!((OPEN.get(), server.connection.open()), (0, 1));
+
+    // Something panics in the task of the connection.
+    let mut server = keeping(1);
+    server.get(1, "/size/5");
+    server.set_room(0);
+    server.get(3, "/size/0");
+    assert_eq!(OPEN.get(), 2);
+    let task = std::panic::AssertUnwindSafe(move || server.get(5, "/panic"));
+    assert!(std::panic::catch_unwind(task).is_err());
+    assert_eq!(OPEN.get(), 0);
 }
 
 #[test]
