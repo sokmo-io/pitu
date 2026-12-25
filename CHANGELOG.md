@@ -64,6 +64,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Headers in which a client names its own address, scheme or port no longer reach the application when they are written with a dot or another sign in place of the hyphen. `Remote-Addr`, `Https` and `Server-Port` are removed as well.
+- Pitu starts no more requests of an HTTP/2 connection that used up its budget of 200 dropped requests. Before, with hyper, it still passed on what arrived in the last 5 seconds. Each complete answer of an application gives one back, and an answer of Pitu itself, such as 421, does not.
+- With `visitor_engine = "pitu-http"`, a long answer without a length gives the memory of its small parts back as they leave, also when the visitor is always a little behind.
+- One connection that cannot be accepted no longer holds up the next ones for 50 ms. Pitu waits only when that fails several times in a row, as with too many open files.
 - The application never takes an upload over HTTP/2 that is cut at the limit of `body_mib` for a complete one. Before, it could get the part up to the limit as the whole body, and the visitor its answer in place of 413, when the last bytes arrived together ([#125](https://github.com/sokmo-io/pitu/issues/125)).
 - A request waits when the server has no free local port to reach the application, as it does while the application restarts. Before, it got 502 at once ([#120](https://github.com/sokmo-io/pitu/issues/120)).
 - The end of a chunked request body counts as its end over HTTP/1.1. Before, such a connection kept the memory of the engine while it was unused, and a stop waited 5 seconds for it.

@@ -466,10 +466,13 @@ where
 
     /// The visitor gave up a request.
     fn reset(&mut self, index: usize, now: Instant) -> Result<(), Fault> {
-        let is_answered = matches!(self.streams[index].work.answer, Answer::Done);
+        let work = &self.streams[index].work;
+        let (is_answered, is_refusal) = (matches!(work.answer, Answer::Done), work.is_refusal);
         self.close(index, now);
         if is_answered {
-            self.resets.earn(1);
+            if !is_refusal {
+                self.resets.earn(1);
+            }
             return Ok(());
         }
         let spent = self.resets.spend(1);

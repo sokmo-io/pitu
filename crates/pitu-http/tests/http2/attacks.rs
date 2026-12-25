@@ -2,11 +2,11 @@
 //!
 //! Every limit has a second side in `traffic.rs`: visitors that must never meet it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use http::Request;
+use http::{Request, StatusCode};
 use pitu_http::http2::frame::{PREFACE, Setting, flag, kind, write};
 use pitu_http::http2::{Error, Limit, Limits, Rule};
 use pitu_http::visitor::Upload;
@@ -62,6 +62,64 @@ fn requests_that_are_reset_at_once() {
     server.send(&bytes);
     assert_eq!(ended_by(&mut server), Limit::Resets);
     assert_eq!(count.get(), 200);
+}
+
+/// An answer that the application had to work for makes up for a request that was dropped,
+/// and a refusal does not.
+#[test]
+fn refusals_between_requests_that_are_reset() {
+    // An answer can also come before the end of its upload. Then the visitor can drop that.
+    for (is_refusal, is_early, path) in [
+        (false, false, "/"),
+        (false, true, "/"),
+        (true, false, "/"),
+        (true, true, "/"),
+        // The engine gives a 502 in place of this answer, whoever it is from.
+        (false, false, "/switch"),
+    ] {
+        let uploads = Rc::new(RefCell::new(Vec::new()));
+        let server = Server::new(move |request: Request<Upload>| {
+            let uploads = Rc::clone(&uploads);
+            async move {
+                if request.uri().path() == "/never" {
+                    std::future::pending::<()>().await;
+                }
+                let mut answer = whole(Vec::new());
+                if request.uri().path() == "/switch" {
+                    *answer.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
+                }
+                uploads.borrow_mut().push(request.into_body());
+                answer
+            }
+        });
+        let ask: fn(&_) -> bool = if is_refusal { |_| true } else { |_| false };
+        let mut server = server.change(|old| old.refusing(ask));
+        let mut dropped = 0;
+        while dropped < 1_000 && !server.is_shut() {
+            server.get(4 * dropped + 1, "/never");
+            server.send(&reset(4 * dropped + 1));
+            dropped += 1;
+            if server.is_shut() {
+                break;
+            }
+            let method = if is_early { "POST" } else { "GET" };
+            server.request(4 * dropped - 1, method, path, &[]);
+            let expected = if path == "/switch" { 502 } else { 200 };
+            let is_answered =
+                |got: &Got| matches!(got, Got::Head { status, .. } if *status == expected);
+            assert!(server.got().iter().any(is_answered));
+            if is_early {
+                assert_eq!(server.connection.open(), 1);
+                server.send(&reset(4 * dropped - 1));
+            }
+        }
+        if is_refusal || path == "/switch" {
+            assert_eq!(ended_by(&mut server), Limit::Resets);
+            assert_eq!(dropped, 200);
+        } else {
+            assert_eq!(dropped, 1_000);
+        }
+    }
 }
 
 /// The visitor makes the server reset its requests, which its own resets would count.

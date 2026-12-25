@@ -153,6 +153,18 @@ pub fn lacks_files(failure: &io::Error) -> bool {
     matches!(failure.raw_os_error(), Some(ENFILE | EMFILE))
 }
 
+/// Failed accepts in a row that can each be the fault of one connection.
+const FEW_FAILURES: u32 = 8;
+
+/// Whether to wait before the next accept, after so many failures in a row.
+///
+/// Some systems report the error of a connection that is gone already, and nobody else has
+/// to wait for that. An error of the system, such as too many open files, comes back each
+/// time, and without a pause it would keep a whole core busy.
+pub fn accept_waits(failures: u32) -> bool {
+    failures > FEW_FAILURES
+}
+
 /// The shortest time between two looks at an upload that goes on after its answer.
 const LEAST_LOOK: Duration = Duration::from_secs(1);
 
@@ -186,6 +198,8 @@ struct Last {
     stream: Duration,
     /// It went out as a whole.
     complete: bool,
+    /// No application had to work for it.
+    refused: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +242,7 @@ impl Activity {
             last: Last {
                 stream: Duration::ZERO,
                 complete: false,
+                refused: false,
             },
             body_open: false,
             uploading: false,
@@ -350,6 +365,7 @@ impl Activity {
         self.request = self.request.wrapping_add(1);
         self.next = Next::Missing;
         self.last.complete = false;
+        self.last.refused = false;
         self.enter(Phase::Asked, now);
     }
 
@@ -405,6 +421,16 @@ impl Activity {
         self.enter(self.after(), now);
     }
 
+    /// Pitu answers the request itself.
+    pub fn refused(&mut self) {
+        self.last.refused = true;
+    }
+
+    /// See [`refused`](Self::refused).
+    pub fn is_refused(&self) -> bool {
+        self.last.refused
+    }
+
     /// Whether the last response was complete, and its limit on time without a
     /// byte.
     pub fn result(&self) -> (bool, Duration) {
@@ -423,6 +449,13 @@ impl Activity {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_error_that_stays_holds_up_the_next_connection() {
+        for (failures, expected) in [(1, false), (8, false), (9, true), (u32::MAX, true)] {
+            assert_eq!(accept_waits(failures), expected, "{failures}");
+        }
+    }
 
     const SECOND: Duration = Duration::from_secs(1);
 

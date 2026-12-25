@@ -61,20 +61,18 @@ pub(super) struct Head<B> {
 }
 
 impl<B: Body> Head<B> {
-    /// Take what the application gave. An answer that has two readings becomes a 502,
-    /// and nothing of it leaves.
-    pub(super) fn new(response: Response<B>, asked: &Method, date: Option<HeaderValue>) -> Self {
+    /// Take what the application gave. `None` for an answer that has two readings, and
+    /// nothing of it may leave.
+    pub(super) fn new(response: Response<B>, asked: &Method) -> Option<Self> {
         let (parts, body) = response.into_parts();
-        let Ok(form) = Form::of(&parts, body.size_hint().exact(), asked) else {
-            return Self::refuse(StatusCode::BAD_GATEWAY, date);
-        };
+        let form = Form::of(&parts, body.size_hint().exact(), asked).ok()?;
         let missing = match form.extent {
             Extent::Nothing | Extent::Length(0) => None,
             Extent::Length(length) => Some(Some(length)),
             Extent::Unknown if body.is_end_stream() => None,
             Extent::Unknown => Some(None),
         };
-        Self {
+        Some(Self {
             parts,
             length: form.length,
             body: missing.map(|missing| Outgoing {
@@ -84,7 +82,7 @@ impl<B: Body> Head<B> {
                 is_broken: false,
                 has_begun: false,
             }),
-        }
+        })
     }
 
     /// The short answer to a request that was refused.

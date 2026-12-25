@@ -24,9 +24,9 @@ pub const BUFFER: u32 = 64 * 1024;
 pub const BODIES: u32 = 1024 * 1024;
 /// The part of [`BODIES`] that a client has before the first `WINDOW_UPDATE`.
 const FIRST_WINDOW: i64 = 65_535;
-/// Requests that a client may give up in a row. Opening and dropping requests
-/// costs a client almost nothing, and an application a lot (CVE-2023-44487). A
-/// browser that leaves a page drops [`MOST_OPEN`] at most.
+/// Requests that a client may give up, where each answer of an application makes up for
+/// one. Opening and dropping requests costs a client almost nothing, and an application a
+/// lot (CVE-2023-44487). A browser that leaves a page drops [`MOST_OPEN`] at most.
 pub const MOST_CANCELLED: u32 = 200;
 
 /// Finds out whether a client is halfway through a frame or a request head, and how much
@@ -253,6 +253,17 @@ struct Requests {
     taking: Taking,
 }
 
+/// How a request ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// The client has the answer of an application.
+    Answered,
+    /// The client has an answer of Pitu itself.
+    Refused,
+    /// The client gave it up, or a limit did.
+    Cancelled,
+}
+
 impl Requests {
     fn new(now: Instant, server: &Server, longest: Longest) -> Self {
         let idle = Duration::from_secs(server.idle_seconds.into());
@@ -424,16 +435,18 @@ impl Requests {
 
     /// A request ended. `stream` is its limit on time without a byte, or zero
     /// if it had no response.
-    fn ended(&mut self, now: Instant, complete: bool, stream: Duration) {
+    fn ended(&mut self, now: Instant, end: End, stream: Duration) {
         self.closed(now);
         if !stream.is_zero() {
             self.stream = stream;
         }
-        self.credit = match self.credit {
+        self.credit = match (self.credit, end) {
             // The connection ends, and its time is fixed.
-            0 => 0,
-            credit if complete => (credit + 1).min(MOST_CANCELLED),
-            credit => credit - 1,
+            (0, _) => 0,
+            (credit, End::Answered) => (credit + 1).min(MOST_CANCELLED),
+            // It costs a client nothing, so it does not make up for dropped requests.
+            (credit, End::Refused) => credit,
+            (credit, End::Cancelled) => credit - 1,
         };
     }
 
@@ -592,6 +605,12 @@ impl Streams {
             .is_some()
     }
 
+    /// The client dropped too much or took too little, so Pitu closes the connection soon
+    /// and starts nothing new for it.
+    pub fn is_spent(&self) -> bool {
+        self.requests().credit == 0
+    }
+
     /// Count a request until the result is dropped.
     pub fn open(self: &Arc<Self>, watch: Arc<Watch>) -> Open {
         self.requests().opened();
@@ -659,11 +678,16 @@ pub struct Open {
 impl Drop for Open {
     fn drop(&mut self) {
         let (complete, stream) = self.watch.result();
+        let end = match complete {
+            true if self.watch.is_refused() => End::Refused,
+            true => End::Answered,
+            false => End::Cancelled,
+        };
         if let Some(waiting) = self.watch.waiting() {
             waiting.forget();
         }
         let mut requests = self.streams.requests();
-        requests.ended(Instant::now(), complete, stream);
+        requests.ended(Instant::now(), end, stream);
         drop(requests);
         self.streams.wake();
     }
@@ -920,9 +944,9 @@ mod tests {
         for _ in 0..2 {
             streams.requests().opened();
             streams.requests().opened();
-            streams.requests().ended(now, true, STREAM);
+            streams.requests().ended(now, End::Answered, STREAM);
             assert!(!is_asked());
-            streams.requests().ended(now, true, STREAM);
+            streams.requests().ended(now, End::Answered, STREAM);
             assert!(is_asked());
             // Another frame does not begin a new one.
             streams.requests().received(now, &frame(8, 6, 0));
@@ -958,6 +982,7 @@ mod tests {
         Blocked,
         Opened,
         Answered,
+        Refused,
         Cancelled,
         Uploaded,
         /// The engine keeps a part of an answer and forgets its request.
@@ -967,7 +992,8 @@ mod tests {
         Leave,
     }
     use Event::{
-        Answered, Blocked, Cancelled, Halfway, Kept, Leave, Left, Opened, Sent, Uploaded, Whole,
+        Answered, Blocked, Cancelled, Halfway, Kept, Leave, Left, Opened, Refused, Sent, Uploaded,
+        Whole,
     };
 
     fn apply(requests: &mut Requests, event: Event, now: Instant) {
@@ -978,8 +1004,9 @@ mod tests {
             Sent => requests.caught_up(now),
             Blocked => requests.blocked(now),
             Opened => requests.opened(),
-            Answered => requests.ended(now, true, STREAM),
-            Cancelled => requests.ended(now, false, STREAM),
+            Answered => requests.ended(now, End::Answered, STREAM),
+            Refused => requests.ended(now, End::Refused, STREAM),
+            Cancelled => requests.ended(now, End::Cancelled, STREAM),
             Uploaded => requests.closed(now),
             Kept => {
                 requests.taking.waiting += 1;
@@ -1257,17 +1284,26 @@ mod tests {
             apply(&mut requests, Answered, now + SECOND);
             assert_eq!(requests.deadline(), last);
         }
+        // An answer that costs nothing makes up for nothing, and costs no credit.
+        let mut requests = started(now);
+        for number in 1..=MOST_CANCELLED {
+            assert_eq!(requests.credit, MOST_CANCELLED - number + 1);
+            for event in [Opened, Refused, Opened, Refused, Opened, Cancelled] {
+                apply(&mut requests, event, now);
+            }
+        }
+        assert_eq!(requests.deadline(), Some(now));
         // Leaving one page is far from that.
         let mut requests = started(now);
         (0..MOST_OPEN).for_each(|_| requests.opened());
-        (0..MOST_OPEN).for_each(|_| requests.ended(now, false, STREAM));
+        (0..MOST_OPEN).for_each(|_| requests.ended(now, End::Cancelled, STREAM));
         assert_eq!(requests.deadline(), Some(now + SECOND * 60));
     }
 
     #[tokio::test]
     async fn no_order_of_events_leaves_a_connection_without_a_limit() {
-        const EVENTS: [Event; 10] = [
-            Halfway, Whole, Sent, Blocked, Opened, Answered, Cancelled, Leave, Kept, Left,
+        const EVENTS: [Event; 11] = [
+            Halfway, Whole, Sent, Blocked, Opened, Answered, Refused, Cancelled, Leave, Kept, Left,
         ];
         let start = Instant::now();
         for number in 0..EVENTS.len().pow(5) {

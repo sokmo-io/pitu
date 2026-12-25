@@ -1,6 +1,5 @@
 //! TLS connections, and HTTP/2 on them.
 
-use std::convert::Infallible;
 use std::future::poll_fn;
 use std::io;
 use std::pin::{Pin, pin};
@@ -114,7 +113,12 @@ impl Gateway {
             let origin = origin.clone();
             let has_body = !Body::is_end_stream(Request::body(&request));
             let uploading = has_body.then(|| streams.upload());
+            let streams = Arc::clone(&streams);
             async move {
+                // hyper takes requests until the client confirms that the connection ends.
+                if streams.is_spent() {
+                    return Err(io::Error::from(io::ErrorKind::ConnectionAborted));
+                }
                 let watch = REQUEST.with(Arc::clone);
                 let facts = Facts {
                     peer: origin.peer(),
@@ -127,8 +131,11 @@ impl Gateway {
                     Some(waiting) if has_body => Arriving::Held(waiting.hold(body)),
                     _ => Arriving::Hyper(body),
                 });
-                let answer = gateway.answer(request, facts, watch).await;
-                Ok::<_, Infallible>(answer.map(Counted::new))
+                let answer = gateway.answer(request, facts, Arc::clone(&watch)).await;
+                if answer.body().is_refusal() {
+                    watch.refused();
+                }
+                Ok(answer.map(Counted::new))
             }
         });
         let socket = Batch::new(Watched::new(stream, Arc::clone(&streams)));

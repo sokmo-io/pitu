@@ -145,6 +145,11 @@ impl Watch {
         self.activity().result()
     }
 
+    /// See [`Activity::is_refused`].
+    pub fn is_refused(&self) -> bool {
+        self.activity().is_refused()
+    }
+
     /// See [`Activity::deadline`].
     pub fn deadline(&self) -> Option<Instant> {
         let deadline = self.activity().deadline(Instant::now);
@@ -188,6 +193,11 @@ impl Watch {
     /// See [`Activity::answering`].
     pub fn answering(&self, stream: Duration) {
         self.activity().answering(Instant::now(), stream);
+    }
+
+    /// See [`Activity::refused`].
+    pub fn refused(&self) {
+        self.activity().refused();
     }
 
     /// See [`Activity::answered`].

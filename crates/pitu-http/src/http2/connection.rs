@@ -15,7 +15,7 @@ use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::{HeaderValue, Request, Response};
+use http::{HeaderValue, Request, Response, StatusCode};
 use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
@@ -133,6 +133,7 @@ pub struct Connection<S, A, F, B> {
     limits: Limits,
     date: Option<fn() -> HeaderValue>,
     quiet_time: Option<fn(&B) -> Duration>,
+    is_refusal: Option<fn(&B) -> bool>,
     tell: Option<Tell<B>>,
     /// Says how many bytes left, if a write of `io` does not, and the last answer.
     left: Option<fn(&S) -> Option<u64>>,
@@ -203,6 +204,7 @@ where
             limits,
             date: None,
             quiet_time: None,
+            is_refusal: None,
             tell: None,
             left: None,
             was_left: 0,
@@ -247,6 +249,14 @@ where
     #[must_use]
     pub fn limited(mut self, quiet_time: fn(&B) -> Duration) -> Self {
         self.quiet_time = Some(quiet_time);
+        self
+    }
+
+    /// Ask each answer whether the caller refused the request. Such an answer does not make up
+    /// for a request that the visitor dropped, because the visitor gets it for nothing.
+    #[must_use]
+    pub fn refusing(mut self, is_refusal: fn(&B) -> bool) -> Self {
+        self.is_refusal = Some(is_refusal);
         self
     }
 
@@ -399,7 +409,12 @@ where
         };
         let limit = self.quiet_time.map(|limit| limit(answer.body()));
         stream.quiet.start(limit, now);
-        let head = Head::new(answer, method, self.date.map(|date| date()));
+        let is_refusal = self.is_refusal.is_some_and(|ask| ask(answer.body()));
+        let head = Head::new(answer, method);
+        // Whoever gave an answer that cannot leave, the visitor gets one of this engine.
+        stream.work.is_refusal = is_refusal || head.is_none();
+        let date = || self.date.map(|date| date());
+        let head = head.unwrap_or_else(|| Head::refuse(StatusCode::BAD_GATEWAY, date()));
         stream.work.answer = Answer::Head(Box::new(head));
         stream.work.is_awake = true;
         self.head_bytes -= std::mem::take(&mut stream.work.head_bytes);

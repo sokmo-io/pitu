@@ -219,7 +219,7 @@ passes, only that request is reset. These limits are for the
 | Answers that wait for the client | At least 30,000 bytes in 60 seconds if a window is the reason, and in 180 seconds if the socket is. If the window of one request is the reason, that request ends, and otherwise the connection. |
 | A head or another frame that is not complete, with no request open | `header_seconds` from its first byte. Only a head may take longer than `idle_seconds`, and its fourth byte tells what it is. |
 | Time without an open request | `idle_seconds`, as it is when the last one ends, with its upload and the last byte of its answer. A `PING` does not count as use. |
-| Requests that the client drops in a row | 200. Each complete one earns one back. |
+| Requests that the client drops | A budget of 200 for the connection. Each one costs 1, and each complete answer of an application gives 1 back, up to 200. An answer of Pitu itself gives nothing back. When the budget is used up, Pitu starts no request of this connection. |
 | Requests that the client drops before Pitu has seen them | 20 |
 | Requests that break the rules of HTTP/2 | 100 |
 

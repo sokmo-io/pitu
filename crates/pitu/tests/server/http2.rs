@@ -807,6 +807,98 @@ fn a_client_that_opens_and_drops_requests_is_sent_away() {
     proxy.assert_settles(MOST_OPEN as usize);
 }
 
+/// Open a request and drop it after Pitu saw it. Returns whether the connection is open.
+fn drop_one(http2: &mut Http2, stream: u32) -> bool {
+    let head = block(&fields("GET", "/dropped"));
+    let opened = http2.try_send(HEADERS, END_HEADERS | END, stream, head);
+    let dropping = http2.try_send(RESET, 0, stream, CANCEL.to_be_bytes());
+    let asked = http2.try_send(PING, 0, 0, [0; 8]);
+    opened.and(dropping).and(asked).is_ok() && http2.is_answered()
+}
+
+#[test]
+fn nothing_is_passed_on_for_a_client_that_dropped_too_much() {
+    let app = App::echo("");
+    let (proxy, client, _certificates) = serve("dropped-late", &site(app.port, ""));
+    let mut http2 = Http2::open(&client, &proxy);
+    // While it says nothing about the end that Pitu announces, it could send more.
+    http2.ignores_pings = true;
+    let mut dropped = 0;
+    while http2.leaving.is_none() && dropped < MOST_CANCELLED * 2 {
+        dropped += 1;
+        if !drop_one(&mut http2, dropped * 2 - 1) {
+            break;
+        }
+    }
+    assert!((MOST_CANCELLED..MOST_CANCELLED * 2).contains(&dropped), "{dropped}");
+    for number in dropped..dropped + 50 {
+        let head = block(&fields("GET", "/late"));
+        if http2.try_send(HEADERS, END_HEADERS | END, number * 2 + 1, head).is_err() {
+            break;
+        }
+    }
+    while http2.frame().is_ok() {}
+    let late = app.requests().into_iter().filter(|line| line == "GET /late");
+    assert_eq!(late.count(), 0);
+    proxy.assert_settles(MOST_OPEN as usize);
+}
+
+#[test]
+fn only_answers_of_an_application_make_up_for_dropped_requests() {
+    let app = App::start(|wire, head| {
+        if head.starts_with("POST /early") {
+            // Before the body is there, and without one of its own.
+            wire.send("HTTP/1.1 204 No Content\r\n\r\n");
+            return wire.exactly(3).is_ok();
+        }
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        true
+    });
+    let (proxy, client, _certificates) = serve("dropped-refused", &site(app.port, ""));
+    for (method, path, host, status, stays) in [
+        ("GET", "/", "example.com", 200, true),
+        ("POST", "/early", "example.com", 204, true),
+        ("GET", "/", "example.org", 421, false),
+    ] {
+        // Without a memory for fields, so that each status can be read.
+        let mut http2 = Http2::with_settings(&client, &proxy, &[(1, 0)]);
+        let mut fields = fields(method, path);
+        fields.iter_mut().find(|(name, _)| *name == ":authority").unwrap().1 = host;
+        let mut rounds = 0;
+        while rounds < MOST_CANCELLED * 2 {
+            let stream = rounds * 4 + 3;
+            if !drop_one(&mut http2, stream - 2) || http2.leaving.is_some() {
+                break;
+            }
+            let end = if method == "GET" { END } else { 0 };
+            http2.send(HEADERS, END_HEADERS | end, stream, block(&fields));
+            let answer = http2.answer(stream);
+            // Pitu can decide to leave right before this request.
+            while answer.reset.is_some() && http2.leaving.is_none() {
+                http2.frame().unwrap();
+            }
+            if http2.leaving.is_some() {
+                break;
+            }
+            assert_eq!((answer.status, answer.ended), (Some(status), true));
+            if method == "POST" {
+                http2.send(DATA, END, stream, b"abc");
+            }
+            // Only a round with a complete answer counts.
+            rounds += 1;
+        }
+        let expected = if stays {
+            MOST_CANCELLED * 2..=MOST_CANCELLED * 2
+        } else {
+            MOST_CANCELLED - 1..=MOST_CANCELLED * 2 - 1
+        };
+        assert!(expected.contains(&rounds), "{path} {host}: {rounds}");
+        assert_eq!(http2.leaving.is_none(), stays, "{path} {host}: {rounds}");
+        assert_eq!(http2.is_answered_now(), stays, "{path} {host}: {rounds}");
+    }
+    proxy.assert_settles(MOST_OPEN as usize);
+}
+
 #[test]
 fn a_reload_changes_open_connections_without_closing_them() {
     let (old, new) = (App::echo(""), App::echo(""));
