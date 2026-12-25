@@ -84,9 +84,10 @@ plan records every case over [HTTP/1.1](plans/phase-1.md#raw-socket-cases) and
 For an accepted request, Pitu removes hop-by-hop headers and everything the
 client said about its own address, scheme or host. It then sets `Host`,
 `Forwarded` and `X-Forwarded-For`, `-Host`, `-Port` and `-Proto`. The host is
-sent in lower case without a final dot. Names with `_` in place of `-` are
-removed too, because an application that reads headers as CGI variables cannot
-tell them apart.
+sent in lower case without a final dot. Names with `_`, a dot or another sign in
+place of `-` are removed too, because an application that reads headers as CGI
+variables cannot tell them apart. So are `Remote-Addr`, `Https` and `Server-Port`,
+which some application servers take for facts about the connection.
 
 ### Limits
 

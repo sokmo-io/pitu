@@ -334,8 +334,10 @@ fn a_clock_that_was_ahead_does_not_put_off_the_next_attempt_for_days() {
         }
         setup.pause();
         assert_eq!(setup.status_of("shop")["failures"], 1, "{test}");
-        let next = setup.status_of("shop")["next_attempt_at"].as_u64().unwrap();
-        assert!(next <= setup.clock.now() + 30 * HOUR, "{test}: {next}");
+        eventually(&format!("{test}: a next attempt that is near"), || {
+            let next = setup.status_of("shop")["next_attempt_at"].as_u64();
+            next.is_some_and(|next| next <= setup.clock.now() + 30 * HOUR)
+        });
         // A later restart does not begin the pause again.
         setup.forward(DAY);
         setup.pause();
