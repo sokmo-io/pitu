@@ -65,6 +65,11 @@ impl Receiving {
         self.open > 0
     }
 
+    /// Whether it would be open without the last `untold` bytes.
+    pub(super) fn is_open_without(self, untold: u32) -> bool {
+        self.open > untold
+    }
+
     /// Bytes arrived.
     pub(super) fn arrived(&mut self, bytes: u32) -> Result<(), Exceeded> {
         self.open = self.open.checked_sub(bytes).ok_or(Exceeded)?;

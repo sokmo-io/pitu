@@ -12,7 +12,7 @@ use tokio::time::Instant;
 
 use crate::config::Server;
 use crate::limits::LINGER;
-use crate::watch::{Observe, Watch};
+use crate::watch::{Observe, Uploads, Watch};
 
 /// Requests that one connection may have open.
 pub const MOST_OPEN: u32 = 100;
@@ -20,15 +20,18 @@ pub const MOST_OPEN: u32 = 100;
 pub const BUFFER: u32 = 64 * 1024;
 /// Bytes of request bodies that Pitu holds for one connection.
 pub const BODIES: u32 = 1024 * 1024;
+/// The part of [`BODIES`] that a client has before the first `WINDOW_UPDATE`.
+const FIRST_WINDOW: i64 = 65_535;
 /// Requests that a client may give up in a row. Opening and dropping requests
 /// costs a client almost nothing, and an application a lot (CVE-2023-44487). A
 /// browser that leaves a page drops [`MOST_OPEN`] at most.
 pub const MOST_CANCELLED: u32 = 200;
 
-/// Finds out whether a client is halfway through a frame or a request head.
+/// Finds out whether a client is halfway through a frame or a request head, and how much
+/// it may send.
 ///
-/// The engine only reports complete requests. This reads nothing but the length
-/// and type of each frame, so it cannot disagree with the engine about a request.
+/// The engine only reports complete requests. This reads nothing but the start of each
+/// frame and the size of a window, so it cannot disagree with the engine about a request.
 #[derive(Debug)]
 struct Frames {
     /// The start of the next frame, as far as it arrived.
@@ -42,6 +45,12 @@ struct Frames {
     is_head: bool,
     /// A request head continues in the next frame.
     head_open: bool,
+    /// Bytes of `DATA` frames.
+    bodies: i64,
+    /// What `WINDOW_UPDATE` frames for the whole connection added.
+    windows: i64,
+    /// The size in such a frame, as far as it was read.
+    size: u32,
 }
 
 impl Frames {
@@ -55,6 +64,7 @@ impl Frames {
     const PREFACE_KIND: u8 = u8::MAX;
     const DATA: u8 = 0;
     const HEADERS: u8 = 1;
+    const WINDOW_UPDATE: u8 = 8;
     const CONTINUATION: u8 = 9;
     const END_HEADERS: u8 = 4;
 
@@ -66,6 +76,34 @@ impl Frames {
             kind: Self::PREFACE_KIND,
             is_head: false,
             head_open: false,
+            bodies: 0,
+            windows: 0,
+            size: 0,
+        }
+    }
+
+    /// What the server sends has no preface.
+    fn of_server() -> Self {
+        Self {
+            left: 0,
+            ..Self::new()
+        }
+    }
+
+    /// Read a part of the content of a frame.
+    fn read_content(&mut self, part: &[u8]) {
+        match self.kind {
+            // Also the padding, because it uses up the window.
+            Self::DATA => self.bodies += i64::try_from(part.len()).unwrap_or(i64::MAX),
+            Self::WINDOW_UPDATE if self.start[5..] == [0; 4] => {
+                for &byte in part {
+                    self.size = self.size << 8 | u32::from(byte);
+                }
+                if self.left == 0 {
+                    self.windows += i64::from(std::mem::take(&mut self.size));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -75,9 +113,10 @@ impl Frames {
         while !bytes.is_empty() {
             ended |= !self.halfway();
             if self.left > 0 {
-                let skipped = self.left.min(bytes.len());
-                self.left -= skipped;
-                bytes = &bytes[skipped..];
+                let (part, rest) = bytes.split_at(self.left.min(bytes.len()));
+                self.left -= part.len();
+                self.read_content(part);
+                bytes = rest;
                 continue;
             }
             let (next, rest) = bytes.split_at(bytes.len().min(Self::START - self.filled));
@@ -118,6 +157,11 @@ impl Frames {
 #[derive(Debug)]
 struct Requests {
     frames: Frames,
+    /// What the server sent.
+    answers: Frames,
+    /// The client may send no part of a body, because it used up the window of the
+    /// connection.
+    is_full: bool,
     /// Since when the client is halfway through something.
     halfway: Option<Instant>,
     /// That began, and `header` is still the limit of something earlier.
@@ -144,6 +188,8 @@ impl Requests {
         let idle = Duration::from_secs(server.idle_seconds.into());
         Self {
             frames: Frames::new(),
+            answers: Frames::of_server(),
+            is_full: false,
             halfway: None,
             new_head: false,
             open: 0,
@@ -170,9 +216,23 @@ impl Requests {
         self.new_head |= since.is_none() && self.halfway.is_some();
     }
 
+    /// Whether the window of the connection is used up or open again since the last call.
+    ///
+    /// The client knows a window only from the frames on the wire, so they say it best.
+    /// Bytes count when they arrive and not when a frame announces them, or else a client
+    /// could announce much and send nothing. A frame that opens the window counts when TLS
+    /// took it. It can still wait there for a client that does not read.
+    fn turned(&mut self) -> Option<bool> {
+        let window = FIRST_WINDOW + self.answers.windows - self.frames.bodies;
+        let is_full = window <= 0;
+        let before = std::mem::replace(&mut self.is_full, is_full);
+        (before != is_full).then_some(is_full)
+    }
+
     /// The client took some bytes. That only counts for one that was behind,
     /// or else asking Pitu for a sign of life would keep a connection open.
-    fn sent(&mut self, now: Instant) {
+    fn sent(&mut self, now: Instant, bytes: &[u8]) {
+        self.answers.read(bytes);
         if self.blocked.take().is_some() {
             self.since = now;
         }
@@ -227,6 +287,7 @@ impl Requests {
 #[derive(Debug)]
 pub struct Streams {
     requests: Mutex<Requests>,
+    uploads: Arc<Uploads>,
     /// The task of the connection. Requests end in tasks of their own.
     waker: Mutex<Option<Waker>>,
 }
@@ -236,12 +297,18 @@ impl Streams {
     pub fn new(server: &Server) -> Self {
         Self {
             requests: Mutex::new(Requests::new(Instant::now(), server)),
+            uploads: Arc::default(),
             waker: Mutex::new(None),
         }
     }
 
     fn requests(&self) -> MutexGuard<'_, Requests> {
         self.requests.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The time of the uploads on this connection.
+    pub fn uploads(&self) -> &Arc<Uploads> {
+        &self.uploads
     }
 
     /// When to act on the connection. The task that asks is woken when a
@@ -289,11 +356,19 @@ impl Streams {
 
 impl Observe for Streams {
     fn received(&self, bytes: &[u8]) {
-        self.requests().received(Instant::now(), bytes);
+        let mut requests = self.requests();
+        requests.received(Instant::now(), bytes);
+        if let Some(is_full) = requests.turned() {
+            self.uploads.set_held(is_full);
+        }
     }
 
-    fn sent(&self) {
-        self.requests().sent(Instant::now());
+    fn sent(&self, bytes: &[u8]) {
+        let mut requests = self.requests();
+        requests.sent(Instant::now(), bytes);
+        if let Some(is_full) = requests.turned() {
+            self.uploads.set_held(is_full);
+        }
     }
 
     fn blocked(&self) {
@@ -387,6 +462,49 @@ mod tests {
         let mut frames = Frames::new();
         frames.read(&PREFACE[..23]);
         assert!(frames.halfway());
+    }
+
+    #[tokio::test]
+    async fn the_window_is_what_the_frames_say() {
+        let grow = |stream: u8, by: u32| {
+            let mut frame = vec![0, 0, 4, 8, 0, 0, 0, 0, stream];
+            frame.extend(by.to_be_bytes());
+            frame
+        };
+        let data = |length: usize| {
+            let mut frame = vec![0, 0, 0, 0, 0, 0, 0, 0, 1];
+            frame[..3].copy_from_slice(&u32::try_from(length).unwrap().to_be_bytes()[1..]);
+            frame.resize(9 + length, 7);
+            frame
+        };
+        for size in [1, 2, 3, 5, 9, 13, usize::MAX] {
+            let now = Instant::now();
+            let mut requests = started(now);
+            let mut go = |from_client: &[u8], from_server: &[u8]| {
+                for part in from_client.chunks(size) {
+                    requests.received(now, part);
+                }
+                for part in from_server.chunks(size) {
+                    requests.sent(now, part);
+                }
+                requests.turned()
+            };
+            let most = data(16_384);
+            assert_eq!(go(&[], &grow(0, 100_000)), None, "{size}");
+            for _ in 0..10 {
+                assert_eq!(go(&most, &[]), None, "{size}");
+            }
+            let last = data(65_535 + 100_000 - 10 * 16_384);
+            let (start, end) = last.split_at(last.len() - 1);
+            // Announced, and not there.
+            assert_eq!(go(start, &[]), None, "{size}");
+            assert_eq!(go(end, &[]), Some(true), "{size}");
+            // Other frames, and the window of one request.
+            let other = [frame(8, 6, 1), grow(1, 500), frame(5, 1, 4)].concat();
+            assert_eq!(go(&grow(0, 500), &other), None, "{size}");
+            assert_eq!(go(&[], &grow(0, 1)), Some(false), "{size}");
+            assert_eq!(go(&data(1), &[]), Some(true), "{size}");
+        }
     }
 
     /// Seconds until the deadline after these bytes, one part each second.
@@ -522,7 +640,7 @@ mod tests {
             // A head, and then the rest of it.
             Halfway => requests.received(now, &frame(5, 1, 0)),
             Whole => requests.received(now, &frame(5, 9, 4)),
-            Sent => requests.sent(now),
+            Sent => requests.sent(now, &[]),
             Blocked => requests.blocked = Some(requests.stream),
             Opened => requests.opened(),
             Answered => requests.ended(now, true, STREAM),

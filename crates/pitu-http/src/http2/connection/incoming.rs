@@ -520,7 +520,7 @@ where
     /// The same for bytes that belong to no open stream.
     pub(super) fn open_window(&mut self, bytes: u32) {
         if let Some(by) = self.streams.receiving.took(bytes) {
-            write::window_update(&mut self.output.control, 0, by);
+            self.output.open_window(by);
         }
     }
 }

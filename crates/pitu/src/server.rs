@@ -50,7 +50,7 @@ use crate::pool::Pool;
 use crate::proxy::{self, Action, Https, upstream};
 use crate::streams;
 use crate::tls::Certificate;
-use crate::watch::{Alarm, Observe, Watch, Watched};
+use crate::watch::{Alarm, Moment, Observe, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
 use reported::{Current, Reported};
 use tunnel::Tunnel;
@@ -493,9 +493,10 @@ impl Gateway {
                         if tells_room {
                             settings.part_bytes = FIRST_PART;
                         }
-                        self.exchange(request, site, many, settings, agreed).await
+                        self.exchange(request, site, many, settings, agreed, &watch)
+                            .await
                     } else {
-                        let forwarded = self.forward(request, site, many).await;
+                        let forwarded = self.forward(request, site, many, &watch).await;
                         forwarded.map(|(response, used)| {
                             lease = Some(used);
                             response.map(Answer::Incoming)
@@ -535,6 +536,7 @@ impl Gateway {
         mut request: Request<Upload<Arriving>>,
         site: &Site,
         many: bool,
+        watch: &Watch,
     ) -> Result<(Response<Incoming>, Lease), Failure> {
         let route = Route {
             port: site.port,
@@ -551,7 +553,7 @@ impl Gateway {
             let sent = connection.sender.try_send_request(request);
             let answer = tokio::select! {
                 answer = sent => answer,
-                failure = transfer.overdue(&site.limits) => return Err(failure),
+                failure = transfer.overdue(&site.limits, watch) => return Err(failure),
             };
             match answer {
                 Ok(response) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
@@ -766,7 +768,7 @@ struct Progress {
     since: Instant,
     stage: Stage,
     /// Since when Pitu waits for the client.
-    waiting: Option<Instant>,
+    waiting: Option<Moment>,
 }
 
 /// How long this side may take, and whose fault it is after that. An open body has
@@ -811,10 +813,10 @@ impl Transfer {
 
     /// The application would take more, and the client has not sent it. Returns since
     /// when.
-    fn starved(&self) -> Instant {
+    fn starved(&self, now: impl FnOnce() -> Moment) -> Moment {
         let mut progress = self.progress();
         progress.stage = Stage::Receiving;
-        *progress.waiting.get_or_insert_with(Instant::now)
+        *progress.waiting.get_or_insert_with(now)
     }
 
     /// The application does not take what is there, so nobody waits for the client.
@@ -856,14 +858,24 @@ impl Transfer {
         }
     }
 
+    /// Whose fault a `failure` is when no byte moved for too long. It is not the fault of
+    /// a client that was not allowed to send.
+    fn blame(&self, failure: Failure, watch: &Watch) -> Failure {
+        let waiting = self.progress().waiting;
+        if waiting.is_some_and(|since| watch.upload_time().was_held_since(since)) {
+            return Failure::TimedOut;
+        }
+        failure
+    }
+
     /// Wait until one side takes too long.
-    async fn overdue(&self, limits: &Limits) -> Failure {
+    async fn overdue(&self, limits: &Limits, watch: &Watch) -> Failure {
         loop {
             let Progress { since, stage, .. } = *self.progress();
             let (limit, failure) = overdue(stage, limits);
             let deadline = since + limit;
             if Instant::now() >= deadline {
-                return failure;
+                return self.blame(failure, watch);
             }
             tokio::select! {
                 () = sleep_until(deadline) => {}
@@ -901,9 +913,15 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let this = self.get_mut();
         let Poll::Ready(frame) = poll_data(&mut this.body, cx) else {
-            let since = this.transfer.starved();
-            ready!(this.alarm.poll(cx, since + this.pace.credit()));
-            return Poll::Ready(Some(Err(this.cut(Cut::TooSlow))));
+            let since = this.transfer.starved(|| this.watch.upload_time());
+            let end = since.upload + this.pace.credit();
+            loop {
+                ready!(this.alarm.poll(cx, this.watch.upload_ends(end)));
+                // Nobody was slow while the clock stood still.
+                if this.watch.upload_ends(end) <= Instant::now() {
+                    return Poll::Ready(Some(Err(this.cut(Cut::TooSlow))));
+                }
+            }
         };
         let frame = match frame {
             Some(Ok(frame)) => frame,
@@ -916,10 +934,8 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
         };
         let bytes = frame.data_ref().map_or(0, Bytes::len);
         let waited = this.transfer.progress().waiting.take();
-        this.pace.arrived(
-            waited.map_or(Duration::ZERO, |since| since.elapsed()),
-            bytes,
-        );
+        let waited = waited.map(|since| this.watch.upload_time().upload - since.upload);
+        this.pace.arrived(waited.unwrap_or_default(), bytes);
         let size = u64::try_from(bytes).unwrap_or(u64::MAX);
         let Some(left) = this.left.checked_sub(size) else {
             return Poll::Ready(Some(Err(this.cut(Cut::TooLarge))));
@@ -1182,6 +1198,7 @@ mod tests {
 
     use super::*;
     use crate::config::Server as Settings;
+    use crate::watch::Uploads;
 
     const SECOND: Duration = Duration::from_secs(1);
 
@@ -1298,6 +1315,35 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_client_that_was_held_up_has_the_same_time_after_that() {
+        // Nobody may send for 30 seconds. The grace is 20 seconds without them.
+        for (first, second, expected, end) in [
+            (49, 0, None, 49),
+            (60, 0, Some(Cut::TooSlow), 50),
+            (35, 14, None, 49),
+            (35, 16, Some(Cut::TooSlow), 50),
+        ] {
+            let uploads = Arc::new(Uploads::default());
+            let body = Trickle {
+                next: Box::pin(sleep(SECOND * first)),
+                ..Trickle::new(1, SECOND * second, 2)
+            };
+            let mut body = upload(body, u64::MAX);
+            let watch = Watch::of_request(&Settings::default(), Arc::clone(&uploads));
+            body.watch = Arc::new(watch);
+            let start = Instant::now();
+            uploads.set_held(true);
+            let opening = async {
+                sleep(SECOND * 30).await;
+                uploads.set_held(false);
+            };
+            let ((_, cut), ()) = tokio::join!(forward(body), opening);
+            assert_eq!(cut, expected, "{first} {second}");
+            assert_eq!(start.elapsed().as_secs(), end, "{first} {second}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_slow_application_is_not_held_against_the_client() {
         let mut body = upload(Trickle::new(1, SECOND, 100), u64::MAX);
         for _ in 0..50 {
@@ -1397,9 +1443,10 @@ mod tests {
             ..Limits::default()
         };
         let transfer = Arc::<Transfer>::default();
+        let watch = Watch::new(&Settings::default());
         let overdue = async {
             let start = Instant::now();
-            let failure = transfer.overdue(&limits).await;
+            let failure = transfer.overdue(&limits, &watch).await;
             (start.elapsed().as_secs(), failure)
         };
         let sending = async {
@@ -1419,9 +1466,9 @@ mod tests {
             let start = Instant::now();
             let transfer = Transfer::default();
             if starved {
-                transfer.starved();
+                transfer.starved(|| watch.upload_time());
             }
-            let failure = transfer.overdue(&limits).await;
+            let failure = transfer.overdue(&limits, &watch).await;
             assert_eq!(start.elapsed().as_secs(), 60);
             let blamed = matches!(failure, Failure::Client(Cut::TooSlow));
             assert_eq!(blamed, starved);

@@ -206,7 +206,7 @@ passes, only that request is reset. These limits are for the
 | --- | --- |
 | Open requests | 100. More are refused, and the client can send them again. |
 | Data held for one request | 64 KiB of its body, and 64 KiB of its response |
-| Request bodies held for the connection | 1 MiB |
+| Request bodies held for the connection | 1 MiB. While that is used up, no upload on it counts as slow. |
 | Headers of a request | `header_kib` |
 | A head or another frame that is not complete, with no request open | `header_seconds` from its first byte. Only a head may take longer than `idle_seconds`, and its fourth byte tells what it is. |
 | Time without an open request | `idle_seconds`, as it is when the last one ends. A `PING` does not count as use. |

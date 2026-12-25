@@ -182,7 +182,8 @@ struct Tasks {
 
 impl<F: Future<Output = ()> + Send + 'static> Executor<F> for Tasks {
     fn execute(&self, request: F) {
-        let watch = Arc::new(Watch::of_request(&self.server));
+        let uploads = Arc::clone(self.streams.uploads());
+        let watch = Arc::new(Watch::of_request(&self.server, uploads));
         let task = Task {
             request,
             _open: self.streams.open(Arc::clone(&watch)),

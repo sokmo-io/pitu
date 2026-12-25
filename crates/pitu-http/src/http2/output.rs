@@ -7,6 +7,8 @@ use std::task::{Context, Poll, ready};
 
 use tokio::io::AsyncWrite;
 
+use super::frame::write;
+
 /// One TLS record.
 pub(super) const RECORD: usize = 16 * 1024;
 /// A batch with this many bytes is full.
@@ -25,6 +27,10 @@ pub(super) struct Output {
     rest: Vec<u8>,
     written: usize,
     is_unflushed: bool,
+    /// By how much frames that did not leave yet open the window of the connection.
+    untold: u32,
+    /// The bytes up to the end of the last of those frames.
+    before_told: usize,
 }
 
 impl Output {
@@ -39,6 +45,29 @@ impl Output {
 
     pub(super) fn memory(&self) -> usize {
         self.control.capacity() + self.rest.capacity()
+    }
+
+    /// Tell the visitor that all uploads together may send more.
+    pub(super) fn open_window(&mut self, by: u32) {
+        write::window_update(&mut self.control, 0, by);
+        self.untold += by;
+        self.before_told = self.rest.len() - self.written + self.control.len();
+    }
+
+    /// What the visitor may send and does not know yet. It counts until the last of
+    /// several frames has left. One that comes up while a batch is filled counts as a part
+    /// of that batch, although it leaves with the next one. Neither matters beside the
+    /// time that a slow upload has.
+    pub(super) fn untold(&self) -> u32 {
+        self.untold
+    }
+
+    /// The socket took so many bytes.
+    pub(super) fn left(&mut self, bytes: usize) {
+        self.before_told = self.before_told.saturating_sub(bytes);
+        if self.before_told == 0 {
+            self.untold = 0;
+        }
     }
 
     /// Send what the socket did not take before. Counts what it takes now in `taken`.

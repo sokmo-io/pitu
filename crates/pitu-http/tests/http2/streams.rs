@@ -571,6 +571,46 @@ fn uploads_get_more_window_when_the_application_took_them() {
 
 /// The application keeps its first part for a while, and the next ones wait.
 #[test]
+fn the_shared_window_is_full_until_the_visitor_was_told_otherwise() {
+    let uploads = Rc::new(RefCell::new(Vec::new()));
+    let kept = Rc::clone(&uploads);
+    let mut server = Server::new(move |request| {
+        kept.borrow_mut().push(request.into_body());
+        std::future::pending()
+    });
+    for stream in (1..32).step_by(2) {
+        assert!(!server.connection.is_full());
+        server.request(stream, "POST", "/", &[]);
+        for _ in 0..4 {
+            server.data(stream, &[b'a'; 16_384], false);
+        }
+    }
+    assert!(server.connection.is_full());
+    server.got();
+    // The application gives up all uploads while the visitor reads nothing.
+    server.set_room(0);
+    server.send(&raw(kind::PING, 0, 0, &[0; 8]));
+    uploads.borrow_mut().clear();
+    server.run();
+    // The window opens in several frames, and the last one counts.
+    let mut told = 0;
+    for _ in 0..1_000 {
+        if told == 1 << 20 {
+            break;
+        }
+        assert!(server.connection.is_full());
+        server.set_room(1);
+        for got in server.got_whole() {
+            match got {
+                Got::Window(0, by) => told += by,
+                got => assert!(matches!(got, Got::PingAck(_)), "{got:?}"),
+            }
+        }
+    }
+    assert_eq!((told, server.connection.is_full()), (1 << 20, false));
+}
+
+#[test]
 fn every_part_that_was_taken_opens_the_window() {
     let steps = Rc::new(Cell::new(0));
     let taken = Rc::clone(&steps);
