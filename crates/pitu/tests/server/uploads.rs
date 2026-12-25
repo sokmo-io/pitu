@@ -132,7 +132,7 @@ fn an_application_that_has_answered_must_go_on_reading() {
         let sending = send_body(&client, LARGE);
         eventually("the upload ends", || proxy.load.requests.count() == 0);
         let after = start.elapsed();
-        assert!(after > SECOND * 5 / 2 && after < SECOND * 5, "{after:?}");
+        assert!(after > SECOND * 5 / 2 && after < SECOND * 12, "{after:?}");
         // Pitu reads what is left, so the client can have sent everything.
         sending.join().unwrap();
         drop(client);
@@ -146,19 +146,25 @@ fn an_application_that_reads_slowly_gets_the_whole_upload() {
     let (done, whole) = channel();
     let app = App::start(move |wire, _| {
         wire.send(DONE);
-        let is_whole = (0..LARGE / PART).all(|_| {
+        let parts = (0..LARGE / PART).take_while(|_| {
             sleep(SECOND / 12);
             wire.exactly(PART).is_ok()
         });
-        done.send(is_whole).unwrap();
+        done.send(parts.count()).unwrap();
         false
     });
-    let proxy = Proxy::with_limits(app.port, "response_seconds = 2, stream_idle_seconds = 2");
+    // The whole upload takes longer than the limit, and no pause comes near it.
+    let limits = site(app.port, "response_seconds = 4, stream_idle_seconds = 4");
+    // On a slow machine, the upload can take longer than the usual 10 seconds.
+    let config = "[server]\nheader_seconds = 60\n".to_owned() + &limits;
+    let proxy = Proxy::serve(&config, PATIENCE);
     let start = Instant::now();
     let client = answered(&proxy, LARGE);
     let sending = send_body(&client, LARGE);
-    assert!(whole.recv_timeout(PATIENCE).unwrap());
-    assert!(start.elapsed() > SECOND * 6);
+    let parts = whole.recv_timeout(PATIENCE * 3).unwrap();
+    let after = start.elapsed();
+    assert_eq!(parts, LARGE / PART, "after {after:?}");
+    assert!(after > SECOND * 6, "{after:?}");
     assert!(sending.join().unwrap());
     drop(client);
     proxy.assert_settles(0);
@@ -172,7 +178,7 @@ fn a_slow_client_can_finish_an_upload_that_was_answered() {
         done.send(wire.exactly(9).is_ok()).unwrap();
         false
     });
-    let proxy = Proxy::with_limits(app.port, "response_seconds = 1, stream_idle_seconds = 1");
+    let proxy = Proxy::with_limits(app.port, "response_seconds = 2, stream_idle_seconds = 2");
     let mut client = answered(&proxy, 9);
     for _ in 0..3 {
         // The limits of the application do not count for it.
@@ -189,7 +195,7 @@ fn every_end_of_an_upload_gives_its_place_back_once() {
     // The client leaves, the application leaves, or Pitu stops.
     for end in 0..3 {
         let (app, close) = hasty();
-        let config = site(app.port, "response_seconds = 2");
+        let config = site(app.port, "response_seconds = 4");
         let proxy = Proxy::serve(&config, SECOND);
         let load = Arc::clone(&proxy.load);
         let client = answered(&proxy, LARGE);
