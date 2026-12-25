@@ -35,7 +35,7 @@ pub use self::challenges::{Challenges, Waiting};
 use self::client::Failure;
 pub(crate) use self::encoding::base64url;
 use self::http::Http;
-use self::order::{Job, Outcome};
+use self::order::{Job, LONGEST_HOLD, Outcome};
 use self::schedule::{HOUR, Life, MINUTE};
 use self::status::Status;
 pub(crate) use self::store::certificate as certificate_file;
@@ -307,6 +307,9 @@ impl Rounds {
         };
         let store = Store::open(&acme.storage)?;
         let now = self.shared.clock.now();
+        // The clock can go back, and then this time would last too long.
+        let hold_until = &self.shared.hold_until;
+        hold_until.fetch_min(now + LONGEST_HOLD, Ordering::Relaxed);
         let mut next = now + LONGEST_WAIT;
         let mut due = Vec::new();
         let mut managed = BTreeMap::new();
@@ -321,6 +324,10 @@ impl Rounds {
             let current = Current::of(&revision, &id, &wanted);
             let busy = self.busy.values().any(|other| other.id == id);
             if !busy {
+                if state.correct(now) {
+                    // Else a restart would begin the pause again. That is all that a failure does.
+                    let _ = store.save_state(&id, state);
+                }
                 if let Some(used) = revision.certificates().of_site(&id) {
                     state.find_finished(used.key(), share());
                 }

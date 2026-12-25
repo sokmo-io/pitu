@@ -280,9 +280,10 @@ lookup and without a lock.
   before Pitu uses it.
 - **Limits of the issuer.** Pauses [grow](configuration.md#automatic-certificates) and have
   a random part. Two certificates for the same names are at least a sixth of their
-  lifetime apart, at most six hours, whatever the clock or the issuer says. If the issuer
-  is busy, all sites wait. A renewal names the certificate that it replaces, which Let's
-  Encrypt does not count.
+  lifetime apart, at most six hours, whatever the clock or the issuer says. The clock can
+  go back, so a saved time counts as 30 hours away at most. If the issuer is busy, all
+  sites wait. A renewal names the certificate that it replaces, which Let's Encrypt does
+  not count.
 - **Files.** Pitu creates folders with mode `0700` and files with `0600`. Each is written under
   another name, flushed and renamed. The names come from the `id` of a site and a hash of
   the directory address, and never from an answer.

@@ -15,6 +15,8 @@ const LONGEST_PAUSE: u64 = 6 * HOUR;
 /// How often to try names again that the issuer refused, while the certificate
 /// covers all others.
 const REFUSED_PAUSE: u64 = DAY;
+/// No attempt is ever put off for longer than this.
+pub(super) const LONGEST: u64 = REFUSED_PAUSE + REFUSED_PAUSE / 4;
 /// Failures in a row that need a person.
 const MANY: u32 = 3;
 

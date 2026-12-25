@@ -312,6 +312,42 @@ fn a_restart_remembers_the_names_that_were_refused() {
     assert_eq!(names, [vec![SHOP, WWW], vec![SHOP]]);
 }
 
+/// The clock was ahead by ten days during an attempt that failed, and is right after that.
+#[test]
+fn a_clock_that_was_ahead_does_not_put_off_the_next_attempt_for_days() {
+    for (test, restarts) in [("clock-back", false), ("clock-back-restart", true)] {
+        let setup = Setup::new(test);
+        setup.authority.faults(Faults {
+            busy: Some(HOUR),
+            ..Faults::default()
+        });
+        setup.forward(10 * DAY);
+        let mut manager = setup.start();
+        eventually("the first failure", || {
+            setup.status_of("shop")["failures"] == 1
+        });
+        setup.authority.faults(Faults::default());
+        // The sum starts again at zero after the largest number, so this goes back.
+        setup.forward(0_u64.wrapping_sub(10 * DAY));
+        if restarts {
+            manager = setup.restart(manager);
+        }
+        setup.pause();
+        assert_eq!(setup.status_of("shop")["failures"], 1, "{test}");
+        let next = setup.status_of("shop")["next_attempt_at"].as_u64().unwrap();
+        assert!(next <= setup.clock.now() + 30 * HOUR, "{test}: {next}");
+        // A later restart does not begin the pause again.
+        setup.forward(DAY);
+        setup.pause();
+        if restarts {
+            manager = setup.restart(manager);
+        }
+        setup.forward(6 * HOUR + 1);
+        setup.wait_for_certificates(1);
+        drop(manager);
+    }
+}
+
 fn refused(silent: bool, busy: Option<u64>) -> Faults {
     Faults {
         names: HashSet::from([WWW.to_owned()]),

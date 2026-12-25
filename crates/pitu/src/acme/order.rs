@@ -19,7 +19,7 @@ use crate::config::Acme;
 use crate::x509::Facts;
 
 /// The longest that one refusal of a busy issuer stops the other sites.
-const LONGEST_HOLD: u64 = MINUTE;
+pub(super) const LONGEST_HOLD: u64 = MINUTE;
 /// Names can be refused one after the other. More rounds are not worth it.
 const MOST_ROUNDS: usize = 5;
 
@@ -34,6 +34,33 @@ impl State {
             self.error = None;
             self.next_try = self.wait_until;
         }
+    }
+
+    /// Saved times can lie far in the future, because the clock was ahead when Pitu wrote
+    /// them. Nothing in the past is later than now, and no pause ends later than the
+    /// longest one. True if this changed something.
+    pub(super) fn correct(&mut self, now: u64) -> bool {
+        let times = |state: &Self| {
+            let check_at = state.renewal.as_ref().map(|renewal| renewal.check_at);
+            let State {
+                issued_at,
+                last_try,
+                next_try,
+                wait_until,
+                ..
+            } = *state;
+            (issued_at, last_try, next_try, wait_until, check_at)
+        };
+        let before = times(self);
+        self.issued_at = self.issued_at.min(now);
+        self.last_try = self.last_try.min(now);
+        let latest = now + schedule::LONGEST;
+        self.next_try = self.next_try.min(latest);
+        self.wait_until = self.wait_until.min(latest);
+        if let Some(renewal) = &mut self.renewal {
+            renewal.check_at = renewal.check_at.min(latest);
+        }
+        before != times(self)
     }
 
     /// Choose a time to renew a certificate that has none yet.
@@ -707,6 +734,61 @@ mod tests {
         site.want(&names(&["b.example.com"]));
         assert_eq!((site.failures, site.next_try), (0, 600));
         assert_eq!(site.so_far, None);
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_delays_nothing_for_long() {
+        let now = 1000 * DAY;
+        let longest = 30 * HOUR;
+        // What was saved, and what counts.
+        for (saved, expected) in [
+            (0, 0),
+            (now - DAY, now - DAY),
+            (now + longest, now + longest),
+            (now + longest + 1, now + longest),
+            (now + 3000 * DAY, now + longest),
+            (u64::MAX, now + longest),
+        ] {
+            let mut site = state(&["a.example.com"]);
+            site.issued_at = saved;
+            site.last_try = saved;
+            site.next_try = saved;
+            site.wait_until = saved;
+            site.renewal.as_mut().unwrap().check_at = saved;
+            let renew_at = site.renewal.as_ref().unwrap().at;
+            site.correct(now);
+            let renewal = site.renewal.as_ref().unwrap();
+            assert_eq!(
+                (site.issued_at, site.last_try),
+                (saved.min(now), saved.min(now))
+            );
+            assert_eq!((site.next_try, site.wait_until), (expected, expected));
+            // The dates of the certificate give this one, and not the clock.
+            assert_eq!((renewal.check_at, renewal.at), (expected, renew_at));
+            // More rounds move nothing.
+            let before = site.clone();
+            site.correct(now + MINUTE);
+            assert_eq!(site.next_try, before.next_try);
+        }
+    }
+
+    #[test]
+    fn no_pause_is_longer_than_a_corrected_one() {
+        for failures in 1..20 {
+            assert!(schedule::pause(failures, u16::MAX) <= schedule::LONGEST);
+        }
+        assert_eq!(schedule::refused_pause(u16::MAX), schedule::LONGEST);
+        for wait in [0, MINUTE, DAY] {
+            let mut site = State::default();
+            for _ in 0..9 {
+                let busy = Failure {
+                    wait: Some(wait),
+                    ..Failure::new("busy")
+                };
+                site.failed(&busy, 0, u16::MAX);
+                assert!(site.next_try <= schedule::LONGEST);
+            }
+        }
     }
 
     #[test]
