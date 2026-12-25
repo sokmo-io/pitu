@@ -22,7 +22,7 @@ use pitu_http::{Connection, Error, Idle, Settings, Stage};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep_until};
 
 use super::tunnel::Tunnel;
 use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Transfer, Upload};
@@ -30,6 +30,7 @@ use super::{amount, overdue, rest, seconds};
 use crate::config::{ApplicationClient, Site};
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
 use crate::load::Taken;
+use crate::room::Room;
 use crate::watch::{Alarm, Watch};
 
 type Exchange = pitu_http::Exchange<Socket, Upload<Arriving>>;
@@ -206,14 +207,7 @@ impl Gateway {
 
     /// Open a connection to the application.
     async fn dial(&self, site: &Site) -> Result<Connection<Socket>, Failure> {
-        let stream = self.open(site).await?;
-        // Unused connections must not push the open files over the limit.
-        let most = amount(self.view.current().server().connections());
-        if self.load.upstreams.count() >= most {
-            with_unused(Idle::evict);
-        }
-        let place = self.load.upstreams.take(usize::MAX);
-        let place = place.ok_or(Failure::Unreachable)?;
+        let (stream, place) = self.open(site).await?;
         Ok(Connection::new(Socket {
             stream,
             _place: place,
@@ -238,14 +232,30 @@ impl Gateway {
             first
         });
         if first == Ok(true) {
-            tokio::spawn(Arc::clone(self).tidy(Tidying));
+            self.room.keeps(self.core);
+            let tidying = Tidying {
+                room: Arc::clone(&self.room),
+                core: self.core,
+            };
+            tokio::spawn(Arc::clone(self).tidy(tidying));
         }
     }
 
     /// Close unused connections that nobody needs, until there are none.
     async fn tidy(self: Arc<Self>, _tidying: Tidying) {
+        let mut next = Instant::now() + IDLE_CHECK;
         loop {
-            sleep(IDLE_CHECK).await;
+            tokio::select! {
+                () = sleep_until(next) => next = Instant::now() + IDLE_CHECK,
+                () = self.room.called(self.core) => {
+                    let has_one = || with_unused(|unused| !unused.is_empty()) == Some(true);
+                    let close = || {
+                        close_unused();
+                    };
+                    self.room.answer(self.core, has_one, close).await;
+                    continue;
+                }
+            }
             let revision = self.view.current();
             let server = revision.server();
             let own = server.application_client == ApplicationClient::PituHttp;
@@ -270,13 +280,23 @@ fn with_unused<T>(act: impl FnOnce(&mut Idle<u16, Socket>) -> T) -> Option<T> {
     UNUSED.try_with(act).ok().flatten()
 }
 
+/// Close the connection of this core that was not used for the longest time. Returns
+/// whether there was one.
+pub(super) fn close_unused() -> bool {
+    with_unused(Idle::evict).unwrap_or(false)
+}
+
 /// Belongs to the task that looks after the unused connections. When that ends, also
 /// because its core stops, there are none any more.
-struct Tidying;
+struct Tidying {
+    room: Arc<Room>,
+    core: usize,
+}
 
 impl Drop for Tidying {
     fn drop(&mut self) {
         let _ = UNUSED.try_with(RefCell::take);
+        self.room.leaves(self.core);
     }
 }
 
@@ -484,5 +504,18 @@ mod tests {
         tokio::spawn(async move { seen.lock().unwrap().push("other") });
         others_first().await;
         assert_eq!(*order.lock().unwrap(), ["other"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_waits_for_a_core_that_closed_all() {
+        let (room, start) = (Arc::new(Room::new(2)), Instant::now());
+        room.keeps(1);
+        let tidying = Tidying {
+            room: Arc::clone(&room),
+            core: 1,
+        };
+        drop(tidying);
+        assert!(!room.ask(0).await);
+        assert_eq!(start.elapsed(), Duration::ZERO);
     }
 }

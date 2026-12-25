@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::thread;
@@ -535,6 +535,123 @@ fn a_reload_applies_the_limits_to_the_next_request() {
     let error = pitu.reload(&(revision(app.port) + "limits = { body_mib = 0 }\n"));
     let expected = "limits.toml:4:23: Site 1: body_mib must be from 1 to 10240.";
     assert!(error.ends_with(expected), "{error}");
+}
+
+/// The files that Pitu may open in the tests of room for another connection.
+const FILES: usize = 256;
+
+/// `count` clients of a Pitu that may open only so many `files`, of which `taken` are in use
+/// from the start. There are two sites. Each one answers when so many as in `together` have
+/// asked, so that each request needs a connection of its own.
+fn with_few_files(
+    files: usize,
+    count: usize,
+    taken: usize,
+    together: [usize; 2],
+) -> (Pitu, Vec<Wire>) {
+    let [first, second] = together.map(|count| {
+        let all = Barrier::new(count);
+        App::start(move |wire, _| {
+            all.wait();
+            wire.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            true
+        })
+    });
+    let config = file("room.toml");
+    let sites = [("first", first.port), ("second", second.port)];
+    let sites = sites.map(|(host, port)| format!("[[sites]]\nhost = '{host}'\nport = {port}\n"));
+    write_config(&config, &sites.concat());
+    let open = "ulimit -n $1; i=0; while [ $i -lt $2 ]; do \
+        eval \"exec $(($1 - 1 - i))</dev/null\"; i=$((i + 1)); done; shift 2; exec \"$@\"";
+    let mut command = Command::new("bash");
+    command.args(["-c", open, "bash", &files.to_string(), &taken.to_string()]);
+    command.args([BINARY, "--serve"]).arg(&config);
+    command.args(["--listen", "127.0.0.1:0"]);
+    let pitu = Pitu::launch(&mut command, config);
+    let clients = (0..count).map(|_| Wire::open(pitu.address)).collect();
+    (pitu, clients)
+}
+
+/// How many files this process has open, by what the system says.
+fn open_files(process: &Child) -> usize {
+    let id = process.id().to_string();
+    if let Ok(files) = fs::read_dir(format!("/proc/{id}/fd")) {
+        return files.count();
+    }
+    let mut command = Command::new("lsof");
+    let list = command.args(["-a", "-p", &id, "-d", "0-9999", "-F", "f"]);
+    let list = String::from_utf8(list.output().unwrap().stdout).unwrap();
+    list.lines().filter(|line| line.starts_with('f')).count()
+}
+
+/// How many files Pitu needs for itself if it may open so many.
+fn own_files(files: usize) -> usize {
+    let (pitu, mut clients) = with_few_files(files, 1, 0, [1; 2]);
+    // Pitu says where it listens before its cores run. An answer comes from a core, and the
+    // first one starts after all of them.
+    assert_eq!(without_an_answer("second", clients.iter_mut()), 0);
+    // The client has one, and the unused connection to the application.
+    let own = open_files(&pitu.process) - 2;
+    assert!((5..100).contains(&own), "{own}");
+    own
+}
+
+/// All these clients ask for a site at once. Returns how many got no answer from it.
+fn without_an_answer<'a>(host: &str, clients: impl Iterator<Item = &'a mut Wire>) -> usize {
+    let mut clients: Vec<_> = clients.collect();
+    for client in &mut clients {
+        client.send(format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n"));
+    }
+    let answers = clients.iter_mut().map(|client| client.response().unwrap().0);
+    answers.filter(|status| *status != 200).count()
+}
+
+fn ask_one_site_after_the_other(files: usize, count: usize, taken: usize) {
+    let (_pitu, mut clients) = with_few_files(files, count, taken, [count; 2]);
+    for host in ["first", "second", "first", "second"] {
+        assert_eq!(without_an_answer(host, clients.iter_mut()), 0, "of {count} to the {host}");
+    }
+}
+
+#[test]
+fn unused_connections_make_room_for_another_application() {
+    ask_one_site_after_the_other(FILES, 96, 0);
+}
+
+#[test]
+fn unused_connections_make_room_when_other_files_are_open() {
+    ask_one_site_after_the_other(FILES, 60, 90);
+}
+
+/// Nobody else could do it.
+#[test]
+fn a_single_core_makes_room_for_itself() {
+    const CLIENTS: usize = 20;
+    let files = 127;
+    assert_eq!(pitu::cores::count(files as u64), 1);
+    // Each client has a connection to an application, and one more can be open.
+    let taken = files - own_files(files) - 2 * CLIENTS - 1;
+    ask_one_site_after_the_other(files, CLIENTS, taken);
+}
+
+#[test]
+fn unused_connections_of_other_cores_make_room_too() {
+    const CLIENTS: usize = 60;
+    let cores = pitu::cores::count(FILES as u64);
+    if cores == 1 {
+        return;
+    }
+    // Each new connection goes to the core that has the fewest.
+    let unused = CLIENTS - CLIENTS / cores;
+    // A few are left.
+    let taken = FILES - own_files(FILES) - 5 - CLIENTS - unused;
+    let together = [unused, CLIENTS - unused];
+    let (_pitu, mut clients) = with_few_files(FILES, CLIENTS, taken, together);
+    let on = |core: bool| move |(index, _): &(usize, &mut Wire)| (index % cores == 0) == core;
+    let others = clients.iter_mut().enumerate().filter(on(false));
+    assert_eq!(without_an_answer("first", others.map(|(_, client)| client)), 0);
+    let first = clients.iter_mut().enumerate().filter(on(true));
+    assert_eq!(without_an_answer("second", first.map(|(_, client)| client)), 0);
 }
 
 #[test]

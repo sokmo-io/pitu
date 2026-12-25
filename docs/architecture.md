@@ -355,17 +355,27 @@ changing different ones.
   sockets for as long as that takes. A WebSocket has the slot of its request.
 - **Connections to applications with hyper.** Each core keeps its own unused ones, at most
   30 seconds. A quiet site can thus have one unused connection for each core in
-  place of one. All together never pass `max_connections`. When a core needs a
-  slot, Pitu closes the connection that has been unused for the longest time, on
-  whichever core it is.
+  place of one. Every core can close those of the others.
 - **Connections to applications with `pitu-http`**, the default of
   [`application_client`](configuration.md#the-client-for-applications). A core never
-  looks at the connections of another one, so there is no lock. Each core keeps at
+  looks at the connections of another one, so keeping one needs no lock. Each core keeps at
   most its share of `max_connections` and never less than 4. If all cores together
   have too many, a core does not keep the next one, and closes some of its own at its
   check every 5 seconds. Until then there can be more than `max_connections`. The
   same check closes connections that were unused for 30 seconds, that the application
   closed, and those to a port that no site has any more.
+- **Room for a new connection to an application.** It counts before Pitu opens it. If there
+  are more than `max_connections` then, or the system lets Pitu open no more files, Pitu
+  first closes the connection of this core that has been unused for the longest time. If
+  this core has none, it asks the others. A core that was asked is not asked again before it
+  answers, so many requests at once do not wake it each time, and a busy core keeps nobody
+  from the others. A request waits for them 50 ms at most, and not at all if no other core
+  can have an unused connection. If nobody made room, there is one more try to connect. All
+  of this together ends after `connect_seconds`, and then the client gets 502. A request on
+  a connection that was kept does none of this. One limit is known: with
+  `application_client = "hyper"`, the oldest unused connection can belong to a core that is
+  busy for long. Pitu waits 50 ms for it at each try, so the time can end although another
+  core has unused connections too.
 - **Turns with `pitu-http`.** Requests over HTTP/1.1 let the others that are ready go
   first, once before they are written to the application and once before the answer.
   So requests that arrive together leave together, and

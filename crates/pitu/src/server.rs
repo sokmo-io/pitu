@@ -36,7 +36,7 @@ use pitu_http::Stage;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
-use tokio::task::AbortHandle;
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
 use crate::config::{ApplicationClient, Limits, Site, VisitorEngine};
@@ -48,6 +48,7 @@ use crate::live::{Live, View};
 use crate::load::{Load, Taken};
 use crate::pool::Pool;
 use crate::proxy::{self, Action, Https, upstream};
+use crate::room::{self, Room};
 use crate::streams::{self, Uploading};
 use crate::tls::Certificate;
 use crate::watch::{Alarm, Moment, Observe, Watch, Watched};
@@ -135,11 +136,13 @@ impl Server {
         }
         let https: Arc<[_]> = ports[plain..].into();
         let pools: Arc<[_]> = load.cores.iter().map(|_| Pool::default()).collect();
+        let room = Arc::new(Room::new(load.cores.len()));
         let mut cores = Cores::start(&load.cores, drain, |core| {
             let gateway = Arc::new(Gateway {
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
                 pools: Arc::clone(&pools),
+                room: Arc::clone(&room),
                 https: Arc::clone(&https),
                 core,
             });
@@ -291,6 +294,8 @@ struct Gateway {
     /// The unused connections of every core. A core uses only its own, but can
     /// close any of them to stay below the cap.
     pools: Arc<[Pool<Route, Application>]>,
+    /// For those that only their core can close.
+    room: Arc<Room>,
     /// The ports for HTTPS.
     https: Arc<[u16]>,
     core: usize,
@@ -618,15 +623,24 @@ impl Gateway {
     /// Open a connection to the application, and wait for a while if nothing
     /// listens on its port or the server has no free port left for this end. The
     /// request was not sent yet, so waiting is safe for every method.
-    async fn open(&self, site: &Site) -> Result<TcpStream, Failure> {
+    async fn open(&self, site: &Site) -> Result<(TcpStream, Taken), Failure> {
         let limit = seconds(site.limits.restart_wait_seconds);
         let mut wait = None;
         loop {
-            match timeout(seconds(site.limits.connect_seconds), dial(site)).await {
-                Ok(Ok(stream)) => return Ok(stream),
+            // It counts before it is open, or many at once would not see each other.
+            let place = self.load.upstreams.take(usize::MAX);
+            let place = place.ok_or(Failure::Unreachable)?;
+            // Unused connections must not push the open files over the limit.
+            let is_full = self.is_full();
+            let time = seconds(site.limits.connect_seconds);
+            // On the heap, so that other requests do not keep room for it.
+            let make_room = || Box::pin(self.make_room());
+            match room::with_room(time, is_full, || dial(site), make_room).await {
+                Ok(Ok(stream)) => return Ok((stream, place)),
                 Ok(Err(error)) if limits::passes(error.kind()) => {}
                 _ => return Err(Failure::Unreachable),
             }
+            drop(place);
             let now = Instant::now();
             let (since, place) = if let Some(waiting) = &wait {
                 waiting
@@ -639,15 +653,38 @@ impl Gateway {
         }
     }
 
+    /// Whether there are more connections to applications than the configuration allows now.
+    fn is_full(&self) -> bool {
+        self.load.upstreams.count() > amount(self.view.current().server().connections())
+    }
+
+    /// Close an unused connection, so that there is room for another one. Returns whether
+    /// there was one.
+    async fn make_room(&self) -> bool {
+        // During the wait for the other cores, a request of this one can end.
+        self.close_one().await || self.room.ask(self.core).await || self.close_one().await
+    }
+
+    /// Close an unused connection that this core can reach. Whoever takes a connection for a
+    /// request takes it out of its pool first, so one in use is never closed.
+    async fn close_one(&self) -> bool {
+        if exchange::close_unused() {
+            return true;
+        }
+        if let Some(unused) = Pool::evict(&self.pools) {
+            unused.close().await;
+            return true;
+        }
+        false
+    }
+
     /// Open a connection for hyper.
     async fn connect(&self, site: &Site, route: Route) -> Result<Application, Failure> {
-        let stream = self.open(site).await?;
-        // Unused connections must not push the open files over the limit.
-        let most = amount(self.view.current().server().connections());
-        if self.load.upstreams.count() >= most {
-            Pool::evict(&self.pools);
+        let (stream, place) = self.open(site).await?;
+        // A reload can have lowered the limit in the meantime.
+        if self.is_full() {
+            drop(Pool::evict(&self.pools));
         }
-        let place = self.load.upstreams.take(usize::MAX);
         let mut builder = client::Builder::new();
         if route.many {
             builder.max_buf_size(ANSWER_BUFFER);
@@ -665,7 +702,7 @@ impl Gateway {
         Ok(Application {
             sender,
             current,
-            task: Some(task.abort_handle()),
+            task: Some(task),
         })
     }
 }
@@ -1048,7 +1085,7 @@ struct Application {
     sender: client::SendRequest<Upload<Arriving>>,
     /// Tells the socket whose time it is.
     current: Current,
-    task: Option<AbortHandle>,
+    task: Option<JoinHandle<()>>,
 }
 
 /// Wait until all of a request has left hyper, or the connection is closed.
@@ -1059,6 +1096,15 @@ async fn all_left<B>(sender: &mut client::SendRequest<B>, current: &Current, tra
 }
 
 impl Application {
+    /// Close it, and wait until the system has its file back. Its task can belong to
+    /// another core.
+    async fn close(mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = timeout(room::LONGEST_WAIT, task).await;
+        }
+    }
+
     /// Let the application read the rest of a request that it answered already,
     /// for as long as it takes some of it every `rest`.
     fn finish(mut self, transfer: Arc<Transfer>, rest: Duration) {
@@ -1816,5 +1862,64 @@ mod tests {
         let text = std::str::from_utf8(FULL).unwrap();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         assert!(head.ends_with(&format!("content-length: {}", body.len())));
+    }
+
+    /// One core of two, with a site at the port of `app`.
+    fn gateway(server: &str, app: &TcpListener) -> (Gateway, Site, Route) {
+        let port = app.local_addr().unwrap().port();
+        let text = format!("[server]\n{server}\n[[sites]]\nhost = 'shop'\nport = {port}\n");
+        let config = crate::config::Config::parse(&text).unwrap();
+        let site = config.sites[0].clone();
+        let gateway = Gateway {
+            view: View::new(Arc::new(Live::new(config).unwrap())),
+            load: Arc::new(Load::new(2)),
+            pools: [Pool::default(), Pool::default()].into(),
+            room: Arc::new(Room::new(2)),
+            https: [].into(),
+            core: 0,
+        };
+        (gateway, site, Route { port, many: false })
+    }
+
+    fn is_pending(future: Pin<&mut impl Future>) -> bool {
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        future.poll(&mut context).is_pending()
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_comes_back_during_the_wait_makes_room() {
+        let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (gateway, site, route) = gateway("", &app);
+        let used = gateway.connect(&site, route).await.unwrap();
+        // The other core never answers.
+        gateway.room.keeps(1);
+        let mut room = pin!(gateway.make_room());
+        assert!(is_pending(room.as_mut()));
+        gateway.pools[0].put(route, Instant::now(), used);
+        assert!(room.await);
+        assert_eq!(gateway.load.upstreams.count(), 0);
+        assert!(!gateway.make_room().await);
+    }
+
+    #[tokio::test]
+    async fn a_lower_limit_counts_for_a_connection_that_is_on_its_way() {
+        let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        for most in [2, 1] {
+            let (gateway, site, route) = gateway("max_connections = 2", &app);
+            let unused = gateway.connect(&site, route).await.unwrap();
+            gateway.pools[0].put(route, Instant::now(), unused);
+            let mut connecting = pin!(gateway.connect(&site, route));
+            assert!(is_pending(connecting.as_mut()));
+            let file = std::env::temp_dir().join(format!("pitu-lower-{}", std::process::id()));
+            let port = route.port;
+            let text = format!(
+                "[server]\nmax_connections = {most}\n[[sites]]\nhost = 'shop'\nport = {port}\n"
+            );
+            std::fs::write(&file, text).unwrap();
+            gateway.view.live().reload(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            assert!(connecting.await.is_ok());
+            assert_eq!(gateway.pools[0].take(route).is_some(), most == 2);
+        }
     }
 }

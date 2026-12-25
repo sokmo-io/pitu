@@ -2,7 +2,7 @@
 //!
 //! The caller passes the time in, so a test can try any order of events.
 
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -142,6 +142,14 @@ pub fn passes(failure: ErrorKind) -> bool {
         failure,
         ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable
     )
+}
+
+/// Whether the system let this process, or all of them, open no more files. Linux and
+/// macOS have the same numbers for that, and the standard library has no name for it.
+pub fn lacks_files(failure: &io::Error) -> bool {
+    const ENFILE: i32 = 23;
+    const EMFILE: i32 = 24;
+    matches!(failure.raw_os_error(), Some(ENFILE | EMFILE))
 }
 
 /// The shortest time between two looks at an upload that goes on after its answer.
