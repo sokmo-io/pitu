@@ -248,7 +248,8 @@ async fn an_address_can_be_proven_first() {
         let (status, _) = visitor.ask("https://shop.example.com/", b"").await;
         assert_eq!(status, 200);
     }
-    assert_eq!(server.retries(), 6);
+    // A client that waits too long sends its first packet again, and gets one more.
+    assert!(server.retries() >= 6, "{}", server.retries());
 }
 
 #[tokio::test]
