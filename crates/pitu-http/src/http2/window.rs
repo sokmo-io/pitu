@@ -161,18 +161,22 @@ mod tests {
     #[test]
     fn a_window_never_gets_stuck() {
         const SIZE: u32 = 65_535;
+        let mut opened_again = 0;
         for step in (1..40).map(|step| step * 1_000) {
             let (mut window, mut waiting) = (Receiving::new(SIZE), 0);
-            for round in 0..200 {
+            for round in 0..400 {
                 let bytes = (round * 7 % step + 1).min(window.open);
                 window.arrived(bytes).unwrap();
                 waiting += bytes;
                 let taken = (round * 5 % step).min(waiting);
                 waiting -= taken;
+                let was_shut = !window.is_open();
                 let _ = window.took(taken);
+                opened_again += u32::from(was_shut && window.is_open());
                 assert_eq!(window.open + window.taken + waiting, SIZE);
                 assert!(window.is_open() || waiting > SIZE - LEAST);
             }
         }
+        assert!(opened_again > 0);
     }
 }
