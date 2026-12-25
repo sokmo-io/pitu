@@ -123,7 +123,14 @@ keeps the certificate that it started with.
   256 KiB, a key that does not belong to its certificate, and a key in the file with
   the certificate. The site then keeps the certificate that worked, or has no HTTPS.
   A certificate outside its dates does not replace one that is valid. Without a valid
-  one it is used, so that the site does not go back to plain HTTP.
+  one it is used, so that the site does not go back to plain HTTP. This is decided for
+  each name, so an earlier certificate that is still valid goes first for its names.
+  A name that a new certificate lacks keeps an earlier one that has it and is valid. If
+  there are several, it gets the one that lasts longest. A site has eight of them at most.
+  Each handshake checks the end of such an earlier one. After a restart, the saved ones also
+  work if the current file is missing or broken. A name that leaves the configuration
+  has no HTTPS any more. If it comes back, it can use an earlier automatic certificate of
+  the site while that is valid.
   The other sites do not notice. Messages name the file and the reason, and never
   repeat text from a file.
 - **Versions.** TLS 1.3 and 1.2, with the cipher suites of rustls. ALPN offers `h2`
@@ -285,6 +292,14 @@ lookup and without a lock.
   go back, so a saved time counts as 30 hours away at most. If the issuer is busy, all
   sites wait. A renewal names the certificate that it replaces, which Let's Encrypt does
   not count.
+- **Names that were refused.** Before a certificate with fewer names replaces another one,
+  Pitu writes what the other names still need into `earlier`, together with what was
+  needed until then. For that moment there can be nine of them. When the new one has its
+  place, Pitu removes the rest from that file, so a crash at any point loses nothing. If
+  the file or its folder cannot be used, for example because other users can write to it,
+  Pitu saves nothing there and the log says so. The new certificate is used all the same,
+  and the other names keep theirs until a restart. As soon as one certificate covers all
+  names again, that file is deleted.
 - **Files.** Pitu creates folders with mode `0700` and files with `0600`. Each is written under
   another name, flushed and renamed. The names come from the `id` of a site and a hash of
   the directory address, and never from an answer.

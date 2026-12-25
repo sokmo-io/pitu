@@ -50,6 +50,7 @@ pub(super) struct Status {
     names: Vec<String>,
     /// Names without one.
     missing: Vec<String>,
+    /// When the first of its certificates ends.
     expires_at: Option<u64>,
     renew_at: Option<u64>,
     /// Failures in a row.
@@ -67,12 +68,20 @@ impl Status {
         next: u64,
         now: u64,
     ) -> Self {
-        let names = current.map_or_else(Vec::new, |current| current.names.clone());
-        let missing = wanted.iter().filter(|name| !names.contains(name));
-        let missing: Vec<_> = missing.cloned().collect();
+        let has_one = |name: &String| {
+            current.is_some_and(|current| {
+                current.names.contains(name) || current.earlier.contains(name)
+            })
+        };
+        let (names, missing): (Vec<_>, Vec<_>) = wanted.iter().cloned().partition(has_one);
         let life = current.map(|current| current.life);
         let expired = life.is_some_and(|life| life.until <= now);
-        let health = if expired || needs_help(state.failures, life, now) {
+        let lives = current.map_or(&[][..], |current| &current.lives);
+        let help = |life| needs_help(state.failures, life, now);
+        // A name without a certificate is worse than one whose certificate ends soon.
+        let lost = state.failures > 0 && current.is_some() && !missing.is_empty();
+        let health = if expired || lost || help(None) || lives.iter().any(|life| help(Some(*life)))
+        {
             Health::Failing
         } else if state.error.is_some() {
             Health::Retrying
@@ -85,7 +94,7 @@ impl Status {
             id: id.to_owned(),
             state: health,
             missing,
-            expires_at: life.map(|life| life.until),
+            expires_at: lives.iter().map(|life| life.until).min(),
             renew_at: current
                 .and(state.renewal.as_ref())
                 .map(|renewal| renewal.at),
@@ -112,6 +121,11 @@ mod tests {
             },
             renewal_id: None,
             names: wanted[..count].to_vec(),
+            earlier: Vec::new(),
+            lives: vec![Life {
+                from: 0,
+                until: 6 * DAY,
+            }],
         };
         let failed = |failures| State {
             failures,
@@ -132,6 +146,51 @@ mod tests {
         ] {
             let status = Status::of("shop", &wanted, current.as_ref(), &state, 0, now);
             assert_eq!(status.state, expected, "{current:?} {state:?} {now}");
+        }
+    }
+
+    #[test]
+    fn an_earlier_certificate_that_ends_soon_is_a_problem_too() {
+        let wanted = ["a.example.com".to_owned(), "b.example.com".to_owned()];
+        let life = |until| Life {
+            from: 0,
+            until: until * DAY,
+        };
+        let current = Current {
+            life: life(90),
+            renewal_id: None,
+            names: wanted[..1].to_vec(),
+            earlier: wanted[1..].to_vec(),
+            lives: vec![life(90), life(80)],
+        };
+        for (failures, day, expected) in [
+            (1, 50, Health::Retrying),
+            (1, 61, Health::Failing),
+            (0, 61, Health::Retrying),
+        ] {
+            let state = State {
+                failures,
+                error: Some("why".into()),
+                ..State::default()
+            };
+            let status = Status::of("shop", &wanted, Some(&current), &state, 0, day * DAY);
+            assert_eq!(status.state, expected, "{failures} {day}");
+            assert_eq!(status.expires_at, Some(80 * DAY));
+        }
+        // When it has ended, its name has no HTTPS. That is no better.
+        let current = Current {
+            earlier: Vec::new(),
+            lives: vec![life(90)],
+            ..current
+        };
+        for (failures, expected) in [(0, Health::Retrying), (1, Health::Failing)] {
+            let state = State {
+                failures,
+                error: Some("why".into()),
+                ..State::default()
+            };
+            let status = Status::of("shop", &wanted, Some(&current), &state, 0, 50 * DAY);
+            assert_eq!(status.state, expected, "{failures}");
         }
     }
 

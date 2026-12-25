@@ -346,6 +346,30 @@ fn a_new_limit_for_the_handshake_counts_from_its_first_byte() {
 }
 
 #[test]
+fn a_new_certificate_with_fewer_names_leaves_the_others_their_old_one() {
+    let app = App::echo("");
+    let (proxy, old, certificates) = secured("fewer-names", app.port);
+    let new = certificates.issue("example.com", &["example.com"]);
+    let next = certificates.path().join("next.toml");
+    write_config(&next, &site(app.port, ""));
+    let reloaded = proxy.live.reload(&next).unwrap();
+    assert_eq!(reloaded.problems.len(), 1, "{:?}", reloaded.problems);
+    assert!(new.connect(&proxy, "www.example.com").is_err());
+    assert!(old.connect(&proxy, "example.com").is_err());
+    // Each connection serves what its own certificate covers.
+    let mut www = old.connect(&proxy, "www.example.com").unwrap();
+    assert_eq!(www.ask(ask("www.example.com")).0, 308);
+    assert_eq!(www.ask(ask("example.com")).0, 200);
+    let mut main = new.connect(&proxy, "example.com").unwrap();
+    assert_eq!(main.ask(ask("example.com")).0, 200);
+    assert_eq!(main.ask(ask("www.example.com")).0, 421);
+    // Plain HTTP still leads both to HTTPS.
+    for name in ["example.com", "www.example.com"] {
+        assert_eq!(proxy.connect().ask(ask(name)).0, 308, "{name}");
+    }
+}
+
+#[test]
 fn plain_http_on_the_tls_port_is_refused_and_costs_nothing() {
     let app = App::echo("");
     let (proxy, client, _certificates) = secured("plain", app.port);

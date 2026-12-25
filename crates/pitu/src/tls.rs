@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, X25519, X25519MLKEM768};
 use rustls::crypto::aws_lc_rs::{Ticketer, default_provider};
@@ -131,6 +132,9 @@ pub struct Certificate {
     names: Names,
     first: Arc<ServerConfig>,
     others: Arc<ServerConfig>,
+    /// The last second in which it is used. Only an earlier certificate has one, which
+    /// serves the names that a newer one lacks.
+    until: Option<u64>,
 }
 
 impl Certificate {
@@ -148,7 +152,23 @@ impl Certificate {
             others: build(&handshakes.others)?,
             names,
             key,
+            until: None,
         })
+    }
+
+    /// Use it only until this second, if there is one.
+    pub(crate) fn until(self, until: Option<u64>) -> Self {
+        Self { until, ..self }
+    }
+
+    /// The last second in which it is used, if it has one.
+    pub(crate) fn end(&self) -> Option<u64> {
+        self.until
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        // Most certificates have no end here, so a handshake reads no clock for them.
+        self.until.is_some_and(|until| until < seconds_now())
     }
 
     pub(crate) fn key(&self) -> &Arc<CertifiedKey> {
@@ -171,11 +191,25 @@ impl Certificate {
     }
 }
 
+/// Seconds since 1970.
+pub(crate) fn seconds_now() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.unwrap_or_default().as_secs()
+}
+
+/// The certificate of a site, and earlier ones for names that it lacks. Those that last longest
+/// come first.
+#[derive(Debug, Clone)]
+struct OfSite {
+    current: Arc<Certificate>,
+    earlier: Vec<Arc<Certificate>>,
+}
+
 /// The certificates of one revision.
 #[derive(Debug, Clone, Default)]
 pub struct Certificates {
     names: HashMap<String, Arc<Certificate>>,
-    sites: HashMap<String, Arc<Certificate>>,
+    sites: HashMap<String, OfSite>,
     refusal: Option<Arc<ServerConfig>>,
 }
 
@@ -187,31 +221,45 @@ impl Certificates {
         }
     }
 
-    /// Use a certificate for the names that it covers.
-    pub(crate) fn insert(&mut self, site: String, certificate: Certificate) {
-        let certificate = Arc::new(certificate);
-        for name in &certificate.names.0 {
-            self.names.insert(name.clone(), Arc::clone(&certificate));
+    /// Use a certificate for the names that it covers, and `earlier` ones for the others.
+    pub(crate) fn insert(&mut self, site: String, current: Certificate, earlier: Vec<Certificate>) {
+        let current = Arc::new(current);
+        let earlier: Vec<_> = earlier.into_iter().map(Arc::new).collect();
+        for certificate in std::iter::once(&current).chain(&earlier) {
+            for name in &certificate.names.0 {
+                let name = self.names.entry(name.clone());
+                name.or_insert_with(|| Arc::clone(certificate));
+            }
         }
-        self.sites.insert(site, certificate);
+        self.sites.insert(site, OfSite { current, earlier });
     }
 
-    /// Forget the certificate of a site.
+    /// Forget the certificates of a site.
     pub(crate) fn remove(&mut self, site: &str) {
-        if let Some(old) = self.sites.remove(site) {
-            self.names.retain(|_, other| !Arc::ptr_eq(other, &old));
+        if let Some(OfSite { current, earlier }) = self.sites.remove(site) {
+            let is_old = |other: &Arc<Certificate>| {
+                let mut old = std::iter::once(&current).chain(&earlier);
+                old.any(|old| Arc::ptr_eq(other, old))
+            };
+            self.names.retain(|_, other| !is_old(other));
         }
     }
 
     /// The certificate of a site, by its id.
     pub fn of_site(&self, id: &str) -> Option<&Arc<Certificate>> {
-        self.sites.get(id)
+        self.sites.get(id).map(|site| &site.current)
+    }
+
+    /// Earlier certificates of a site that still serve a name.
+    pub(crate) fn earlier(&self, id: &str) -> &[Arc<Certificate>] {
+        self.sites.get(id).map_or(&[], |site| &site.earlier)
     }
 
     /// The certificate for the name in a handshake. There is no default, so an
     /// unknown name never gets the certificate of some site.
     pub fn find(&self, name: &str) -> Option<&Arc<Certificate>> {
-        self.names.get(name)
+        let certificate = self.names.get(name);
+        certificate.filter(|certificate| !certificate.has_ended())
     }
 
     /// Settings that refuse a handshake.

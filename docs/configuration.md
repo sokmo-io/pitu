@@ -166,7 +166,7 @@ Pitu reads your files from `/var/lib/pitu/certs`. There is no key for this in th
 
 `<id>` is the `id` of the site, so it is the `host` if you did not set one: `example.com.crt` or `shop.crt`. Both files must be readable by the user that runs Pitu. Pitu refuses a key that any other user can read, write or run.
 
-One certificate should cover `host`, `aliases` and `redirect_from`. A name that it does not cover has no HTTPS, and the other names work.
+One certificate should cover `host`, `aliases` and `redirect_from`. A name that it does not cover has no HTTPS, and the other names work. If you replace a certificate with one for fewer names, Pitu keeps the earlier one for the other names until it ends, and tells you so at each reload. That only holds while Pitu runs, because it writes nothing into your folder: after a restart, only your files count.
 
 A problem with one site never stops the others. Pitu says what is wrong, and never shows what is in a file:
 
@@ -247,11 +247,11 @@ Site shop: the certificate was not renewed (3 failures in a row): shop.example.c
 | `waiting` | A name has no certificate yet, and nothing failed |
 | `valid` | Every name has a certificate |
 | `retrying` | Something failed. There is time, and Pitu tries again. |
-| `failing` | Please look at it: three failures in a row, a failure with less than a quarter of the lifetime left (at most 21 days), or an expired certificate |
+| `failing` | Please look at it: three failures in a row, a failure with less than a quarter of the lifetime left (at most 21 days), a failure while a name of a site with a certificate has none, or an expired certificate |
 
-A site with your own files is not in this list.
+A site with your own files is not in this list. If an issuer refuses a name at a renewal, the name keeps the earlier certificate until that ends, also after a restart. The name is then still in `names`, `error` has the reason, and `expires_at` is the end of the certificate that ends first. If Pitu cannot save the earlier certificate, the log says so, and the name has no HTTPS after a restart.
 
-**The storage folder.** Pitu creates it for its own user alone, and only that user can read the files in it. A folder that was there before keeps its mode, so others may see the names at its top level. Pitu refuses a folder that others can write to. Keep it when you move or update the server: without it Pitu must order every certificate again, and Let's Encrypt allows only five a week for the same names. Two running Pitu processes must not share a folder. The files of a site that you remove stay.
+**The storage folder.** Pitu creates it for its own user alone, and only that user can read the files in it. A folder that was there before keeps its mode, so others may see the names at its top level. Pitu refuses a folder that others can write to. Keep it when you move or update the server: without it Pitu must order every certificate again, and Let's Encrypt allows only five a week for the same names. Two running Pitu processes must not share a folder. Certificates that a site still needs for refused names are in `earlier`. If Pitu cannot use that folder, it says so and gets certificates all the same. The files of a site that you remove stay.
 
 **Not possible yet:** port 443 for the check ([#14](https://github.com/sokmo-io/pitu/issues/14)), wildcard names ([#31](https://github.com/sokmo-io/pitu/issues/31)), and issuers that need an external account binding.
 

@@ -19,6 +19,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use authority::{Faults, LIFETIME, Order, Stop};
 use site::{SHOP, Setup, WWW};
@@ -348,6 +349,183 @@ fn a_clock_that_was_ahead_does_not_put_off_the_next_attempt_for_days() {
         setup.wait_for_certificates(1);
         drop(manager);
     }
+}
+
+#[test]
+fn a_name_that_is_refused_at_a_renewal_keeps_its_certificate() {
+    let mut setup = Setup::new("fewer");
+    let manager = setup.start();
+    setup.wait_for_certificates(1);
+    let first = setup.secured(WWW).unwrap().0;
+    setup.authority.faults(Faults {
+        names: HashSet::from([WWW.to_owned()]),
+        ..Faults::default()
+    });
+    setup.forward(4 * DAY + 60);
+    setup.wait_until_issued(2);
+    let kept = |setup: &Setup| {
+        assert_ne!(setup.secured(SHOP).unwrap().0, first);
+        // It covers this name for two more days.
+        let found = setup.secured(WWW).map(|(certificate, _)| certificate);
+        assert_eq!(found, Ok(first.clone()), "{:?}", setup.lines());
+    };
+    kept(&setup);
+    setup.wait_for_line(&format!(
+        "Site shop: an earlier certificate stays for {WWW}: "
+    ));
+    eventually("the status", || {
+        setup.status_of("shop")["state"] == "retrying"
+    });
+    let shop = setup.status_of("shop");
+    assert_eq!(shop["names"], serde_json::json!([SHOP, WWW]));
+    // The first certificate ends before the new one.
+    assert!(shop["expires_at"].as_u64().unwrap() < setup.clock.now() + 3 * DAY);
+    setup.stop(manager);
+    setup.restart_server();
+    kept(&setup);
+    // Without the name in the configuration, nobody gets it. It can come back.
+    setup.remove_www();
+    setup.reload();
+    assert!(setup.secured(WWW).is_err());
+    setup.set_sites(1);
+    setup.reload();
+    kept(&setup);
+    // The second certificate is no help when a third one lacks the name too.
+    let manager = setup.start();
+    setup.add_name("new.shop.example.com");
+    setup.reload();
+    setup.forward(7 * HOUR);
+    setup.wait_until_issued(3);
+    setup.stop(manager);
+    let earlier = setup.storage.join("earlier/shop.pem");
+    let text = fs::read_to_string(&earlier).unwrap();
+    assert_eq!(text.matches("BEGIN PRIVATE KEY").count(), 1);
+    setup.restart_server();
+    kept(&setup);
+    assert!(setup.secured("new.shop.example.com").is_ok());
+    // When the issuer takes the name again, nothing of the first one stays.
+    setup.authority.faults(Faults::default());
+    let _manager = setup.start();
+    let mode = fs::metadata(&earlier).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    setup.forward(2 * DAY);
+    setup.wait_until_issued(4);
+    assert_ne!(setup.secured(WWW).unwrap().0, first);
+    assert!(!earlier.exists());
+}
+
+#[test]
+fn an_earlier_certificate_that_cannot_be_saved_stops_no_renewal() {
+    let setup = Setup::new("unsaved-earlier");
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    let first = setup.secured(WWW).unwrap().0;
+    fs::create_dir(setup.storage.join("earlier/shop.pem")).unwrap();
+    setup.authority.faults(refused(false, None));
+    setup.forward(4 * DAY + 60);
+    setup.wait_until_issued(2);
+    setup.wait_for_line(&format!(
+        "Site shop: an earlier certificate for {WWW} could not be saved: "
+    ));
+    assert_ne!(setup.secured(SHOP).unwrap().0, first);
+    // Pitu still has it in memory.
+    assert_eq!(setup.secured(WWW).unwrap().0, first);
+}
+
+#[test]
+fn an_unusable_folder_for_earlier_certificates_stops_no_site() {
+    for (test, is_file) in [("earlier-file", true), ("earlier-open", false)] {
+        let setup = Setup::new(test);
+        let earlier = setup.storage.join("earlier");
+        fs::create_dir_all(&setup.storage).unwrap();
+        fs::set_permissions(&setup.storage, fs::Permissions::from_mode(0o700)).unwrap();
+        if is_file {
+            fs::write(&earlier, "").unwrap();
+        } else {
+            fs::create_dir(&earlier).unwrap();
+            fs::set_permissions(&earlier, fs::Permissions::from_mode(0o777)).unwrap();
+        }
+        let _manager = setup.start();
+        setup.wait_for_certificates(1);
+        let first = setup.secured(WWW).unwrap().0;
+        let start = "Earlier certificates cannot be saved: ";
+        setup.wait_for_line(start);
+        setup.authority.faults(refused(false, None));
+        setup.forward(4 * DAY + 60);
+        setup.wait_until_issued(2);
+        setup.wait_for_line(&format!(
+            "an earlier certificate for {WWW} could not be saved: "
+        ));
+        assert_ne!(setup.secured(SHOP).unwrap().0, first, "{test}");
+        assert_eq!(setup.secured(WWW).unwrap().0, first, "{test}");
+        // Nothing with a key goes where others can write.
+        assert!(!earlier.join("shop.pem").exists(), "{test}");
+        // It is said again only after a pause.
+        let lines = setup.lines();
+        let count = lines.iter().filter(|line| line.starts_with(start)).count();
+        assert!(count <= 2, "{test}: {lines:?}");
+    }
+}
+
+#[test]
+fn a_lost_certificate_is_ordered_again_while_an_earlier_one_works() {
+    let mut setup = Setup::new("lost-current");
+    let manager = setup.start();
+    setup.wait_for_certificates(1);
+    let first = setup.secured(WWW).unwrap().0;
+    setup.authority.faults(refused(false, None));
+    setup.forward(4 * DAY + 60);
+    setup.wait_until_issued(2);
+    setup.stop(manager);
+    fs::remove_file(setup.storage.join("sites/shop.pem")).unwrap();
+    setup.restart_server();
+    // The first one covers both names.
+    assert_eq!(setup.secured(SHOP).unwrap().0, first);
+    assert_eq!(setup.secured(WWW).unwrap().0, first);
+    let _manager = setup.start();
+    setup.forward(6 * HOUR);
+    setup.wait_until_issued(3);
+    assert_ne!(setup.secured(SHOP).unwrap().0, first);
+    assert_eq!(setup.secured(WWW).unwrap().0, first);
+}
+
+#[test]
+fn a_certificate_that_took_over_and_ended_serves_no_name_in_the_status() {
+    let mut setup = Setup::new("ended");
+    let end = SystemTime::now() + Duration::from_secs(4);
+    // `Fri, 25 Dec 2026 10:00:00 GMT`
+    let text = httpdate::fmt_http_date(end);
+    let months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    let month = months.find(&text[8..11]).unwrap() / 3 + 1;
+    let time = text[17..25].replace(':', "");
+    let end_text = format!("{}{month:02}{}{time}Z", &text[12..16], &text[5..7]);
+    let (certificate, key) = issue::issue_between(&[SHOP, WWW], ["20200101000000Z", &end_text]);
+    let earlier = setup.storage.join("earlier");
+    fs::create_dir_all(&earlier).unwrap();
+    for folder in [&setup.storage, &earlier] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let file = earlier.join("shop.pem");
+    fs::write(&file, key + &certificate).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    setup.restart_server();
+    setup.authority.faults(Faults {
+        down: true,
+        ..Faults::default()
+    });
+    let _manager = setup.start();
+    let both = serde_json::json!([SHOP, WWW]);
+    eventually("it serves both names", || {
+        setup.status_of("shop")["names"] == both
+    });
+    let left = end.duration_since(SystemTime::now()).unwrap_or_default();
+    std::thread::sleep(left + Duration::from_secs(2));
+    setup.forward(HOUR);
+    eventually("it serves none", || {
+        setup.status_of("shop")["missing"] == both
+    });
+    assert_eq!(setup.status_of("shop")["names"], serde_json::json!([]));
+    assert_eq!(setup.status_of("shop")["state"], "failing");
 }
 
 fn refused(silent: bool, busy: Option<u64>) -> Faults {

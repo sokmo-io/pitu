@@ -38,8 +38,8 @@ use self::http::Http;
 use self::order::{Job, LONGEST_HOLD, Outcome};
 use self::schedule::{HOUR, Life, MINUTE};
 use self::status::Status;
-pub(crate) use self::store::certificate as certificate_file;
 use self::store::{State, Store};
+pub(crate) use self::store::{certificate as certificate_file, earlier as earlier_file};
 use crate::config::{Acme, Site};
 use crate::live::{Live, Revision};
 use crate::x509::Facts;
@@ -158,12 +158,16 @@ fn wanted(site: &Site) -> Vec<String> {
 /// in the same place. Names that changed do not count, because a certificate for the
 /// earlier ones is better than none.
 fn is_wanted(live: &Live, acme: &Acme, id: &str) -> bool {
-    let revision = live.current();
+    wanted_site(&live.current(), live, acme, id).is_some()
+}
+
+/// The site, if [`is_wanted`].
+fn wanted_site<'a>(revision: &'a Revision, live: &Live, acme: &Acme, id: &str) -> Option<&'a Site> {
     let config = revision.config();
-    let now = config.acme.as_ref();
-    let is_same = |now: &Acme| now.directory == acme.directory && now.storage == acme.storage;
+    let now = config.acme.as_ref()?;
+    let is_same = now.directory == acme.directory && now.storage == acme.storage;
     let mut sites = config.sites.iter().filter(|site| site.id() == id);
-    now.is_some_and(is_same) && sites.any(|site| !wanted(site).is_empty()) && !live.provides(id)
+    sites.find(|site| is_same && !wanted(site).is_empty() && !live.provides(id))
 }
 
 /// A random part of a pause.
@@ -181,20 +185,37 @@ struct Current {
     renewal_id: Option<String>,
     /// Which of the wanted names it covers.
     names: Vec<String>,
+    /// Which others an earlier certificate still serves.
+    earlier: Vec<String>,
+    /// The lives of all these certificates.
+    lives: Vec<Life>,
 }
 
 impl Current {
     fn of(revision: &Revision, id: &str, wanted: &[String]) -> Option<Self> {
         let certificate = revision.certificates().of_site(id)?;
         let facts = Facts::read(certificate.key().cert.first()?)?;
-        let covered = |name: &&String| certificate.names().allow(name);
+        // One that took over from another ends at its time, and serves no name after that.
+        let has_ended = certificate.has_ended();
+        let covered = |name: &&String| !has_ended && certificate.names().allow(name);
+        let served = |name: &&String| revision.certificates().find(name).is_some();
+        let others = wanted.iter().filter(|name| !covered(name));
+        let earlier = revision.certificates().earlier(id).iter();
+        let in_use = earlier.filter(|earlier| !earlier.has_ended());
+        let life = |facts: &Facts| Life {
+            from: facts.from,
+            until: facts.until,
+        };
+        let lives = in_use.filter_map(|earlier| {
+            let facts = Facts::read(earlier.key().cert.first()?)?;
+            Some(life(&facts))
+        });
         Some(Self {
-            life: Life {
-                from: facts.from,
-                until: facts.until,
-            },
+            life: life(&facts),
             renewal_id: facts.renewal_id(),
             names: wanted.iter().filter(covered).cloned().collect(),
+            earlier: others.filter(served).cloned().collect(),
+            lives: lives.chain([life(&facts)]).collect(),
         })
     }
 }
@@ -368,13 +389,15 @@ impl Rounds {
                 self.busy.insert(stop.id(), Busy { id, acme, stop });
             }
         }
-        match status {
+        // Only whoever reads that file misses something, and the next round tries again. No
+        // certificate has to wait for the other folder.
+        let said = |what: &'static str| move |failure: Failure| format!("{what}: {}", failure.why);
+        let status = status.map_err(said("The status of the certificates cannot be written"));
+        let earlier = store.prepare_earlier();
+        let earlier = earlier.map_err(said("Earlier certificates cannot be saved"));
+        match status.and(earlier) {
             Ok(()) => self.trouble = None,
-            // Only whoever reads that file misses something, and the next round tries again.
-            Err(failure) => self.trouble(format!(
-                "The status of the certificates cannot be written: {}",
-                failure.why
-            )),
+            Err(what) => self.trouble(what),
         }
         Ok(next.saturating_sub(now).max(1))
     }
