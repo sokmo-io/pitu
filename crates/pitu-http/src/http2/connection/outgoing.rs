@@ -101,11 +101,14 @@ where
         let id = stream.id;
         if stream.work.word == Word::Due {
             stream.work.word = Word::Done;
-            let encoder = &mut self.encoder;
-            write::headers(batch, id, false, MOST_PAYLOAD, |output| {
-                encoder.block(output).status(StatusCode::CONTINUE);
-            });
-            return;
+            // Nobody needs it when the answer is there.
+            if matches!(stream.work.answer, Answer::Waiting(..)) {
+                let encoder = &mut self.encoder;
+                write::headers(batch, id, false, MOST_PAYLOAD, |output| {
+                    encoder.block(output).status(StatusCode::CONTINUE);
+                });
+                return;
+            }
         }
         match &mut stream.work.answer {
             Answer::Waiting(..) | Answer::Done => return,

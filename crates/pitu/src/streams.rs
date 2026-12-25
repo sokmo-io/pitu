@@ -257,10 +257,11 @@ impl Requests {
         if !stream.is_zero() {
             self.stream = stream;
         }
-        self.credit = if complete {
-            (self.credit + 1).min(MOST_CANCELLED)
-        } else {
-            self.credit.saturating_sub(1)
+        self.credit = match self.credit {
+            // The connection ends, and its time is fixed.
+            0 => 0,
+            credit if complete => (credit + 1).min(MOST_CANCELLED),
+            credit => credit - 1,
         };
     }
 
@@ -770,6 +771,10 @@ mod tests {
             apply(&mut requests, Leave, now);
             // Also with a request that never ends.
             let last = (!survives).then_some(now + LINGER);
+            assert_eq!(requests.deadline(), last);
+            // Nothing that follows changes that.
+            apply(&mut requests, Opened, now);
+            apply(&mut requests, Answered, now + SECOND);
             assert_eq!(requests.deadline(), last);
         }
         // Leaving one page is far from that.

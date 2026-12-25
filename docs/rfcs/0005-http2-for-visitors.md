@@ -167,6 +167,7 @@ What else a visitor can make expensive, from RFC 9113, section 10.5, and RFC 754
 | Many settings in one frame | 32 |
 | A large table of headers | 4,096 bytes in each direction, whatever the visitor offers. Its list may take 1,024 more. |
 | Many changes of the size of the table | 2 in each block, and only at its start |
+| The work for the headers of one request | 8 times `header_kib` |
 | Numbers that never end | 9 bytes after the first |
 | Slow uploads | 500 bytes a second, as today |
 | A connection without requests | `idle_seconds`. `PING` does not count. |

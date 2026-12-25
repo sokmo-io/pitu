@@ -24,7 +24,7 @@ pub use encoder::{Block, Encoder, Indexing};
 pub const TABLE_BYTES: usize = 4096;
 
 /// Why a header block cannot be read. The two tables differ after that, so the
-/// connection has to end with `COMPRESSION_ERROR`.
+/// connection has to end, with `COMPRESSION_ERROR` if the block breaks a rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
@@ -36,6 +36,8 @@ pub enum Error {
     TableSize,
     /// The size of the table changes after the first header, or more than twice.
     SizeUpdate,
+    /// The block breaks no rule and is too much work.
+    Work,
 }
 
 impl fmt::Display for Error {
@@ -45,6 +47,7 @@ impl fmt::Display for Error {
             Self::Index => "a header has an index without an entry",
             Self::TableSize => "the header table should become too large",
             Self::SizeUpdate => "the header table changes its size at the wrong place",
+            Self::Work => "the headers are too much work",
         })
     }
 }

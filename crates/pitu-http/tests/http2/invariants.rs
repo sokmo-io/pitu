@@ -82,6 +82,14 @@ pub fn check_hpack(input: &[u8]) {
             taken.push(Header::new(field.name, field.value, field.is_never_indexed));
         });
         assert!(unpacked.len() <= block.len() * 8 / 5 + TABLE_BYTES);
+        if count.err() == Some(hpack::Error::Work) {
+            // Only far over the limit for all headers.
+            if let Ok(headers) = headers {
+                let names: usize = headers.iter().map(|header| header.name.len()).sum();
+                assert!(names > 8 * limits.bytes, "{names}");
+            }
+            return;
+        }
         let Ok(headers) = headers else {
             assert_eq!(count.err(), read_error(&headers));
             return;
