@@ -34,7 +34,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use pitu_http::Stage;
 use pitu_http::answer::ends_with_head;
-use tokio::io::{AsyncRead, AsyncWrite};
+use pitu_http::patience::Longest;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -52,7 +52,7 @@ use crate::proxy::{self, Action, Https, upstream};
 use crate::room::{self, Room};
 use crate::streams::{self, Uploading};
 use crate::tls::Certificate;
-use crate::watch::{Alarm, Moment, Observe, Watch, Watched};
+use crate::watch::{Alarm, ClientSocket, Moment, Observe, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
 use reported::{Current, Reported};
 use tunnel::Tunnel;
@@ -67,6 +67,11 @@ const IDLE_CHECK: Duration = Duration::from_secs(5);
 const CLIENT_CHECK: Duration = Duration::from_secs(1);
 /// Pause after a failed accept, which usually means too many open files.
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
+/// The most that Linux keeps for a client before it sends it. Without this it takes up to
+/// 4 MiB after a fast start, and says only after a third of that has left that it takes
+/// more. If the line becomes slow in between, that is longer than anybody waits.
+#[cfg(target_os = "linux")]
+const UNSENT: u32 = 128 * 1024;
 /// The most that Pitu reads from an application at once for a request over
 /// HTTP/2, and so also the most for the headers of that response. One client can
 /// have many of them. HTTP/1.1 has one, and larger parts make downloads faster.
@@ -96,6 +101,7 @@ pub struct Listeners {
 pub struct Server {
     live: Arc<Live>,
     load: Arc<Load>,
+    patience: Longest,
 }
 
 impl Server {
@@ -103,7 +109,23 @@ impl Server {
     /// [`count`](crate::cores::count).
     pub fn new(live: Arc<Live>, cores: usize) -> Self {
         let load = Arc::new(Load::new(cores.max(1)));
-        Self { live, load }
+        Self {
+            live,
+            load,
+            patience: Longest::default(),
+        }
+    }
+
+    /// Wait less long than usual for a visitor who takes too little, so that a test
+    /// does not have to. This is not a setting.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_patience(self, patience: Duration) -> Self {
+        let patience = Longest {
+            window: patience,
+            socket: patience,
+        };
+        Self { patience, ..self }
     }
 
     /// Counts of what the server holds. They stay valid while it runs.
@@ -127,13 +149,20 @@ impl Server {
         shutdown: impl Future<Output = ()>,
         drain: Duration,
     ) -> io::Result<usize> {
-        let Self { live, load } = self;
+        let Self {
+            live,
+            load,
+            patience,
+        } = self;
         let Listeners { http, https } = listeners;
         let plain = http.len();
         let listeners: Vec<_> = http.into_iter().chain(https).collect();
         let mut ports = Vec::with_capacity(listeners.len());
         for listener in &listeners {
             ports.push(listener.local_addr()?.port());
+            // An old system without it still works.
+            #[cfg(target_os = "linux")]
+            let _ = keep_little_unsent(listener);
         }
         let https: Arc<[_]> = ports[plain..].into();
         let pools: Arc<[_]> = load.cores.iter().map(|_| Pool::default()).collect();
@@ -145,6 +174,7 @@ impl Server {
                 pools: Arc::clone(&pools),
                 room: Arc::clone(&room),
                 https: Arc::clone(&https),
+                patience,
                 core,
             });
             move |client, stopping| Arc::clone(&gateway).connection(client, stopping)
@@ -236,6 +266,12 @@ struct Facts<'a> {
     uploading: Option<Uploading>,
 }
 
+/// Set the limit for each connection that this listener accepts from now on.
+#[cfg(target_os = "linux")]
+fn keep_little_unsent(listener: &TcpListener) -> io::Result<()> {
+    socket2::SockRef::from(listener).set_tcp_notsent_lowat(UNSENT)
+}
+
 /// Wait for a connection on any listener. `next` moves on with every
 /// connection, so that a busy address cannot starve the others.
 async fn accept(
@@ -317,6 +353,8 @@ struct Gateway {
     room: Arc<Room>,
     /// The ports for HTTPS.
     https: Arc<[u16]>,
+    /// How long bytes wait for a visitor who takes too few of them.
+    patience: Longest,
     core: usize,
 }
 
@@ -349,7 +387,7 @@ impl Gateway {
 
     /// Serve HTTP/1.1, with or without TLS, with the engine that the configuration
     /// names now. The connection keeps it.
-    async fn http1<S: AsyncRead + AsyncWrite + Unpin>(
+    async fn http1<S: ClientSocket>(
         self: Arc<Self>,
         stream: S,
         origin: &Origin,
@@ -362,13 +400,20 @@ impl Gateway {
         }
     }
 
-    async fn hyper<S: AsyncRead + AsyncWrite + Unpin>(
+    /// Watch a connection over HTTP/1.1.
+    fn watch(&self) -> Arc<Watch> {
+        let watch = Watch::new(self.view.current().server());
+        watch.limit_patience(Some(self.patience.socket));
+        Arc::new(watch)
+    }
+
+    async fn hyper<S: ClientSocket>(
         self: Arc<Self>,
         stream: S,
         origin: &Origin,
         mut stopping: watch::Receiver<bool>,
     ) {
-        let watch = Arc::new(Watch::new(self.view.current().server()));
+        let watch = self.watch();
         let agreed = &Agreed::default();
         let service = service_fn(|request| {
             let gateway = Arc::clone(&self);
@@ -552,6 +597,8 @@ impl Gateway {
             response.headers_mut().remove(header::CONNECTION);
         }
         watch.answering(stream_idle);
+        // An answer of Pitu itself has its place in the same way.
+        let own = place.map(|place| Arc::new(Transfer::new(Some(place))));
         response.map(|body| Reply {
             body,
             complete: false,
@@ -559,8 +606,7 @@ impl Gateway {
             error: None,
             lease,
             watch,
-            _place: place,
-            _transfer: transfer,
+            transfer: transfer.or(own),
         })
     }
 
@@ -649,9 +695,6 @@ impl Gateway {
         let limit = seconds(site.limits.restart_wait_seconds);
         let mut wait = None;
         loop {
-            if self.is_given_away(site) {
-                return Err(Failure::Unreachable);
-            }
             // It counts before it is open, or many at once would not see each other.
             let place = self.load.upstreams.take(usize::MAX);
             let place = place.ok_or(Failure::Unreachable)?;
@@ -660,7 +703,12 @@ impl Gateway {
             let time = seconds(site.limits.connect_seconds);
             // On the heap, so that other requests do not keep room for it.
             let make_room = || Box::pin(self.make_room());
-            match room::with_room(time, is_full, || dial(site), make_room).await {
+            let dialed = room::with_room(time, is_full, || dial(site), make_room).await;
+            // Only now, or the port could change hands between this look and the dial.
+            if self.is_given_away(site) {
+                return Err(Failure::Unreachable);
+            }
+            match dialed {
                 Ok(Ok(stream)) => return Ok((stream, place)),
                 Ok(Err(error)) if limits::passes(error.kind()) => {}
                 _ => return Err(Failure::Unreachable),
@@ -1282,10 +1330,8 @@ struct Reply {
     error: Option<BoxError>,
     lease: Option<Lease>,
     watch: Arc<Watch>,
-    /// The place of a request that Pitu answers itself.
-    _place: Option<Taken>,
-    /// Has the place of any other request.
-    _transfer: Option<Arc<Transfer>>,
+    /// Has the place of the request, unless there was none.
+    transfer: Option<Arc<Transfer>>,
 }
 
 impl Body for Reply {
@@ -1330,18 +1376,25 @@ impl Drop for Reply {
         self.watch.answered(complete);
         // A connection with half a response on it is of no use.
         if complete {
-            if let Some(lease) = self.lease.take() {
-                lease.give_back();
-            }
-            let body = mem::replace(&mut self.body, Answer::Text(Full::default()));
-            if let Answer::Own(body) = body {
-                body.give_back();
-            }
+            self.give_back();
         }
     }
 }
 
 impl Reply {
+    /// The application sent all of the answer, so its connection can serve another
+    /// request.
+    fn give_back(&mut self) {
+        self.complete = true;
+        if let Some(lease) = self.lease.take() {
+            lease.give_back();
+        }
+        let body = mem::replace(&mut self.body, Answer::Text(Full::default()));
+        if let Answer::Own(body) = body {
+            body.give_back();
+        }
+    }
+
     /// The engine can send this many bytes now, so there is no use in more.
     fn tell_room(self: Pin<&mut Self>, bytes: usize) {
         if let Answer::Own(body) = &mut self.get_mut().body {
@@ -1405,6 +1458,19 @@ mod tests {
     use crate::watch::Uploads;
 
     const SECOND: Duration = Duration::from_secs(1);
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_connection_has_the_limit_of_its_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        keep_little_unsent(&listener).unwrap();
+        let _visitor = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        let limit = socket2::SockRef::from(&accepted).tcp_notsent_lowat();
+        assert_eq!(limit.unwrap(), UNSENT);
+    }
 
     /// A client that sends `size` bytes every `pause`, on schedule.
     struct Trickle {
@@ -1925,10 +1991,57 @@ mod tests {
             pools: [Pool::default(), Pool::default()].into(),
             room: Arc::new(Room::new(2)),
             https: [].into(),
+            patience: Longest::default(),
             core: 0,
         };
         let owner = Owner::new(&site);
         (gateway, site, Route { owner, many: false })
+    }
+
+    #[tokio::test]
+    async fn an_answer_of_pitu_itself_keeps_its_place_until_its_last_part_left() {
+        let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (gateway, ..) = gateway("", &app);
+        let gateway = Arc::new(gateway);
+        let service = service_fn(|request| {
+            let gateway = Arc::clone(&gateway);
+            async move {
+                let facts = Facts {
+                    peer: Peer {
+                        address: IpAddr::from([127, 0, 0, 1]),
+                        port: 1,
+                        names: None,
+                    },
+                    many: true,
+                    tells_room: false,
+                    agreed: None,
+                    uploading: None,
+                };
+                let watch = Arc::new(Watch::new(&Settings::default()));
+                let request = Request::map(request, Arriving::Hyper);
+                let answer = gateway.answer(request, facts, watch).await;
+                assert_eq!(answer.status(), StatusCode::MISDIRECTED_REQUEST);
+                let count = || gateway.load.requests.count();
+                // The engine is done with the answer and still has a part of it.
+                let part = answer.body().transfer.clone();
+                assert_eq!(count(), 1);
+                drop(answer);
+                assert_eq!(count(), 1);
+                drop(part);
+                assert_eq!(count(), 0);
+                Ok::<_, Infallible>(Response::new(Full::<Bytes>::default()))
+            }
+        });
+        let (mut client, socket) = tokio::io::duplex(1_000);
+        client
+            .write_all(b"GET / HTTP/1.0\r\nHost: other\r\n\r\n")
+            .await
+            .unwrap();
+        let connection = http1::Builder::new().serve_connection(TokioIo::new(socket), service);
+        connection.await.unwrap();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.0 200"), "{answer}");
     }
 
     fn is_pending(future: Pin<&mut impl Future>) -> bool {

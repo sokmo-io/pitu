@@ -8,10 +8,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Waker};
 use std::time::Duration;
 
+use pitu_http::patience::{Longest, Patience};
 use tokio::time::Instant;
 
 use crate::config::Server;
-use crate::limits::LINGER;
+use crate::limits::{Hold, LINGER};
+use crate::parts::earlier;
 use crate::watch::{Observe, Uploads, Watch};
 
 /// Requests that one connection may have open.
@@ -51,6 +53,10 @@ struct Frames {
     windows: i64,
     /// The size in such a frame, as far as it was read.
     size: u32,
+    /// What the last setting said about the window of each new stream.
+    stream_window: u32,
+    /// The number and the value of a setting, as far as they were read.
+    setting: u64,
 }
 
 impl Frames {
@@ -64,9 +70,16 @@ impl Frames {
     const PREFACE_KIND: u8 = u8::MAX;
     const DATA: u8 = 0;
     const HEADERS: u8 = 1;
+    const SETTINGS: u8 = 4;
     const WINDOW_UPDATE: u8 = 8;
     const CONTINUATION: u8 = 9;
     const END_HEADERS: u8 = 4;
+    /// Two bytes for the number of a setting and four for its value.
+    const SETTING: usize = 6;
+    /// The number of the one for the window of a stream.
+    const INITIAL_WINDOW_SIZE: u64 = 4;
+    /// The first bit of a stream and of a window is reserved, and nobody may read it.
+    const RESERVED: u32 = 1 << 31;
 
     fn new() -> Self {
         Self {
@@ -79,6 +92,8 @@ impl Frames {
             bodies: 0,
             windows: 0,
             size: 0,
+            stream_window: 65_535,
+            setting: 0,
         }
     }
 
@@ -90,17 +105,35 @@ impl Frames {
         }
     }
 
+    /// The current frame is about the whole connection.
+    fn is_for_all(&self) -> bool {
+        let [.., one, two, three, four] = self.start;
+        u32::from_be_bytes([one, two, three, four]) & !Self::RESERVED == 0
+    }
+
     /// Read a part of the content of a frame.
     fn read_content(&mut self, part: &[u8]) {
         match self.kind {
             // Also the padding, because it uses up the window.
             Self::DATA => self.bodies += i64::try_from(part.len()).unwrap_or(i64::MAX),
-            Self::WINDOW_UPDATE if self.start[5..] == [0; 4] => {
+            Self::WINDOW_UPDATE if self.is_for_all() => {
                 for &byte in part {
                     self.size = self.size << 8 | u32::from(byte);
                 }
                 if self.left == 0 {
-                    self.windows += i64::from(std::mem::take(&mut self.size));
+                    let size = std::mem::take(&mut self.size) & !Self::RESERVED;
+                    self.windows += i64::from(size);
+                }
+            }
+            Self::SETTINGS => {
+                for (behind, &byte) in (0..part.len()).rev().zip(part) {
+                    self.setting = self.setting << 8 | u64::from(byte);
+                    if (self.left + behind) % Self::SETTING == 0 {
+                        let setting = std::mem::take(&mut self.setting);
+                        if setting >> 32 == Self::INITIAL_WINDOW_SIZE {
+                            self.stream_window = u32::try_from(setting & 0xffff_ffff).unwrap_or(0);
+                        }
+                    }
                 }
             }
             _ => {}
@@ -153,6 +186,41 @@ impl Frames {
     }
 }
 
+/// What the client takes of all answers together.
+#[derive(Debug, Default)]
+struct Taking {
+    /// The socket did not take all that it was given.
+    behind: bool,
+    /// Answers with bytes that the engine has and the client has not.
+    waiting: usize,
+    /// Those of them whose request the engine forgot.
+    forgotten: usize,
+    /// All bytes that the engine got for the client.
+    given: i64,
+    /// The time that all answers wait for the window of the connection.
+    window: Patience,
+    /// The time that forgotten ones wait. They had room when the engine took them, so
+    /// the client made the windows smaller after that.
+    shrunk: Patience,
+    /// The time that everything waits for the socket.
+    socket: Patience,
+    /// The most that each of them gets.
+    longest: Longest,
+    /// The clock for the time of a single answer, which stands still during both.
+    hold: Hold,
+}
+
+impl Taking {
+    fn deadline(&self) -> Option<Instant> {
+        let window = self.window.deadline(self.longest.window);
+        let shrunk = self.shrunk.deadline(self.longest.window);
+        earlier(
+            earlier(window, shrunk),
+            self.socket.deadline(self.longest.socket),
+        )
+    }
+}
+
 /// The requests of one connection, without a clock.
 #[derive(Debug)]
 struct Requests {
@@ -182,10 +250,11 @@ struct Requests {
     idle: Duration,
     /// The last request ended, and `idle` is still the limit from before that.
     new_quiet: bool,
+    taking: Taking,
 }
 
 impl Requests {
-    fn new(now: Instant, server: &Server) -> Self {
+    fn new(now: Instant, server: &Server, longest: Longest) -> Self {
         let idle = Duration::from_secs(server.idle_seconds.into());
         Self {
             frames: Frames::new(),
@@ -202,6 +271,10 @@ impl Requests {
             header: Duration::from_secs(server.header_seconds.into()),
             idle,
             new_quiet: false,
+            taking: Taking {
+                longest,
+                ..Taking::default()
+            },
         }
     }
 
@@ -215,6 +288,48 @@ impl Requests {
         let since = self.halfway;
         self.halfway = self.frames.halfway().then(|| since.unwrap_or(now));
         self.new_head |= since.is_none() && self.halfway.is_some();
+        self.hold_answers(now);
+    }
+
+    /// The client allows no byte of any answer.
+    fn is_shut(&self) -> bool {
+        FIRST_WINDOW + self.frames.windows <= self.answers.bodies
+    }
+
+    fn hold_answers(&mut self, now: Instant) {
+        let is_held = self.taking.behind || self.is_shut();
+        self.taking.hold.set(now, is_held);
+    }
+
+    /// Find out who holds up what. A client that took too little for too long has to go,
+    /// also with open requests.
+    fn look_at_patience(&mut self, now: Instant) {
+        let is_shut = self.is_shut();
+        let taking = &mut self.taking;
+        // No window can open before the client has what waits in the socket.
+        if taking.behind {
+            taking.window.pause(now);
+            taking.shrunk.pause(now);
+        } else if taking.waiting > 0 && is_shut {
+            taking.window.wait(now);
+        } else if taking.waiting > 0 {
+            taking.window.pause(now);
+        } else {
+            taking.window.end();
+        }
+        // Nothing but the connection watches their time, and what others take is no
+        // progress of theirs.
+        if taking.forgotten > 0 && !taking.behind {
+            taking.shrunk.wait(now);
+        }
+        if taking.behind {
+            taking.socket.wait(now);
+        } else {
+            taking.socket.end();
+        }
+        if taking.deadline().is_some_and(|deadline| deadline <= now) {
+            self.credit = 0;
+        }
     }
 
     /// Whether the window of the connection is used up or open again since the last call.
@@ -230,13 +345,43 @@ impl Requests {
         (before != is_full).then_some(is_full)
     }
 
+    /// The socket took these `bytes`, and so many `left`.
+    fn sent(&mut self, now: Instant, bytes: &[u8], left: usize) {
+        let before = self.answers.bodies;
+        self.answers.read(bytes);
+        let bodies = usize::try_from(self.answers.bodies - before).unwrap_or(0);
+        self.taking.window.moved(bodies, now);
+        self.taking.socket.moved(left, now);
+        self.hold_answers(now);
+        if left > 0 {
+            self.left(now);
+        }
+    }
+
     /// The client took some bytes. That only counts for one that was behind,
     /// or else asking Pitu for a sign of life would keep a connection open.
-    fn sent(&mut self, now: Instant, bytes: &[u8]) {
-        self.answers.read(bytes);
+    fn left(&mut self, now: Instant) {
         if self.blocked.take().is_some() {
             self.since = now;
         }
+    }
+
+    fn blocked(&mut self, now: Instant) {
+        self.blocked = Some(self.stream);
+        self.taking.behind = true;
+        self.hold_answers(now);
+    }
+
+    fn caught_up(&mut self, now: Instant) {
+        self.taking.behind = false;
+        self.hold_answers(now);
+        self.left(now);
+    }
+
+    /// Somebody waits for something. An answer whose request the engine forgot counts until
+    /// it left.
+    fn is_open(&self) -> bool {
+        self.open > 0 || self.taking.waiting > 0
     }
 
     fn opened(&mut self) {
@@ -246,7 +391,34 @@ impl Requests {
     /// A request or its upload is over.
     fn closed(&mut self, now: Instant) {
         self.open = self.open.saturating_sub(1);
-        self.new_quiet = self.open == 0;
+        self.is_over(now);
+    }
+
+    /// The last bytes of an answer left. Returns whether nothing else is open.
+    fn answer_left(&mut self, now: Instant, was_forgotten: bool) -> bool {
+        let Taking {
+            waiting, forgotten, ..
+        } = &mut self.taking;
+        *waiting = waiting.saturating_sub(1);
+        *forgotten = forgotten.saturating_sub(usize::from(was_forgotten));
+        if *forgotten == 0 {
+            self.taking.shrunk.end();
+        }
+        let is_quiet = !self.is_open();
+        if is_quiet {
+            self.is_over(now);
+        }
+        is_quiet
+    }
+
+    /// See [`Streams::has_room`].
+    fn has_room(&self, size: u64) -> bool {
+        let window = FIRST_WINDOW + self.frames.windows;
+        size <= self.frames.stream_window.into() && self.taking.given <= window
+    }
+
+    fn is_over(&mut self, now: Instant) {
+        self.new_quiet = !self.is_open();
         self.since = now;
     }
 
@@ -269,14 +441,19 @@ impl Requests {
     /// first time, Pitu tells the client that it is leaving. The second time,
     /// it closes the connection.
     fn deadline(&self) -> Option<Instant> {
+        let patience = self.taking.deadline().filter(|_| self.credit > 0);
+        earlier(self.deadline_of_requests(), patience)
+    }
+
+    fn deadline_of_requests(&self) -> Option<Instant> {
         match self.leaving {
             // Nobody can stay by ignoring that.
             Some(leaving) if self.credit == 0 => Some(leaving + LINGER),
             // The end of the last response can still be on its way.
-            Some(leaving) if self.open == 0 => Some(leaving.max(self.since) + LINGER),
+            Some(leaving) if !self.is_open() => Some(leaving.max(self.since) + LINGER),
             None if self.credit == 0 => Some(self.since),
-            // Each open request has its own limits.
-            _ if self.open > 0 => None,
+            // Each open request has its own limits, and what waits has the patience.
+            _ if self.is_open() => None,
             _ => {
                 let quiet = self.since + self.blocked.unwrap_or(self.idle);
                 Some(match self.halfway.map(|since| since + self.header) {
@@ -300,10 +477,11 @@ pub struct Streams {
 }
 
 impl Streams {
-    /// Watch a connection that finished its handshake.
-    pub fn new(server: &Server) -> Self {
+    /// Watch a connection that finished its handshake. Answers wait up to `patience` for
+    /// a client that takes too little of them.
+    pub fn new(server: &Server, patience: Longest) -> Self {
         Self {
-            requests: Mutex::new(Requests::new(Instant::now(), server)),
+            requests: Mutex::new(Requests::new(Instant::now(), server, patience)),
             uploads: Arc::default(),
             waker: Mutex::new(None),
         }
@@ -334,13 +512,76 @@ impl Streams {
         }
         drop(waker);
         let mut requests = self.requests();
+        requests.look_at_patience(Instant::now());
         if std::mem::take(&mut requests.new_head) {
             requests.header = head_time();
         }
-        if requests.open == 0 && std::mem::take(&mut requests.new_quiet) {
+        if !requests.is_open() && std::mem::take(&mut requests.new_quiet) {
             requests.idle = idle_time();
         }
         requests.deadline()
+    }
+
+    /// How long an answer waits for a client that allows too little of it.
+    pub fn patience(&self) -> Duration {
+        self.requests().taking.longest.window
+    }
+
+    /// Whether an answer of this size leaves with all that the engine has, whatever the
+    /// client allows from now on.
+    pub fn has_room(&self, size: u64) -> bool {
+        self.requests().has_room(size)
+    }
+
+    /// The time for a single answer. It stands still while the client holds up all.
+    pub fn answer_time(&self, now: Instant) -> Instant {
+        self.requests().taking.hold.read(now)
+    }
+
+    /// When that clock can show `end` at the earliest.
+    pub fn answer_ends(&self, now: Instant, end: Instant) -> Instant {
+        self.requests().taking.hold.reaches(now, end)
+    }
+
+    /// The engine has so many more bytes, and they are the first of an answer or not.
+    pub fn answer_waits(&self, bytes: usize, is_first: bool) {
+        let mut requests = self.requests();
+        requests.taking.given += i64::try_from(bytes).unwrap_or(0);
+        if !is_first {
+            return;
+        }
+        requests.taking.waiting += 1;
+        // hyper keeps them while they may not leave, and then nobody else tells the
+        // connection.
+        let is_news = requests.taking.waiting == 1 && requests.is_shut();
+        drop(requests);
+        if is_news {
+            self.wake();
+        }
+    }
+
+    /// It has bytes of an answer, and nobody watches their time any more.
+    pub fn answer_forgotten(&self) {
+        self.requests().taking.forgotten += 1;
+    }
+
+    /// Bytes of such an answer left.
+    pub fn forgotten_moved(&self, bytes: usize) {
+        let taking = &mut self.requests().taking;
+        taking.shrunk.moved(bytes, Instant::now());
+    }
+
+    /// Bytes of an answer are lost, so the client never gets them.
+    pub fn answer_lost(&self, bytes: usize) {
+        self.requests().taking.given -= i64::try_from(bytes).unwrap_or(0);
+    }
+
+    /// The last bytes of an answer left.
+    pub fn answer_left(&self, was_forgotten: bool) {
+        let is_quiet = self.requests().answer_left(Instant::now(), was_forgotten);
+        if is_quiet {
+            self.wake();
+        }
     }
 
     /// Pitu asks the client to go. Returns whether it did so before.
@@ -386,17 +627,20 @@ impl Observe for Streams {
         }
     }
 
-    fn sent(&self, bytes: &[u8]) {
+    fn sent(&self, bytes: &[u8], left: usize) {
         let mut requests = self.requests();
-        requests.sent(Instant::now(), bytes);
+        requests.sent(Instant::now(), bytes, left);
         if let Some(is_full) = requests.turned() {
             self.uploads.set_held(is_full);
         }
     }
 
     fn blocked(&self) {
-        let mut requests = self.requests();
-        requests.blocked = Some(requests.stream);
+        self.requests().blocked(Instant::now());
+    }
+
+    fn caught_up(&self) {
+        self.requests().caught_up(Instant::now());
     }
 
     fn closing(&self) -> bool {
@@ -415,6 +659,9 @@ pub struct Open {
 impl Drop for Open {
     fn drop(&mut self) {
         let (complete, stream) = self.watch.result();
+        if let Some(waiting) = self.watch.waiting() {
+            waiting.forget();
+        }
         let mut requests = self.streams.requests();
         requests.ended(Instant::now(), complete, stream);
         drop(requests);
@@ -437,6 +684,8 @@ impl Drop for Uploading {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::Wake;
+
+    use pitu_http::patience::SOCKET_PATIENCE;
 
     use super::*;
 
@@ -518,7 +767,7 @@ mod tests {
                     requests.received(now, part);
                 }
                 for part in from_server.chunks(size) {
-                    requests.sent(now, part);
+                    requests.sent(now, part, part.len());
                 }
                 requests.turned()
             };
@@ -537,6 +786,33 @@ mod tests {
             assert_eq!(go(&grow(0, 500), &other), None, "{size}");
             assert_eq!(go(&[], &grow(0, 1)), Some(false), "{size}");
             assert_eq!(go(&data(1), &[]), Some(true), "{size}");
+        }
+    }
+
+    #[test]
+    fn the_reserved_bit_of_a_window_says_nothing() {
+        for (stream, size, expected) in [
+            (0_u32, 1_000_u32, 1_000),
+            (0, Frames::RESERVED + 1_000, 1_000),
+            (1 << 31, 1_000, 1_000),
+            (1 << 31, u32::MAX, i64::from(u32::MAX >> 1)),
+            (1, 1_000, 0),
+            (Frames::RESERVED + 1, 1_000, 0),
+            (1 << 24, 1_000, 0),
+        ] {
+            let frame = [
+                &[0, 0, 4, 8, 0],
+                &stream.to_be_bytes()[..],
+                &size.to_be_bytes(),
+            ]
+            .concat();
+            for part in [1, 2, 5, 13] {
+                let mut frames = Frames::of_server();
+                for bytes in frame.chunks(part) {
+                    frames.read(bytes);
+                }
+                assert_eq!(frames.windows, expected, "{stream:x} {size:x} {part}");
+            }
         }
     }
 
@@ -627,7 +903,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_time_without_a_request_gets_its_limit_once() {
-        let streams = Streams::new(&Server::default());
+        let streams = Streams::new(&Server::default(), Longest::default());
         let is_asked = || {
             let mut is_asked = false;
             let idle_time = || {
@@ -662,7 +938,7 @@ mod tests {
                 self.0.store(true, Ordering::Relaxed);
             }
         }
-        let streams = Arc::new(Streams::new(&Server::default()));
+        let streams = Arc::new(Streams::new(&Server::default(), Longest::default()));
         let heard = Arc::new(Heard(AtomicBool::new(false)));
         let waker = Waker::from(Arc::clone(&heard));
         let uploading = streams.upload();
@@ -684,27 +960,42 @@ mod tests {
         Answered,
         Cancelled,
         Uploaded,
+        /// The engine keeps a part of an answer and forgets its request.
+        Kept,
+        /// That part left.
+        Left,
         Leave,
     }
-    use Event::{Answered, Blocked, Cancelled, Halfway, Leave, Opened, Sent, Uploaded, Whole};
+    use Event::{
+        Answered, Blocked, Cancelled, Halfway, Kept, Leave, Left, Opened, Sent, Uploaded, Whole,
+    };
 
     fn apply(requests: &mut Requests, event: Event, now: Instant) {
         match event {
             // A head, and then the rest of it.
             Halfway => requests.received(now, &frame(5, 1, 0)),
             Whole => requests.received(now, &frame(5, 9, 4)),
-            Sent => requests.sent(now, &[]),
-            Blocked => requests.blocked = Some(requests.stream),
+            Sent => requests.caught_up(now),
+            Blocked => requests.blocked(now),
             Opened => requests.opened(),
             Answered => requests.ended(now, true, STREAM),
             Cancelled => requests.ended(now, false, STREAM),
             Uploaded => requests.closed(now),
+            Kept => {
+                requests.taking.waiting += 1;
+                requests.taking.forgotten += 1;
+            }
+            Left if requests.taking.waiting > 0 => {
+                requests.answer_left(now, true);
+            }
+            Left => {}
             Leave => requests.leaving = requests.leaving.or(Some(now)),
         }
+        requests.look_at_patience(now);
     }
 
     fn started(now: Instant) -> Requests {
-        let mut requests = Requests::new(now, &Server::default());
+        let mut requests = Requests::new(now, &Server::default(), Longest::default());
         requests.received(now, PREFACE);
         requests
     }
@@ -731,7 +1022,16 @@ mod tests {
             (vec![Opened, Opened, Uploaded, Answered], Some(4 + 60)),
             (vec![Opened, Answered, Sent], Some(2 + 60)),
             (vec![Opened, Answered, Blocked], Some(2 + 100)),
+            // Also with a request, because nothing can leave for it.
+            (vec![Opened, Blocked], Some(2 + 180)),
+            (vec![Opened, Blocked, Blocked, Whole], Some(2 + 180)),
+            (vec![Opened, Blocked, Sent], None),
             (vec![Opened, Answered, Blocked, Sent], Some(4 + 60)),
+            // What the engine has of an answer whose request it forgot.
+            (vec![Opened, Kept, Answered], Some(2 + 60)),
+            (vec![Opened, Kept, Answered, Left], Some(4 + 60)),
+            (vec![Opened, Kept, Answered, Leave], Some(2 + 60)),
+            (vec![Opened, Kept, Answered, Leave, Left], Some(5 + 5)),
             (vec![Leave], Some(1 + 5)),
             (vec![Leave, Leave, Halfway], Some(1 + 5)),
             (vec![Leave, Sent], Some(1 + 5)),
@@ -748,6 +1048,186 @@ mod tests {
             }
             let deadline = requests.deadline().map(|at| (at - start).as_secs());
             assert_eq!(deadline, expected, "{events:?}");
+        }
+    }
+
+    /// `DATA` of the server with this many bytes.
+    fn data(size: usize) -> Vec<u8> {
+        let length = u32::try_from(size).unwrap().to_be_bytes();
+        let start = [length[1], length[2], length[3], 0, 0, 0, 0, 0, 1];
+        [&start[..], &vec![0; size]].concat()
+    }
+
+    /// Another window for the whole connection.
+    fn update(size: u32) -> Vec<u8> {
+        [&[0, 0, 4, 8, 0, 0, 0, 0, 0][..], &size.to_be_bytes()].concat()
+    }
+
+    /// What waits while a client takes `bytes` of an answer each second.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Reason {
+        /// The client allows so many bytes for all answers.
+        Window,
+        /// The same, and it asks for many small frames that are no part of an answer.
+        Pings,
+        /// Its socket takes no more.
+        Socket,
+        /// It allows no more for one answer.
+        Stream,
+        /// The same, and the engine forgot the request. The bytes belong to others.
+        Forgotten,
+        /// The same, and the bytes are its own.
+        Trickle,
+        /// Nothing, although the window is used up.
+        Nothing,
+    }
+
+    /// The second in which the connection is asked to go.
+    fn holds_out(reason: Reason, bytes: usize) -> Option<u32> {
+        let start = Instant::now();
+        let mut requests = started(start);
+        requests.opened();
+        if reason == Reason::Socket {
+            requests.blocked(start);
+        } else if !matches!(reason, Reason::Stream | Reason::Forgotten | Reason::Trickle) {
+            requests.sent(start, &data(65_535), 65_544);
+        }
+        requests.taking.waiting = usize::from(!matches!(reason, Reason::Socket | Reason::Nothing));
+        let is_forgotten = matches!(reason, Reason::Forgotten | Reason::Trickle);
+        requests.taking.forgotten = usize::from(is_forgotten);
+        requests.look_at_patience(start);
+        for second in 1..=600 {
+            let now = start + SECOND * second;
+            requests.look_at_patience(now);
+            if requests.deadline().is_some_and(|deadline| deadline <= now) {
+                // From then on it has a fixed time, whatever it takes.
+                requests.leaving = Some(now);
+                requests.sent(now, &data(1 << 20), 1 << 20);
+                requests.look_at_patience(now);
+                assert_eq!(requests.deadline(), Some(now + LINGER));
+                return Some(second);
+            }
+            if reason == Reason::Pings {
+                requests.sent(now, &frame(200, 6, 1).repeat(10), 2_090);
+            }
+            if reason == Reason::Trickle {
+                requests.taking.shrunk.moved(bytes, now);
+            }
+            requests.received(now, &update(u32::try_from(bytes).unwrap()));
+            requests.sent(now, &data(bytes), bytes + 9);
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn a_client_that_holds_up_all_answers_has_to_take_a_least_amount() {
+        use Reason::{Forgotten, Nothing, Pings, Socket, Stream, Trickle, Window};
+        for (reason, bytes, end) in [
+            (Window, 0, Some(60)),
+            (Window, 1, Some(60)),
+            (Window, 490, Some(60)),
+            (Window, 510, None),
+            (Pings, 0, Some(60)),
+            (Pings, 1, Some(60)),
+            (Socket, 0, Some(180)),
+            // With the start of each frame, 150 bytes are not enough and 170 are.
+            (Socket, 150, Some(180)),
+            (Socket, 170, None),
+            (Forgotten, 0, Some(60)),
+            (Forgotten, 1 << 20, Some(60)),
+            (Trickle, 490, Some(60)),
+            (Trickle, 510, None),
+            // The request itself has a limit, and the others go on.
+            (Stream, 0, None),
+            // A quiet stream of events.
+            (Nothing, 0, None),
+        ] {
+            assert_eq!(holds_out(reason, bytes), end, "{reason:?} {bytes}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_time_for_a_window_stands_still_while_the_socket_is_behind() {
+        let start = Instant::now();
+        let at = |second: u32| start + SECOND * second;
+        let mut requests = started(start);
+        requests.opened();
+        requests.taking.waiting = 1;
+        requests.taking.forgotten = 1;
+        requests.look_at_patience(start);
+        assert_eq!(requests.deadline(), Some(at(60)));
+        requests.blocked(at(50));
+        requests.look_at_patience(at(50));
+        assert_eq!(requests.deadline(), Some(at(50 + 180)));
+        requests.caught_up(at(200));
+        requests.look_at_patience(at(200));
+        assert_eq!(requests.deadline(), Some(at(200 + 10)));
+    }
+
+    #[test]
+    fn the_window_of_a_new_stream_is_the_last_one_that_the_client_named() {
+        let setting =
+            |number: u16, value: u32| [&number.to_be_bytes()[..], &value.to_be_bytes()].concat();
+        let named = |settings: &[Vec<u8>]| {
+            let content = settings.concat();
+            let length = u8::try_from(content.len()).unwrap();
+            [&[0, 0, length, 4, 0, 0, 0, 0, 0][..], &content].concat()
+        };
+        for (name, frames, window) in [
+            ("none", vec![], 65_535),
+            ("empty", vec![named(&[])], 65_535),
+            ("another one", vec![named(&[setting(3, 9)])], 65_535),
+            ("zero", vec![named(&[setting(4, 0)])], 0),
+            (
+                "between others",
+                vec![named(&[setting(3, 9), setting(4, 7), setting(5, 1)])],
+                7,
+            ),
+            ("twice", vec![named(&[setting(4, 7), setting(4, 8)])], 8),
+            (
+                "in two frames",
+                vec![named(&[setting(4, 7)]), named(&[setting(4, 1 << 30)])],
+                1 << 30,
+            ),
+            // The engine ends the connection for these.
+            ("too large", vec![named(&[setting(4, u32::MAX)])], u32::MAX),
+            ("cut off", vec![frame(5, 4, 0), named(&[])], 65_535),
+        ] {
+            let bytes = [PREFACE.to_vec(), frames.concat()].concat();
+            for size in [1, 2, 5, 6, 7, 9, bytes.len()] {
+                let mut frames = Frames::new();
+                bytes.chunks(size).for_each(|part| {
+                    frames.read(part);
+                });
+                assert_eq!(frames.stream_window, window, "{name} in parts of {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_has_room_only_in_both_windows() {
+        const MOST: i64 = (1 << 31) - 1;
+        // The window of a new stream, what the client added for all, what the engine got
+        // with the answer, and its size.
+        for (stream, added, given, size, expected) in [
+            (65_535, 0, 0, 0, true),
+            (65_535, 0, 65_535, 65_535, true),
+            (65_535, 0, 65_535, 65_536, false),
+            (65_535, 0, 65_536, 100, false),
+            (65_535, 1, 65_536, 100, true),
+            (0, 1 << 20, 1, 1, false),
+            (1, 1 << 20, 1, 1, true),
+            (u32::MAX, MOST, 65_535 + MOST, u64::from(u32::MAX), true),
+            (u32::MAX, MOST, 65_536 + MOST, 1, false),
+            (u32::MAX, i64::MAX / 2, i64::MAX, u64::MAX, false),
+            (65_535, 0, -5, 1, true),
+        ] {
+            let mut requests = started(Instant::now());
+            requests.frames.stream_window = stream;
+            requests.frames.windows = added;
+            requests.taking.given = given;
+            let case = (stream, added, given, size);
+            assert_eq!(requests.has_room(size), expected, "{case:?}");
         }
     }
 
@@ -786,8 +1266,8 @@ mod tests {
 
     #[tokio::test]
     async fn no_order_of_events_leaves_a_connection_without_a_limit() {
-        const EVENTS: [Event; 8] = [
-            Halfway, Whole, Sent, Blocked, Opened, Answered, Cancelled, Leave,
+        const EVENTS: [Event; 10] = [
+            Halfway, Whole, Sent, Blocked, Opened, Answered, Cancelled, Leave, Kept, Left,
         ];
         let start = Instant::now();
         for number in 0..EVENTS.len().pow(5) {
@@ -797,8 +1277,10 @@ mod tests {
                 apply(&mut requests, EVENTS[rest % EVENTS.len()], start);
                 rest /= EVENTS.len();
             }
-            assert_eq!(requests.deadline().is_none(), requests.open > 0);
-            assert!(requests.deadline() <= Some(start + STREAM));
+            let waits = requests.taking.behind || requests.taking.forgotten > 0;
+            assert_eq!(requests.deadline().is_none(), requests.is_open() && !waits);
+            assert!(!waits || requests.deadline() <= Some(start + SOCKET_PATIENCE));
+            assert!(waits || requests.deadline() <= Some(start + STREAM));
         }
     }
 }

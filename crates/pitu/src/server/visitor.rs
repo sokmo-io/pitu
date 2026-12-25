@@ -17,18 +17,21 @@ use hyper::ext::ReasonPhrase;
 use pitu_http::answer::Reason;
 use pitu_http::request::Limits;
 use pitu_http::visitor::{self, Connection, Error, Next};
-use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
 use super::{Agreed, BoxError, Facts, Gateway, Origin, Reply, amount};
 use crate::dates;
 use crate::early::Early;
+use crate::parts;
 use crate::request::MOST_HEADERS;
-use crate::watch::{Alarm, Observe, Watch, Watched};
+use crate::watch::{Alarm, ClientSocket, Observe, Watch, Watched};
 
 /// The body of a request, from the engine that read it.
 pub(super) enum Arriving {
     Hyper(Incoming),
+    /// Over HTTP/2.
+    Held(parts::Upload),
     Own(visitor::Upload),
 }
 
@@ -42,6 +45,7 @@ impl Body for Arriving {
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         match self.get_mut() {
             Self::Hyper(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+            Self::Held(body) => Pin::new(body).poll_frame(cx),
             Self::Own(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
         }
     }
@@ -49,6 +53,7 @@ impl Body for Arriving {
     fn is_end_stream(&self) -> bool {
         match self {
             Self::Hyper(body) => body.is_end_stream(),
+            Self::Held(body) => body.is_end_stream(),
             Self::Own(body) => body.is_end_stream(),
         }
     }
@@ -56,6 +61,7 @@ impl Body for Arriving {
     fn size_hint(&self) -> SizeHint {
         match self {
             Self::Hyper(body) => body.size_hint(),
+            Self::Held(body) => body.size_hint(),
             Self::Own(body) => body.size_hint(),
         }
     }
@@ -64,13 +70,13 @@ impl Body for Arriving {
 impl Gateway {
     /// Serve HTTP/1.1, with or without TLS, until the connection ends or a limit on
     /// time passes.
-    pub(super) async fn visitor<S: AsyncRead + AsyncWrite + Unpin>(
+    pub(super) async fn visitor<S: ClientSocket>(
         self: Arc<Self>,
         stream: S,
         origin: &Origin,
         mut stopping: watch::Receiver<bool>,
     ) {
-        let watch = Arc::new(Watch::new(self.view.current().server()));
+        let watch = self.watch();
         let socket = Watched::new(stream, Arc::clone(&watch));
         let connection = Connection::new(socket, self.head_limits()).dated(dates::now);
         let goodbye = connection.goodbye();
@@ -105,7 +111,7 @@ impl Gateway {
     }
 
     /// Answer one request after the other. Returns the socket if a WebSocket follows.
-    async fn requests<S: AsyncRead + AsyncWrite + Unpin>(
+    async fn requests<S: ClientSocket>(
         self: &Arc<Self>,
         mut connection: Connection<Watched<S, Watch>>,
         origin: &Origin,

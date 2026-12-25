@@ -19,6 +19,7 @@ pub mod live;
 pub mod load;
 pub mod metrics;
 pub mod open_files;
+pub mod parts;
 pub mod pool;
 pub mod proxy;
 pub mod records;

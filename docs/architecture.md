@@ -216,11 +216,34 @@ passes, only that request is reset. These limits are for the
 | Data held for one request | 64 KiB of its body, and 64 KiB of its response |
 | Request bodies held for the connection | 1 MiB. While that is used up, no upload on it counts as slow. |
 | Headers of a request | `header_kib` |
+| Answers that wait for the client | At least 30,000 bytes in 60 seconds if a window is the reason, and in 180 seconds if the socket is. If the window of one request is the reason, that request ends, and otherwise the connection. |
 | A head or another frame that is not complete, with no request open | `header_seconds` from its first byte. Only a head may take longer than `idle_seconds`, and its fourth byte tells what it is. |
-| Time without an open request | `idle_seconds`, as it is when the last one ends, with its answer and its upload. A `PING` does not count as use. |
+| Time without an open request | `idle_seconds`, as it is when the last one ends, with its upload and the last byte of its answer. A `PING` does not count as use. |
 | Requests that the client drops in a row | 200. Each complete one earns one back. |
 | Requests that the client drops before Pitu has seen them | 20 |
 | Requests that break the rules of HTTP/2 | 100 |
+
+hyper passes a part of an answer on as soon as one byte of it may leave, and is done with
+the request after the last part. So [Pitu counts](../crates/pitu/src/parts.rs) what waits
+in hyper, and the place in `max_connections` is free only when nothing does. An answer
+whose rest has no room in the windows of the client also keeps its request open, so that
+the client can lose this one alone. An answer that had room and then waits, because the
+client made the windows smaller, has no request any more. The connection ends unless
+30,000 bytes of such answers leave in 60 seconds, whatever other answers do.
+
+After hyper, the bytes go through buffers of the connection: up to 16 KiB in hyper itself,
+and a batch of 16 KiB, which TLS holds after that. The next batch begins when TLS has none
+left. So up to 32 KiB of bodies can wait for a socket without a place, and the heads of up
+to 100 answers. That is for each connection, however many requests it had.
+
+An application can answer before it has the whole request. When such an answer is given up,
+[its upload ends too](../crates/pitu/src/parts.rs), or else hyper would keep the request.
+
+Bytes count as taken when the socket took them, not when TLS did. TLS keeps up to 64 KiB
+for a client who is behind, so Pitu [asks it](../crates/pitu/src/watch.rs) how much left.
+When the application has sent all of an answer, `stream_idle_seconds` is over for it, and
+only the time for 30,000 bytes counts. The time for a window stands still while the socket
+is full, because no window can open before the client has what waits there.
 
 Before Pitu closes a connection it says so (`GOAWAY`) and waits 5 seconds, so that a
 request on its way is not lost.

@@ -50,10 +50,20 @@ where
     ) -> Poll<io::Result<()>> {
         let mut taken = 0;
         let sent = self.poll_batch(cx, now, &mut taken);
-        self.socket.moved(taken, now);
+        let left = self.newly_left(taken);
+        self.socket.moved(left, now);
         self.output.left(taken);
         *written += taken;
         sent
+    }
+
+    /// The bytes that left since the last call, if the socket just took `taken`.
+    fn newly_left(&mut self, taken: usize) -> usize {
+        let Some(left) = self.left.and_then(|left| left(&self.io)) else {
+            return taken;
+        };
+        let before = std::mem::replace(&mut self.was_left, left);
+        usize::try_from(left.saturating_sub(before)).unwrap_or(usize::MAX)
     }
 
     fn poll_batch(

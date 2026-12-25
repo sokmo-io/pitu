@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
 use http::Request;
-use hyper::body::Body;
+use hyper::body::{Body, Frame, SizeHint};
 use hyper::rt::Executor;
 use hyper::server::conn::http2;
 use hyper::service::service_fn;
@@ -17,9 +17,10 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
-use super::{Arriving, Facts, Gateway, Origin, amount, seconds};
+use super::{Arriving, BoxError, Facts, Gateway, Origin, Reply, Transfer, amount, seconds};
 use crate::batch::Batch;
 use crate::config::{Server, VisitorEngine};
+use crate::parts::Part;
 use crate::records::Records;
 use crate::streams::{BODIES, BUFFER, MOST_OPEN, Open, Streams};
 use crate::tls::Certificate;
@@ -107,7 +108,7 @@ impl Gateway {
         mut stopping: watch::Receiver<bool>,
     ) {
         let server = self.view.current().server().clone();
-        let streams = Arc::new(Streams::new(&server));
+        let streams = Arc::new(Streams::new(&server, self.patience));
         let service = service_fn(|request| {
             let gateway = Arc::clone(&self);
             let origin = origin.clone();
@@ -122,8 +123,12 @@ impl Gateway {
                     agreed: None,
                     uploading,
                 };
-                let request = Request::map(request, Arriving::Hyper);
-                Ok::<_, Infallible>(gateway.answer(request, facts, watch).await)
+                let request = Request::map(request, |body| match watch.waiting() {
+                    Some(waiting) if has_body => Arriving::Held(waiting.hold(body)),
+                    _ => Arriving::Hyper(body),
+                });
+                let answer = gateway.answer(request, facts, watch).await;
+                Ok::<_, Infallible>(answer.map(Counted::new))
             }
         });
         let socket = Batch::new(Watched::new(stream, Arc::clone(&streams)));
@@ -176,6 +181,80 @@ impl Gateway {
     }
 }
 
+/// An answer whose parts are counted until they left.
+///
+/// hyper forgets a request when it passed on the last part. That is fine for an answer
+/// that leaves in any case. A longer one keeps its request until the client took all of
+/// it, so that a client that stops can lose this request alone.
+struct Counted {
+    reply: Reply,
+    size: u64,
+    /// The application sent all of it.
+    is_whole: bool,
+}
+
+impl Counted {
+    fn new(reply: Reply) -> Self {
+        Self {
+            reply,
+            size: 0,
+            is_whole: false,
+        }
+    }
+
+    /// The application is done, and the engine has the rest.
+    fn pass_on(&mut self) {
+        self.reply.give_back();
+        self.reply.watch.passed_on();
+    }
+
+    fn fits(&self) -> bool {
+        let waiting = self.reply.watch.waiting();
+        waiting.is_none_or(|waiting| waiting.fits(self.size))
+    }
+}
+
+impl Body for Counted {
+    type Data = Part<Option<Arc<Transfer>>>;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, BoxError>>> {
+        let this = self.get_mut();
+        if !this.is_whole {
+            let frame = ready!(Pin::new(&mut this.reply).poll_frame(cx)).transpose()?;
+            this.is_whole = frame.is_none() || this.reply.is_end_stream();
+            let part = frame.and_then(|frame| frame.into_data().ok());
+            if let Some(bytes) = part {
+                this.size += u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                let watch = Arc::clone(&this.reply.watch);
+                let part = Part::new(bytes, watch, this.reply.transfer.clone());
+                if this.is_whole && !this.fits() {
+                    this.pass_on();
+                }
+                return Poll::Ready(Some(Ok(Frame::data(part))));
+            }
+            this.pass_on();
+        }
+        if let Some(waiting) = this.reply.watch.waiting().filter(|_| !this.fits()) {
+            ready!(waiting.poll_empty(cx));
+        }
+        Poll::Ready(None)
+    }
+
+    /// Without a body, the head is the end, whatever the others wait for. Or else hyper
+    /// would state a length of zero, which is wrong for a HEAD.
+    fn is_end_stream(&self) -> bool {
+        self.reply.is_end_stream() && (self.size == 0 || self.fits())
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.reply.size_hint()
+    }
+}
+
 /// Starts a task for each request of one connection, and ends it when a limit
 /// of the request passes. That resets the request and leaves the others alone.
 #[derive(Clone)]
@@ -186,8 +265,7 @@ struct Tasks {
 
 impl<F: Future<Output = ()> + Send + 'static> Executor<F> for Tasks {
     fn execute(&self, request: F) {
-        let uploads = Arc::clone(self.streams.uploads());
-        let watch = Arc::new(Watch::of_request(&self.server, uploads));
+        let watch = Arc::new(Watch::of_answer(&self.server, Arc::clone(&self.streams)));
         let task = Task {
             request,
             _open: self.streams.open(Arc::clone(&watch)),
@@ -219,9 +297,13 @@ impl<F: Future<Output = ()>> Future for Task<F> {
         if this.request.poll(cx).is_ready() {
             return Poll::Ready(());
         }
-        match this.watch.deadline() {
-            Some(deadline) => this.alarm.poll(cx, deadline),
-            None => Poll::Pending,
+        let Some(deadline) = this.watch.deadline() else {
+            return Poll::Pending;
+        };
+        ready!(this.alarm.poll(cx, deadline));
+        if let Some(waiting) = this.watch.waiting() {
+            waiting.end_upload();
         }
+        Poll::Ready(())
     }
 }

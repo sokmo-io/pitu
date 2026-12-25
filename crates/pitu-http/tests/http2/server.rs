@@ -45,6 +45,8 @@ struct Wire {
     /// A layer above the socket, as TLS is: it takes all bytes, and what the socket has
     /// no room for waits here until the next write or flush.
     layer: Option<Vec<u8>>,
+    /// All bytes that the socket took.
+    left: u64,
     is_shut: bool,
     reader: Option<Waker>,
     writer: Option<Waker>,
@@ -57,6 +59,7 @@ impl Wire {
         let (now, later) = kept.split_at(kept.len().min(self.room));
         self.room -= now.len();
         self.to_visitor.extend_from_slice(now);
+        self.left += u64::try_from(now.len()).unwrap();
         if !later.is_empty() {
             self.layer = Some(later.to_vec());
             self.writer = Some(cx.waker().clone());
@@ -66,6 +69,15 @@ impl Wire {
 }
 
 pub struct Io(Rc<RefCell<Wire>>);
+
+impl Io {
+    /// What a layer above the socket knows, and a write does not say.
+    #[allow(dead_code, reason = "not every user of this file needs it")]
+    pub fn left(&self) -> Option<u64> {
+        let wire = self.0.borrow();
+        wire.layer.is_some().then_some(wire.left)
+    }
+}
 
 impl AsyncRead for Io {
     fn poll_read(

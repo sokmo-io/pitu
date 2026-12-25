@@ -7,6 +7,7 @@ mod http2;
 #[path = "../issue/mod.rs"]
 mod issue;
 mod limits;
+mod patience;
 mod quiet;
 mod raw;
 mod secure;
