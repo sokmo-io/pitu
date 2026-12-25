@@ -1,8 +1,11 @@
 """Measure one web server at a time: run.py <out.jsonl> <rounds> <warm-up s> <time s> <servers> <cells>
 
 The web server has processor 0. The application and the load share processor 1.
-A server is nginx, nginx-log, nginx-unix, apache, apache-log, caddy or pitu-<name>,
-which is the file of that name in this directory. pitu-<name>@<client> sets its
+A server is nginx, nginx-memory, nginx-stream, nginx-log, nginx-unix, apache,
+apache-log, caddy or pitu-<name>, which is the file of that name in this directory.
+nginx writes an upload to a file before it goes to the application, as it does by
+default. nginx-memory keeps up to 128 KB of it in memory instead, and nginx-stream
+passes it on as it arrives, as Pitu does. pitu-<name>@<client> sets its
 application_client, and pitu-<name>:<engine> its visitor_engine. Both together are
 pitu-<name>@<client>:<engine>. nginx-php and apache-php run index.php with PHP-FPM
 in place of the application. A cell is <h1|h2>:<KB>:<connections>:<requests at once on
@@ -16,6 +19,10 @@ HERE, STATE = os.path.dirname(os.path.abspath(__file__)), "/run/pitu-bench"
 WEB, APP, PHP = "pitu-bench-web", "pitu-bench-app", "pitu-bench-php"
 PHP_FPM = "/usr/sbin/php-fpm8.5"
 NGINX_FILES = f"{HERE}/nginx-files"
+# What a name after the kind of a server can be.
+VARIANTS = {"nginx": ("", "memory", "stream", "log", "unix", "php"), "apache": ("", "log", "php"), "caddy": ("",)}
+# Where nginx keeps an upload, in place of its default.
+UPLOADS = {"memory": "client_body_buffer_size 128k;", "stream": "proxy_request_buffering off;"}
 CERTIFICATE = "openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 30"
 
 
@@ -94,10 +101,15 @@ def save(name, text):
 def command(server, port=8443, pitu="pitu-https.toml"):
     """The command that starts a server on a port. pitu-<name>+A=1 sets a variable for Pitu."""
     kind, _, variant = server.partition("-")
+    # A name with a mistake would measure the plain server and not say so.
+    if variant not in VARIANTS.get(kind, (variant,)):
+        raise SystemExit(f"there is no server {server}")
     if kind == "nginx":
         text = configuration("nginx-https.conf").replace("8443", str(port)).replace("nginx.pid", f"nginx-{port}.pid")
         if variant == "log":
             text = text.replace("access_log off;", f"access_log {STATE}/access.log combined buffer=64k flush=1s;")
+        if variant in UPLOADS:
+            text = text.replace("    proxy_http_version 1.1;\n", f"    proxy_http_version 1.1;\n    {UPLOADS[variant]}\n")
         if variant == "unix":
             text = text.replace("server 127.0.0.1:8001;", f"server unix:{STATE}/app.sock;")
         if variant == "php":

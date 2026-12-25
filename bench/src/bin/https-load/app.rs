@@ -2,9 +2,11 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::io;
 use std::mem;
 use std::rc::Rc;
 
+use bytes::Buf;
 use pitu_bench::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, UnixListener};
@@ -25,8 +27,10 @@ const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
 /// An answer that is ready, except for the start of its cookie.
 struct Answer {
     path: String,
-    bytes: Vec<u8>,
+    head: Vec<u8>,
+    /// Where the start of the cookie is in the head.
     cookie: usize,
+    body: Vec<u8>,
     closes: bool,
 }
 
@@ -35,7 +39,7 @@ impl Answer {
         let size = kilobytes * 1024;
         // The headers and the length of the cookie are those of a Laravel page.
         let connection = if closes { "Connection: close\r\n" } else { "" };
-        let mut bytes = format!(
+        let head = format!(
             "HTTP/1.1 200 OK\r\nDate: Wed, 23 Dec 2026 00:00:00 GMT\r\n\
              Content-Type: text/html; charset=utf-8\r\nContent-Length: {size}\r\n\
              Cache-Control: no-cache, private\r\nVary: X-Inertia\r\n{connection}\
@@ -43,15 +47,28 @@ impl Answer {
             "eyJpdiI6Ik".repeat(16)
         )
         .into_bytes();
-        let cookie = bytes.windows(COOKIE.len()).position(|part| part == COOKIE);
+        let cookie = head.windows(COOKIE.len()).position(|part| part == COOKIE);
         let letters = b"abcdefghijklmnopqrstuvwxyz012345";
-        bytes.extend((0..size).map(|index| letters[(index * 7 + index / 32) % letters.len()]));
+        let body = (0..size).map(|index| letters[(index * 7 + index / 32) % letters.len()]);
         Self {
             path: format!("/{kilobytes}k{} ", if closes { "-close" } else { "" }),
-            bytes,
+            head,
             cookie: cookie.map_or(0, |start| start + COOKIE.len()),
+            body: body.collect(),
             closes,
         }
+    }
+
+    /// Send this answer with a cookie of its own.
+    ///
+    /// The body is not copied. That would be work of the processor that the load needs too.
+    async fn send(&self, stream: &mut (impl AsyncWrite + Unpin), count: u32) -> io::Result<()> {
+        let mut head = self.head.clone();
+        let number = format!("{count:08x}");
+        head[self.cookie..][..number.len()].copy_from_slice(number.as_bytes());
+        // Both leave together where the system can write two parts at once.
+        let mut parts = Buf::chain(head.as_slice(), self.body.as_slice());
+        stream.write_all_buf(&mut parts).await
     }
 }
 
@@ -117,10 +134,8 @@ impl App {
             };
             // Each answer sets a new cookie, as Laravel does.
             self.count.set(self.count.get().wrapping_add(1));
-            let mut bytes = answer.bytes.clone();
-            let number = format!("{:08x}", self.count.get());
-            bytes[answer.cookie..][..number.len()].copy_from_slice(number.as_bytes());
-            if stream.write_all(&bytes).await.is_err() || answer.closes {
+            let sent = answer.send(&mut stream, self.count.get()).await;
+            if sent.is_err() || answer.closes {
                 return;
             }
         }
@@ -168,5 +183,37 @@ pub async fn serve(address: &str, socket: Option<&String>) -> Result<(), Error> 
         let (stream, _) = listener.accept().await?;
         stream.set_nodelay(true)?;
         spawn_local(Rc::clone(&app).connection(stream));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::UnixStream;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_answer_arrives_whole_with_a_cookie_of_its_own() {
+        // The large one does not fit in the socket, so it leaves in several parts.
+        for (kilobytes, closes) in [(1, false), (1024, true)] {
+            let answer = Answer::new(kilobytes, closes);
+            let (mut near, mut far) = UnixStream::pair().unwrap();
+            let mut all = vec![0; answer.head.len() + kilobytes * 1024];
+            let (sent, read) = tokio::join!(answer.send(&mut near, 0x2a), far.read_exact(&mut all));
+            sent.unwrap();
+            read.unwrap();
+            let (head, body) = all.split_at(answer.head.len());
+            let head = String::from_utf8_lossy(head);
+            assert!(
+                head.contains("\r\nSet-Cookie: session=0000002aeyJ"),
+                "{head}"
+            );
+            assert!(head.contains(&format!("\r\nContent-Length: {}\r\n", body.len())));
+            assert!(head.ends_with("\r\n\r\n"));
+            assert!(body == answer.body);
+            // Nothing follows.
+            drop(near);
+            assert_eq!(far.read(&mut all).await.unwrap(), 0);
+        }
     }
 }
