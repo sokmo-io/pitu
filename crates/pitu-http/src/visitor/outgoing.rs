@@ -163,9 +163,11 @@ impl Outgoing {
         self.framing
     }
 
-    /// Whether another part of the body can join the bytes that wait.
+    /// Whether another part of the body can join the bytes that wait. It would leave before
+    /// the part and the tail.
     pub(super) fn has_room(&self) -> bool {
-        !self.ended && self.part.is_empty() && self.waiting() < ENOUGH
+        let is_next = self.part.is_empty() && self.tail.is_empty();
+        !self.ended && is_next && self.waiting() < ENOUGH
     }
 
     /// Bytes in `head` that were not written.

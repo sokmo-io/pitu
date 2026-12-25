@@ -61,6 +61,8 @@ pub(crate) struct Outgoing<B> {
     ended: bool,
     unflushed: bool,
     stopped: bool,
+    /// All bytes that the socket took so far.
+    sent: u64,
 }
 
 impl<B> Outgoing<B> {
@@ -100,7 +102,9 @@ impl<B> Outgoing<B> {
         }
         if left.is_none() {
             framing.extend_from_slice(b"transfer-encoding: chunked\r\n");
-        } else if announced.is_none() && (!body.is_end_stream() || has_meaning(&parts.method)) {
+        } else if announced.is_none()
+            && (ready > 0 || !body.is_end_stream() || has_meaning(&parts.method))
+        {
             let length = left.unwrap_or(0);
             // Writing to a vector cannot fail.
             let _ = write!(framing, "content-length: {length}\r\n");
@@ -118,6 +122,7 @@ impl<B> Outgoing<B> {
             ended: false,
             unflushed: false,
             stopped: false,
+            sent: 0,
         })
     }
 
@@ -134,6 +139,11 @@ impl<B> Outgoing<B> {
     /// The application has the whole request.
     pub fn is_sent(&self) -> bool {
         self.is_finished() && !self.stopped
+    }
+
+    /// How many bytes left so far.
+    pub fn sent(&self) -> u64 {
+        self.sent
     }
 
     /// Send nothing more.
@@ -187,6 +197,7 @@ impl<B> Outgoing<B> {
             return Poll::Ready(Err(ErrorKind::WriteZero.into()));
         }
         self.unflushed = true;
+        self.sent = self.sent.saturating_add(taken as u64);
         self.advance(taken);
         Poll::Ready(Ok(()))
     }

@@ -597,6 +597,37 @@ fn a_request_that_comes_back_still_has_the_parts_that_were_ready() {
     }
 }
 
+#[test]
+fn every_method_states_the_length_of_its_body() {
+    for method in ["GET", "DELETE", "OPTIONS", "QUERY", "POST", "PUT"] {
+        let body = Visitor {
+            foresees: true,
+            ..Visitor::new(&[Part::Data(b"01234"), Part::Data(b"56789")])
+        };
+        let request = Request::builder().method(method).uri("/");
+        let request = request.header("host", "a").body(body).unwrap();
+        let gone = Writes {
+            leaves: true,
+            ..Writes::default()
+        };
+        let mut exchange = Connection::new(gone)
+            .send(request, Settings::default())
+            .unwrap();
+        assert!(run(exchange.head()).unwrap().is_err());
+        let request = exchange.into_request().unwrap();
+        let app = Writes::default();
+        let seen = Arc::clone(&app.seen);
+        let mut exchange = Connection::new(app)
+            .send(request, Settings::default())
+            .unwrap();
+        assert!(run(exchange.head()).is_none());
+        let seen = String::from_utf8(seen.lock().unwrap().concat()).unwrap();
+        let expected =
+            format!("{method} / HTTP/1.1\r\nhost: a\r\ncontent-length: 10\r\n\r\n0123456789");
+        assert_eq!(seen, expected);
+    }
+}
+
 /// A body that can know how much is left.
 struct Known(Visitor, Option<u64>);
 

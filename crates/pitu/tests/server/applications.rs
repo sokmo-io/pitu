@@ -165,6 +165,23 @@ fn an_interim_answer_stays_behind_and_the_final_one_arrives() {
 }
 
 #[test]
+fn every_method_can_have_a_body_in_chunks() {
+    let app = App::start(|wire, head| {
+        let body = String::from_utf8(wire.body(head).unwrap()).unwrap();
+        wire.send(format!("HTTP/1.1 200 OK\r\nX-Got: {body}\r\nContent-Length: 0\r\n\r\n"));
+        true
+    });
+    let proxy = Proxy::start(app.port);
+    let mut client = proxy.connect();
+    for method in ["GET", "HEAD", "POST", "DELETE", "OPTIONS"] {
+        let head = request(&format!("{method} /"), "Transfer-Encoding: chunked\r\n");
+        client.send(head + "3\r\nabc\r\n0\r\n\r\n");
+        let answer = client.head().unwrap();
+        assert_eq!(header(&answer, "x-got"), Some("abc"), "{method}");
+    }
+}
+
+#[test]
 fn an_answer_without_a_length_ends_with_its_connection() {
     let app = App::start(|wire, head| {
         let version = if head.starts_with("GET /old") {
@@ -325,6 +342,8 @@ fn a_websocket_passes_bytes_both_ways_and_only_through_the_own_client() {
     client.send(&text);
     assert_eq!(client.exactly(text.len()).unwrap(), text.as_bytes());
     assert_eq!(app.requests(), ["GET /no", "GET /chat"]);
+    // It is still the request that started it.
+    assert_eq!(proxy.load.requests.count(), 1);
     client.send("q");
     client.assert_closed();
     drop(client);
