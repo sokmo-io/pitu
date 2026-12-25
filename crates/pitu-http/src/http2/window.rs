@@ -1,6 +1,6 @@
 //! Flow control. See RFC 9113, sections 5.2 and 6.9.
 
-use super::frame::MOST_31_BITS;
+use super::frame::{MOST_31_BITS, MOST_PAYLOAD};
 
 /// A window grew above 2^31 - 1, or was used for more than it had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +44,10 @@ impl Sending {
     }
 }
 
+/// The least by which a window opens, one frame. A few bytes would only go back and forth,
+/// and all others who wait would seem to be slow.
+const LEAST: u32 = MOST_PAYLOAD;
+
 /// What the other side may still send. It is also the most that waits here, because
 /// the window only opens again when somebody took the bytes.
 #[derive(Debug, Clone, Copy)]
@@ -77,14 +81,15 @@ impl Receiving {
     }
 
     /// Somebody took bytes that had arrived. Returns by how much the window grows, when
-    /// it is worth a frame: that is when half of what can be open is not.
+    /// it is worth a frame: that is when half of what can be open is not, and at least
+    /// [`LEAST`]. So a window has to be larger than that.
     ///
     /// Not when half of the whole size is not open. Some streams can keep more than
     /// that for a long time, and the others would wait for them. For the same reason
     /// this has to be asked after [`arrived`](Self::arrived) too, with 0 bytes.
     pub(super) fn took(&mut self, bytes: u32) -> Option<u32> {
         self.taken += bytes;
-        if self.taken == 0 || self.taken < self.open {
+        if self.taken < self.open.max(LEAST) {
             return None;
         }
         self.open += self.taken;
@@ -135,36 +140,43 @@ mod tests {
 
     #[test]
     fn a_window_to_receive_into() {
-        let mut window = Receiving::new(100);
+        let mut window = Receiving::new(100_000);
         assert_eq!(window.took(0), None);
-        window.arrived(60).unwrap();
-        assert_eq!(window.took(39), None);
-        assert_eq!(window.took(21), Some(60));
-        window.arrived(100).unwrap();
+        window.arrived(60_000).unwrap();
+        assert_eq!(window.took(39_999), None);
+        assert_eq!(window.took(20_001), Some(60_000));
+        window.arrived(100_000).unwrap();
         assert!(!window.is_open());
         assert_eq!(window.arrived(1), Err(Exceeded));
         assert_eq!(window.took(0), None);
-        // Others keep 99 of it, and this one byte is all that can be offered.
-        assert_eq!(window.took(1), Some(1));
+        // Others keep the rest of it. What is left is too little at first.
+        assert_eq!(window.took(LEAST - 1), None);
+        assert!(!window.is_open());
+        assert_eq!(window.took(1), Some(LEAST));
         assert!(window.is_open());
     }
 
     /// However the bytes come and go, the window never offers more than its size. The
-    /// sender has to wait only when all of it is waiting here.
+    /// sender has to wait only when all of it is waiting here, but for less than a frame.
     #[test]
     fn a_window_never_gets_stuck() {
-        for step in 1..40 {
-            let (mut window, mut waiting) = (Receiving::new(64), 0);
-            for round in 0..200 {
+        const SIZE: u32 = 65_535;
+        let mut opened_again = 0;
+        for step in (1..40).map(|step| step * 1_000) {
+            let (mut window, mut waiting) = (Receiving::new(SIZE), 0);
+            for round in 0..400 {
                 let bytes = (round * 7 % step + 1).min(window.open);
                 window.arrived(bytes).unwrap();
                 waiting += bytes;
                 let taken = (round * 5 % step).min(waiting);
                 waiting -= taken;
+                let was_shut = !window.is_open();
                 let _ = window.took(taken);
-                assert_eq!(window.open + window.taken + waiting, 64);
-                assert!(window.is_open() || waiting == 64);
+                opened_again += u32::from(was_shut && window.is_open());
+                assert_eq!(window.open + window.taken + waiting, SIZE);
+                assert!(window.is_open() || waiting > SIZE - LEAST);
             }
         }
+        assert!(opened_again > 0);
     }
 }

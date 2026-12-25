@@ -124,6 +124,7 @@ A usual visitor is far below this. A browser with 20 open requests and answers t
 
 - The window opens again when the application took the bytes, and not when they arrived. That makes the window the limit for memory.
 - Pitu sends `WINDOW_UPDATE` when the application took at least as much as is still open. A large upload does not need one for each frame then. "Half of the window" would be wrong: a few slow uploads can keep more than half of the window of the connection, and all others would wait for them.
+- A window never opens by less than 16 KiB, one frame. 16 slow uploads leave 16 bytes of the window of the connection. With those, the next upload would get on by 16 bytes for each round trip, and all others that wait would seem to be too slow.
 - Bytes for a request that is over open the window of the connection at once, and so does padding.
 - 16 slow uploads can use up the window of the connection, and a 17th then waits. A smaller window for each stream would make all uploads slow, and a larger one for the connection costs memory. 64 KiB for a stream allows 640 KB a second with a round trip of 100 ms. A window that grows for one fast upload is a later step with its own measurement.
 
@@ -264,6 +265,7 @@ Writing it showed where this document was wrong or silent. The text above is cor
 | The windows limit the memory of uploads | They limit bytes. The parts are joined, and small frames cost credit until they are taken | A frame of one byte cost 32 bytes and more |
 | Without a priority, one answer after another | In turns until the first signal | A long answer held up the others |
 | A window opens after half of it was used | After as much was taken as is still open | Slow uploads could stop healthy ones |
+| A window opens by any number of bytes | By 16 KiB at least | With 16 slow uploads on a connection, others got 408 although they could not send |
 | One `GOAWAY` for an idle connection | Two, as for a stop | A request could run twice |
 | At most 4 KiB of control frames | And what one read adds | The limit is checked before a read |
 | Answers that wait: 16 KiB for each stream | The same, and 16 KiB more for an answer that begins before the end of its request | Such an answer has a task of its own, which reads one part ahead |

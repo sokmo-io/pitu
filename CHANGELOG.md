@@ -79,6 +79,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The redirect to HTTPS follows the order of the addresses in `https` after a reload. Port 443 still comes first, wherever it is in the list, and the guide says so now.
 - A visitor of `www.example.com` needs one redirect and not two when `host` has capital letters.
 - An upload over HTTP/2 no longer gets 408 because Pitu lets the visitor send nothing, as it does while a slow application holds many other uploads on the same connection. If that lasts for `stream_idle_seconds`, the answer is 504 ([#126](https://github.com/sokmo-io/pitu/issues/126)).
+- With `visitor_engine = "pitu-http"`, that is so with 16 slow uploads on a connection too. Before, they left the others a window of 16 bytes, and those could get 408 ([#162](https://github.com/sokmo-io/pitu/issues/162)).
 - Fewer orders for certificates ([#129](https://github.com/sokmo-io/pitu/issues/129)). A restart goes on with the open order, remembers refused names, and finds a certificate that is in use already. A reload stops the order of a site or an issuer that is gone. A refused name puts off no renewal, and a `status.json` that cannot be written stops no order.
 
 ### Docs

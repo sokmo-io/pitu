@@ -569,6 +569,34 @@ fn uploads_get_more_window_when_the_application_took_them() {
     assert_eq!(server.got(), [head(1, 200, Some("0"), true)]);
 }
 
+/// 16 uploads that nobody reads leave 16 bytes of the shared window. The next one can go
+/// on only by so little at a time that it would take forever.
+#[test]
+fn the_shared_window_does_not_open_for_a_few_bytes() {
+    let mut server = Server::new(|request| async move {
+        let is_read = request.method() == "PUT";
+        let mut upload = request.into_body();
+        if !is_read {
+            std::future::pending::<()>().await;
+        }
+        collect(&mut upload).await.unwrap();
+        whole("")
+    });
+    let mut room = 1 << 20;
+    for stream in (1..32).step_by(2) {
+        server.request(stream, "POST", "/", &[]);
+        for size in [16_384, 16_384, 16_384, 16_383] {
+            server.data(stream, &vec![b'a'; size], false);
+            room -= size;
+        }
+    }
+    assert_eq!((room, server.connection.is_full()), (16, false));
+    server.request(33, "PUT", "/", &[]);
+    server.got();
+    server.data(33, &vec![b'a'; room], false);
+    assert_eq!((server.got(), server.connection.is_full()), (vec![], true));
+}
+
 /// The application keeps its first part for a while, and the next ones wait.
 #[test]
 fn the_shared_window_is_full_until_the_visitor_was_told_otherwise() {
