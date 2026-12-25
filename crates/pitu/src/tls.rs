@@ -18,6 +18,8 @@ use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::version::{TLS12, TLS13};
 use rustls::{Error, NamedGroup, ServerConfig};
 
+use crate::config::Site;
+
 /// The protocols that Pitu offers after a handshake, best first.
 const PROTOCOLS: [&[u8]; 2] = [b"h2", b"http/1.1"];
 
@@ -98,30 +100,42 @@ fn config(
 /// 9110, section 7.4, wants a server to refuse any other name. Pitu also refuses
 /// a name of another site that shares the certificate, so that one connection
 /// never reaches two sites. A client then opens another one.
+///
+/// A connection keeps these over a reload, which can give a name to another site. So
+/// they know whose they are.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Names(HashSet<String>);
+pub struct Names {
+    /// The id of the site.
+    site: String,
+    hosts: HashSet<String>,
+}
 
 impl Names {
+    /// Names of the site with this id.
+    pub fn new<S: AsRef<str>>(site: &str, hosts: impl IntoIterator<Item = S>) -> Self {
+        let hosts = hosts.into_iter();
+        Self {
+            site: site.to_owned(),
+            hosts: hosts
+                .map(|name| name.as_ref().to_ascii_lowercase())
+                .collect(),
+        }
+    }
+
+    /// Whether they belong to this site.
+    pub fn are_of(&self, site: &Site) -> bool {
+        site.has_id(&self.site)
+    }
+
     /// Whether a connection for these names may ask for `host`, which is in
     /// lower case and has no final dot.
     pub fn allow(&self, host: &str) -> bool {
-        self.0.contains(host)
+        self.hosts.contains(host)
     }
 
     /// Whether there is no name.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl<S: AsRef<str>> FromIterator<S> for Names {
-    fn from_iter<I: IntoIterator<Item = S>>(names: I) -> Self {
-        let names = names.into_iter();
-        Self(
-            names
-                .map(|name| name.as_ref().to_ascii_lowercase())
-                .collect(),
-        )
+        self.hosts.is_empty()
     }
 }
 
@@ -226,7 +240,7 @@ impl Certificates {
         let current = Arc::new(current);
         let earlier: Vec<_> = earlier.into_iter().map(Arc::new).collect();
         for certificate in std::iter::once(&current).chain(&earlier) {
-            for name in &certificate.names.0 {
+            for name in &certificate.names.hosts {
                 let name = self.names.entry(name.clone());
                 name.or_insert_with(|| Arc::clone(certificate));
             }
@@ -274,7 +288,7 @@ mod tests {
 
     #[test]
     fn names_are_compared_in_lower_case_and_in_full() {
-        let names = Names::from_iter(["Example.com", "www.example.com"]);
+        let names = Names::new("example", ["Example.com", "www.example.com"]);
         for (host, allowed) in [
             ("example.com", true),
             ("www.example.com", true),

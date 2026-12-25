@@ -18,16 +18,21 @@ use pitu::routing::{Route, Router};
 use pitu::tls::Names;
 use pitu::x509::Facts;
 
-/// The names of both example sites. One certificate may cover them all.
-static NAMES: LazyLock<Names> = LazyLock::new(|| {
+/// The names on a connection to each example site. Every certificate covers those of all
+/// sites, as after a reload that moved names from one to the other.
+static NAMES: LazyLock<Vec<Names>> = LazyLock::new(|| {
     let sites = &ROUTER.config().sites;
     let redirects = sites.iter().flat_map(|site| &site.redirect_from);
     let names = sites.iter().flat_map(Site::hosts);
-    names.chain(redirects.map(String::as_str)).collect()
+    let all: Vec<_> = names.chain(redirects.map(String::as_str)).collect();
+    let of_site = |site: &Site| Names::new(&site.id(), &all);
+    sites.iter().map(of_site).collect()
 });
 /// The names of a certificate for the first site only.
-static FIRST: LazyLock<Names> =
-    LazyLock::new(|| Names::from_iter(["example.com", "www.example.com"]));
+static FIRST: LazyLock<Names> = LazyLock::new(|| {
+    let site = &ROUTER.config().sites[0];
+    Names::new(&site.id(), ["example.com", "www.example.com"])
+});
 
 /// Pitu waits for one token on one name.
 static CHALLENGES: LazyLock<Challenges> = LazyLock::new(|| {
@@ -39,7 +44,7 @@ static CHALLENGES: LazyLock<Challenges> = LazyLock::new(|| {
 fn https() -> Https<'static> {
     Https {
         port: Some(443),
-        covers: &|host| NAMES.allow(host),
+        covers: &|host| NAMES[0].allow(host),
         challenges: &CHALLENGES,
     }
 }
@@ -98,8 +103,8 @@ fn simple_host(claim: &[u8]) -> String {
 pub fn check_request(input: &[u8]) -> Option<bool> {
     let (mut request, ()) = read(input)?.into_parts();
     let before = request.clone();
-    let peer = peer(Some(&NAMES));
     check_names(&before);
+    let peer = peer(Some(names_for(&before)));
     let action = match decide(&ROUTER, https(), &mut request, &peer) {
         Ok(action) => action,
         Err(refusal) => {
@@ -169,6 +174,19 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
     Some(true)
 }
 
+/// The names on a connection to the site that a request asks for.
+fn names_for(request: &Parts) -> &'static Names {
+    let target = request.uri.authority().map(|a| a.as_str().as_bytes());
+    let host = request.headers.get("host").map(HeaderValue::as_bytes);
+    let claim = target.or(host).filter(|claim| claim.is_ascii());
+    let host = simple_host(claim.unwrap_or_default());
+    let sites = ROUTER.config().sites.iter();
+    let index = sites
+        .enumerate()
+        .find(|(_, site)| site.names().any(|name| name == host));
+    &NAMES[index.map_or(0, |(index, _)| index)]
+}
+
 /// A certificate for one site never opens another, whatever the request says,
 /// and a target with `https` is never served without TLS.
 fn check_names(request: &Parts) {
@@ -185,13 +203,27 @@ fn check_names(request: &Parts) {
         }
         Ok(Action::Challenge(_)) | Err(_) => {}
     }
+    let mut open = 0;
+    for (site, names) in ROUTER.config().sites.iter().zip(&*NAMES) {
+        match decide(&ROUTER, https(), &mut request.clone(), &peer(Some(names))) {
+            Ok(Action::Proxy(found)) => assert_eq!(found, site),
+            Ok(Action::Redirect(location)) => {
+                let start = format!("https://{}", site.host);
+                assert!(location.as_bytes().starts_with(start.as_bytes()));
+            }
+            Ok(Action::Challenge(_)) => {}
+            Err(_) => continue,
+        }
+        open += 1;
+    }
+    assert!(open <= 1, "two sites on one connection");
     match decide(&ROUTER, https(), &mut request.clone(), &peer(None)) {
         Ok(_) if request.uri.scheme_str() == Some("https") => panic!("served without TLS"),
         Ok(Action::Proxy(_)) => panic!("not sent to HTTPS"),
         Ok(Action::Redirect(location)) => {
             let host = Uri::try_from(location.as_bytes());
             // A path can be too strange for a URL of its own.
-            assert!(host.is_err() || NAMES.allow(host.unwrap().host().unwrap()));
+            assert!(host.is_err() || NAMES[0].allow(host.unwrap().host().unwrap()));
             assert!(location.as_bytes().starts_with(b"https://"));
         }
         Ok(Action::Challenge(_)) | Err(_) => {}
@@ -298,7 +330,7 @@ pub fn check_config(input: &str) -> bool {
             assert_eq!(router.resolve(host), Some(Route::Proxy(site)));
         }
         for host in &site.redirect_from {
-            assert_eq!(router.resolve(host), Some(Route::Redirect(&site.host)));
+            assert_eq!(router.resolve(host), Some(Route::Redirect(site)));
         }
         // hyper and the timers rely on these ranges.
         assert!((1 << 20..=10_240 << 20).contains(&site.limits.body_bytes()));

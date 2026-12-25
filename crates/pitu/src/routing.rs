@@ -11,8 +11,8 @@ use crate::config::{Config, ConfigError, Server, Site};
 pub enum Route<'a> {
     /// Forward to this site's loopback port.
     Proxy(&'a Site),
-    /// Redirect to the configured primary host, preserving the path and query.
-    Redirect(&'a str),
+    /// Redirect to the primary host of this site, preserving the path and query.
+    Redirect(&'a Site),
 }
 
 /// An immutable index of the names in one configuration.
@@ -74,7 +74,7 @@ impl<'a> Router<'a> {
         let site = |index: usize| self.config.sites.get(index);
         match *self.names.get(authority.host())? {
             Target::Site(index) => site(index).map(Route::Proxy),
-            Target::Redirect(index) => site(index).map(|site| Route::Redirect(&site.host)),
+            Target::Redirect(index) => site(index).map(Route::Redirect),
         }
     }
 }
@@ -114,7 +114,7 @@ mod tests {
         let router = Router::new(&config).unwrap();
         assert_eq!(
             router.resolve("WWW.example.com:443"),
-            Some(Route::Redirect("example.com"))
+            Some(Route::Redirect(&config.sites[0]))
         );
         assert_eq!(router.resolve("www.example.org"), None);
         assert_eq!(router.resolve("www.shop.example.com"), None);

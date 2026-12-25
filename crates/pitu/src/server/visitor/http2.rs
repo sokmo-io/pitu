@@ -58,7 +58,8 @@ impl Gateway {
         };
         let connection = Connection::new(stream, limits, Instant::now(), application);
         let connection = connection.dated(dates::now).limited(quiet_time);
-        let connection = connection.refusing(Reply::is_refusal);
+        // A request has its place until its answer left, not only until Pitu read it.
+        let connection = connection.refusing(Reply::is_refusal).keeping(Reply::read);
         let mut connection = connection.telling(Reply::tell_room).leaving(S::left);
         let goodbye = connection.goodbye();
         let mut stop = pin!(async {

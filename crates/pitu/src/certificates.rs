@@ -584,7 +584,7 @@ fn divide(
     };
     let (names, others): (Vec<_>, Vec<_>) = site.names().partition(gets);
     let others = others.into_iter().map(str::to_ascii_lowercase).collect();
-    (names.into_iter().collect(), others)
+    (Names::new(&site.id(), names), others)
 }
 
 /// Whether a certificate is for a name.

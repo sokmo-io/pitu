@@ -63,6 +63,11 @@ pub fn decide<'a>(
         _ => {}
     }
     let route = router.route(&authority).ok_or(Refusal::UnknownHost)?;
+    let (Route::Proxy(site) | Route::Redirect(site)) = route;
+    // Since the handshake, a reload can have given the name to another site.
+    if peer.names.is_some_and(|names| !names.are_of(site)) {
+        return Err(Refusal::OtherCertificate);
+    }
     // Before every other rule, because the answer proves control of the name
     // and nothing else.
     if matches!(request.method, Method::GET | Method::HEAD) {
@@ -74,7 +79,7 @@ pub fn decide<'a>(
     let host = match route {
         Route::Proxy(_) => authority.host(),
         // In small letters, as in the certificates. Only a file with others pays for it.
-        Route::Redirect(primary) => &small(primary),
+        Route::Redirect(site) => &small(&site.host),
     };
     // A site without a certificate stays on HTTP, where the issuer can reach it.
     let secure = https
@@ -167,14 +172,19 @@ mod tests {
             .unwrap()
             .into_parts()
             .0;
-        // A certificate for some name of each site, and one of nobody.
-        let names = Names::from_iter([
+        // The certificate of the site covers names of the other one, and one of nobody.
+        let site = match router.resolve(host) {
+            Some(Route::Proxy(site) | Route::Redirect(site)) => site.id(),
+            None => "nobody".into(),
+        };
+        let all = [
             "example.com",
             "example.org",
             "www.example.com",
             "shop.example.com",
             "example.net",
-        ]);
+        ];
+        let names = Names::new(&site, all);
         let peer = Peer {
             address: Ipv4Addr::new(192, 0, 2, 1).into(),
             port: if secure { 443 } else { 80 },
@@ -375,6 +385,105 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_serves_the_site_of_its_certificate_also_after_a_reload() {
+        let other = Err(Refusal::OtherCertificate);
+        let challenges = Challenges::default();
+        let _wait = challenges.wait("moved", "token", "answer").unwrap();
+        // The connection began with a certificate of the site "one" for these names.
+        let names = Names::new("one", ["one", "moved", "old"]);
+        let peer = Peer {
+            address: Ipv4Addr::LOCALHOST.into(),
+            port: 443,
+            names: Some(&names),
+        };
+        for (what, sites, host, expected) in [
+            (
+                "nothing",
+                "host = 'one'\naliases = ['moved']\nport = 1\n",
+                "moved",
+                Ok(()),
+            ),
+            (
+                "letters",
+                "host = 'ONE'\naliases = ['Moved']\nport = 1\n",
+                "MOVED",
+                Ok(()),
+            ),
+            (
+                "the port",
+                "host = 'one'\naliases = ['moved']\nport = 2\n",
+                "moved",
+                Ok(()),
+            ),
+            (
+                "host",
+                "id = 'one'\nhost = 'moved'\nport = 1\n",
+                "moved",
+                Ok(()),
+            ),
+            (
+                "redirect",
+                "host = 'one'\nredirect_from = ['old']\nport = 1\n",
+                "old",
+                Ok(()),
+            ),
+            (
+                "an alias that redirects now",
+                "host = 'one'\nredirect_from = ['moved']\nport = 1\n",
+                "moved",
+                Ok(()),
+            ),
+            (
+                "the owner",
+                "host = 'one'\nport = 1\n[[sites]]\nhost = 'two'\naliases = ['moved']\nport = 2\n",
+                "moved",
+                other,
+            ),
+            (
+                "the owner of a redirect",
+                "host = 'one'\nport = 1\n[[sites]]\nhost = 'two'\nredirect_from = ['old']\nport = 2\n",
+                "old",
+                other,
+            ),
+            (
+                "the id",
+                "id = 'two'\nhost = 'one'\nport = 1\n",
+                "one",
+                other,
+            ),
+            // Another site is called as the first one was.
+            (
+                "host and id",
+                "id = 'two'\nhost = 'moved'\nport = 1\n",
+                "moved",
+                other,
+            ),
+            // The certificate never had it.
+            (
+                "a new name",
+                "host = 'one'\naliases = ['new']\nport = 1\n",
+                "new",
+                other,
+            ),
+            (
+                "the end of a name",
+                "host = 'one'\nport = 1\n",
+                "moved",
+                Err(Refusal::UnknownHost),
+            ),
+        ] {
+            let config = Config::parse(&format!("[[sites]]\n{sites}")).unwrap();
+            let router = Router::new(&config).unwrap();
+            for path in ["/", "/.well-known/acme-challenge/token"] {
+                let request = Request::get(path).header("host", host);
+                let mut request = request.body(()).unwrap().into_parts().0;
+                let decision = decide(&router, plain(&challenges), &mut request, &peer).map(drop);
+                assert_eq!(decision, expected, "{what}: {host}{path}");
+            }
+        }
+    }
+
+    #[test]
     fn a_body_may_be_as_large_as_the_limit_of_its_site() {
         let input = "[[sites]]\nhost = 'small'\nport = 1\nlimits = { body_mib = 1 }\n\
                      redirect_from = ['old']\n[[sites]]\nhost = 'large'\nport = 2\n";
@@ -429,7 +538,7 @@ mod tests {
         let config = Config::parse(include_str!("../../../examples/pitu.toml")).unwrap();
         let router = Router::new(&config).unwrap();
         // The certificate of the first site lacks one of its aliases.
-        let names = Names::from_iter(["example.com", "www.example.com"]);
+        let names = Names::new("example.com", ["example.com", "www.example.com"]);
         let challenges = Challenges::default();
         let other = Err(Refusal::OtherCertificate);
         for (version, target, host, secure, expected) in [

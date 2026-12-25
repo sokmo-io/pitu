@@ -501,6 +501,103 @@ fn requests_of_all_connections_share_one_cap() {
 }
 
 #[test]
+fn an_answer_keeps_its_place_until_the_visitor_took_it() {
+    let app = App::start(|wire, head| {
+        let size = head.split(' ').nth(1).unwrap()[1..].parse().unwrap();
+        let start = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n");
+        wire.send([start.into_bytes(), vec![b'a'; size]].concat());
+        true
+    });
+    let config = format!("[server]\nmax_connections = 2\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("places", &config);
+    // Pitu has all of the small ones long before the visitor takes them.
+    for path in ["/2", "/2000", "/16000", "/60000"] {
+        for end in ["is taken", "is reset", "loses its connection"] {
+            let what = format!("{path} {end}");
+            // The visitor allows one byte of each answer.
+            let mut http2 = Http2::with_settings(&client, &proxy, &[(4, 1)]);
+            http2.settle();
+            http2.allow(0, 1 << 20);
+            let open = [(); 2].map(|()| {
+                let stream = http2.get(&fields("GET", path));
+                assert_eq!(http2.first_status(stream), Some(200), "{what}");
+                stream
+            });
+            // Enough for Pitu to read all that it wants.
+            sleep(SECOND / 5);
+            assert_eq!(proxy.load.requests.count(), 2, "{what}");
+            let refused = http2.get(&fields("GET", path));
+            assert_eq!(http2.first_status(refused), Some(503), "{what}");
+            http2.allow(refused, 1_000);
+            assert!(http2.answer(refused).ended, "{what}");
+            let size = path[1..].parse().unwrap();
+            match end {
+                "is taken" => {
+                    for stream in open {
+                        http2.allow(stream, 1 << 20);
+                        let answer = http2.answer(stream);
+                        assert_eq!((answer.body.len(), answer.ended), (size, true), "{what}");
+                    }
+                }
+                "is reset" => {
+                    for stream in open {
+                        http2.send(RESET, 0, stream, CANCEL.to_be_bytes());
+                    }
+                }
+                _ => {
+                    drop(http2);
+                    eventually(&what, || proxy.load.requests.count() == 0);
+                    continue;
+                }
+            }
+            eventually(&what, || proxy.load.requests.count() == 0);
+            // The connection goes on, and both places are free again.
+            for _ in 0..2 {
+                let stream = http2.get(&fields("GET", path));
+                assert_eq!(http2.first_status(stream), Some(200), "after {what}");
+            }
+            // The next round needs both places.
+            drop(http2);
+            eventually(&what, || proxy.load.requests.count() == 0);
+        }
+    }
+    proxy.assert_settles(2);
+}
+
+#[test]
+fn an_answer_that_waits_for_its_visitor_holds_no_connection_to_the_application() {
+    let app = App::echo("a small page");
+    let (proxy, client, _certificates) = serve("passed-on", &site(app.port, ""));
+    let mut http2 = Http2::with_settings(&client, &proxy, &[(4, 1)]);
+    for count in 1..=5 {
+        let stream = http2.get(&fields("GET", "/"));
+        assert_eq!(http2.first_status(stream), Some(200));
+        sleep(SECOND / 5);
+        assert_eq!(proxy.load.requests.count(), count);
+        assert_eq!(app.connections(), 1);
+    }
+    drop(http2);
+    proxy.assert_settles(1);
+}
+
+#[test]
+fn requests_one_after_the_other_need_one_place() {
+    let app = App::echo("");
+    let config = format!("[server]\nmax_connections = 1\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("one-place", &config);
+    let mut http2 = Http2::open(&client, &proxy);
+    for _ in 0..200 {
+        assert_eq!(http2.status(&fields("GET", "/")), Some(200));
+    }
+    drop(http2);
+    proxy.assert_settles(1);
+    let mut wire = client.connect(&proxy, "example.com").unwrap();
+    for _ in 0..200 {
+        assert_eq!(wire.ask("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n").0, 200);
+    }
+}
+
+#[test]
 fn heads_that_are_too_large_or_too_slow_are_refused() {
     let app = App::echo("");
     let config = format!(
