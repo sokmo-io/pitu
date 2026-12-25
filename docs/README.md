@@ -13,6 +13,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 
 | Page | What it covers |
 | --- | --- |
+| [Status and targets](status.md) | What works today, what Pitu must do before Sokmo recommends it, and a comparison with other servers |
 | [Roadmap](roadmap.md) | The phases, what is done, and the issue for each piece of work |
 | [Phase 1 plan](plans/phase-1.md) | The work before Pitu can do Caddy's job on a Sokmo server, slice by slice |
 | [Feature inventory](features.md) · plan | Every feature with its priority and phase |

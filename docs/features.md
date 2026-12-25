@@ -15,8 +15,8 @@ these Laravel defaults together. Pitu will provide them per site.
 
 ## Priorities and phases
 
-These are proposed features. The [roadmap](roadmap.md) links each to its issue. The [current status](../README.md#status)
-and [phases](../README.md#roadmap) describe what runs today and how
+These are proposed features. The [roadmap](roadmap.md) links each to its issue. The [current status](status.md#status)
+and [phases](roadmap.md) describe what runs today and how
 Sokmo will decide when to switch.
 
 - **Must** features land by phase 1 (parity). Phase 0 covers the first routing and validation work and tests HTTPS and release switches on two sites.

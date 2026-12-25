@@ -43,7 +43,7 @@ Pingora has run this kind of code in production at Cloudflare. Pitu's version st
 
 | Risk | Response |
 | --- | --- |
-| A mistake in Pitu's proxy code lets a request reach the wrong site or smuggles one past a check | Fuzz request parsing and routing in CI, as the [targets](../../README.md#performance-against-nginx-and-caddy) already require. Test malformed and hostile requests before phase 1 ends. |
+| A mistake in Pitu's proxy code lets a request reach the wrong site or smuggles one past a check | Fuzz request parsing and routing in CI, as the [targets](../status.md#performance-against-nginx-and-caddy) already require. Test malformed and hostile requests before phase 1 ends. |
 | The proxy code takes much more work than expected | Compare the effort after WebSockets and retry rules are done, while little else depends on the engine. |
 | hyper is slower than Pingora on Linux | Did not happen. hyper was faster in every speed measurement on 22 December 2026. |
 | Pitu stays slower than nginx. The prototype reached 83% of nginx over HTTP/1.1 and 78% over HTTP/2. The target is 90%. | Profile and tune the data path ([issue 9](https://github.com/sokmo-io/pitu/issues/9)). Pingora would not help: it reached 50% and 54%. |
