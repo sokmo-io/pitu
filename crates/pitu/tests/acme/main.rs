@@ -1799,6 +1799,52 @@ fn many_sites_share_one_account_and_a_new_site_needs_only_a_reload() {
     }
 }
 
+/// caddyserver/certmagic 420.
+#[test]
+fn many_sites_without_an_email_address_share_one_account() {
+    let setup = Setup::with_sites("many-no-email", 6);
+    setup.set_line("email", "");
+    setup.reload();
+    let _manager = setup.start();
+    setup.wait_for_certificates(6);
+    assert_eq!(setup.authority.count("/account"), 1);
+    assert_eq!(contact(&setup), [""; 0]);
+}
+
+/// caddyserver/caddy 6732 has a similar fault.
+#[test]
+fn a_window_that_ends_before_it_begins_changes_nothing() {
+    let setup = Setup::new("backwards");
+    let now = setup.clock.now();
+    let set = |window| setup.authority.state.lock().unwrap().window = Some(window);
+    set((now + 3 * DAY, now + 3 * DAY + 600));
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    let renew_at = || setup.status_of("shop")["renew_at"].as_u64().unwrap();
+    eventually("the window is known", || {
+        (now + 3 * DAY..=now + 3 * DAY + 600).contains(&renew_at())
+    });
+    let renewal = || history(&setup.storage)["renewal"].clone();
+    eventually("the window is saved", || renewal()["window"].is_array());
+    let (before, planned) = (renewal(), renew_at());
+    for window in [(now + DAY, now + 60), (now + 60, now + 60)] {
+        set(window);
+        setup.forward(7 * HOUR);
+        // Pitu saves the time of its next question when it is through with the answer.
+        let asked_at = setup.clock.now();
+        eventually("the answer is read", || {
+            renewal()["check_at"].as_u64() > Some(asked_at)
+        });
+        let after = renewal();
+        for part in ["id", "at", "window"] {
+            assert_eq!(after[part], before[part], "{window:?}");
+        }
+        assert_eq!(renew_at(), planned, "{window:?}");
+        assert_eq!(setup.status_of("shop")["failures"], 0, "{window:?}");
+    }
+    assert_eq!(setup.authority.count("/order"), 1);
+}
+
 #[test]
 fn certificates_of_the_operator_come_first() {
     let setup = Setup::new("operator");

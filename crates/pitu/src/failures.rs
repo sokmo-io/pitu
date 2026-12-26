@@ -1036,15 +1036,25 @@ mod tests {
     #[tokio::test]
     async fn messages_keep_their_order_and_wait_in_a_list_that_ends() {
         let (writer, allow, lines) = held();
-        for number in 0..2 * MOST_MESSAGES {
-            writer.failures().say(number.to_string());
+        let failures = writer.failures();
+        failures.say("0".to_owned());
+        // The writer waits for the disk with the first one. Otherwise it could take some of
+        // the others while they are added.
+        let start = Instant::now();
+        while !failures.state().messages.is_empty() {
+            assert!(start.elapsed() < SECOND * 20, "nobody takes the first one");
+            std::thread::yield_now();
         }
-        assert_eq!(writer.failures().state().messages.len(), MOST_MESSAGES);
+        for number in 1..=2 * MOST_MESSAGES {
+            failures.say(number.to_string());
+        }
+        assert_eq!(failures.state().messages.len(), MOST_MESSAGES);
         drop(allow);
         writer.finish().await;
-        let lines: Vec<_> = lines.try_iter().map(|line| line.parse().unwrap()).collect();
-        assert!(lines.len() >= MOST_MESSAGES, "{}", lines.len());
-        assert!(lines.is_sorted_by(|a: &usize, b| a < b), "{lines:?}");
+        // The end waits only a moment for a slow disk, and the writer goes on after that.
+        let written = std::iter::from_fn(|| lines.recv_timeout(SECOND * 20).ok());
+        let written: Vec<usize> = written.map(|line| line.parse().unwrap()).collect();
+        assert_eq!(written, Vec::from_iter(0..=MOST_MESSAGES));
     }
 
     /// The ledger has them in the order of the sites.

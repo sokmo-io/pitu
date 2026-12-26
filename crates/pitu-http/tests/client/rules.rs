@@ -7,6 +7,7 @@ use http_body_util::Full;
 use pitu_http::answer::Reason;
 use pitu_http::chunked::{MOST_EXTENSIONS, MOST_SIZE, MOST_TRAILER_BYTES, MOST_TRAILERS};
 use pitu_http::{Connection, Error, Refusal, Settings};
+use tokio::io::AsyncReadExt;
 
 use crate::against_hyper;
 use crate::invariants::{Outcome, Step, Wire, exchange, request, run, script};
@@ -618,6 +619,47 @@ fn bytes_pass_only_after_an_upgrade_that_was_asked_for() {
             Settings::default(),
             expected,
         );
+    }
+}
+
+/// nginx/nginx 1830. The head ends exactly where a read ends, and near that.
+#[test]
+fn an_upgrade_works_when_its_head_fills_a_read() {
+    const READ: usize = 256;
+    let settings = Settings {
+        part_bytes: READ,
+        ..Settings::default()
+    };
+    let start = "HTTP/1.1 101 X\r\nUpgrade: websocket\r\nX-Pad: ";
+    for length in [
+        READ - 1,
+        READ,
+        READ + 1,
+        2 * READ - 1,
+        2 * READ,
+        2 * READ + 1,
+    ] {
+        let pad = "a".repeat(length - start.len() - 4);
+        let head = format!("{start}{pad}\r\n\r\n").into_bytes();
+        // Alone, because the application can wait for the first message of the visitor, or
+        // together with a message of its own.
+        for more in ["", "late"] {
+            let answer = [&head[..], more.as_bytes()].concat();
+            let wire = Wire::new([Step::Hear(1), Step::Say(answer)], usize::MAX);
+            let request = request("GET", Some("websocket"), b"");
+            let mut exchange = Connection::new(wire).send(request, settings).unwrap();
+            let status = run(async { exchange.head().await.unwrap().status() });
+            assert_eq!(status.map(|status| status.as_u16()), Some(101), "{length}");
+            let (mut wire, first) = exchange.into_tunnel().unwrap();
+            let mut bytes = first.to_vec();
+            let read = run(async {
+                while bytes.len() < more.len() {
+                    assert_ne!(wire.read_buf(&mut bytes).await.unwrap(), 0);
+                }
+            });
+            assert!(read.is_some(), "{length}");
+            assert_eq!(bytes, more.as_bytes(), "{length}");
+        }
     }
 }
 
