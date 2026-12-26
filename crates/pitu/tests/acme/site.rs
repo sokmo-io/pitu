@@ -135,6 +135,13 @@ impl Setup {
         text.clone_into(&mut self.text.borrow_mut());
     }
 
+    /// Remove a line of the first table, or put another one in its place, for the next reload.
+    pub fn set_line(&self, name: &str, line: &str) {
+        let text = self.text.borrow().clone();
+        let old = text.lines().find(|line| line.starts_with(name)).unwrap();
+        self.set_config(&text.replacen(old, line, 1));
+    }
+
     /// Add a name to the first site, for the next reload.
     pub fn add_name(&self, name: &str) {
         let text = self.text.borrow().clone();

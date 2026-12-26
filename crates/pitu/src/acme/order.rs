@@ -366,9 +366,12 @@ impl Job {
         let account = self.account(&mut client).await?;
         // Pitu can have stopped between two orders of the same attempt.
         let so_far = self.state.so_far.take();
-        self.state.so_far = so_far.filter(|so_far| so_far.directory == self.acme.directory);
+        let profile = self.acme.profile.clone().unwrap_or_default();
+        self.state.so_far = so_far
+            .filter(|so_far| so_far.directory == self.acme.directory && so_far.profile == profile);
         let mut so_far = self.state.so_far.clone().unwrap_or_else(|| Refused {
             directory: self.acme.directory.clone(),
+            profile,
             ..Refused::default()
         });
         let mut names = self.state.wanted.clone();
@@ -422,23 +425,29 @@ impl Job {
         let mut account = Account::new(&saved.key()?, saved.url.clone())?;
         let email = self.acme.email.as_deref();
         if account.url.is_none() {
-            let url = client.register(&account, email).await?;
-            saved.url = Some(url.clone());
-            account.url = Some(url);
-        } else if saved.email.as_deref() != email {
-            // Only messages depend on it, so certificates do not wait for it.
-            if let Err(failure) = client.change_email(&account, email).await {
-                self.report(&format!(
+            let (url, was_there) = client.register(&account, email).await?;
+            account.url = Some(url.clone());
+            saved.url = Some(url);
+            saved.email = email.map(str::to_owned);
+            // Pitu can have stopped before it saved an account with an earlier address.
+            saved.is_email_open = was_there;
+            self.store.save_account(&saved)?;
+        }
+        if saved.is_email_open || saved.email.as_deref() != email {
+            // Only messages depend on it, so certificates do not wait for it. What the
+            // issuer does not take is sent again with the next attempt.
+            match client.change_email(&account, email).await {
+                Ok(()) => {
+                    saved.email = email.map(str::to_owned);
+                    saved.is_email_open = false;
+                    self.store.save_account(&saved)?;
+                }
+                Err(failure) => self.report(&format!(
                     "the account keeps its email address: {}",
                     failure.why
-                ));
-                return Ok(account);
+                )),
             }
-        } else {
-            return Ok(account);
         }
-        saved.email = email.map(str::to_owned);
-        self.store.save_account(&saved)?;
         Ok(account)
     }
 
@@ -459,7 +468,10 @@ impl Job {
     ) -> Result<Life, Failure> {
         let directory = &self.acme.directory;
         let open = self.state.order.take();
-        let open = open.filter(|open| open.names == names && open.directory == *directory);
+        let profile = self.acme.profile.as_deref();
+        let open = open.filter(|open| {
+            open.names == names && open.directory == *directory && open.has_profile(profile)
+        });
         if let Some(open) = open {
             match self.complete(client, account, open).await {
                 // It ended while Pitu was away, perhaps because nobody was
@@ -469,8 +481,11 @@ impl Job {
             }
         }
         let key = new_key().map_err(|_| Failure::new("A key could not be made"))?;
+        // An order that Pitu cannot save would be made again after each restart. This also
+        // removes the one before it.
+        self.store.save_state(&self.id, &self.state)?;
         let url = self.new_order(client, account, names).await?;
-        let open = Open::new(url, self.acme.directory.clone(), names.to_vec(), &key);
+        let open = Open::new(url, &self.acme, names.to_vec(), &key);
         self.complete(client, account, open).await
     }
 
@@ -690,7 +705,7 @@ mod tests {
             let key = PrivatePkcs8KeyDer::from_pem_slice(key.as_bytes()).unwrap();
             let open = Open::new(
                 String::new(),
-                ISSUER.into(),
+                &Acme::default(),
                 Vec::new(),
                 key.secret_pkcs8_der(),
             );

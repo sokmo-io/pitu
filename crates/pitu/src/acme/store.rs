@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::Failure;
 use super::encoding::{base64url, new_key, pem};
 use crate::certificates::{self, MOST_BYTES, MOST_EARLIER_BYTES};
-use crate::config::Site;
+use crate::config::{Acme, Site};
 
 const ACCOUNTS: &str = "accounts";
 const SITES: &str = "sites";
@@ -52,6 +52,10 @@ pub(super) struct Store(PathBuf);
 pub(super) struct SavedAccount {
     pub directory: String,
     pub email: Option<String>,
+    /// The issuer can still have another address, because the account was there before Pitu
+    /// saved it.
+    #[serde(default)]
+    pub is_email_open: bool,
     /// PKCS #8 in PEM.
     key: String,
     /// Absent until the issuer confirmed the account.
@@ -95,6 +99,8 @@ pub(super) struct State {
 #[serde(default)]
 pub(super) struct Refused {
     pub directory: String,
+    /// The kind of certificate, empty for the usual one. Each can have its own rules.
+    pub profile: String,
     pub names: Vec<String>,
     /// One reason for each order that failed.
     pub why: Vec<String>,
@@ -117,18 +123,29 @@ pub(super) struct Open {
     pub url: String,
     pub directory: String,
     pub names: Vec<String>,
+    /// The kind of certificate, empty for the usual one. Absent in a file from before Pitu
+    /// saved it.
+    #[serde(default)]
+    profile: Option<String>,
     /// The key for the certificate, PKCS #8 in PEM.
     key: String,
 }
 
 impl Open {
-    pub(super) fn new(url: String, directory: String, names: Vec<String>, key: &[u8]) -> Self {
+    pub(super) fn new(url: String, acme: &Acme, names: Vec<String>, key: &[u8]) -> Self {
         Self {
             url,
-            directory,
+            directory: acme.directory.clone(),
             names,
+            profile: Some(acme.profile.clone().unwrap_or_default()),
             key: pem(KEY, key),
         }
+    }
+
+    /// Whether the certificate will have this profile, as far as anybody knows.
+    pub(super) fn has_profile(&self, profile: Option<&str>) -> bool {
+        let own = self.profile.as_deref();
+        own.is_none_or(|own| own == profile.unwrap_or_default())
     }
 
     pub(super) fn key(&self) -> Result<Vec<u8>, Failure> {
@@ -203,6 +220,7 @@ impl Store {
                 let account = SavedAccount {
                     directory: directory.to_owned(),
                     email: None,
+                    is_email_open: false,
                     key: pem(KEY, &key),
                     url: None,
                 };
