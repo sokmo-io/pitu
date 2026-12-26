@@ -200,7 +200,7 @@ With this table Pitu gets a certificate for every site and renews it. **By addin
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `email` | None | Where the issuer may write to you about the account |
-| `directory` | `https://acme-v02.api.letsencrypt.org/directory` | The address of the issuer. It must start with `https://`. |
+| `directory` | `https://acme-v02.api.letsencrypt.org/directory` | The address of the issuer. It must start with `https://`. If it is a public address, all others that the issuer names must be public too. |
 | `profile` | None | The kind of certificate, if the issuer offers more than one. `shortlived` at Let's Encrypt is valid for about six days. |
 | `storage` | `/var/lib/pitu/acme` | Folder for the account, the certificates and the state of each site. An absolute path. |
 | `directory_ca` | None | For a test server only: a PEM file with the authority that signed the certificate of the `directory`. The authorities of the system do not count then. An absolute path. |
@@ -208,6 +208,8 @@ With this table Pitu gets a certificate for every site and renews it. **By addin
 To try it, use `https://acme-staging-v02.api.letsencrypt.org/directory`. Its limits are much higher, but browsers do not trust its certificates.
 
 **What it needs.** The issuer checks each name with a request to port 80 (HTTP-01). So every name must lead to this server, and port 80 must be open. Pitu must serve both HTTP and HTTPS. `host`, `aliases` and `redirect_from` share one certificate. A name without a dot, such as `localhost`, is left out.
+
+**An issuer of your own.** `directory` can also lead to an address inside your network. Such an issuer can name other addresses there. One at a public address cannot: then Pitu connects to no address of this server or of a private network, and the line about the failure says so. If your own issuer has its directory at a public address and the rest inside your network, set `directory` to an address inside too.
 
 **When Pitu renews.**
 

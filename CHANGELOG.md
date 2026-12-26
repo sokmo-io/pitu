@@ -107,6 +107,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - With `visitor_engine = "pitu-http"`, the work for the headers of one request over HTTP/2 has a limit.
 - With `visitor_engine = "pitu-http"`, `100 Continue` is left out over HTTP/2 when the answer is there already.
 - With `visitor_engine = "hyper"`, an HTTP/2 connection that Pitu ends without waiting for its open requests always closes within 5 seconds.
+- An issuer with its `directory` at a public address can no longer send Pitu to an address of this server or of a private network. An issuer inside your own network [works as before](docs/configuration.md#automatic-certificates).
 - When the clock of the server was ahead and goes back, the next attempt to get a certificate waits for 30 hours at most.
 - When Pitu has no room for another connection to an application, it closes one that nobody uses first.
 - With `visitor_engine = "pitu-http"`, an HTTP/2 request with a scheme other than `http` or `https` never reaches the application, also when only `Host` names the host. With hyper it still does, because the h2 library does not pass the scheme on ([#152](https://github.com/sokmo-io/pitu/issues/152)).

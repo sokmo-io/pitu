@@ -322,8 +322,10 @@ lookup and without a lock.
   challenge path goes the normal way.
 - **The way to the issuer.** Only `https`, with the authorities of the system. A request
   ends after 30 seconds and an answer after 256 KiB. Redirects are not followed, and an
-  issuer cannot send Pitu to plain HTTP. A new certificate must fit its key and names
-  before Pitu uses it.
+  issuer cannot send Pitu to plain HTTP. If its directory came from a public address, it
+  cannot send Pitu to one inside a network either. Pitu looks at the address that it
+  connects to, not at the name. A new certificate must fit its key and names before Pitu
+  uses it.
 - **Limits of the issuer.** Pauses [grow](configuration.md#automatic-certificates) and have
   a random part. Two certificates for the same names are at least a sixth of their
   lifetime apart, at most six hours, whatever the clock or the issuer says. The clock can
