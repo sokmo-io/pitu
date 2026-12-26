@@ -419,6 +419,10 @@ less than 15%. This is how often a random spread reaches it, by calculation:
 | 8 | 27% | 4% | less than 1% |
 | 200 | 77% | 16% | less than 1% |
 
+Pitu asks for room for 4,096 new connections that wait for that thread, on each
+address. The system can allow fewer. When the room is full, a new visitor waits
+longer or gets no connection.
+
 With one thread that counts, new connections differ by at most one between cores.
 Other reasons for this choice:
 
