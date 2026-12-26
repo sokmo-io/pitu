@@ -693,11 +693,12 @@ fn a_connection_without_an_open_request_is_closed() {
     });
     let config = format!("[server]\nidle_seconds = 1\n{}", site(app.port, ""));
     let (proxy, client, _certificates) = serve("unused", &config);
+    // Before the time of Pitu begins, so that a pause of the machine only makes it longer.
+    let start = Instant::now();
     let mut unused = Http2::open(&client, &proxy);
     let mut busy = Http2::open(&client, &proxy);
     let stream = busy.get(&fields("GET", "/"));
     // Frames without a request do not count as use.
-    let start = Instant::now();
     while unused.leaving.is_none() {
         assert!(start.elapsed() < SECOND * 15, "still open");
         unused.send(PING, 0, 0, [0; 8]);
@@ -710,9 +711,9 @@ fn a_connection_without_an_open_request_is_closed() {
     assert_eq!(unused.leaving, Some(0));
     // An open request keeps its connection, however long it takes.
     assert_eq!(proxy.load.connections.count(), 1);
+    let start = Instant::now();
     release.send(()).unwrap();
     assert_eq!(busy.answer(stream).status, Some(200));
-    let start = Instant::now();
     busy.read_to_end();
     assert!((SECOND / 2..SECOND * 10).contains(&start.elapsed()));
     proxy.assert_settles(2);
@@ -1542,6 +1543,11 @@ fn an_upload_that_was_held_up_is_the_fault_of_the_application() {
 }
 
 /// Also with the smallest limit, and when the window opens again shortly before the end.
+///
+/// A visitor counts as held up after more than a second of it, or after more than half of a
+/// shorter time. So the window stays closed for all of the short limit and for much more than a
+/// second of the long one, and a pause of a busy machine changes nothing. The table in
+/// `watch.rs` has the times between.
 #[test]
 fn an_upload_that_was_held_up_most_of_the_time_is_not_too_slow() {
     // Uploads that wait for an application stay in Pitu, so nothing opens the window.
@@ -1550,23 +1556,28 @@ fn an_upload_that_was_held_up_most_of_the_time_is_not_too_slow() {
         false
     });
     let waits = site(free_port(), "restart_wait_seconds = 60");
-    let (proxy, client, certificates) = serve("held-up-briefly", &waits);
-    let mut uploads = Uploads::start(&proxy, &client, Use::All);
-    uploads.use_up();
-    eventually("all of them wait", || proxy.load.waiting.count() == 90);
-    // The others keep the application and the limits that they began with.
-    let next = certificates.path().join("next.toml");
-    write_config(&next, &site(app.port, "stream_idle_seconds = 1"));
-    proxy.live.reload(&next).unwrap();
-    let start = Instant::now();
-    let held = uploads.http2.start(&fields("POST", "/"));
-    sleep(SECOND * 7 / 10);
-    for stream in &uploads.streams {
-        uploads.http2.send(RESET, 0, *stream, 8_u32.to_be_bytes());
+    for (limit, opens) in [(1, false), (4, true)] {
+        let (proxy, client, certificates) = serve("held-up-briefly", &waits);
+        let mut uploads = Uploads::start(&proxy, &client, Use::All);
+        uploads.use_up();
+        eventually("all of them wait", || proxy.load.waiting.count() == 90);
+        // The others keep the application and the limits that they began with.
+        let next = certificates.path().join("next.toml");
+        let limits = format!("stream_idle_seconds = {limit}");
+        write_config(&next, &site(app.port, &limits));
+        proxy.live.reload(&next).unwrap();
+        let start = Instant::now();
+        let held = uploads.http2.start(&fields("POST", "/"));
+        if opens {
+            sleep(SECOND * 3);
+            for stream in &uploads.streams {
+                uploads.http2.send(RESET, 0, *stream, 8_u32.to_be_bytes());
+            }
+        }
+        uploads.http2.wire = uploads.http2.wire.patient(PATIENCE);
+        assert_eq!(uploads.http2.answer(held).status, Some(504), "{limit} s");
+        assert!(start.elapsed() > SECOND * limit * 9 / 10);
     }
-    uploads.http2.wire = uploads.http2.wire.patient(PATIENCE);
-    assert_eq!(uploads.http2.answer(held).status, Some(504));
-    assert!(start.elapsed() > SECOND * 9 / 10);
 }
 
 /// Give a running server another value for one key of its table.
