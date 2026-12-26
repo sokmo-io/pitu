@@ -158,8 +158,11 @@ impl Drop for Disk {
         state.is_over = true;
         let left = std::mem::take(&mut state.jobs);
         drop(state);
-        drop(left);
         self.shared.news.notify_all();
+        if !left.is_empty() {
+            // It can hold open files, and closing one can take as long as the disk does.
+            let _ = thread::Builder::new().spawn(move || drop(left));
+        }
     }
 }
 
@@ -170,6 +173,14 @@ pub struct Work<T> {
     result: oneshot::Receiver<T>,
     /// Where it waits, until there is a result.
     job: Option<(Arc<Shared>, u64)>,
+}
+
+impl<T> Work<T> {
+    /// Let the thread come to it without anybody who waits. It is not done then, but what it
+    /// holds is given back there and not here.
+    pub fn leave(mut self) {
+        self.job = None;
+    }
 }
 
 impl<T> Future for Work<T> {
@@ -249,6 +260,46 @@ mod tests {
         // The thread is still busy with something else.
         assert_eq!(Arc::strong_count(&file), 1);
         assert_eq!(disk.shared.state().jobs.len(), 0);
+        drop(held);
+    }
+
+    #[test]
+    fn what_is_left_behind_is_given_back_on_the_thread() {
+        struct Tells(mpsc::Sender<Option<String>>);
+        impl Drop for Tells {
+            fn drop(&mut self) {
+                let _ = self.0.send(thread::current().name().map(str::to_owned));
+            }
+        }
+        let disk = Disk::new(1);
+        let (tells, told) = mpsc::channel();
+        let tells = Tells(tells);
+        disk.go_on(move || drop(tells)).unwrap().leave();
+        assert_eq!(told.recv().unwrap(), Some("disk".into()));
+    }
+
+    /// It can be an open file, and closing it can take as long as the disk does.
+    #[test]
+    fn the_end_leaves_what_waits_to_another_thread() {
+        struct Tells(mpsc::Sender<thread::ThreadId>);
+        impl Drop for Tells {
+            fn drop(&mut self) {
+                let _ = self.0.send(thread::current().id());
+            }
+        }
+        let disk = Disk::new(1);
+        let (_open, gate) = mpsc::channel::<()>();
+        let (began, begins) = mpsc::channel();
+        let held = disk.begin(move || {
+            began.send(()).unwrap();
+            gate.recv()
+        });
+        begins.recv().unwrap();
+        let (tells, told) = mpsc::channel();
+        let tells = Tells(tells);
+        disk.go_on(move || drop(tells)).unwrap().leave();
+        drop(disk);
+        assert_ne!(told.recv().unwrap(), thread::current().id());
         drop(held);
     }
 

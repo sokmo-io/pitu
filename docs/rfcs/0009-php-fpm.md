@@ -36,10 +36,10 @@ PHP-FPM keeps a connection open if the web server asks for it. Then the process 
 | Rule | Why |
 | --- | --- |
 | Connect only when there is something to send, and send the head and the first part of the body at once | A connection that says nothing holds a process for five seconds. |
-| Collect a body of up to 64 KiB first, or refuse it with 503 when there is no room | A form that arrives slowly would hold a process for all of that time, and PHP would run one that breaks off without the rest of it. |
+| Collect the whole body first, up to 64 KiB in memory and a larger one [in a file](#uploads) | A form that arrives slowly would hold a process for all of that time, and PHP would run one that breaks off without the rest of it. |
 | Close the sending side after the last byte of the request | At the end, PHP waits until the web server has closed. With this it goes on at once, also with work after the answer. |
 | Read ahead for a slow visitor, up to 512 KiB for a request | PHP is done as soon as Pitu has the answer. A larger answer holds its process until less than that is left. |
-| Hold at most about 32 MiB of bodies and of answers read ahead for the whole server, and read no answer ahead above 24 MiB | An answer can wait at PHP, and a form cannot. So slow readers do not take the room of the forms, however many there are. |
+| Hold at most about 32 MiB of bodies and of answers read ahead for the whole server, and read no answer ahead above 24 MiB. Without room, a small body gets a 503 and a large one goes to its file sooner | An answer can wait at PHP, and a form cannot. So slow readers do not take the room of the forms, however many there are. |
 | Take the first part of a body above that limit too | A form in one piece needs PHP only for a moment. Without this, some hundred slow forms would refuse the forms of everybody. It is at most 64 KiB for each open request, so with the default of 10,000 for `max_connections` never more than 625 MiB, and that only if PHP takes none of them. |
 | Give a part of an answer to a visitor who asks for one, whatever the limits say | Otherwise nothing would go on. It has a count of its own until it has left, as has what PHP sends together with the head. That is at most about 64 KiB for each open request, or some more with hyper. The more of it there is, the less is read ahead, and it never takes the room of the forms. |
 
@@ -75,15 +75,31 @@ The first attempt goes to the release where the request began, also when a reloa
 
 ## Uploads
 
-**In this step, a body of more than 64 KiB streams to PHP while it arrives.** That has two faults, and a file on the disk will repair both in the next step:
+**PHP hears of a request when all of its body is there** and the visitor has ended the request. Over HTTP/2 these are two steps, and one byte more would make the request [malformed](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1). Up to 64 KiB wait in memory, and a larger body goes into a file on the disk. So a slow upload holds no process, a broken one never starts the script, and Pitu knows the length of each body before PHP asks for it. A body without a `Content-Length` needs no 411.
 
-- **It holds a process for as long as it takes.**
-- **If the visitor breaks off, PHP runs the script all the same,** with a part of the body or none, and no error. Pitu closes the connection without the empty record that ends a body, but PHP does not tell the two apart. The guide says how a script can: the body is shorter than `CONTENT_LENGTH`.
+| Question | Answer |
+| --- | --- |
+| Where? | In `/var/lib/pitu/uploads`, next to the certificates. `--uploads <folder>` names another one, as `--certificates` does, for a server with a second disk. It is no setting of a site. |
+| Who can read it? | Only the user of Pitu. Pitu makes the folder with mode 0700 and each file with 0600. It refuses a folder that belongs to somebody else or that others can open, so also `/tmp`. It keeps the folder open and makes each file below it, so nobody can put another folder in its place later. |
+| What is in a name? | The number of the process and a counter. Nothing of the visitor, the address or the name of an uploaded file. |
+| What stays after a kill or a power cut? | **A file has a name only for the moment between two calls of the system.** After that the system frees it as soon as Pitu closes it or ends, however that happens. A power cut can bring the name back, because the disk may have written only the first of the two steps. So Pitu removes files with such names when it starts and at a reload. Nothing else in the folder is touched. |
+| How much together? | At most half of the space that is free without the uploads, and **about 1 GiB always stays free**. Up to four parts of 64 KiB can be written at the same moment, and each looks at the space before the others are on the disk. |
+| How much for one visitor? | Half of that, so a quarter of the free space, over all sites. |
+| When is it counted? | With each part that is written, so a visitor who only announces much takes no room from anybody. A body that announces more than there is room for is refused before the rest of it is read. |
+| What does the visitor see without room? | A 503 at once, and the log says whether the disk or this visitor was the reason. Bodies up to 64 KiB, pages and files go on, because they need no room there. |
+| And if the disk fails or hangs? | A 503 too, after 30 seconds for one part at the latest, or `stream_idle_seconds` if that is less. Uploads have threads of their own, so they hold up nobody who loads a file. A start and a reload wait 5 seconds for the folder and then go on without it. |
 
-**A larger body without a length gets a 411 in this step.** PHP reads only as many bytes as `CONTENT_LENGTH` says, and would see an empty form. When the body goes through a file, Pitu knows its length, and the 411 goes away again. So nothing else may depend on it.
+**There is no setting for these numbers.** A fixed size would be too small for one server and would fill the disk of another. What is free is known at each moment.
+
+**`body_mib` is still the limit for one request,** and now nothing of a larger body reaches PHP, with or without a length. A site that allows 10 GiB also needs four times as much free space for it. PHP writes the files of a form to a folder of its own while it reads them, so for a moment they are on the disk twice.
+
+**A slow visitor** has to send 500 bytes per second, as everywhere. Such an upload costs an open file and its bytes on the disk, and no process. So a server with a PHP site needs three open files for each connection and not two. Many visitors together can still use up the half for uploads. Then larger bodies get a 503 until some of them end, and everything else works.
+
+**A reload** changes nothing for a body that is on its way: it keeps the `body_mib` and the release with which it began. Then the rules of [Sent once](#sent-once) hold. **A stop** gives it the 30 seconds that every open request has. After that the visitor's connection closes, and PHP hears nothing of it.
+
+**One case is left in which PHP sees a part:** the disk cannot read back what it took, or not in time, while PHP already reads. Pitu then closes the connection without the empty record that ends a body. The visitor gets a 503, or an answer that breaks off if PHP had begun one. PHP does not tell the two apart, so a script that must be sure compares the length with `CONTENT_LENGTH`.
 
 ## Next
 
-- **Large uploads through a file**: in a folder of Pitu's own that nobody else can read, with a limit for the whole server, a clear answer when the disk is full, and nothing left behind after a crash. Sokmo offers Pitu for PHP sites only after this.
 - **`processes`**, the size of the pool: a short queue in order, `/up` first, and a 503 with `Retry-After` that names the reason in the log.
 - **A second kind of site** for applications with many PHP files.

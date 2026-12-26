@@ -89,6 +89,12 @@ pub enum Reason {
     NoProgram,
     /// The bodies and answers of slow visitors take all the memory that they may have.
     NoRoom,
+    /// The disk has no space for another large body, or less than has to stay free.
+    DiskFull,
+    /// The large bodies of one visitor take as much of the disk as they may.
+    DiskOfVisitor,
+    /// The disk did not take a large body or give it back, or not in time.
+    NotSaved,
     /// There are as many connections or requests as the configuration allows.
     Full,
     /// One address has as many connections as the configuration allows.
@@ -114,7 +120,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 33] = [
         Self::NotListening,
         Self::NotAccepted,
         Self::Unreachable,
@@ -135,6 +141,9 @@ impl Reason {
         Self::SocketRefused,
         Self::NoProgram,
         Self::NoRoom,
+        Self::DiskFull,
+        Self::DiskOfVisitor,
+        Self::NotSaved,
         Self::Full,
         Self::ManyConnections,
         Self::ManyRequests,
@@ -197,7 +206,11 @@ impl Reason {
             | Self::NotSent
             | Self::SocketRefused
             | Self::NoProgram => Some(StatusCode::BAD_GATEWAY),
-            Self::Busy | Self::NoRoom => Some(StatusCode::SERVICE_UNAVAILABLE),
+            Self::Busy
+            | Self::NoRoom
+            | Self::DiskFull
+            | Self::DiskOfVisitor
+            | Self::NotSaved => Some(StatusCode::SERVICE_UNAVAILABLE),
             Self::NotRead | Self::NoAnswer => Some(StatusCode::GATEWAY_TIMEOUT),
             Self::ManyRequests | Self::Dropped | Self::DroppedTogether => Some(StatusCode::TOO_MANY_REQUESTS),
             // The application answers instead of a file.
@@ -220,6 +233,7 @@ impl Reason {
     }
 
     /// `number` is the port of the application, 0 for PHP-FPM, or the limit that was reached.
+    #[expect(clippy::too_many_lines, reason = "one line of the log for each")]
     fn describe(self, number: u32, f: &mut Formatter<'_>) -> fmt::Result {
         let app = App(number);
         match self {
@@ -273,6 +287,18 @@ impl Reason {
             Self::NoRoom => f.write_str(
                 "slow visitors of PHP sites hold as much memory as they may, and there is no room \
                  for another body",
+            ),
+            Self::DiskFull => f.write_str(
+                "the disk has no room for a large body. All of them may take half of what is \
+                 free, one visitor a quarter, and about 1 GiB stays free",
+            ),
+            Self::DiskOfVisitor => f.write_str(
+                "one visitor has several large bodies on the disk, and all of them may take a \
+                 quarter of what is free",
+            ),
+            Self::NotSaved => f.write_str(
+                "Pitu could not keep a large body on the disk, or not in time. If a line of the \
+                 last start or reload names the folder for uploads, it says why",
             ),
             Self::Full => write!(
                 f,

@@ -19,6 +19,7 @@ use pitu::failures::Writer;
 use pitu::live::Live;
 use pitu::load::Load;
 use pitu::server::{Listeners, Server};
+use pitu::uploads::Store;
 use tokio::sync::oneshot;
 
 /// Whether requests reach the applications through `pitu-http` and not hyper. Each
@@ -387,6 +388,7 @@ pub struct Proxy {
     pub live: Arc<Live>,
     pub load: Arc<Load>,
     pub disk: Arc<Disk>,
+    pub uploads: Arc<Store>,
     log: Arc<Mutex<Vec<String>>>,
     stop: oneshot::Sender<()>,
     thread: thread::JoinHandle<usize>,
@@ -477,6 +479,8 @@ impl Proxy {
         server = server.reporting(writer.failures());
         let load = server.load();
         let disk = server.disk();
+        let uploads = Arc::new(Store::new(file("uploads")));
+        server = server.saving(Arc::clone(&uploads));
         let address = listeners[0].local_addr().unwrap();
         let https = secured.first().map(|first| first.local_addr().unwrap());
         let (stop, stopped) = oneshot::channel::<()>();
@@ -503,6 +507,7 @@ impl Proxy {
             live,
             load,
             disk,
+            uploads,
             log,
             stop,
             thread,
@@ -559,6 +564,7 @@ impl Proxy {
                 ("waiting", load.waiting.count(), 0),
                 ("files", load.files.count(), 0),
                 ("visitors", load.visitors.count(), 0),
+                ("bytes on the disk", self.uploads.used(), 0),
                 (
                     "connections to applications",
                     load.upstreams.count(),

@@ -1,7 +1,7 @@
 //! Requests to PHP-FPM. [RFC 0009] has the reasons.
 //!
 //! One process of PHP serves one connection at a time, and there are few of them. So Pitu
-//! connects when it has something to send, and takes the answer as fast as PHP writes it.
+//! connects when it has all of a request, and takes the answer as fast as PHP writes it.
 //! After the first byte of a request has left, nobody sends that request again.
 //!
 //! [RFC 0009]: https://github.com/sokmo-io/pitu/blob/main/docs/rfcs/0009-php-fpm.md
@@ -30,10 +30,11 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
 use tokio::time::Instant;
 
+use super::collecting::{Collected, Rest, for_disk};
 use super::exchange::{Socket, advance, why};
 use super::{
-    Answer, Arriving, Failure, Gateway, Owner, Transfer, Upload, Wait, overdue, rest, seconds,
-    settings,
+    Answer, Arriving, BoxError, Failure, Gateway, Owner, Transfer, Upload, Wait, overdue, rest,
+    seconds, settings,
 };
 use crate::client::Client;
 use crate::config::{Limits, Site};
@@ -46,12 +47,10 @@ use crate::live::Revision;
 use crate::load::Held;
 use crate::watch::{Alarm, Watch};
 
-/// PHP hears of a request when this much of its body is there, or all of it.
-const COLLECTED: usize = 64 * 1024;
 /// So much of an answer waits for one visitor.
 const AHEAD: usize = 512 * 1024;
 /// So much of all bodies and answers waits together.
-const TOGETHER: usize = 32 * 1024 * 1024;
+pub(super) const TOGETHER: usize = 32 * 1024 * 1024;
 /// Nothing is read ahead above this. An answer can wait at PHP, and a form cannot.
 const FOR_ANSWERS: usize = TOGETHER / 4 * 3;
 /// The most that is read from PHP at once.
@@ -59,7 +58,7 @@ const PART: usize = 64 * 1024;
 /// The only program that runs, from the public folder of the site.
 const PROGRAM: &str = "/index.php";
 
-type Exchange = pitu_http::fastcgi::Exchange<Socket<UnixStream>, Upload<Arriving>>;
+type Exchange = pitu_http::fastcgi::Exchange<Socket<UnixStream>, Rest>;
 
 /// The two ends of the connection of a visitor, as far as only PHP asks for them.
 #[derive(Debug, Clone, Copy)]
@@ -79,14 +78,6 @@ pub(super) struct Caller {
     pub(super) ends: Ends,
 }
 
-/// The body of a request before PHP hears of it.
-struct Collected {
-    ready: Bytes,
-    /// What has not arrived yet.
-    rest: Option<Upload<Arriving>>,
-    length: u64,
-}
-
 /// A part of a body that counts for exactly as long as it is in memory.
 struct Counted {
     bytes: Bytes,
@@ -99,7 +90,7 @@ impl AsRef<[u8]> for Counted {
     }
 }
 
-fn counted(bytes: Bytes, held: Held) -> Bytes {
+pub(super) fn counted(bytes: Bytes, held: Held) -> Bytes {
     Bytes::from_owner(Counted { bytes, _held: held })
 }
 
@@ -258,6 +249,8 @@ impl Gateway {
             self.log.wrote(owner, &exchange.take_said(is_last));
             let failure = match head? {
                 Ok(head) => return Ok((exchange, head)),
+                // Pitu reads the body from the disk.
+                Err(Error::Upload(_)) => Failure::Application(Reason::NotSaved),
                 Err(error) => transfer.broken(why(&error)),
             };
             // PHP-FPM took the connection and closed it before the first byte left, as a
@@ -276,83 +269,6 @@ impl Gateway {
                 return Err(failure);
             }
         }
-    }
-
-    /// Wait for all of a body, or for the first part of a long one. A form that arrives slowly
-    /// would hold a process for all of that time.
-    async fn collect(
-        &self,
-        mut body: Upload<Arriving>,
-        site: &Site,
-        watch: &Watch,
-    ) -> Result<Collected, Failure> {
-        let transfer = Arc::clone(&body.transfer);
-        let announced = body.size_hint().exact();
-        let waiting = &self.load.for_php;
-        let (mut ready, mut held) = (Bytes::new(), None::<Held>);
-        let ended = loop {
-            if body.is_end_stream() {
-                break true;
-            }
-            // One more look after the last byte tells the visitor's connection that this is it.
-            let is_all = announced == Some(length(&ready));
-            if ready.len() > COLLECTED && !is_all {
-                break false;
-            }
-            let is_full = !ready.is_empty() && !is_all && waiting.count() >= TOGETHER;
-            if is_full && announced.is_some_and(|length| length > COLLECTED as u64) {
-                break false;
-            }
-            // A slow visitor has a limit in the body. This one is for a visitor who may not send.
-            let frame = tokio::select! {
-                biased;
-                frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)) => frame,
-                // PHP would run a small one that breaks off after this, without the rest of it.
-                // hyper needs one turn to pass on what it has already.
-                () = tokio::task::yield_now(), if is_full => {
-                    return Err(Failure::Application(Reason::NoRoom));
-                }
-                failure = transfer.overdue(&site.limits, watch) => return Err(failure),
-            };
-            let part = match frame.transpose() {
-                Ok(Some(frame)) => frame.into_data().unwrap_or_default(),
-                Ok(None) => break true,
-                Err(_) => return Err(transfer.broken(Reason::NotSent)),
-            };
-            if ready.is_empty() {
-                ready = part;
-            } else if !part.is_empty() {
-                let mut both = ready
-                    .try_into_mut()
-                    .unwrap_or_else(|part| (&part[..]).into());
-                both.extend_from_slice(&part);
-                ready = both.freeze();
-            }
-            match &mut held {
-                Some(held) => held.set(ready.len()),
-                held => *held = Some(waiting.hold(ready.len())),
-            }
-            // Some engines know already that this was the last part, and others do not. The
-            // answer is the same.
-            if announced.is_none() && ready.len() > COLLECTED {
-                break false;
-            }
-        };
-        let length = match announced {
-            _ if ended => length(&ready),
-            Some(length) => length,
-            // PHP reads as much as the length says, and would see an empty form.
-            None => return Err(Failure::Refused(StatusCode::LENGTH_REQUIRED)),
-        };
-        let ready = match held {
-            Some(held) => counted(ready, held),
-            None => ready,
-        };
-        Ok(Collected {
-            ready,
-            rest: (!ended).then_some(body),
-            length,
-        })
     }
 
     /// What the next attempt of a request asks for, or why there is none. The first one belongs
@@ -420,14 +336,14 @@ impl Gateway {
 
 /// Send a request and wait for the head of its answer, as long as the limits allow.
 async fn head<S, B>(
-    exchange: &mut pitu_http::fastcgi::Exchange<S, Upload<B>>,
+    exchange: &mut pitu_http::fastcgi::Exchange<S, B>,
     transfer: &Transfer,
     limits: &Limits,
     watch: &Watch,
 ) -> Result<Result<Response<()>, Error>, Failure>
 where
     S: AsyncRead + AsyncWrite + Unpin,
-    B: Body<Data = Bytes> + Unpin,
+    B: Body<Data = Bytes, Error = BoxError> + Unpin,
 {
     let mut alarm = Alarm::default();
     poll_fn(|cx| {
@@ -437,7 +353,11 @@ where
         if let Poll::Ready(head) = head {
             return Poll::Ready(Ok(head));
         }
-        let (limit, failure) = overdue(exchange.stage(), limits);
+        let (limit, failure) = match overdue(exchange.stage(), limits) {
+            // The visitor sent everything, so it is the disk that gives nothing.
+            (_, Failure::Client(_)) => (for_disk(limits), Failure::Application(Reason::NotSaved)),
+            overdue => overdue,
+        };
         ready!(alarm.poll(cx, transfer.progress().since + limit));
         Poll::Ready(Err(transfer.blame(failure, watch)))
     })
@@ -511,7 +431,7 @@ fn params(asking: &Asking, folder: &Path) -> Result<Params, TooLong> {
     Ok(params)
 }
 
-fn length(bytes: &Bytes) -> u64 {
+pub(super) fn length(bytes: &Bytes) -> u64 {
     u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
@@ -525,6 +445,8 @@ struct State {
     bytes: usize,
     /// How the answer ended, after its last part.
     end: Option<Result<(), Error>>,
+    /// It ended because the disk did not give the body of the request back.
+    is_unsaved: bool,
     /// Nobody wants the rest.
     is_gone: bool,
     visitor: Option<Waker>,
@@ -613,9 +535,14 @@ pub(super) struct FromPhp {
 }
 
 impl FromPhp {
-    /// Whose answer this is.
-    pub(super) fn origin(&self) -> (&Gateway, &Owner) {
-        (&self.gateway, &self.owner)
+    /// The answer ends too early.
+    pub(super) fn note_cut_off(&self) {
+        let reason = if self.waiting.state().is_unsaved {
+            Reason::NotSaved
+        } else {
+            Reason::CutOff
+        };
+        self.gateway.log.failed(&self.owner, reason);
     }
 
     /// Hand over at most this many bytes at once.
@@ -726,7 +653,11 @@ impl Reading {
             poll_fn(|cx| {
                 let end = advance(&mut *self.exchange, &self.transfer, cx, Exchange::poll_end);
                 self.report(false);
-                if end.is_ready() {
+                if let Poll::Ready(end) = end {
+                    if matches!(end, Err(Error::Upload(_))) {
+                        // The visitor has the whole answer, and PHP a part of the body.
+                        self.gateway.log.failed(&self.owner, Reason::NotSaved);
+                    }
                     return Poll::Ready(());
                 }
                 if has_place && !self.exchange.is_uploading() {
@@ -813,7 +744,10 @@ impl Reading {
 
     fn end(&self, end: Result<(), Error>) -> bool {
         let is_whole = end.is_ok();
-        self.waiting.change(|state| state.end = Some(end));
+        self.waiting.change(|state| {
+            state.is_unsaved = matches!(end, Err(Error::Upload(_)));
+            state.end = Some(end);
+        });
         is_whole
     }
 
@@ -829,16 +763,16 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::sleep;
 
-    use super::super::Cut;
     use super::super::tests::{Trickle, upload};
     use super::*;
     use crate::config::Server;
 
     const SECOND: Duration = Duration::from_secs(1);
 
-    /// PHP can take all that is there at once, and then it is the turn of the visitor.
+    /// PHP can take all that is there at once, and then it is the turn of the disk. The visitor
+    /// sent everything long ago.
     #[tokio::test(start_paused = true)]
-    async fn a_visitor_has_the_whole_time_after_php_was_slow() {
+    async fn a_disk_has_the_whole_time_after_php_was_slow_and_its_own_fault() {
         let limits = Limits {
             stream_idle_seconds: 5,
             ..Limits::default()
@@ -870,7 +804,8 @@ mod tests {
             match head {
                 Ok(head) => assert!(head.status() == StatusCode::OK && rest < 9),
                 Err(failure) => {
-                    assert!(matches!(failure, Failure::Client(Cut::TooSlow)) && rest > 9);
+                    let is_of_disk = matches!(failure, Failure::Application(Reason::NotSaved));
+                    assert!(is_of_disk && rest > 9);
                 }
             }
         }

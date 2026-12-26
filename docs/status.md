@@ -14,7 +14,7 @@ What Pitu does today, what it has to do before Sokmo recommends it, and how that
 - Limits on size, time and connections, and requests that wait while an application restarts.
 - Trusted proxies for each site, such as a CDN, and limits for one visitor.
 - Files from the public folder and uploads, sent without the application. Not yet: files that are compressed already, and build files of earlier releases.
-- PHP sites through PHP-FPM, as a [first step](guides/php.md). Not yet: large uploads that hold no process, and a queue for more requests than processes.
+- PHP sites through PHP-FPM, as a [first step](guides/php.md). A slow upload holds no process, however large it is. Not yet: a queue in order for more requests than processes.
 
 Release switches, the rest of PHP-FPM and certificates over port 443 come next. HTTP/3 follows in phase 2 ([#24](https://github.com/sokmo-io/pitu/issues/24)). The [roadmap](roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
 

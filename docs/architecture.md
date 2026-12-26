@@ -656,6 +656,9 @@ weight as busy ones.
   Pitu and the site may have that right. Pitu uses a socket only if nobody but root and
   Pitu can change the way to it. It always runs `index.php` of the public
   folder, and no header can change a setting of PHP ([RFC 0009](rfcs/0009-php-fpm.md)).
+- **Uploads on the disk.** Large bodies for PHP are in files without a name, in a
+  folder that only Pitu can open. No name has anything of a visitor in it. All of
+  them together leave about 1 GiB of the disk [free](rfcs/0009-php-fpm.md#uploads).
 - **Rust code.** Every crate inherits `unsafe_code = "forbid"`. This covers
   Pitu's own code. Dependencies need separate review and advisory checks.
 

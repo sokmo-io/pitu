@@ -72,20 +72,10 @@ impl Gauge {
 
     /// Count this many more, unless that is more than `limit` together.
     pub fn try_hold(self: &Arc<Self>, number: usize, limit: usize) -> Option<Held> {
-        let mut count = self.count();
-        loop {
-            let next = count.checked_add(number).filter(|&next| next <= limit)?;
-            let (won, lost) = (Ordering::AcqRel, Ordering::Acquire);
-            match self.0.compare_exchange_weak(count, next, won, lost) {
-                Ok(_) => {
-                    return Some(Held {
-                        gauge: Arc::clone(self),
-                        number,
-                    });
-                }
-                Err(changed) => count = changed,
-            }
-        }
+        add(&self.0, number, limit).then(|| Held {
+            gauge: Arc::clone(self),
+            number,
+        })
     }
 
     /// Count this many more, whatever the number is.
@@ -96,6 +86,19 @@ impl Gauge {
             number,
         }
     }
+}
+
+/// Add this many, unless that is more than `limit` together.
+fn add(gauge: &AtomicUsize, number: usize, limit: usize) -> bool {
+    let mut count = gauge.load(Ordering::Acquire);
+    while let Some(next) = count.checked_add(number).filter(|&next| next <= limit) {
+        let (won, lost) = (Ordering::AcqRel, Ordering::Acquire);
+        match gauge.compare_exchange_weak(count, next, won, lost) {
+            Ok(_) => return true,
+            Err(changed) => count = changed,
+        }
+    }
+    false
 }
 
 /// Add one, unless there are already `limit` or more.
@@ -130,6 +133,16 @@ impl Held {
                 .fetch_sub(self.number - number, Ordering::AcqRel);
         }
         self.number = number;
+    }
+
+    /// Count this many more, unless the gauge would show more than `limit` then. Returns
+    /// whether they count.
+    pub fn try_grow(&mut self, number: usize, limit: usize) -> bool {
+        let is_counted = add(&self.gauge.0, number, limit);
+        if is_counted {
+            self.number += number;
+        }
+        is_counted
     }
 
     /// Count at most this many from now on.
@@ -175,6 +188,7 @@ impl Visitors {
             address,
             connections: AtomicUsize::new(0),
             requests: AtomicUsize::new(0),
+            saved: AtomicUsize::new(0),
             known: Arc::clone(&self.0),
         });
         known.insert(address, Arc::downgrade(&visitor));
@@ -197,6 +211,8 @@ pub struct Visitor {
     address: IpAddr,
     connections: AtomicUsize,
     requests: AtomicUsize,
+    /// Bytes on the disk.
+    saved: AtomicUsize,
     known: Known,
 }
 
@@ -214,6 +230,14 @@ impl Visitor {
     /// The same for a request.
     pub fn ask(self: &Arc<Self>, limit: usize) -> Option<Asked> {
         raise(&self.requests, limit).then(|| Asked(Arc::clone(self)))
+    }
+
+    /// Begin to count what one body has on the disk.
+    pub fn save(self: &Arc<Self>) -> Saved {
+        Saved {
+            visitor: Arc::clone(self),
+            bytes: 0,
+        }
     }
 }
 
@@ -249,9 +273,58 @@ impl Drop for Connected {
 #[derive(Debug)]
 pub struct Asked(Arc<Visitor>);
 
+impl Asked {
+    /// Whose request it is.
+    pub fn visitor(&self) -> &Arc<Visitor> {
+        &self.0
+    }
+}
+
 impl Drop for Asked {
     fn drop(&mut self) {
         self.0.requests.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// The bytes of one body of a [`Visitor`] on the disk.
+#[derive(Debug)]
+pub struct Saved {
+    visitor: Arc<Visitor>,
+    bytes: usize,
+}
+
+impl Saved {
+    /// Count this many more, unless the visitor would have more than `limit` then. Returns
+    /// whether they count.
+    pub fn try_grow(&mut self, bytes: usize, limit: usize) -> bool {
+        let is_counted = add(&self.visitor.saved, bytes, limit);
+        if is_counted {
+            self.bytes += bytes;
+        }
+        is_counted
+    }
+
+    /// All that the visitor has on the disk.
+    pub fn of_visitor(&self) -> usize {
+        self.visitor.saved.load(Ordering::Acquire)
+    }
+
+    /// Whether the visitor has nothing else there.
+    pub fn is_only(&self) -> bool {
+        self.of_visitor() == self.bytes
+    }
+
+    /// Count this many less.
+    pub fn give_back(&mut self, bytes: usize) {
+        let bytes = bytes.min(self.bytes);
+        self.visitor.saved.fetch_sub(bytes, Ordering::AcqRel);
+        self.bytes -= bytes;
+    }
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        self.visitor.saved.fetch_sub(self.bytes, Ordering::AcqRel);
     }
 }
 

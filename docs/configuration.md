@@ -84,7 +84,7 @@ With `php`, PHP-FPM answers every request that is no [file](#files). [The guide]
 - Only `index.php` of the public folder runs, whatever the address is. It has to be a file and not a link. Pitu finds its real path at the start and at a reload. If a reload cannot use the folder, the site keeps the last one together with its socket, or answers with 502 if `index.php` is gone there too.
 - Pitu connects for each request. While there is no socket, nobody listens or the queue of PHP-FPM is full, a request waits for up to `restart_wait_seconds`, for all its attempts together. After the first byte of a request has left, Pitu never sends it again.
 - If a reload gives the socket to another site, a request that has not left yet goes to the new socket of its own site, or gets a 502 if there is none.
-- A body of up to 64 KiB is collected first, and never reaches PHP in part. A larger one goes to PHP while it arrives, and needs a `Content-Length`.
+- PHP hears of a request when all of its body is there, with or without a `Content-Length`. Up to 64 KiB wait in memory, and a larger body in a file in `/var/lib/pitu/uploads`. All these files take at most half of the free space, those of one visitor a quarter, and about 1 GiB stays free. [The guide](guides/php.md#uploads) says more.
 - Pitu reads up to 512 KiB of an answer ahead of a slow visitor. All bodies and answers read ahead have about 32 MiB together. The first part of a body is taken above that too, so that a form that arrives in one piece is never refused. That is at most 64 KiB for each open request, or `header_kib` if that is more, and `max_connections` limits those.
 - An answer is complete with the `Content-Length` that the script announced, or without one when PHP-FPM reports its end. If the connection closes before that, the visitor's connection or stream is cut too. A visitor with HTTP/1.0 cannot tell that from a good end if there is no length.
 - A script that works on after its answer has up to `stream_idle_seconds` for that, and 30 seconds when Pitu stops. It no longer counts for the limits of the visitor. After `fastcgi_finish_request()` it has no limit from Pitu. If the visitor leaves before the end of the answer, Pitu closes the connection, and PHP stops the script when it writes next.
@@ -217,7 +217,7 @@ pitu.toml:3:8: Site 1: "example.com" cannot use port 80, because Pitu itself lis
 
 **One visitor.** With IPv6, a visitor is a whole `/64`, because one customer usually has at least that many addresses. A WebSocket and an event stream are open requests until they end. People in one office, or at a provider that shares its IPv4 addresses, count as one visitor. A higher number suits a server that they use a lot. A trusted proxy that does not say who the visitor is counts as one visitor too.
 
-**Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If a site has `public`, it also needs two for each folder in `public` and `storage` of all sites, because a reload opens the new ones before it closes the old ones, and one for each CPU core, at least 8. With one site that has both folders, that is 12 more. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
+**Open files.** Every request can need two sockets, and a large upload to a PHP site a file too. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections`, or three times if a site has `php`, and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If a site has `public`, it also needs two for each folder in `public` and `storage` of all sites, because a reload opens the new ones before it closes the old ones, and one for each CPU core, at least 8. With one site that has both folders, that is 12 more. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
 
 ```text
 pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the system allows 4096. Raise that limit (LimitNOFILE in systemd, ulimit -n in a shell) or set at most 2016 connections.
@@ -439,6 +439,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 | Option | What it does |
 | --- | --- |
 | `--certificates <folder>` | Reads your own certificates from this folder instead of `/var/lib/pitu/certs`. Works with both commands. |
+| `--uploads <folder>` | Keeps large bodies for [PHP](#php) in this folder instead of `/var/lib/pitu/uploads`, until all of a body is there. Only with `--serve`. Pitu makes the folder if it is missing, and uses it only if it belongs to the user of Pitu and nobody else can open it. |
 | `--listen <address>` | Serves plain HTTP on this address |
 | `--listen-https <address>` | Serves HTTPS on this address |
 
@@ -460,17 +461,16 @@ With `--listen` or `--listen-https`, Pitu uses no address from the file. The sam
 | 308 | The request used a name in `redirect_from`, or plain HTTP for a name that [has a certificate](#https) |
 | 400 | The request is malformed, or could be read in two ways |
 | 408 | The client sent its body too slowly |
-| 411 | A body of more than 64 KiB for [PHP](#php) did not say its length |
 | 413 | The body is larger than `body_mib` |
 | 421 | No site has this name, or it does not belong on [this TLS connection](architecture.md#names-on-a-tls-connection) |
 | 429 | The visitor has `max_requests_per_ip` open requests already, or [dropped too many](architecture.md#dropped-requests) behind a trusted proxy. `Retry-After` says when to come back |
 | 431 | The headers are larger than `header_kib`, or there are more than 100, or one is too large for [PHP](#php) |
 | 501 | Pitu does not support the method `CONNECT` or this transfer coding |
 | 502 | The application did not accept the connection, or broke it before it answered. [The log](#when-a-request-fails) has the reason |
-| 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address, or [PHP](#php) has no room for one more |
+| 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address, or there is no room for the body of a request for [PHP](#php) |
 | 504 | The application did not answer within `response_seconds`, or did not get the whole body in time. [The log](#when-a-request-fails) says which |
 
-Over HTTP/1.1, the connection closes after 400, 408, 411, 413, 421, 429, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
+Over HTTP/1.1, the connection closes after 400, 408, 413, 421, 429, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
 
 The [request checks](architecture.md#request-checks) list every case.
 
@@ -517,6 +517,9 @@ With PHP-FPM, the same lines say `PHP-FPM` in place of `the application on port 
 | every process of PHP-FPM is busy, and its queue is full | Look for slow pages first. If they are as fast as usual, raise `pm.max_children` if the server has the memory for it. |
 | the socket or the public folder with its index.php cannot be used, see the last reload | The line of the last reload or start says why. |
 | slow visitors of PHP sites hold as much memory as they may, and there is no room for another body | Very many visitors read or send slowly at the same time. It ends by itself. If it does not, look for one address with many connections. |
+| the disk has no room for a large body … | Make room on the disk with the folder for uploads, or name a folder on another one with `--uploads`. If the disk has much room, very many uploads arrive at the same time, and it ends by itself. |
+| one visitor has several large bodies on the disk … | Usually somebody sends very much at once, and then the limit does its work. If it is a proxy or a CDN, [name it](guides/proxies.md). |
+| Pitu could not keep a large body on the disk, or not in time … | At a start and a reload, Pitu looks at the folder for uploads and says what is wrong with it. If there is no such line, the disk fails or is very slow. |
 | No room for another connection or request: max_connections is … | The visitor got a 503. A new connection over HTTPS was closed without an answer. Raise `max_connections` if the server has the memory for it. If the number of visitors is usual, look for an application that became slow, because its requests stay open for longer. |
 | No room for another connection from one address: max_connections_per_ip is … | Often a proxy or a CDN that you did not name, which has connections for many visitors. [Name it](guides/proxies.md). Or somebody opens very many connections, and then the limit does its work. |
 | No room for another request of one visitor: max_requests_per_ip is … | Somebody sends very many requests at once, or a trusted proxy does not say who the visitors are, and then there is a line about that too. Or many people share one address, such as an office. Then raise the number. |
