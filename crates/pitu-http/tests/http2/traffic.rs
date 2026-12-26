@@ -3,8 +3,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use pitu_http::http2::Connection;
-use pitu_http::http2::frame::{Setting, kind, write};
+use pitu_http::http2::frame::{PREFACE, Setting, kind, write};
+use pitu_http::http2::{Connection, Limits};
 
 use crate::hostile::Random;
 use crate::server::{Got, SECOND, Server, Tap, data, part, raw, usual, whole};
@@ -116,6 +116,46 @@ fn a_page_with_pictures_on_a_very_slow_line() {
     // Much longer than one that nobody takes would have.
     assert!(seconds > 1_400, "{seconds}");
     goes_on(&server);
+}
+
+/// Pitu ends each of them after a while, and the page asks again. The application is the
+/// reason, so none of them counts against the visitor.
+#[test]
+fn event_streams_without_news() {
+    for size in [0, 10] {
+        let server = Server::silent(Limits::default(), move |_| {
+            let tap = Tap::default();
+            if size > 0 {
+                tap.give(vec![b'x'; size]);
+            }
+            async move { tap.answer() }
+        });
+        let mut server = server.change(|old| old.limited(|_| SECOND * 10));
+        server.send(PREFACE);
+        server.frame(|output| write::settings(output, &[]));
+        server.got();
+        let mut stream = 1;
+        for _ in 0..500 {
+            for _ in 0..2 {
+                server.get(stream, "/");
+                stream += 2;
+            }
+            server.wait(SECOND * 11);
+            server.open_window(0, 20);
+            let got = server.got();
+            let ended = got.iter().filter(|got| matches!(got, Got::Reset(_, 8)));
+            assert_eq!(ended.count(), 2, "before {stream}: {got:?}");
+            goes_on(&server);
+        }
+        // What the visitor drops itself counts as before, and all of its credit is there.
+        for _ in 0..200 {
+            goes_on(&server);
+            server.get(stream, "/");
+            server.send(&raw(kind::RST_STREAM, 0, stream, &[0, 0, 0, 8]));
+            stream += 2;
+        }
+        assert!(server.is_shut());
+    }
 }
 
 /// Two days with an event each 20 seconds.

@@ -53,6 +53,11 @@ impl Pace {
         self.0.pause(now);
     }
 
+    /// It is the turn of the visitor.
+    pub(super) fn is_waiting(&self) -> bool {
+        self.0.since.is_some()
+    }
+
     pub(super) fn arrived(&mut self, bytes: u32, now: Instant) {
         let is_running = self.0.since.is_some();
         self.0.pause(now);

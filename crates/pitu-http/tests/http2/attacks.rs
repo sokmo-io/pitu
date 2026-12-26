@@ -201,6 +201,68 @@ fn requests_that_the_server_has_to_reset() {
     }
 }
 
+/// Nothing of an answer moves, and the visitor is the reason. The limit for that can be
+/// shorter than the ones for a slow visitor.
+#[test]
+fn answers_that_the_visitor_holds_up() {
+    for (way, window, room, size) in [
+        ("the window of each is shut", 0, usize::MAX, 1_000),
+        ("it takes only a part of each", 10, usize::MAX, 1_000),
+        (
+            "the first one fills the connection",
+            1 << 20,
+            usize::MAX,
+            70_000,
+        ),
+        ("the socket takes nothing", 1 << 20, 0, 70_000),
+        ("nothing comes of its uploads", 1 << 20, usize::MAX, 0),
+    ] {
+        let is_upload = size == 0;
+        let server = Server::silent(Limits::default(), move |request: Request<Upload>| {
+            let tap = Tap::default();
+            if !is_upload {
+                tap.give(vec![0; size]);
+            }
+            let mut upload = Box::pin(request.into_body());
+            async move {
+                if is_upload {
+                    // Somebody else reads the upload, and waits for its next part.
+                    std::future::poll_fn(|_| {
+                        let waker = std::task::Waker::noop();
+                        let mut cx = std::task::Context::from_waker(waker);
+                        let part = http_body::Body::poll_frame(upload.as_mut(), &mut cx);
+                        assert!(part.is_pending());
+                        std::task::Poll::Ready(())
+                    })
+                    .await;
+                    std::mem::forget(upload);
+                }
+                tap.answer()
+            }
+        });
+        let mut server = server.change(|old| old.limited(|_| SECOND * 5));
+        server.send(PREFACE);
+        server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(window)]));
+        server.got();
+        server.set_room(room);
+        let method = if is_upload { "POST" } else { "GET" };
+        // As many as the visitor may drop itself.
+        for number in 0..199 {
+            server.request(2 * number + 1, method, "/", &[]);
+            if number % 100 == 99 {
+                server.wait(SECOND * 5);
+            }
+        }
+        server.wait(SECOND * 5);
+        assert_eq!(server.connection.open(), 0, "{way}");
+        server.request(1_001, method, "/", &[]);
+        assert_eq!(server.connection.open(), 1, "{way}");
+        server.wait(SECOND * 5);
+        server.set_room(usize::MAX);
+        assert_eq!(ended_by(&mut server), Limit::Resets, "{way}");
+    }
+}
+
 #[test]
 fn requests_that_never_reach_the_application() {
     // Over the limit of open ones, and broken ones.

@@ -149,7 +149,8 @@ impl Room {
         matches!(timeout(LONGEST_WAIT, told).await, Ok(Ok(())))
     }
 
-    /// This core has its first unused connection, and a task that calls [`Self::answer`].
+    /// This core has its first unused connection, and a task that calls [`Self::answer`] until
+    /// that says no.
     pub fn keeps(&self, core: usize) {
         self.state().cores[core] = Core::Keeps;
     }
@@ -160,22 +161,30 @@ impl Room {
     }
 
     /// Make room for those that wait, while this core `has_one` that it can `close`. No other
-    /// core waits for that.
-    pub async fn answer(&self, core: usize, has_one: impl Fn() -> bool, mut close: impl FnMut()) {
+    /// core waits for that. Returns whether this core still has one. If not, nobody asks it
+    /// again before it [keeps](Self::keeps) another.
+    pub async fn answer(
+        &self,
+        core: usize,
+        has_one: impl Fn() -> bool,
+        mut close: impl FnMut(),
+    ) -> bool {
         let mut closed = 0;
         // It looks before it claims a request. The others would miss one that it cannot help.
         while has_one() {
             let Some(tell) = self.next(core) else {
-                return;
+                return true;
             };
             close();
             let _ = tell.send(());
             closed += 1;
-            if closed % AT_ONCE == 0 {
+            // If nothing is left, whoever still waits hears that first.
+            if closed % AT_ONCE == 0 && has_one() {
                 yield_now().await;
             }
         }
-        self.done(core, Core::Keeps);
+        self.leaves(core);
+        false
     }
 
     /// The first request that waits. If there is none, this core has answered.
@@ -356,6 +365,77 @@ mod tests {
             assert!(is_called(&room, 1), "{round}");
             assert!(answers(&room, 1, 1));
             assert_eq!(poll(asking), Poll::Ready(true), "{round}");
+            room.keeps(1);
+        }
+    }
+
+    /// Another core can ask before the task of this one has ended.
+    #[tokio::test(start_paused = true)]
+    async fn a_core_that_closed_its_last_one_is_not_asked_again() {
+        let room = Room::new(2);
+        for left in [0, 1] {
+            room.keeps(1);
+            let mut asking = pin!(room.ask(0));
+            assert!(poll(asking.as_mut()).is_pending());
+            assert!(is_called(&room, 1));
+            assert!(answers(&room, 1, left));
+            assert_eq!(poll(asking), Poll::Ready(left == 1));
+            assert_eq!(poll(pin!(room.ask(0))), Poll::Ready(false), "{left}");
+            assert!(!is_called(&room, 1));
+        }
+    }
+
+    /// Its own requests have a turn while it closes many. They can take the one that is left,
+    /// or keep another.
+    #[tokio::test(start_paused = true)]
+    async fn a_core_looks_again_after_the_turn_of_its_own_requests() {
+        for later in [0, 2] {
+            let room = Room::new(2);
+            room.keeps(1);
+            let mut asking: Vec<_> = (0..AT_ONCE).map(|_| Box::pin(room.ask(0))).collect();
+            for request in &mut asking {
+                assert!(poll(request.as_mut()).is_pending());
+            }
+            assert!(is_called(&room, 1));
+            let left = Cell::new(AT_ONCE + 1);
+            let close = || left.set(left.get() - 1);
+            let mut answer = pin!(room.answer(1, || left.get() > 0, close));
+            assert!(poll(answer.as_mut()).is_pending());
+            assert_eq!(left.get(), 1);
+            left.set(later);
+            assert_eq!(poll(answer), Poll::Ready(later > 0));
+            assert_eq!(left.get(), later);
+            // It is asked again only if it has one.
+            let is_asked = poll(pin!(room.ask(0))).is_pending();
+            assert_eq!((is_asked, is_called(&room, 1)), (later > 0, later > 0));
+        }
+    }
+
+    /// Those that it cannot help do not wait for the turn of its own requests.
+    #[tokio::test(start_paused = true)]
+    async fn a_core_that_closed_all_says_so_at_once() {
+        for has in [1, AT_ONCE - 1, AT_ONCE, AT_ONCE + 1, 2 * AT_ONCE] {
+            let room = Room::new(2);
+            room.keeps(1);
+            let mut asking: Vec<_> = (0..=has).map(|_| Box::pin(room.ask(0))).collect();
+            for request in &mut asking {
+                assert!(poll(request.as_mut()).is_pending());
+            }
+            let left = Cell::new(has);
+            let close = || left.set(left.get() - 1);
+            let mut answer = pin!(room.answer(1, || left.get() > 0, close));
+            let mut turns = 0;
+            while poll(answer.as_mut()).is_pending() {
+                assert!(left.get() > 0, "{has}");
+                turns += 1;
+            }
+            assert_eq!(turns, (has - 1) / AT_ONCE);
+            let start = Instant::now();
+            let mut helped = 0;
+            for request in asking {
+                helped += usize::from(request.await);
+            }
+            assert_eq!((helped, start.elapsed()), (has, Duration::ZERO));
         }
     }
 

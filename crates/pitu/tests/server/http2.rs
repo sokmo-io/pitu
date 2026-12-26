@@ -1025,6 +1025,41 @@ fn only_answers_of_an_application_make_up_for_dropped_requests() {
 }
 
 #[test]
+fn an_event_stream_without_news_does_not_count_as_dropped() {
+    let app = App::start(|wire, head| {
+        if head.starts_with("GET /events") {
+            wire.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+            wire.assert_closed();
+            return false;
+        }
+        if wire.body(head).is_err() {
+            return false;
+        }
+        ok(wire);
+        true
+    });
+    let (proxy, client, _certificates) =
+        serve("dropped-events", &site(app.port, "stream_idle_seconds = 1"));
+    let mut http2 = Http2::open(&client, &proxy);
+    for _ in 1..MOST_CANCELLED {
+        drop_one(&mut http2, &proxy);
+    }
+    // One more would be too many now.
+    let stream = http2.get(&fields("GET", "/events"));
+    let answer = http2.answer(stream);
+    assert_eq!((answer.status, answer.ended), (Some(200), false));
+    assert!(answer.reset.is_some());
+    if is_own_visitor() {
+        assert!(http2.is_answered_now());
+        drop_one(&mut http2, &proxy);
+    }
+    // With hyper it still counts, so it was the last one.
+    is_sent_away(&mut http2);
+    drop(http2);
+    proxy.assert_settles(MOST_OPEN as usize);
+}
+
+#[test]
 fn a_reload_changes_open_connections_without_closing_them() {
     let (old, new) = (App::echo(""), App::echo(""));
     let (proxy, client, certificates) = serve("h2-reload", &site(old.port, ""));
