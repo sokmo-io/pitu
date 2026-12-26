@@ -173,6 +173,8 @@ pub struct Connection<S, A, F, B> {
     wakers: Vec<Option<Waker>>,
 
     resets: Credit,
+    /// The price of a request that its visitor ends early. See [`Self::shared`].
+    early: u8,
     frames: Frames,
     /// Since when a frame or a header block is not complete.
     halfway: Option<Began>,
@@ -234,6 +236,7 @@ where
             news: Arc::default(),
             wakers: Vec::new(),
             resets: Credit::new(RESETS),
+            early: 1,
             frames: Frames::new(now),
             halfway: None,
             quiet: Began {
@@ -266,6 +269,16 @@ where
     #[must_use]
     pub fn refusing(mut self, is_refusal: fn(&B) -> bool) -> Self {
         self.is_refusal = Some(is_refusal);
+        self
+    }
+
+    /// Say that a proxy opened the connection, with requests of many visitors. Then a request
+    /// that ends early does not count towards the end of the connection, or one visitor could
+    /// end it for all. The caller has to count those, because only the caller knows whose they
+    /// are. What breaks the rules of the protocol still counts, because that is the proxy.
+    #[must_use]
+    pub fn shared(mut self, is_shared: bool) -> Self {
+        self.early = u8::from(!is_shared);
         self
     }
 
@@ -641,7 +654,8 @@ where
         let late = self.streams.iter();
         let late = late.filter(|stream| is_late(self.limits.of_stream(stream)));
         // An application that is quiet costs the visitor nothing.
-        let late = late.map(|stream| (stream.id, u32::from(waits_for_visitor(stream))));
+        let price = |stream| u32::from(waits_for_visitor(stream)) * u32::from(self.early);
+        let late = late.map(|stream| (stream.id, price(stream)));
         let late: Vec<(u32, u32)> = late.collect();
         for (id, price) in late {
             if let Err(error) = self.give_up(id, Code::Cancel, price, now) {

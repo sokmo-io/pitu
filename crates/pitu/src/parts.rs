@@ -302,7 +302,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn only_a_part_that_waits_uses_up_time() {
-        let streams = Arc::new(Streams::new(&Server::default(), Longest::default()));
+        let streams = Arc::new(Streams::new(&Server::default(), Longest::default(), false));
         let watch = watch(&streams);
         assert_eq!(left(&watch), None);
         drop(part(&watch, 0));
@@ -330,7 +330,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_time_of_a_request_runs_slowly_while_the_connection_is_the_reason() {
-        let streams = Arc::new(Streams::new(&Server::default(), Longest::default()));
+        let streams = Arc::new(Streams::new(&Server::default(), Longest::default(), false));
         let watch = watch(&streams);
         let _part = part(&watch, 10);
         advance(SECOND * 20).await;
@@ -352,7 +352,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn only_its_own_bytes_buy_time_for_a_forgotten_answer() {
-        let streams = Arc::new(Streams::new(&Server::default(), Longest::default()));
+        let streams = Arc::new(Streams::new(&Server::default(), Longest::default(), false));
         let left = || {
             let cx = Context::from_waker(Waker::noop());
             let deadline = streams.deadline(&cx, || SECOND, || SECOND)?;
@@ -377,7 +377,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_last_byte_wakes_who_waits_for_it() {
-        let streams = Arc::new(Streams::new(&Server::default(), Longest::default()));
+        let streams = Arc::new(Streams::new(&Server::default(), Longest::default(), false));
         let watch = watch(&streams);
         let waiting = watch.waiting().unwrap();
         let cx = Context::from_waker(Waker::noop());

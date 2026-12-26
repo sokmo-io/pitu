@@ -84,7 +84,12 @@ impl Http2 {
             protocols: &["h2"],
             ..client.clone()
         };
-        let mut wire = connect(&client.config(), address, "example.com").unwrap();
+        let wire = connect(&client.config(), address, "example.com").unwrap();
+        Self::on(wire, settings)
+    }
+
+    /// Start on a connection that agreed on HTTP/2.
+    pub fn on(mut wire: Wire<Tls>, settings: &[(u16, u32)]) -> Self {
         wire.send("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
         let mut http2 = Self {
             wire,
@@ -128,6 +133,13 @@ impl Http2 {
     /// Send a request without a body. Returns its stream.
     pub fn get(&mut self, fields: Fields<'_>) -> u32 {
         self.head(fields, END_HEADERS | END)
+    }
+
+    /// The first frame of a request without its body, for a caller who sends many at once.
+    pub fn start_later(&mut self, fields: Fields<'_>) -> (u32, Vec<u8>) {
+        let stream = self.next;
+        self.next += 2;
+        (stream, frame(HEADERS, END_HEADERS, stream, &block(fields)))
     }
 
     fn head(&mut self, fields: Fields<'_>, flags: u8) -> u32 {

@@ -1,0 +1,5 @@
+GET / HTTP/2
+Host:shop.example.com:8443
+CF-Connecting-IP:2001:db8::9
+X-Forwarded-For:1.1.1.1
+X-Forwarded-Proto:http

@@ -123,6 +123,8 @@ A reload applies every key except the addresses. A reload that changes an addres
 
 **Connections from a trusted proxy do not count towards `max_connections_per_ip`.** A proxy opens many connections for many people. Pitu cannot know the site when it accepts a connection, so an address counts as a proxy when any site trusts it. The cap arrives in slice 9 together with trusted proxies. Before that, it would lock out the visitors of every site behind a proxy.
 
+> **Added on 26 December 2026, with slice 9.** The cap leaves a gap: one visitor behind a trusted proxy could fill all of `max_connections`. A second key closes it, `max_requests_per_ip`, with a default of 1,000 and a range of 1 to 1,000,000. It counts the open requests of one visitor, whoever opened the connection, and answers 429. It counts visitors without a proxy too, because over HTTP/2 one of them can have 100 requests on each of 200 connections. A proxy that does not name the visitor counts as one visitor itself. It gets no exemption, because the published ranges of a CDN can have others in them than its own proxies.
+
 ## Networks
 
 `[networks]` gives names to lists of address ranges. Sites refer to the names. A bare address such as `203.0.113.7` means that one address.
@@ -133,7 +135,11 @@ A reload applies every key except the addresses. A reload that changes an addres
 - A name that no list defines is an error. An empty list is an error too. A list that no site uses is fine.
 - `0.0.0.0/0` and `::/0` are refused in `trusted_proxies`.
 
+> **Changed on 26 December 2026, with slice 9.** In `trusted_proxies`, everything wider than `/8` for IPv4 and `/16` for IPv6 is refused, because `0.0.0.0/1` and `128.0.0.0/1` together are the whole internet too. Private ranges are allowed as a whole, also `fc00::/7`.
+
 There is no built-in Cloudflare list. The agent downloads the published ranges and writes them into `[networks]`. This answers an open question in [RFC 0001](0001-pitu.md#open-questions): an update that fails validation is refused like any other revision, and the old ranges stay.
+
+> **Added on 26 December 2026.** Without Sokmo there is no agent. A [script](../../examples/cloudflare-networks.py) compares the list in the file with the published one and reports the difference. It changes nothing, because whom a server trusts is a decision of its owner.
 
 ## Sites
 
@@ -154,6 +160,14 @@ Without `trusted_proxies`, the client is the peer, and Pitu replaces every forwa
 **`cf-connecting-ip`** must hold exactly one address. Otherwise the peer is the client. List only Cloudflare's own ranges in `from`. When a load balancer stands between Cloudflare and Pitu, use `x-forwarded-for` and trust both, because anyone who can reach the load balancer directly could write `cf-connecting-ip`.
 
 An `X-Forwarded-Proto` of `http` or `https` from a trusted peer sets the scheme, so a site behind a proxy that ends TLS does not redirect forever. `X-Forwarded-Port` then becomes 80 or 443 to match. Without that, a PHP application would build links such as `https://shop.example.com:80/`.
+
+> **Made exact on 26 December 2026, with slice 9.**
+>
+> - The port is the one in `Host` if it has one, and only else 80 or 443. A visitor of `https://shop.example.com:8443/` keeps the port.
+> - The redirect to HTTPS follows the stated scheme, and leads to port 443. Pitu's own port is one between the proxy and Pitu.
+> - `X-Forwarded-Proto` counts when it is there once, with exactly `http` or `https`. A list has more than one reading.
+> - The search in `X-Forwarded-For` ends after 32 addresses, so that a long list costs little.
+> - A proxy that states `https` and asks over plain HTTP from a public address is accepted, and the log says once for each site that this way is not encrypted. Pitu cannot refuse it without closing sites that work today.
 
 Access rules, rate limits, logs and the headers for the application all use this one client address.
 
@@ -270,7 +284,7 @@ The checker reports one error with file, line and column, in words the panel can
 - `public` with `access`, or without `exact`
 - a path that is not in its normal form, such as `/app/` or `//app`
 - a path entry with no other key
-- a trusted proxy range that covers every address
+- a trusted proxy range that [strangers could be in](#networks)
 
 The checker has no warnings. The agent reads one result: the file is valid or it is not.
 
@@ -302,7 +316,7 @@ The rows on uploads, time limits and repeated `GET` requests go into the parity 
 | --- | --- |
 | 4 Limits | `[server]` without `max_connections_per_ip`, `limits`, `restart_wait_seconds`, `redirect_from`, `id` |
 | 6 ACME | `[acme]`: `email`, `directory`, `profile`, `storage`, and `directory_ca` for a test server. The table turns automatic certificates on. The [reference](../configuration.md#automatic-certificates) has the details. |
-| 9 Trusted proxies | `max_connections_per_ip`, `[networks]`, `trusted_proxies` |
+| 9 Trusted proxies | `max_connections_per_ip`, `max_requests_per_ip`, `[networks]`, `trusted_proxies` |
 | 10 Paths | `paths` with `prefix`, `exact`, `port`, `limits` and `block`, and the normal form |
 | 13 Access | `access`, `public`, `users`, `sensitive_paths` |
 | 14 Rate limits | `rate` |

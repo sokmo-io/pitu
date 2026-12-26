@@ -18,6 +18,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A `[server]` table with the addresses, the total number of connections, the time and size of headers and the time a connection may stay unused.
 - Requests wait up to `restart_wait_seconds` while an application restarts, at most 1,000 for each site. A request that may have reached the application is never sent again.
 - An `id` for each site that stays the same when its domain changes.
+- [Trusted proxies](docs/configuration.md#trusted-proxies) for each site: a CDN or a load balancer that you name can state the address and the scheme of a visitor, and nobody else can. There is a [guide](docs/guides/proxies.md) with Cloudflare, and one for [Laravel](docs/guides/laravel.md).
+- Limits for one visitor: `max_connections_per_ip`, 200, and `max_requests_per_ip`, 1,000. **If a proxy stands in front of Pitu, name it**, or all its visitors share these numbers.
+- Behind a trusted proxy, a visitor who opens and drops very many requests over HTTP/2 gets 429 for a while. The connection of the proxy stays open for everybody else.
 - Pitu raises its limit on open files at startup, and refuses a `max_connections` that does not fit.
 - One single-threaded runtime for each CPU core. Each new connection goes to the core with the fewest, and every limit still holds for the whole server.
 - HTTPS with TLS 1.2 and 1.3 on the addresses in `https`, port 443 by default. Certificates and keys come from `/var/lib/pitu/certs`, or from the folder in `--certificates`. A key that other users can read is refused. A problem with one site never stops the others, and `pitu --check` reports it.

@@ -64,6 +64,12 @@ pub struct Server {
         skip_serializing_if = "Option::is_none"
     )]
     pub max_connections: Option<u32>,
+    /// Connections from one address that is not a trusted proxy.
+    #[serde(deserialize_with = "number")]
+    pub max_connections_per_ip: u32,
+    /// Open requests of one visitor, also behind a trusted proxy.
+    #[serde(deserialize_with = "number")]
+    pub max_requests_per_ip: u32,
     /// Time for the TLS handshake, and for the request line and headers. Each
     /// counts from its first byte.
     #[serde(deserialize_with = "number")]
@@ -88,6 +94,8 @@ impl Default for Server {
             http: vec![(Ipv6Addr::UNSPECIFIED, 80).into()],
             https: vec![(Ipv6Addr::UNSPECIFIED, 443).into()],
             max_connections: None,
+            max_connections_per_ip: 200,
+            max_requests_per_ip: 1_000,
             header_seconds: 10,
             header_kib: 32,
             idle_seconds: 60,
@@ -103,9 +111,12 @@ impl Server {
         self.max_connections.unwrap_or(DEFAULT_CONNECTIONS)
     }
 
-    fn numbers(&self) -> [Number; 4] {
+    fn numbers(&self) -> [Number; 6] {
+        let (connections, requests) = (self.max_connections_per_ip, self.max_requests_per_ip);
         [
             ("max_connections", self.connections(), 1..=1_000_000),
+            ("max_connections_per_ip", connections, 1..=1_000_000),
+            ("max_requests_per_ip", requests, 1..=1_000_000),
             ("header_seconds", self.header_seconds, 1..=60),
             ("header_kib", self.header_kib, 8..=256),
             ("idle_seconds", self.idle_seconds, 1..=600),
@@ -322,6 +333,8 @@ mod tests {
     /// Every number of the schema with the range from RFC 0004.
     const NUMBERS: &[(&str, &str, i64, i64, i64)] = &[
         ("server", "max_connections", 1, 1_000_000, 10_000),
+        ("server", "max_connections_per_ip", 1, 1_000_000, 200),
+        ("server", "max_requests_per_ip", 1, 1_000_000, 1_000),
         ("server", "header_seconds", 1, 60, 10),
         ("server", "header_kib", 8, 256, 32),
         ("server", "idle_seconds", 1, 600, 60),
@@ -400,7 +413,7 @@ mod tests {
     #[test]
     fn keys_of_later_slices_are_errors() {
         for (table, line) in [
-            ("server", "max_connections_per_ip = 200"),
+            ("server", "max_handshakes = 200"),
             ("limits", "minimum_rate = 1"),
         ] {
             let error = Config::parse(&document(table, line)).unwrap_err();

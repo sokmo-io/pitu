@@ -2,6 +2,8 @@
 http = ["[::]:80"]
 https = ["[::]:443"]
 max_connections = 10000
+max_connections_per_ip = 200
+max_requests_per_ip = 1000
 header_seconds = 10
 header_kib = 32
 idle_seconds = 60
@@ -18,6 +20,10 @@ directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
 profile = "shortlived"
 storage = "/var/lib/pitu/acme"
 
+# Names for addresses. A load balancer of your own, for example.
+[networks]
+front = ["10.0.0.5", "2001:db8:f::/48"]
+
 [[sites]]
 host = "example.com"
 aliases = ["example.org"]
@@ -31,6 +37,8 @@ port = 8002
 # Pitu sends these files itself. Reload it after each deploy.
 public = "/srv/shop/current/public"
 storage = "/srv/shop/shared/storage/app/public"
+# Only these addresses can say who the visitor is.
+trusted_proxies = { from = ["front"], header = "x-forwarded-for" }
 
 [sites.limits]
 body_mib = 64

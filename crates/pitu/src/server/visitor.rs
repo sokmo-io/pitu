@@ -129,7 +129,7 @@ impl Gateway {
             };
             let application = |request: Request<visitor::Upload>| async move {
                 let facts = Facts {
-                    peer: origin.peer(),
+                    origin,
                     many: false,
                     tells_room: false,
                     agreed: Some(agreed),
