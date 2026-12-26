@@ -206,8 +206,7 @@ pub(super) struct Client {
 impl Client {
     /// Read the directory of the issuer.
     pub(super) async fn open(http: Http, directory: &str) -> Result<Self, Failure> {
-        let address = Address::parse(directory)?;
-        let answer = http.send(Method::GET, &address, None, None).await?;
+        let (http, answer) = http.open(&Address::parse(directory)?).await?;
         Ok(Self {
             directory: read(&answer)?,
             http,

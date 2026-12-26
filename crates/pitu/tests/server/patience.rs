@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use pitu::config;
 use pitu::records::Records;
+use pitu::streams::BODIES;
 use pitu::watch::{Alarm, Watch, Watched};
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::pem::PemObject;
@@ -229,6 +230,42 @@ fn uploads_end_beside_an_answer_that_fills_the_socket() {
         http2.send(DATA, 0, stream, vec![b'a'; 16_000]);
     }
     eventually("the requests are open", || proxy.load.requests.count() == 5);
+    let start = Instant::now();
+    eventually("the visitor is gone", || {
+        proxy.load.requests.count() == 0 && proxy.load.connections.count() == 0
+    });
+    let elapsed = start.elapsed();
+    assert!(elapsed < LONGER * 2 + SHORT, "{elapsed:?}");
+}
+
+/// The time of an upload stands still while Pitu lets nobody send. A visitor who does not read
+/// never hears that this is over, and gets no more time from that.
+#[test]
+fn uploads_without_a_window_end_when_their_visitor_does_not_read() {
+    let app = app();
+    let (proxy, client, _certificates) = serve("patience-no-window", app.port);
+    let settings = [(FIRST_WINDOW, (1 << 31) - 1)];
+    let mut http2 = Http2::with_settings(&client, &proxy, &settings);
+    http2.settle();
+    http2.allow(0, 1 << 30);
+    // It knows all of the window for its uploads.
+    assert!(http2.is_answered_now());
+    http2.get(&fields("GET", "/download"));
+    // The socket is full after that.
+    sleep(SHORT / 4);
+    let mut upload = fields("POST", "/upload");
+    upload.push(("content-length", "1000000"));
+    let mut sent = 0;
+    for _ in 0..20 {
+        let stream = http2.start(&upload);
+        for size in [1 << 14, 1 << 10, 1 << 5, 1] {
+            while http2.try_part(stream, &vec![b'a'; size]).unwrap() {
+                sent += size;
+            }
+        }
+    }
+    assert_eq!(sent, BODIES as usize, "the window is used up");
+    eventually("the requests are open", || proxy.load.requests.count() == 21);
     let start = Instant::now();
     eventually("the visitor is gone", || {
         proxy.load.requests.count() == 0 && proxy.load.connections.count() == 0

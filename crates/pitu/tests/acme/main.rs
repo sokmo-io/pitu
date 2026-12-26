@@ -555,6 +555,8 @@ fn an_issuer_that_names_a_time_for_one_name_is_left_alone() {
     // The first attempt gets a certificate for the other name, and the next one nothing.
     for orders in [3, 4] {
         let tried = setup.clock.now();
+        // While the answer is still on its way, a restart has to ask again.
+        next_and_end(&setup);
         manager = setup.restart(manager);
         let (next, _) = next_and_end(&setup);
         assert!((tried + 12 * HOUR - 60..).contains(&next), "{orders}");

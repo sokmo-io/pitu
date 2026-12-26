@@ -4,6 +4,7 @@
 //! limit, because the other end may be broken or slow.
 
 use std::io;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
@@ -96,7 +97,11 @@ impl Answer {
 
 /// Connects to issuers.
 #[derive(Clone)]
-pub(super) struct Http(TlsConnector);
+pub(super) struct Http {
+    tls: TlsConnector,
+    /// Where the directory came from, once there is one.
+    directory: Option<IpAddr>,
+}
 
 impl Http {
     /// Trust the authorities of the system, or only those in a file.
@@ -124,7 +129,19 @@ impl Http {
             .with_root_certificates(roots)
             .with_no_client_auth();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Ok(Self(TlsConnector::from(Arc::new(config))))
+        Ok(Self {
+            tls: TlsConnector::from(Arc::new(config)),
+            directory: None,
+        })
+    }
+
+    /// Read the directory of an issuer. What it names is asked with the returned client. See
+    /// [`may_name`].
+    pub(super) async fn open(mut self, directory: &Address) -> Result<(Self, Answer), Failure> {
+        self.directory = None;
+        let (answer, from) = self.ask(Method::GET, directory, None, None).await?;
+        self.directory = Some(from);
+        Ok((self, answer))
     }
 
     /// Send a request and read the whole answer. Redirects are not followed.
@@ -135,6 +152,18 @@ impl Http {
         body: Option<(HeaderName, HeaderValue, String)>,
         accept: Option<HeaderValue>,
     ) -> Result<Answer, Failure> {
+        let asked = self.ask(method, address, body, accept).await;
+        asked.map(|(answer, _)| answer)
+    }
+
+    /// The same, with the address that answered.
+    async fn ask(
+        &self,
+        method: Method,
+        address: &Address,
+        body: Option<(HeaderName, HeaderValue, String)>,
+        accept: Option<HeaderValue>,
+    ) -> Result<(Answer, IpAddr), Failure> {
         let host = address.0.host().unwrap_or_default();
         let sent = timeout(LIMIT, self.exchange(method, address, body, accept)).await;
         let why = match sent {
@@ -151,14 +180,15 @@ impl Http {
         address: &Address,
         body: Option<(HeaderName, HeaderValue, String)>,
         accept: Option<HeaderValue>,
-    ) -> Result<Answer, String> {
+    ) -> Result<(Answer, IpAddr), String> {
         let uri = &address.0;
         let host = uri.host().unwrap_or_default();
         let bare = host.trim_start_matches('[').trim_end_matches(']');
         let name = ServerName::try_from(bare.to_owned()).map_err(|error| error.to_string())?;
-        let stream = connect(bare, uri.port_u16().unwrap_or(443)).await;
-        let stream = stream.map_err(|error| format!("cannot connect: {error}"))?;
-        let stream = self.0.connect(name, stream).await;
+        let port = uri.port_u16().unwrap_or(443);
+        let connected = connect(bare, port, self.directory).await;
+        let (stream, from) = connected.map_err(|error| format!("cannot connect: {error}"))?;
+        let stream = self.tls.connect(name, stream).await;
         let stream = stream.map_err(|error| format!("no TLS connection: {error}"))?;
 
         let path = uri.path_and_query().map_or("/", |path| path.as_str());
@@ -192,11 +222,12 @@ impl Http {
             let (head, body) = answer.map_err(|error| error.to_string())?.into_parts();
             let body = Limited::new(body, MOST_BYTES).collect().await;
             let body = body.map_err(|error| error.to_string())?.to_bytes();
-            Ok(Answer {
+            let answer = Answer {
                 status: head.status,
                 headers: head.headers,
                 body,
-            })
+            };
+            Ok((answer, from))
         });
         // The connection moves the bytes. It can end before the answer is read.
         tokio::select! {
@@ -207,12 +238,23 @@ impl Http {
     }
 }
 
-/// Try each address of a host in turn.
-async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
+/// Try each address of a host in turn that the `directory` may name. The name can lead
+/// somewhere else each time, so this looks at the address that it connects to.
+async fn connect(
+    host: &str,
+    port: u16,
+    directory: Option<IpAddr>,
+) -> io::Result<(TcpStream, IpAddr)> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
     for address in lookup_host((host, port)).await? {
+        let ip = address.ip();
+        if !may_name(directory, ip) {
+            let why = "which is not public, but the directory is at a public address";
+            last = io::Error::other(format!("it leads to {ip}, {why}"));
+            continue;
+        }
         match timeout(CONNECT_LIMIT, TcpStream::connect(address)).await {
-            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Ok(stream)) => return Ok((stream, ip)),
             Ok(Err(error)) => last = error,
             Err(_) => last = io::ErrorKind::TimedOut.into(),
         }
@@ -220,8 +262,62 @@ async fn connect(host: &str, port: u16) -> io::Result<TcpStream> {
     Err(last)
 }
 
+/// Whether an issuer with its `directory` at one address may send Pitu to another one.
+///
+/// Somebody on the internet has no business in the networks of this server. The owner chose
+/// the directory itself, and an issuer inside a network can name others there.
+fn may_name(directory: Option<IpAddr>, address: IpAddr) -> bool {
+    !directory.is_some_and(is_public) || is_public(address)
+}
+
+/// Networks of IPv4 that are not part of the internet, and how many bits name each.
+const SPECIAL: [(Ipv4Addr, u32); 15] = [
+    (Ipv4Addr::UNSPECIFIED, 8),
+    (Ipv4Addr::new(10, 0, 0, 0), 8),
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(127, 0, 0, 0), 8),
+    (Ipv4Addr::new(169, 254, 0, 0), 16),
+    (Ipv4Addr::new(172, 16, 0, 0), 12),
+    (Ipv4Addr::new(192, 0, 0, 0), 24),
+    (Ipv4Addr::new(192, 0, 2, 0), 24),
+    (Ipv4Addr::new(192, 88, 99, 0), 24),
+    (Ipv4Addr::new(192, 168, 0, 0), 16),
+    (Ipv4Addr::new(198, 18, 0, 0), 15),
+    (Ipv4Addr::new(198, 51, 100, 0), 24),
+    (Ipv4Addr::new(203, 0, 113, 0), 24),
+    // Groups, and everything above them.
+    (Ipv4Addr::new(224, 0, 0, 0), 4),
+    (Ipv4Addr::new(240, 0, 0, 0), 4),
+];
+
+/// Whether an address belongs to the whole internet. The registries of RFC 6890 list the
+/// others. The standard library has no stable function for this.
+fn is_public(address: IpAddr) -> bool {
+    let address = match address {
+        IpAddr::V4(address) => address,
+        IpAddr::V6(address) => match (address.to_ipv4_mapped(), address.segments()) {
+            (Some(inner), _) => inner,
+            // A server without IPv4 reaches every address of it like this, see RFC 6052.
+            (_, [0x64, 0xff9b, 0, 0, 0, 0, high, low]) => {
+                Ipv4Addr::from(u32::from(high) << 16 | u32::from(low))
+            }
+            // Protocols such as Teredo, examples, and IPv4 inside of 6to4.
+            (_, [0x2001, ..=0x1ff | 0xdb8, ..] | [0x2002, ..] | [0x3fff, ..=0xfff, ..]) => {
+                return false;
+            }
+            (_, [first, ..]) => return first & 0xe000 == 0x2000,
+        },
+    };
+    let is_in = |(network, bits): &(Ipv4Addr, u32)| {
+        (u32::from(address) ^ u32::from(*network)) >> (32 - bits) == 0
+    };
+    !SPECIAL.iter().any(is_in)
+}
+
 #[cfg(test)]
 mod tests {
+    use tokio::net::TcpListener;
+
     use super::*;
 
     #[test]
@@ -249,6 +345,108 @@ mod tests {
             base.join("a.b").unwrap().to_string(),
             "https://acme.example.com/ari/a.b"
         );
+    }
+
+    /// An address of the whole internet.
+    const PUBLIC: &str = "172.65.32.248";
+
+    #[test]
+    fn a_public_issuer_names_no_address_inside_a_network() {
+        for (named, expected) in [
+            (PUBLIC, true),
+            ("1.1.1.1", true),
+            ("9.255.255.255", true),
+            ("11.0.0.0", true),
+            ("100.63.255.255", true),
+            ("100.128.0.0", true),
+            ("172.15.255.255", true),
+            ("172.32.0.0", true),
+            ("223.255.255.255", true),
+            ("2606:4700:60:0:f53d:5624:85c7:3a2c", true),
+            ("2001:200::1", true),
+            // The way of a server without IPv4 to a public address.
+            ("64:ff9b::ac41:20f8", true),
+            ("::ffff:172.65.32.248", true),
+            // This server.
+            ("127.0.0.1", false),
+            ("127.255.255.254", false),
+            ("0.0.0.0", false),
+            ("0.1.2.3", false),
+            ("::1", false),
+            ("::", false),
+            // Its networks, and what a hosting company offers there.
+            ("10.0.0.1", false),
+            ("10.255.255.255", false),
+            ("100.64.0.1", false),
+            ("100.127.255.255", false),
+            ("169.254.169.254", false),
+            ("172.16.0.1", false),
+            ("172.31.255.255", false),
+            ("192.168.0.1", false),
+            ("fc00::1", false),
+            ("fd00:ec2::254", false),
+            ("fe80::1", false),
+            ("fec0::1", false),
+            // For tests, examples, groups and later.
+            ("192.0.0.1", false),
+            ("192.0.2.1", false),
+            ("192.88.99.1", false),
+            ("198.18.0.1", false),
+            ("198.19.255.255", false),
+            ("198.51.100.1", false),
+            ("203.0.113.1", false),
+            ("224.0.0.1", false),
+            ("239.255.255.255", false),
+            ("240.0.0.1", false),
+            ("255.255.255.255", false),
+            ("100::1", false),
+            ("2001:db8::1", false),
+            ("3fff::1", false),
+            ("5f00::1", false),
+            ("ff02::1", false),
+            // One of these inside of an address with IPv6.
+            ("::ffff:127.0.0.1", false),
+            ("::ffff:10.0.0.1", false),
+            ("::ffff:169.254.169.254", false),
+            ("::127.0.0.1", false),
+            ("64:ff9b::a00:1", false),
+            ("64:ff9b::a9fe:a9fe", false),
+            ("64:ff9b:1::a00:1", false),
+            ("2001:0:4136:e378:8000:63bf:3fff:fdd2", false),
+            ("2002:a00:1::1", false),
+        ] {
+            let ip: IpAddr = named.parse().unwrap();
+            let public = PUBLIC.parse().unwrap();
+            assert_eq!(may_name(Some(public), ip), expected, "{named}");
+            // The owner chose the directory, wherever it is.
+            assert!(may_name(None, ip), "{named}");
+            // One inside a network can name others there, and public ones.
+            for private in ["127.0.0.1", "10.0.0.1", "fd00::1", "::ffff:10.0.0.1"] {
+                assert!(
+                    may_name(Some(private.parse().unwrap()), ip),
+                    "{private} {named}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn nobody_connects_to_an_address_that_an_issuer_may_not_name() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let public = Some(PUBLIC.parse().unwrap());
+        for host in ["127.0.0.1", "localhost", "127.1", "2130706433"] {
+            let error = connect(host, port, public).await.unwrap_err().to_string();
+            let why = "which is not public, but the directory is at a public address";
+            assert!(error.ends_with(why), "{host}: {error}");
+        }
+        let nobody = timeout(Duration::from_millis(100), listener.accept()).await;
+        assert!(nobody.is_err(), "somebody connected");
+        // The issuer of a company.
+        for directory in [None, Some("10.0.0.1".parse().unwrap())] {
+            let (_, from) = connect("127.0.0.1", port, directory).await.unwrap();
+            assert_eq!(from.to_string(), "127.0.0.1");
+        }
     }
 
     #[test]
