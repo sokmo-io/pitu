@@ -85,8 +85,8 @@ What the less common lines do:
 | Line | Why |
 | --- | --- |
 | `AmbientCapabilities` | Lets Pitu use ports 80 and 443 without being root |
-| `StateDirectory` | Creates `/var/lib/pitu` for the certificates. Only the user `pitu` can read it. |
-| `LimitNOFILE` | Room for 10,000 connections, which need two open files each |
+| `StateDirectory` | Creates `/var/lib/pitu` for the certificates and for large uploads to [PHP](php.md#uploads). Only the user `pitu` can read it. |
+| `LimitNOFILE` | Room for 10,000 connections, which need two open files each, or three with a PHP site |
 | `TimeoutStopSec` | Longer than the 30 seconds that open requests get when Pitu stops |
 | `ProtectSystem` and the lines below | Pitu can write only into its own folder, and sees no home folders. For [files](files.md) below `/home`, write `ProtectHome=read-only` |
 

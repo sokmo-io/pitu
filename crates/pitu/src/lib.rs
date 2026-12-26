@@ -35,5 +35,6 @@ pub mod routing;
 pub mod server;
 pub mod streams;
 pub mod tls;
+pub mod uploads;
 pub mod watch;
 pub mod x509;

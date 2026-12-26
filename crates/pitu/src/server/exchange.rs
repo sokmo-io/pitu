@@ -27,7 +27,7 @@ use tokio::time::{Instant, sleep_until};
 
 use super::tunnel::Tunnel;
 use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Owner, Transfer};
-use super::{Upload, amount, overdue, rest, seconds};
+use super::{BoxError, Upload, amount, overdue, rest, seconds};
 use crate::config::{ApplicationClient, Site};
 use crate::failures::Reason as Why;
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
@@ -505,10 +505,10 @@ where
     }
 }
 
-impl<S, B> Way for pitu_http::fastcgi::Exchange<S, Upload<B>>
+impl<S, B> Way for pitu_http::fastcgi::Exchange<S, B>
 where
     S: AsyncRead + AsyncWrite + Unpin,
-    B: Body<Data = Bytes> + Unpin,
+    B: Body<Data = Bytes, Error = BoxError> + Unpin,
 {
     fn stage(&self) -> Stage {
         self.stage()

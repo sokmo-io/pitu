@@ -7,6 +7,7 @@
 //! [`Cores`] serve them. `secured` adds TLS and HTTP/2, and `visitor` is the other
 //! engine for HTTP/1.1.
 
+mod collecting;
 mod exchange;
 mod files;
 mod php;
@@ -64,6 +65,7 @@ use crate::proxy::{self, Action, Https, upstream};
 use crate::room::{self, Room};
 use crate::streams::{self, Uploading};
 use crate::tls::Certificate;
+use crate::uploads::{self, Store};
 use crate::watch::{Alarm, ClientSocket, Moment, Observe, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
 use files::Sending;
@@ -120,6 +122,7 @@ pub struct Server {
     patience: Longest,
     log: Log,
     disk: Arc<Disk>,
+    uploads: Arc<Store>,
 }
 
 impl Server {
@@ -131,6 +134,7 @@ impl Server {
             live,
             load,
             disk: Arc::new(Disk::new(cores.max(DISK_THREADS))),
+            uploads: Arc::new(Store::new(uploads::FOLDER.into())),
             patience: Longest::default(),
             log: Log::new(None),
         }
@@ -142,6 +146,12 @@ impl Server {
     pub fn reporting(self, failures: Arc<Failures>) -> Self {
         let log = Log::new(Some(failures));
         Self { log, ..self }
+    }
+
+    /// Let large bodies for PHP wait there, and not in the usual [`FOLDER`](uploads::FOLDER).
+    #[must_use]
+    pub fn saving(self, uploads: Arc<Store>) -> Self {
+        Self { uploads, ..self }
     }
 
     /// Wait less long than usual for a visitor who allows too little, and for a socket that
@@ -186,6 +196,7 @@ impl Server {
             patience,
             log,
             disk,
+            uploads,
         } = self;
         let Listeners { http, https } = listeners;
         let plain = http.len();
@@ -207,6 +218,7 @@ impl Server {
                 pools: Arc::clone(&pools),
                 room: Arc::clone(&room),
                 disk: Arc::clone(&disk),
+                uploads: Arc::clone(&uploads),
                 https: Arc::clone(&https),
                 patience,
                 log: log.clone(),
@@ -495,6 +507,8 @@ struct Gateway {
     room: Arc<Room>,
     /// The threads that look for files.
     disk: Arc<Disk>,
+    /// Where large bodies wait.
+    uploads: Arc<Store>,
     /// The ports for HTTPS.
     https: Arc<[u16]>,
     /// How long bytes wait for a visitor who takes too few of them.
@@ -1273,7 +1287,7 @@ pub(crate) struct Transfer {
     cut: OnceLock<Cut>,
     /// Its place among the open requests. The upload and the answer share this
     /// transfer, so the place is free when both are over.
-    _place: Option<Place>,
+    place: Option<Place>,
 }
 
 /// The place of a request in all counts.
@@ -1344,8 +1358,14 @@ impl Transfer {
             progress: Mutex::new(progress),
             done: Notify::new(),
             cut: OnceLock::new(),
-            _place: place,
+            place,
         }
+    }
+
+    /// Who sent the request.
+    fn visitor(&self) -> Option<Arc<Visitor>> {
+        let asked = self.place.as_ref()?.visitor.as_ref()?;
+        Some(Arc::clone(asked.visitor()))
     }
 
     /// The same way without the place, for work that goes on when the visitor has everything.
@@ -1912,7 +1932,7 @@ impl Reply {
         let from = match &self.body {
             Answer::Own(body) => Some(body.origin()),
             Answer::Early(body) => Some(body.origin()),
-            Answer::Php(body) => Some(body.origin()),
+            Answer::Php(body) => return body.note_cut_off(),
             Answer::File(body) => return body.note_cut_off(),
             Answer::Text(_) | Answer::Incoming(_) | Answer::Whole(_) => {
                 let lease = self.lease.as_ref();
@@ -2754,6 +2774,7 @@ mod tests {
             pools: [Pool::default(), Pool::default()].into(),
             room: Arc::new(Room::new(2)),
             disk: Arc::new(Disk::new(1)),
+            uploads: Arc::new(Store::new("/nowhere".into())),
             https: [].into(),
             patience: Longest::default(),
             log: Log::new(None),

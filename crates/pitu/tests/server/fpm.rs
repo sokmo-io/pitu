@@ -100,6 +100,13 @@ impl Asked {
         }
     }
 
+    /// The same request for another thread, which can write while this one reads.
+    pub fn other(&self) -> Self {
+        let stream = self.stream.try_clone().unwrap();
+        let names = self.names.clone();
+        Self { stream, names }
+    }
+
     /// Write a part of the answer. Returns whether somebody is there to read it.
     pub fn say(&mut self, text: impl AsRef<[u8]>) -> bool {
         let mut parts = text.as_ref().chunks(8192);

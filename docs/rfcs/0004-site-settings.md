@@ -111,7 +111,7 @@ Names carry their unit, so no value needs a parser of its own and nobody has to 
 | `header_kib` | 32 | 8 to 256 | Size of the request line and headers together |
 | `idle_seconds` | 60 | 1 to 600 | Time a connection stays open without a request |
 
-**Open files.** One request can need two sockets, one to the client and one to the application. At startup Pitu raises its own limit on open files as far as the system allows. If that is still too low for twice `max_connections`, Pitu lowers the default and logs it, but refuses a number that the file states. A reload repeats the check.
+**Open files.** One request can need two sockets, one to the client and one to the application, and a large upload to a PHP site a file too. At startup Pitu raises its own limit on open files as far as the system allows. If that is still too low for twice `max_connections`, or three times with a PHP site, Pitu lowers the default and logs it, but refuses a number that the file states. A reload repeats the check.
 
 **HTTP/2.** One connection can carry many requests, so a cap on connections alone does not bound memory. Pitu allows 100 open requests per connection and buffers at most 64 KiB for each. hyper's own defaults, 200 requests with 400 KiB each, add up to 78 MiB for one client. These numbers are not settings.
 

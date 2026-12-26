@@ -9,7 +9,7 @@ flowchart LR
     pitu -->|no| fpm["PHP-FPM runs<br/>public/index.php"]
 ```
 
-**This is a first step, and not for production.** [Large uploads](#uploads) still hold a process, and Pitu does not know yet how many processes there are.
+**This is a first step, and not for production.** Pitu does not know yet how many processes there are, so it cannot put requests in order when all of them are busy.
 
 ## Turn it on
 
@@ -61,23 +61,19 @@ If the new release has no `index.php`, the log says so, and the site stays with 
 
 ## Uploads
 
-Pitu collects a body of up to 64 KiB before PHP hears of it, so a form over a slow line holds no process. A larger one goes to PHP while it arrives. That has two effects, and [the next step](../rfcs/0009-php-fpm.md#next) removes both:
+**PHP hears of a request when all of its body is there.** So a slow upload holds no process, and one that breaks off never starts the script. Up to 64 KiB wait in memory. A larger body goes into a file in `/var/lib/pitu/uploads`, which only Pitu can read.
 
-- **A slow, large upload holds a process until it is over.** Allow only what you need with [`body_mib`](limits.md).
-- **If the visitor breaks the upload off, PHP runs the script all the same**, with a part of the body or none, and writes no error into its log. In a form, the file that broke off is in `$_FILES` with the error 3 (`UPLOAD_ERR_PARTIAL`) and without content, and the fields and files after it are missing. A script that reads `php://input` gets a body that is too short. It can notice that:
+You have nothing to set up for that. The disk needs room:
 
-```php
-$body = file_get_contents('php://input');
+- All uploads together take at most half of what is free, and one visitor a quarter. About 1 GiB always stays free.
+- Without room, a larger body gets a 503, and [the log](#when-it-does-not-work) says why. Small forms, pages and files go on.
+- PHP writes the files of a form to a folder of its own (`upload_tmp_dir`) while it reads them. So for a moment they are on the disk twice.
 
-if (strlen($body) < (int) ($_SERVER['CONTENT_LENGTH'] ?? 0)) {
-    http_response_code(400);
-    exit;
-}
-```
+The files have no name while they are in use, so the folder looks empty, and nothing stays there after a crash. `df` counts them all the same. `sudo lsof +L1` lists them.
 
-A body of more than 64 KiB that does not say its length gets a 411. Browsers always say it.
+`--uploads <folder>` names another folder, for example on a larger disk. It has to belong to the user of Pitu, with mode 0700. With [the service of the guide](server.md#4-add-the-service), add the folder to `ReadWritePaths` too.
 
-PHP has limits of its own. For larger uploads, raise `upload_max_filesize` and `post_max_size` too.
+PHP has limits of its own. For larger uploads, raise `upload_max_filesize` and `post_max_size` too, next to [`body_mib`](limits.md).
 
 ## Event streams and slow pages
 
@@ -99,6 +95,8 @@ When a visitor leaves, Pitu closes the connection to PHP at once. PHP notices th
 | Pitu has no right to open the socket of PHP-FPM | Look at `listen.owner`, `listen.group` and `listen.mode` in the file of the pool. |
 | the socket or the public folder with its index.php cannot be used | The line of the last reload says why. `index.php` has to be a file, and not a link, and `socket` has to lead to a socket. |
 | every process of PHP-FPM is busy, and its queue is full | The pages are too slow, or `pm.max_children` is too small. |
+| the disk has no room for a large body … | Make room on the disk with `/var/lib/pitu/uploads`, or [use another one](#uploads). |
+| Pitu could not keep a large body on the disk … | The line of the last start or reload says what is wrong with the folder. If there is none, the disk fails or hangs. |
 | PHP wrote: … | An error or a warning of the script. |
 
 [Every message](../configuration.md#when-a-request-fails) is in the reference.

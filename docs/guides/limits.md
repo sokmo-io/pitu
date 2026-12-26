@@ -33,7 +33,7 @@ body_mib = 512
 
 Reload Pitu. The other sites keep their own limits.
 
-The application has a limit too, and the smaller one counts. For PHP these are `upload_max_filesize` and `post_max_size`. If the 413 stays after you raised `body_mib`, it comes from the application.
+The application has a limit too, and the smaller one counts. For PHP these are `upload_max_filesize` and `post_max_size`. If the 413 stays after you raised `body_mib`, it comes from the application. A [PHP site](php.md#uploads) also needs room on the disk: four times the size of the largest upload, and 1 GiB.
 
 There is no limit on how long an upload takes. It only has to go on: a visitor whose upload is slower than 500 bytes per second for 20 seconds gets 408.
 
@@ -62,7 +62,7 @@ The `[server]` table has the limits that count before Pitu knows the site:
 
 A visitor above `max_requests_per_ip` gets 429, and everybody else goes on.
 
-Each connection needs up to two open files. Pitu raises its own limit as far as the system allows, and refuses to start with a `max_connections` that does not fit. The message names the number that does. In a service, set `LimitNOFILE`.
+Each connection needs up to two open files, and three if a site has `php`. Pitu raises its own limit as far as the system allows, and refuses to start with a `max_connections` that does not fit. The message names the number that does. In a service, set `LimitNOFILE`.
 
 ## Next
 

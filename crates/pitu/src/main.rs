@@ -20,6 +20,7 @@ use pitu::live::{Live, Reloaded};
 use pitu::open_files;
 use pitu::server::{Listeners, Server};
 use pitu::tls::Certificates;
+use pitu::uploads::{self, Store};
 use tokio::net::TcpListener;
 use tokio::runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
@@ -44,6 +45,9 @@ Usage: pitu --check <config> [--certificates <folder>]
                         Folder with <site id>.crt and <site id>.key for sites
                         with their own files. The default is
                         /var/lib/pitu/certs
+      --uploads <folder>
+                        Large bodies for PHP wait here until all of them is
+                        there. The default is /var/lib/pitu/uploads
       --listen <address>
                         Serve plain HTTP on this address only
       --listen-https <address>
@@ -74,7 +78,7 @@ fn main() -> ExitCode {
         [flag] if *flag == "--version" || *flag == "-V" => print(VERSION),
         [flag] if *flag == "--help" || *flag == "-h" => print(&format!("{VERSION}\n{HELP}")),
         [flag, path, options @ ..] => match (flag.to_str(), Options::read(options)) {
-            (Some("--check"), Some(options)) if !options.listens() => {
+            (Some("--check"), Some(options)) if !options.serves() => {
                 check(Path::new(path), &options)
             }
             (Some("--serve"), Some(options)) => serve(Path::new(path), &options),
@@ -95,6 +99,7 @@ fn main() -> ExitCode {
 #[derive(Debug, Default)]
 struct Options {
     certificates: Option<PathBuf>,
+    uploads: Option<PathBuf>,
     http: Option<SocketAddr>,
     https: Option<SocketAddr>,
 }
@@ -107,6 +112,7 @@ impl Options {
             let address = || value.to_str()?.parse().ok();
             let repeated = match name.to_str()? {
                 "--certificates" => options.certificates.replace(value.into()).is_some(),
+                "--uploads" => options.uploads.replace(value.into()).is_some(),
                 "--listen" => options.http.replace(address()?).is_some(),
                 "--listen-https" => options.https.replace(address()?).is_some(),
                 _ => return None,
@@ -120,6 +126,16 @@ impl Options {
 
     fn listens(&self) -> bool {
         self.http.is_some() || self.https.is_some()
+    }
+
+    /// Whether an option is only for a server that runs.
+    fn serves(&self) -> bool {
+        self.listens() || self.uploads.is_some()
+    }
+
+    fn uploads(&self) -> Store {
+        let path = self.uploads.as_deref();
+        Store::new(path.unwrap_or(Path::new(uploads::FOLDER)).to_owned())
     }
 
     fn folder(&self) -> Result<Folder, Error> {
@@ -196,6 +212,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         live
     };
     report_problems(live.current().folders().problems(), write_now);
+    let uploads = Arc::new(options.uploads());
     let live = live.with_open_files(open_files, cores);
     // An issuer always asks over plain HTTP first.
     let automatic = !http.is_empty() && !https.is_empty();
@@ -207,6 +224,9 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         let hangup = signal(SignalKind::hangup())?;
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
+        if let Err(problem) = uploads.prepare_for(live.current().config()).await {
+            write_now(&problem.to_string());
+        }
         let listeners = Listeners {
             http: bind(http).await?,
             https: bind(https).await?,
@@ -241,6 +261,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
             Arc::clone(&live),
             path.to_owned(),
             open_files,
+            Arc::clone(&uploads),
             Arc::clone(&log),
         );
         tokio::spawn(reloads);
@@ -253,6 +274,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         };
         let served = Server::new(live, cores)
             .reporting(Arc::clone(&log))
+            .saving(uploads)
             .serve(listeners, shutdown, DRAIN_LIMIT)
             .await;
         // It can still have something to say.
@@ -293,6 +315,7 @@ async fn reload(
     live: Arc<Live>,
     path: PathBuf,
     open_files: u64,
+    uploads: Arc<Store>,
     log: Arc<Failures>,
 ) {
     while hangup.recv().await.is_some() {
@@ -307,6 +330,9 @@ async fn reload(
                 report_lowered(lowered, open_files, |line| log.say(line));
                 report_problems(&problems, |line| log.say(line));
                 report_problems(live.current().folders().problems(), |line| log.say(line));
+                if let Err(problem) = uploads.prepare_for(live.current().config()).await {
+                    log.say(problem.to_string());
+                }
                 log.say(format!("{}: reloaded", path.display()));
             }
             Ok(Err(error)) => {
