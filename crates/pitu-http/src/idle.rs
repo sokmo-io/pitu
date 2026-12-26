@@ -115,3 +115,55 @@ impl<K: Clone + Eq + Hash, S: AsyncRead + Unpin> Idle<K, S> {
         self.count == 0
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::io::{DuplexStream, duplex};
+
+    use super::*;
+
+    /// cloudflare/pingora 748. The name of an application that is gone must not stay.
+    #[tokio::test]
+    async fn no_way_out_leaves_an_empty_entry() {
+        type Way = fn(&mut Idle<u32, DuplexStream>, Instant);
+        let ways: [Way; 5] = [
+            |idle, _| (0..100).for_each(|kind| drop(idle.take(&kind).unwrap())),
+            |idle, _| (0..100).for_each(|_| assert!(idle.evict())),
+            |idle, _| idle.limit(0),
+            |idle, now| idle.tidy(now + Duration::from_secs(1), |_| true),
+            |idle, now| idle.tidy(now, |_| false),
+        ];
+        let now = Instant::now();
+        for (index, way) in ways.into_iter().enumerate() {
+            let mut idle = Idle::new(1000);
+            let others: Vec<_> = (0..100)
+                .map(|kind| {
+                    let (own, other) = duplex(1);
+                    idle.put(kind, now, Connection::new(own));
+                    other
+                })
+                .collect();
+            assert_eq!(idle.kinds.len(), 100);
+            way(&mut idle, now);
+            assert!(idle.kinds.is_empty(), "{index}");
+            assert!(idle.is_empty(), "{index}");
+            drop(others);
+        }
+        // The application closed these, and nobody finds one.
+        for way in [
+            (|idle, _| assert!((0..100).all(|kind| idle.take(&kind).is_none()))) as Way,
+            |idle, now| idle.tidy(now, |_| true),
+        ] {
+            // In one turn of a task, tokio tells only so many times what happened.
+            tokio::task::yield_now().await;
+            let mut idle = Idle::new(1000);
+            for kind in 0..100 {
+                idle.put(kind, now, Connection::new(duplex(1).0));
+            }
+            way(&mut idle, now);
+            assert!(idle.kinds.is_empty());
+        }
+    }
+}

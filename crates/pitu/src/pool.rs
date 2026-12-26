@@ -126,6 +126,25 @@ mod tests {
         assert_eq!(Pool::evict(&pools), None);
     }
 
+    /// cloudflare/pingora 748. The name of an application that is gone must not stay.
+    #[tokio::test]
+    async fn no_way_out_leaves_an_empty_entry() {
+        type Way = fn(&[Pool<u32, ()>; 1], Instant);
+        let ways: [Way; 3] = [
+            |[pool], _| (0..100).for_each(|kind| pool.take(&kind).unwrap()),
+            |pools, _| (0..100).for_each(|_| Pool::evict(pools).unwrap()),
+            |[pool], now| pool.expire(now + Duration::from_secs(1)),
+        ];
+        let now = Instant::now();
+        for (index, way) in ways.into_iter().enumerate() {
+            let pools = [Pool::default()];
+            (0..100).for_each(|kind| pools[0].put(kind, now, ()));
+            assert_eq!(pools[0].kinds().len(), 100);
+            way(&pools, now);
+            assert!(pools[0].kinds().is_empty(), "{index}");
+        }
+    }
+
     #[tokio::test]
     async fn every_core_gets_another_connection_until_none_is_left() {
         const CORES: u32 = 8;

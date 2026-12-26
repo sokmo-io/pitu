@@ -886,8 +886,10 @@ fn large_bodies_arrive_unchanged_in_both_directions() {
 #[test]
 fn an_application_may_send_a_large_head() {
     let app = App::start(|wire, head| {
-        let size = if head.starts_with("GET /larger") { 70_000 } else { 40_000 };
-        // Pitu refuses the larger one before it is complete.
+        let size = if head.starts_with("GET /larger") { 140_000 } else { 40_000 };
+        // Pitu refuses the larger one before it is complete. hyper compares only what it
+        // has with the limit of 64 KiB, and one read can bring the rest of a head that is a
+        // little larger.
         wire.try_send(format!(
             "HTTP/1.1 200 OK\r\nKeep-Alive: {}\r\nContent-Length: 5\r\n\r\nhello",
             "a".repeat(size)

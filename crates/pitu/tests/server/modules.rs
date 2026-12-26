@@ -7,6 +7,7 @@ mod frames;
 mod http2;
 #[path = "../issue/mod.rs"]
 mod issue;
+mod lessons;
 mod limits;
 mod patience;
 mod quiet;
