@@ -854,7 +854,7 @@ After that change, the same evening. All 16 cases with 10 rounds, in percent of 
 - **The upload over HTTP/1.1 is within the limits.** A run of 16 rounds before this one had 113.6 (110.5–114.9), with a p99 of 91.8 (85.9–95.2).
 - **One case is not: 1 KB over HTTP/1.1 with 16 connections has 96.4, and the limit is 97.** Its range reaches from 93 to 102. So this one case was measured once more with 40 rounds, which was decided before the run: 101.1 (98.2–103.9), with a p99 of 97.7. The first comparison had 103.3. For a request without a body, the change for uploads adds no more than one comparison. All three numbers count, and the 96.4 is not taken back.
 - At a fixed rate p99 was 90 (1 KB, HTTP/1.1), 89 (1 KB, HTTP/2, range 30–158), 90 (upload) and 106 (100 KB, HTTP/2, range 100.0–125.9). The last one is on the edge. Memory there was 89 to 103.5.
-- nginx answers fewer requests than `pitu-http` in eleven of the twelve cases, and about as many in the other. With 1,000 connections its p99 is lower in three of four cases, for the reason [above](#speed-in-the-common-run). It writes an upload above 16 KB to a file first, which is its default and costs it much here. So the upload rows do not say how Pitu compares with an nginx that keeps an upload in memory or passes it on. In a short trial on 26 December 2026 such an nginx was faster than Pitu in most upload cases. The full measurement is [#159](https://github.com/sokmo-io/pitu/issues/159).
+- nginx answers fewer requests than `pitu-http` in eleven of the twelve cases, and about as many in the other. With 1,000 connections its p99 is lower in three of four cases, for the reason [above](#speed-in-the-common-run). It writes an upload of this size to a file first, which is its default and costs it much here. So the upload rows do not say how Pitu compares with an nginx that keeps an upload in memory. Such an nginx [is faster than Pitu](#uploads-against-three-settings-of-nginx).
 - 0 of 462,077 answers were wrong, with a reload each second, 227,527 of them through `pitu-http`.
 
 Memory in MiB at full load with 1,000 connections, the middle of three passes with all values:
@@ -1092,7 +1092,7 @@ Clients that wait or are slow, 9 passes of `memory.py`, 3 with nginx. KiB for ea
 - **Small and large answers are not faster than with hyper.** The gain is in memory: 40% less with 1,000 busy connections and 1 KB, 47% less with 100 KB.
 - **Uploads gain most.** With 1,000 connections 38% more requests with 73% less memory, and without a length 12% more. With 16 connections and a length the range contains 100.
 - p99 is clearly lower in four cases: the three uploads at full load and 1 MB. It is clearly higher in none.
-- `pitu-http` answers more requests than nginx in all nine cases, from 107% (102.4–109.9) when the application closes each time to 228% (221.3–231.8) for uploads with 1,000 connections. nginx writes those uploads to a file first, which is its default.
+- `pitu-http` answers more requests than nginx in all nine cases, from 107% (102.4–109.9) when the application closes each time to 228% (221.3–231.8) for uploads with 1,000 connections. nginx writes those uploads to a file first, which is its default. One that keeps them in memory [is not slower](#uploads-against-three-settings-of-nginx).
 - **With 1,000 busy connections the waiting times of nginx are lower:** a p99 of 43 ms against 82 with 1 KB. nginx serves [some connections more often than others](#latency), and the table leaves out requests that were still waiting at the end.
 - With 1,000 busy connections `pitu-http` needs 18% less memory than nginx with 1 KB, and about the same with 100 KB. With hyper, Pitu needed more in each of the three.
 - A new connection costs 363 µs of processor time (307–475), 380 with hyper (345–581) and 765 with nginx (741–872). Between the first two no difference shows.
@@ -1117,6 +1117,45 @@ The first change alone gave 13.3 and 13.5 MiB, and both together 9.5 and 9.8. [A
 - One run on one afternoon. The trials before it had the same cases, so the outcome was expected.
 - At a fixed rate, the processor time for 100 KB was 107.0% with a range from 78.8 to 114.4. That is too wide to say anything.
 
+#### Uploads against three settings of nginx
+
+**An nginx that keeps an upload in memory is faster than Pitu.** It answers 7% to 26% more uploads of 100 KB, in all six cases. The runs before this one had only the default of nginx, which writes such an upload to a file. A lead over that is not a lead over nginx ([issue 159](https://github.com/sokmo-io/pitu/issues/159)).
+
+26 December 2026, on the server of the section above, in one session. Pitu is main with its defaults, so hyper serves the visitors. `nginx-memory` has `client_body_buffer_size 128k`, and `nginx-stream` has `proxy_request_buffering off`. The [guide](../../bench/README.md#uploads) says why there are three, and that **the fair opponent is the faster one of those two**. That was `nginx-memory` each time. The [raw output](../../bench/results/2026-12-26-uploads) has every run and the [plan](../../bench/results/2026-12-26-uploads/plan.md), which was written before the run.
+
+Requests per second in percent of Pitu, the middle of 16 rounds. The brackets hold the middle of 95% of random samples, and a bold number has a range without 100.
+
+| Protocol | Upload | Connections | Pitu, requests/s | `nginx-memory` | `nginx-stream` | nginx, default | Pitu with its [own engine](#the-engine-for-visitors-against-hyper) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| HTTP/1.1 | Length | 16 | 4,423 | **112** (104–120) | **70** (65–76) | **50** (47–53) | **105** (103–109) |
+| HTTP/2 | Length | 8 × 8 | 4,454 | **107** (103–116) | **92** (86–98) | **49** (47–49) | **86** (81–88) |
+| HTTP/1.1 | No length | 16 | 4,019 | **108** (101–116) | **68** (65–73) | **51** (48–53) | **112** (104–118) |
+| HTTP/2 | No length | 8 × 8 | 3,857 | **114** (110–122) | 98 (94–103) | **52** (49–53) | **87** (85–90) |
+| HTTP/1.1 | Length | 1,000 | 3,317 | **126** (120–138) | **86** (78–89) | **62** (60–67) | **133** (124–142) |
+| HTTP/2 | Length | 1,000 × 1 | 3,004 | **113** (106–119) | 96 (92–101) | **58** (56–60) | **111** (102–114) |
+
+p99 in ms and memory in MiB, in the same runs:
+
+| Protocol | Upload | Connections | p99: Pitu / `nginx-memory` / `nginx-stream` / default / own engine | Memory, in the same order |
+| --- | --- | --- | --- | --- |
+| HTTP/1.1 | Length | 16 | 5.9 / 6.3 / 10.9 / 46.1 / 5.2 | 5.1 / 11.8 / 10.3 / 10.4 / 4.3 |
+| HTTP/2 | Length | 8 × 8 | 19.5 / 18.9 / 21.6 / 70.7 / 31.5 | 9.6 / 17.4 / 15.3 / 11.7 / 7.2 |
+| HTTP/1.1 | No length | 16 | 5.9 / 5.2 / 11.8 / 47.1 / 5.2 | 5.5 / 12.2 / 10.3 / 10.3 / 4.3 |
+| HTTP/2 | No length | 8 × 8 | 22.0 / 20.5 / 23.2 / 72.7 / 34.0 | 10.0 / 18.6 / 15.3 / 11.7 / 7.1 |
+| HTTP/1.1 | Length | 1,000 | 344 / 141 / 98 / 182 / 276 | 53.5 / 51.0 / 16.8 / 16.9 / 11.9 |
+| HTTP/2 | Length | 1,000 × 1 | 360 / 144 / 166 / 208 / 336 | 92.3 / 70.2 / 60.8 / 29.4 / 14.6 |
+
+- **With 1,000 connections Pitu is behind in more than requests.** Its p99 is about two and a half times that of `nginx-memory`. Over HTTP/2 it also needs more memory than each of the three, and over HTTP/1.1 about as much as `nginx-memory` and three times as much as the other two.
+- **`nginx-stream` does the same work as Pitu**, because both pass an upload on as it arrives. Pitu answers more in four cases, and in the other two no clear difference shows.
+- `nginx-memory` gives something up for its speed. The application hears of an upload only when all of it is there, and one above 128 KB goes to a file again. Neither is measured here.
+- With 16 and 64 requests at once Pitu needs about half the memory of `nginx-memory`.
+- **The own engine helps, but not with 8 × 8 over HTTP/2.** Over HTTP/1.1 no clear difference to `nginx-memory` is left: 97% (89–103), 103% (97–108), and 104% (99–111) with 1,000 connections. The same is true of 1,000 connections over HTTP/2, with 98% (93–102). With 8 × 8 it is the slower engine, with a p99 of about 160% of hyper's. It is off by default.
+- 0 of 413,672 answers were wrong through Pitu, with a reload each second. No request failed. 20 of 500 runs do not count, and each was repeated.
+
+A [profile](../../bench/results/2026-12-26-uploads/where.txt) shows where the difference is. Reading costs both about the same, in seven calls for each upload. `nginx-memory` hands the upload to the application in one write, and Pitu in four over HTTP/1.1 and in two over HTTP/2.
+
+What limits this run: one small, shared server without a network, one size of upload, and one processor for each server. The load tool was busy for 82% to 98% of its own processor beside Pitu and `nginx-memory`, so the real difference can be larger.
+
 ### PHP behind nginx and Apache
 
 Laravel on PHP is what Sokmo is made for first. This is the first run with PHP, on the same server and day, with PHP-FPM 8.5 and a page without a framework. **Pitu is not in it, because it does not speak to PHP-FPM yet** ([issue 39](https://github.com/sokmo-io/pitu/issues/39)). The numbers are what it has to be measured against. Three or four rounds. PHP and the load share one processor, the web server has the other.
@@ -1138,6 +1177,8 @@ At 500 requests a second, which both answer easily, the web server's processor t
 | --- | --- | --- | --- |
 | HTTP/1.1, 1 KB, 16 | **300** (277–320) | 488 (460–540) | 1.3 / 1.6 |
 | HTTP/2, 1 KB, 8 × 8 | **307** (287–320) | 773 (750–839) | 3.2 / 4.3 |
+
+**The p99 of 4.3 ms for Apache is probably too high.** The load tool of that day could hold back a request behind a later one, which probably touched one of the four runs ([issue 133](https://github.com/sokmo-io/pitu/issues/133)). [Measured again](../../bench/results/2026-12-26-php) with the repaired tool on 26 December 2026, on another server and with 10 rounds: 1.0 ms (0.8–4.5) for nginx and 1.3 (1.2–3.3) for Apache. No clear difference shows between the two. Do not compare these numbers with the table, because the server is another one. Apache still needs more processor time for each request, 590 µs (560–687) against 250 (228–353).
 
 Memory of the web server without PHP-FPM, in MiB, three rounds:
 

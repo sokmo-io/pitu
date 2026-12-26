@@ -144,7 +144,7 @@ By default nginx reads a whole upload before it asks the application, and writes
 | `nginx-memory` | `client_body_buffer_size 128k` | Up to 128 KB waits in memory until it is complete |
 | `nginx-stream` | `proxy_request_buffering off` | Goes to the application as it arrives, which is the same work as Pitu's |
 
-**The fair comparison is with the faster of `nginx-memory` and `nginx-stream`**, whichever that is in a case. Neither writes to a disk, and Pitu does not either. The default stays in the table under its own name, because it is what a site gets that changes nothing. A lead over the default alone is not a lead over nginx. Measure all of them in one session:
+**The fair comparison is with the faster of `nginx-memory` and `nginx-stream`**, whichever that is in a case. Neither writes to a disk, and Pitu does not either. The default stays in the table under its own name, because it is what a site gets that changes nothing. A lead over the default alone is not a lead over nginx. [In the first full run](../docs/research/engine-prototypes.md#uploads-against-three-settings-of-nginx) `nginx-memory` was faster than Pitu in every case. Measure all of them in one session:
 
 ```sh
 python3 duel.py uploads.jsonl 10 3 pitu-main,nginx,nginx-memory,nginx-stream h1:1up100:16:1,h2:1up100:8:8,h1:1chunk100:16:1,h2:1chunk100:8:8,h1:1up100:1000:1

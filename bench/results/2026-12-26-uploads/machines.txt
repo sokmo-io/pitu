@@ -1,0 +1,25 @@
+# one machine, servers and load
+A shared cloud server with 2 processors and 4 GB, Ubuntu 24.04, kernel 6.8, nginx 1.30.9 from nginx.org. Other
+services of the machine stood idle beside. The load before the start was 0.0.
+# the programs
+pitu-main    main at ce8ffbe, built on a Mac with Rust 1.100.1 and cargo zigbuild for glibc 2.39, because the server
+             has no Rust. sha256 325b289f1b577822cc88c9b77046e896f2bf3084aeef15614fb4bdc4e5deb621
+:pitu-http   the same file with visitor_engine = "pitu-http"
+https-load   sha256 df0b80e2b0c8d2579ab503b7dbc13b7e4e6306c05efd354def0e2b73c7cd9125
+nginx, nginx-memory, nginx-stream   nginx-https.conf of bench/servers, with the setting that run.py adds for each
+The ports, the names of the services and the folder for state were others than in the scripts, so that nothing else on
+the machine was touched.
+# files
+plan         what was to be measured, written before the run
+full.sh      what ran, once
+check        every byte of the answers and uploads of Pitu, with a reload each second. nginx is not in it
+duel         six cases at full load, 16 rounds
+judge.py     who is ahead, by the rule of the plan. Written while the run went on, before any of its numbers was read.
+             judge.txt is what it prints
+# where the time goes, after the run
+where.py, where.txt   a profile and the system calls, two passes. The second one of pitu-symbols:pitu-http over HTTP/1.1
+             was disturbed (steal 9.5%)
+sizes.py, sizes.txt   the writes by size. The last case of pitu-symbols:pitu-http was disturbed (steal 5.3%)
+pitu-symbols the same source with symbols, sha256 761c62db126a980a81cba7d1db55cf22430ceb2fca7e98c430089d22dfe3fb16.
+             It is slowed down by the profile, so its speeds are not a result
+Lines with "disturbed": true do not count. Other machines took more than 1.5% of processor 0 or 3% of processor 1.
