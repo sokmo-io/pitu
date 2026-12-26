@@ -543,6 +543,9 @@ const FILES: usize = 256;
 /// `count` clients of a Pitu that may open only so many `files`, of which `taken` are in use
 /// from the start. There are two sites. Each one answers when so many as in `together` have
 /// asked, so that each request needs a connection of its own.
+///
+/// Whoever runs the tests can have left files open for them, and Pitu has those too. They
+/// keep their numbers, or else fewer than `taken` would be in use.
 fn with_few_files(
     files: usize,
     count: usize,
@@ -561,8 +564,9 @@ fn with_few_files(
     let sites = [("first", first.port), ("second", second.port)];
     let sites = sites.map(|(host, port)| format!("[[sites]]\nhost = '{host}'\nport = {port}\n"));
     write_config(&config, &sites.concat());
-    let open = "ulimit -n $1; i=0; while [ $i -lt $2 ]; do \
-        eval \"exec $(($1 - 1 - i))</dev/null\"; i=$((i + 1)); done; shift 2; exec \"$@\"";
+    let open = "ulimit -n $1; n=$1; i=0; while [ $i -lt $2 ]; do n=$((n - 1)); \
+        if ! { true <&$n; } 2>/dev/null; then eval \"exec $n</dev/null\"; i=$((i + 1)); fi; \
+        done; shift 2; exec \"$@\"";
     let mut command = Command::new("bash");
     command.args(["-c", open, "bash", &files.to_string(), &taken.to_string()]);
     command.args([BINARY, "--serve"]).arg(&config);
@@ -572,16 +576,20 @@ fn with_few_files(
     (pitu, clients)
 }
 
-/// How many files this process has open, by what the system says.
-fn open_files(process: &Child) -> usize {
+/// How many files with a number below `limit` this process has open, by what the system says.
+/// Those above it, from before there was a limit, take nobody's place.
+fn open_files(process: &Child, limit: usize) -> usize {
     let id = process.id().to_string();
+    let is_below = |number: &str| number.parse::<usize>().unwrap() < limit;
     if let Ok(files) = fs::read_dir(format!("/proc/{id}/fd")) {
-        return files.count();
+        let names = files.map(|file| file.unwrap().file_name());
+        return names.filter(|name| is_below(name.to_str().unwrap())).count();
     }
     let mut command = Command::new("lsof");
     let list = command.args(["-a", "-p", &id, "-d", "0-9999", "-F", "f"]);
     let list = String::from_utf8(list.output().unwrap().stdout).unwrap();
-    list.lines().filter(|line| line.starts_with('f')).count()
+    let numbers = list.lines().filter_map(|line| line.strip_prefix('f'));
+    numbers.filter(|number| is_below(number)).count()
 }
 
 /// How many files Pitu needs for itself if it may open so many.
@@ -591,7 +599,7 @@ fn own_files(files: usize) -> usize {
     // first one starts after all of them.
     assert_eq!(without_an_answer("second", clients.iter_mut()), 0);
     // The client has one, and the unused connection to the application.
-    let own = open_files(&pitu.process) - 2;
+    let own = open_files(&pitu.process, files) - 2;
     assert!((5..100).contains(&own), "{own}");
     own
 }
@@ -654,24 +662,23 @@ fn unused_connections_of_other_cores_make_room_too() {
     assert_eq!(without_an_answer("second", first.map(|(_, client)| client)), 0);
 }
 
-/// The first visitor gets the last file. So there is none for the application, and none for
-/// the next visitor.
+/// Visitors come until the system refuses one, so nobody has to know how many files Pitu needs
+/// for itself. After that, there is none for the application of the first visitor either.
 #[test]
 fn the_log_says_when_the_system_has_no_file_left() {
-    let taken = FILES - own_files(FILES) - 1;
-    let (mut pitu, mut clients) = with_few_files(FILES, 1, taken, [1; 2]);
-    assert_eq!(without_an_answer("second", clients.iter_mut()), 1);
-    // Linux says it before the next visitor comes, so this can be the first line.
-    let next = Wire::open(pitu.address);
-    let mut lines = [pitu.message(), pitu.message()];
-    lines.sort_by_key(|line| line.contains("new connections"));
-    let [application, visitors] = &lines;
-    let expected = "Z Site second: the system has no file left to connect to the application on";
-    assert!(application.contains(expected) && application.ends_with(" (502)"), "{lines:?}");
+    const VISITORS: usize = 70;
+    // Pitu needs a few of the others.
+    let (mut pitu, mut clients) = with_few_files(FILES, 1, FILES - VISITORS, [1; 2]);
+    let others: Vec<_> = (0..VISITORS).map(|_| Wire::open(pitu.address)).collect();
+    let line = pitu.message();
     let expected =
         "Z Pitu cannot accept new connections now, because it has no file descriptor left";
-    assert!(visitors.ends_with(expected), "{lines:?}");
-    drop((clients, next));
+    assert!(line.ends_with(expected), "{line}");
+    assert_eq!(without_an_answer("second", clients.iter_mut()), 1);
+    let line = pitu.message();
+    let expected = "Z Site second: the system has no file left to connect to the application on";
+    assert!(line.contains(expected) && line.ends_with(" (502)"), "{line}");
+    drop((clients, others));
     // macOS closes the connection of a visitor without a file, and Linux lets it wait.
     eventually("there is a file again", || {
         let mut client = Wire::open(pitu.address);
