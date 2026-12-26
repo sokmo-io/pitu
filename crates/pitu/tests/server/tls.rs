@@ -350,6 +350,8 @@ fn a_name_that_moves_to_another_site_needs_a_new_connection() {
     assert_eq!(ask_http2(&mut http2, moving[0]), (200, "first".into()));
     assert_eq!(ask_http2(&mut http2, moving[1]).0, 308);
     assert_eq!(http2.leaving, None);
+    // No application failed.
+    assert_eq!(proxy.log(), [""; 0]);
 }
 
 #[test]
@@ -473,6 +475,9 @@ fn the_cap_on_connections_counts_both_kinds() {
     eventually("both are counted", || proxy.load.connections.count() == 2);
     assert!(client.connect(&proxy, "example.com").is_err());
     assert_eq!(proxy.connect().response().unwrap().0, 503);
+    // The first of them got no 503, so the line does not say so.
+    let full = "No room for another connection or request: max_connections is 2";
+    proxy.assert_log(&[full; 2]);
     assert_eq!(secure.ask(ask("example.com")).0, 200);
     drop(plain);
     eventually("one is given back", || proxy.load.connections.count() == 1);

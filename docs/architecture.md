@@ -525,6 +525,33 @@ that Pitu listens on, because opening and closing them can fail halfway.
 The agent must persist a successful release's port so a restart uses the
 same upstream.
 
+## Why requests fail
+
+[`failures`](../crates/pitu/src/failures.rs) has the list of reasons and decides what the
+log says about them. [The guide](configuration.md#when-a-request-fails) has each line.
+
+- **One entry for each site, reason and number.** The number is the port, or
+  `max_connections`. The first three failures have a line, and the others of that minute
+  are counted. The entry goes away after a minute without that failure. So memory depends
+  on the configuration and not on the visitors. There are at most 10,000 entries, because
+  very many sites can fail together, and reloads can bring new ones while nobody reads the
+  log. All others share one. If new visitors cannot be accepted, there is always a place
+  for that, with one line and no count. It would be the number of tries.
+- **Requests never write.** They change the entry, and a thread of its own writes the
+  lines. It holds the lock only while it takes them, and sorts and writes them without it.
+  If whoever reads the log stands still, three lines for each entry wait, and the count
+  goes on.
+- **All messages of a running server take this way**, also those about a reload, a
+  certificate and the stop. One that wrote by itself would wait for the same log. At most
+  1,000 of them wait, and later ones are lost. A stop waits one second at most for the
+  last lines. Lines that the disk refuses are lost, because Pitu does not try them again.
+- **Nothing of a request is in a line.** The site and the numbers come from the
+  configuration.
+- **A successful request does none of this.**
+
+The access log ([#18](https://github.com/sokmo-io/pitu/issues/18)) and the metrics
+([#19](https://github.com/sokmo-io/pitu/issues/19)) can use the same list.
+
 ## Metrics
 
 The server does not count anything yet

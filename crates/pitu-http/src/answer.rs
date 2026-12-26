@@ -195,6 +195,22 @@ pub fn ends_with_head(head: bool, headers: &HeaderMap) -> bool {
     }
 }
 
+/// The length that an answer states, once in its headers after this. Whoever reads the answer
+/// next sees one length.
+///
+/// # Errors
+///
+/// Returns an error if it is no number, or if there are several.
+pub fn one_length(headers: &mut HeaderMap) -> Result<Option<u64>, Refusal> {
+    let Some((length, repeated)) = length(members(headers, header::CONTENT_LENGTH))? else {
+        return Ok(None);
+    };
+    if repeated {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+    }
+    Ok(Some(length))
+}
+
 /// The body that the headers announce, whether the answer has one or not.
 fn announced(version: Version, headers: &mut HeaderMap) -> Result<Framing, Refusal> {
     let mut codings = headers.get_all(header::TRANSFER_ENCODING).iter();
@@ -209,14 +225,7 @@ fn announced(version: Version, headers: &mut HeaderMap) -> Result<Framing, Refus
             Err(Refusal::TransferCoding)
         };
     }
-    let Some((length, repeated)) = length(members(headers, header::CONTENT_LENGTH))? else {
-        return Ok(Framing::Close);
-    };
-    if repeated {
-        // Whoever reads the answer next sees one length.
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-    }
-    Ok(Framing::Length(length))
+    Ok(one_length(headers)?.map_or(Framing::Close, Framing::Length))
 }
 
 /// Whether the application switches to a protocol that the request offered.

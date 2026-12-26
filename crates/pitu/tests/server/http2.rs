@@ -491,6 +491,9 @@ fn requests_of_all_connections_share_one_cap() {
     let open: Vec<_> = (0..3).map(|_| first.get(&fields("GET", "/"))).collect();
     eventually("three are open", || proxy.load.requests.count() == 3);
     assert_eq!(second.status(&fields("GET", "/")), Some(503));
+    proxy.assert_log(&[
+        "No room for another connection or request: max_connections is 3",
+    ]);
     // One that the client gives up makes room, and ends for the application.
     first.send(RESET, 0, open[0], CANCEL.to_be_bytes());
     eventually("one is given back", || {
@@ -578,6 +581,37 @@ fn an_answer_that_waits_for_its_visitor_holds_no_connection_to_the_application()
     }
     drop(http2);
     proxy.assert_settles(1);
+}
+
+/// Whether the visitor takes it at once, or late, or never.
+#[test]
+fn an_answer_that_breaks_off_has_one_line() {
+    let app = App::start(|wire, _| {
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc");
+        false
+    });
+    let line = format!(
+        "Site example.com: an answer of the application on port {} broke off in the middle",
+        app.port
+    );
+    for (window, takes) in [(1 << 16, true), (1, true), (1, false)] {
+        let (proxy, client, _certificates) = serve("breaks-off", &site(app.port, ""));
+        let mut http2 = Http2::with_settings(&client, &proxy, &[(4, window)]);
+        let stream = http2.get(&fields("GET", "/"));
+        assert_eq!(http2.first_status(stream), Some(200));
+        // Pitu may read the rest only when some of it left.
+        http2.allow(stream, 1);
+        sleep(SECOND / 5);
+        if takes {
+            http2.allow(stream, 100);
+            assert!(!http2.answer(stream).ended);
+        }
+        drop(http2);
+        proxy.assert_settles(0);
+        let log = proxy.log_after_the_end();
+        assert!(log.len() <= 1 && log.iter().all(|found| *found == line), "{log:?}");
+        assert!(!takes || log.len() == 1, "{window}");
+    }
 }
 
 #[test]

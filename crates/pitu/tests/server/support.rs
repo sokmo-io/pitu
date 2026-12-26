@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use pitu::certificates::Folder;
 use pitu::config::Config;
+use pitu::failures::Writer;
 use pitu::live::Live;
 use pitu::load::Load;
 use pitu::server::{Listeners, Server};
@@ -384,6 +385,7 @@ pub struct Proxy {
     pub https: Option<SocketAddr>,
     pub live: Arc<Live>,
     pub load: Arc<Load>,
+    log: Arc<Mutex<Vec<String>>>,
     stop: oneshot::Sender<()>,
     thread: thread::JoinHandle<usize>,
 }
@@ -465,6 +467,11 @@ impl Proxy {
         if let Some((window, socket)) = SHORT_PATIENCE.take() {
             server = server.with_patience(window, socket);
         }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let lines = Arc::clone(&log);
+        let writer = Writer::start(move |line| lines.lock().unwrap().push(line.to_owned()));
+        let writer = writer.unwrap();
+        server = server.reporting(writer.failures());
         let load = server.load();
         let address = listeners[0].local_addr().unwrap();
         let https = secured.first().map(|first| first.local_addr().unwrap());
@@ -481,8 +488,9 @@ impl Proxy {
                 });
                 let listeners = Listeners { http, https };
                 let shutdown = async { drop(stopped.await) };
-                let serving = server.serve(listeners, shutdown, drain);
-                serving.await.unwrap()
+                let cut_off = server.serve(listeners, shutdown, drain).await;
+                writer.finish().await;
+                cut_off.unwrap()
             })
         });
         Self {
@@ -490,9 +498,34 @@ impl Proxy {
             https,
             live,
             load,
+            log,
             stop,
             thread,
         }
+    }
+
+    /// Every line of the log so far, without its time.
+    pub fn log(&self) -> Vec<String> {
+        let lines = self.log.lock().unwrap();
+        lines.iter().map(|line| without_time(line)).collect()
+    }
+
+    /// Every line of the log after the server stopped.
+    pub fn log_after_the_end(self) -> Vec<String> {
+        let log = Arc::clone(&self.log);
+        self.stop().join().unwrap();
+        let lines = log.lock().unwrap();
+        lines.iter().map(|line| without_time(line)).collect()
+    }
+
+    /// Wait until the log has these lines and no others.
+    pub fn assert_log(&self, expected: &[impl AsRef<str>]) {
+        let expected: Vec<_> = expected.iter().map(AsRef::as_ref).collect();
+        let start = Instant::now();
+        while self.log().len() < expected.len() && start.elapsed() < PATIENCE {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(self.log(), expected);
     }
 
     pub fn connect(&self) -> Wire {
@@ -538,6 +571,10 @@ impl Proxy {
             thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+fn without_time(line: &str) -> String {
+    line.split_once("Z ").unwrap().1.to_owned()
 }
 
 /// The configuration of `example.com`.

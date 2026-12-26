@@ -29,6 +29,7 @@ use super::tunnel::Tunnel;
 use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Owner, Transfer};
 use super::{Upload, amount, overdue, rest, seconds};
 use crate::config::{ApplicationClient, Site};
+use crate::failures::Reason as Why;
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
 use crate::load::Taken;
 use crate::room::Room;
@@ -132,7 +133,8 @@ impl Gateway {
                 transfer.moved();
                 let exchange = connection.send(request, settings);
                 // On the heap, because every future on the way would keep room for it.
-                let mut exchange = Box::new(exchange.map_err(|_| Failure::Broken)?);
+                let mut exchange =
+                    Box::new(exchange.map_err(|error| transfer.broken(why(&error)))?);
                 if takes_turns {
                     others_first().await;
                 }
@@ -152,11 +154,9 @@ impl Gateway {
                     Ok(head) => break (exchange, head),
                     // The application closed an unused connection. Nothing of the
                     // request left, or this would not give it back.
-                    Err(_) => match exchange.into_request().filter(|_| reused) {
+                    Err(error) => match exchange.into_request().filter(|_| reused) {
                         Some(unsent) => request = unsent,
-                        None => {
-                            return Err(transfer.cut().map_or(Failure::Broken, Failure::Client));
-                        }
+                        None => return Err(transfer.broken(why(&error))),
                     },
                 }
             };
@@ -178,7 +178,7 @@ impl Gateway {
                 // `exchange` refuses this answer if nobody asked for it.
                 let (Some(agreed), Some((socket, unread))) = (agreed, exchange.into_tunnel())
                 else {
-                    return Err(Failure::Broken);
+                    return Err(Failure::Application(Why::InvalidAnswer));
                 };
                 name_websocket(response.headers_mut());
                 let tunnel = Box::new(Tunnel::new(socket, unread, idle, transfer));
@@ -201,12 +201,14 @@ impl Gateway {
                 tokio::spawn(async move { finish(&mut exchange, &transfer, rest).await });
                 return Ok(response.map(|()| Answer::Text(Full::default())));
             }
+            let origin = Box::new((Arc::clone(self), owner));
             let (parts, next) = mpsc::channel(1);
             tokio::spawn(both_ways(exchange, transfer, rest, parts));
             Ok(response.map(|()| {
                 Answer::Early(EarlyAnswer {
                     next,
                     size: announced,
+                    origin,
                 })
             }))
         }
@@ -289,6 +291,15 @@ impl Gateway {
     }
 }
 
+/// Why an exchange got no answer from an application.
+fn why(error: &Error) -> Why {
+    match error {
+        Error::Refused(_) => Why::InvalidAnswer,
+        Error::Unsent | Error::Closed | Error::Cut | Error::Io(_) => Why::Closed,
+        _ => Why::NotSent,
+    }
+}
+
 fn with_unused<T>(act: impl FnOnce(&mut Idle<Owner, Socket>) -> T) -> Option<T> {
     let act = |unused: &RefCell<Option<_>>| unused.borrow_mut().as_mut().map(act);
     UNUSED.try_with(act).ok().flatten()
@@ -322,6 +333,11 @@ pub(super) struct Own {
 }
 
 impl Own {
+    /// Whose answer this is.
+    pub(super) fn origin(&self) -> (&Gateway, &Owner) {
+        (&self.gateway, &self.owner)
+    }
+
     /// Read at most this many bytes at once.
     pub(super) fn limit_parts(&mut self, bytes: usize) {
         self.exchange.limit_parts(bytes);
@@ -360,6 +376,16 @@ pub(super) struct EarlyAnswer {
     next: mpsc::Receiver<Result<Bytes, Error>>,
     /// What is left, as far as the application announced it.
     size: SizeHint,
+    /// On the heap, or every other answer would have room for it.
+    origin: Box<(Arc<Gateway>, Owner)>,
+}
+
+impl EarlyAnswer {
+    /// Whose answer this is.
+    pub(super) fn origin(&self) -> (&Gateway, &Owner) {
+        let (gateway, owner) = &*self.origin;
+        (gateway, owner)
+    }
 }
 
 impl Body for EarlyAnswer {
