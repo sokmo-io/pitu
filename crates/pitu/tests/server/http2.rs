@@ -1083,14 +1083,128 @@ fn an_event_stream_without_news_does_not_count_as_dropped() {
     let answer = http2.answer(stream);
     assert_eq!((answer.status, answer.ended), (Some(200), false));
     assert!(answer.reset.is_some());
-    if is_own_visitor() {
-        assert!(http2.is_answered_now());
-        drop_one(&mut http2, &proxy);
-    }
-    // With hyper it still counts, so it was the last one.
+    assert!(http2.is_answered_now());
+    drop_one(&mut http2, &proxy);
     is_sent_away(&mut http2);
     drop(http2);
     proxy.assert_settles(MOST_OPEN as usize);
+}
+
+/// Its connection stays, and one more drop is too many.
+fn has_one_drop_left(mut http2: Http2, proxy: &Proxy) {
+    assert!(http2.is_answered_now());
+    drop_one(&mut http2, proxy);
+    is_sent_away(&mut http2);
+}
+
+#[test]
+fn an_upload_that_its_application_does_not_read_does_not_count_as_dropped() {
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, head| {
+        if head.starts_with("POST /dropped") {
+            return wire.body(head).is_ok();
+        }
+        wire.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+        released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        false
+    });
+    let (proxy, client, _certificates) =
+        serve("dropped-unread", &site(app.port, "stream_idle_seconds = 1"));
+    let mut http2 = Http2::open(&client, &proxy);
+    for _ in 1..MOST_CANCELLED {
+        drop_one(&mut http2, &proxy);
+    }
+    let stream = http2.start(&fields("POST", "/unread"));
+    assert_eq!(http2.first_status(stream), Some(200));
+    // Slowly, so that Pitu passes each part on and waits for the next one. The visitor goes on
+    // for as long as it may.
+    http2.wire = http2.wire.patient(SECOND / 50);
+    let start = Instant::now();
+    while http2.answers[&stream].reset.is_none() {
+        assert!(start.elapsed() < PATIENCE, "it goes on");
+        http2.try_part(stream, &[b'a'; 1 << 14]).unwrap();
+        let _ = http2.frame();
+    }
+    release.send(()).unwrap();
+    http2.wire = http2.wire.patient(PATIENCE);
+    has_one_drop_left(http2, &proxy);
+    proxy.assert_settles(MOST_OPEN as usize);
+}
+
+#[test]
+fn an_upload_that_gets_no_window_does_not_count_as_dropped() {
+    let app = App::start(|wire, head| {
+        wire.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let _ = wire.body(head);
+        wire.assert_closed();
+        false
+    });
+    // Uploads that wait for an application stay in Pitu, so nothing opens the window.
+    let waits = site(free_port(), "restart_wait_seconds = 60");
+    let (proxy, client, certificates) = serve("dropped-no-window", &waits);
+    let mut uploads = Uploads::start(&proxy, &client, Use::All);
+    eventually("all of them wait", || proxy.load.waiting.count() == 90);
+    for _ in 1..MOST_CANCELLED {
+        drop_one(&mut uploads.http2, &proxy);
+    }
+    uploads.use_up();
+    // The others keep the application and the limits that they began with.
+    let next = certificates.path().join("next.toml");
+    write_config(&next, &site(app.port, "stream_idle_seconds = 1"));
+    proxy.live.reload(&next).unwrap();
+    let mut http2 = uploads.http2;
+    http2.wire = http2.wire.patient(PATIENCE);
+    let stream = http2.start(&fields("POST", "/"));
+    assert_eq!(http2.first_status(stream), Some(200));
+    assert!(http2.answer(stream).reset.is_some());
+    has_one_drop_left(http2, &proxy);
+    proxy.assert_settles(MOST_OPEN as usize);
+}
+
+#[test]
+fn an_answer_that_only_its_visitor_can_continue_counts_as_dropped() {
+    let app = App::start(|wire, head| {
+        if head.starts_with("POST /dropped") {
+            return wire.body(head).is_ok();
+        }
+        let part = if head.starts_with("GET /part") { "3\r\nabc\r\n" } else { "" };
+        wire.send(format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{part}"));
+        let _ = wire.body(head);
+        wire.assert_closed();
+        false
+    });
+    let (proxy, client, _certificates) =
+        serve("dropped-waits", &site(app.port, "stream_idle_seconds = 1"));
+    for (what, window, method, path, drops) in [
+        ("it allows nothing", 0, "GET", "/part", false),
+        ("it takes only a part", 1, "GET", "/part", false),
+        ("it does not send its upload", 1_000, "POST", "/upload", false),
+        ("it drops a quiet stream", 1_000, "GET", "/events", true),
+    ] {
+        let mut http2 = Http2::with_settings(&client, &proxy, &[(4, window)]);
+        for _ in 1..MOST_CANCELLED {
+            drop_one(&mut http2, &proxy);
+        }
+        assert!(http2.is_answered_now(), "{what}");
+        let mut asked = fields(method, path);
+        let stream = if method == "POST" {
+            asked.push(("content-length", "5"));
+            http2.start(&asked)
+        } else {
+            http2.get(&asked)
+        };
+        assert_eq!(http2.first_status(stream), Some(200), "{what}");
+        if drops {
+            http2.send(RESET, 0, stream, CANCEL.to_be_bytes());
+        } else {
+            assert!(http2.answer(stream).reset.is_some(), "{what}");
+        }
+        // It was the last one that the connection could afford.
+        is_sent_away(&mut http2);
+        drop(http2);
+        proxy.assert_settles(MOST_OPEN as usize);
+    }
 }
 
 #[test]
@@ -1317,6 +1431,16 @@ impl Uploads {
         assert_eq!(self.http2.leaving, None);
     }
 
+    /// Send as much as all of them together may, while nothing opens the window again.
+    fn use_up(&mut self) {
+        // 64 KiB of each fit into the 1 MiB for the connection. Pitu announces most of that
+        // later, so a window without room can still be the first one.
+        while self.windows[&0] > 0 || self.held_back.len() > 90 - 16 {
+            self.send();
+            self.read();
+        }
+    }
+
     /// Whether any upload has an answer or was reset.
     fn is_over(&self) -> bool {
         let mut answers = self.http2.answers.values();
@@ -1428,11 +1552,7 @@ fn an_upload_that_was_held_up_most_of_the_time_is_not_too_slow() {
     let waits = site(free_port(), "restart_wait_seconds = 60");
     let (proxy, client, certificates) = serve("held-up-briefly", &waits);
     let mut uploads = Uploads::start(&proxy, &client, Use::All);
-    // 64 KiB of each fit into the 1 MiB for the connection.
-    while uploads.windows[&0] > 0 || uploads.held_back.len() > 90 - 16 {
-        uploads.send();
-        uploads.read();
-    }
+    uploads.use_up();
     eventually("all of them wait", || proxy.load.waiting.count() == 90);
     // The others keep the application and the limits that they began with.
     let next = certificates.path().join("next.toml");

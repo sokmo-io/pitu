@@ -259,11 +259,8 @@ fn a_connection_is_used_again_unless_a_body_may_follow() {
         ("GET /204", 5),
         ("GET /304", 5),
     ] {
-        // hyper ends the connection of a visitor in place of an answer without a body
-        // that names its length twice.
-        if first.ends_with("/twice") && !is_own() && !is_own_visitor() {
-            continue;
-        }
+        // hyper leaves out the one of a 304.
+        let states_length = first.starts_with("HEAD") && !first.ends_with("/open");
         let before = app.connections();
         for _ in 0..5 {
             client.send(request(first, ""));
@@ -272,6 +269,9 @@ fn a_connection_is_used_again_unless_a_body_may_follow() {
                 first.contains(&format!("/{}", status(&head))),
                 "{first}: {head}"
             );
+            let lengths = head.to_ascii_lowercase().matches("content-length:").count();
+            assert!(lengths <= 1, "{first}: {head}");
+            assert!(lengths == 1 || !states_length, "{first}: {head}");
             if first == "GET /200" {
                 assert_eq!(client.body(&head).unwrap(), b"abc");
             }

@@ -14,8 +14,9 @@ use hyper::body::{Body, Buf, Bytes, Frame, Incoming, SizeHint};
 use pitu_http::patience::Patience;
 use tokio::time::Instant;
 
+use crate::server::Transfer;
 use crate::streams::Streams;
-use crate::watch::Watch;
+use crate::watch::{Moment, Watch};
 
 /// The bytes of one answer that wait for the client.
 #[derive(Debug)]
@@ -35,6 +36,8 @@ struct State {
     patience: Patience,
     /// The engine forgot the request, so only the connection watches the time.
     is_forgotten: bool,
+    /// The request was given up, and only the application could have gone on.
+    is_quiet: bool,
     /// Who waits for the last byte.
     waker: Option<Waker>,
 }
@@ -93,23 +96,45 @@ impl Waiting {
     pub fn hold(&self, body: Incoming) -> Upload {
         let upload = Arc::new(Mutex::new(Held {
             body: Some(body),
-            waker: None,
+            ..Held::default()
         }));
         let _ = self.upload.set(Arc::downgrade(&upload));
         Upload(upload)
     }
 
-    /// The request is given up, so nobody gets more of its upload.
-    pub fn end_upload(&self) {
-        let Some(upload) = self.upload.get().and_then(Weak::upgrade) else {
-            return;
-        };
-        let Held { body, waker } = std::mem::take(&mut *held(&upload));
+    /// Who knows whether the application wants more of the upload, if there is one.
+    pub(crate) fn passed_on_by(&self, transfer: &Arc<Transfer>) {
+        if let Some(upload) = self.upload.get().and_then(Weak::upgrade) {
+            held(&upload).transfer = Arc::downgrade(transfer);
+        }
+    }
+
+    /// No byte moved for too long until `now`, so the request is given up, and nobody gets
+    /// more of its upload. The client could have gone on if a part of the answer waits, or
+    /// if it did not send what the application wants.
+    pub fn give_up(&self, now: Moment) {
+        let mut is_wanted = false;
+        let upload = self.upload.get().and_then(Weak::upgrade);
+        let upload = upload.map(|upload| {
+            let mut upload = held(&upload);
+            let transfer = upload.transfer.upgrade();
+            is_wanted = transfer.is_some_and(|transfer| transfer.waits_for_client(now));
+            std::mem::take(&mut *upload)
+        });
+        let Held { body, waker, .. } = upload.unwrap_or_default();
+        let mut state = self.state();
+        state.is_quiet = state.bytes == 0 && !is_wanted;
+        drop(state);
         // The engine has a lock of its own, so not under this one.
         drop(body);
         if let Some(waker) = waker {
             waker.wake();
         }
+    }
+
+    /// Whether the request was given up because its application was quiet.
+    pub fn is_quiet(&self) -> bool {
+        self.state().is_quiet
     }
 
     /// The engine forgot the request. What waits belongs to the connection now.
@@ -154,8 +179,10 @@ pub struct Upload(Arc<Mutex<Held>>);
 struct Held {
     /// `None` once the request is given up.
     body: Option<Incoming>,
-    /// Who waits for more of it.
+    /// Who waits for more of it. It stays while the application takes nothing.
     waker: Option<Waker>,
+    /// The way to the application. Weak, or it would keep the place of the request.
+    transfer: Weak<Transfer>,
 }
 
 fn held(upload: &Mutex<Held>) -> MutexGuard<'_, Held> {
@@ -170,7 +197,7 @@ impl Body for Upload {
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
-        let Held { body, waker } = &mut *held(&self.0);
+        let Held { body, waker, .. } = &mut *held(&self.0);
         let Some(body) = body else {
             return Poll::Ready(Some(Err("the request was given up".into())));
         };

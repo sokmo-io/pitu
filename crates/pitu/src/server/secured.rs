@@ -324,7 +324,7 @@ impl<F: Future<Output = ()>> Future for Task<F> {
         };
         ready!(this.alarm.poll(cx, deadline));
         if let Some(waiting) = this.watch.waiting() {
-            waiting.end_upload();
+            waiting.give_up(this.watch.upload_time());
         }
         Poll::Ready(())
     }
