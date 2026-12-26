@@ -1,5 +1,6 @@
 //! What happens to one site: when it is due, and how it gets a certificate.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -146,11 +147,19 @@ impl State {
 
     /// The certificate of the open order can be in use already, if Pitu stopped before it
     /// noted that. Nobody has to ask the issuer, because every order has a key of its own.
-    pub(super) fn find_finished(&mut self, id: &str, certificates: &Certificates, share: u16) {
+    /// In a copy of the folder that has only the order, the certificate is still missing.
+    pub(super) fn find_finished(
+        &mut self,
+        store: &Store,
+        id: &str,
+        certificates: &Certificates,
+        share: u16,
+    ) {
         let Some(used) = certificates.of_site(id) else {
             return;
         };
-        let Some(open) = self.order.take_if(|open| open.is_for(used.key())) else {
+        let is_done = |open: &mut Open| open.is_for(used.key()) && store.has(id, used.key());
+        let Some(open) = self.order.take_if(is_done) else {
             return;
         };
         // The certificate can name an earlier time than that of its order.
@@ -220,6 +229,8 @@ pub(super) struct Job {
     pub shared: Arc<Shared>,
     pub http: Http,
     pub store: Store,
+    /// The folders before this one.
+    pub before: Vec<PathBuf>,
     pub acme: Acme,
     pub id: String,
     pub state: State,
@@ -512,7 +523,14 @@ impl Job {
             let revision = shared.live.current();
             match wanted_site(&revision, &shared.live, &self.acme, &self.id) {
                 Some(site) => {
-                    unsaved = self.store.place(file, site, &text, now)?;
+                    let certificates = revision.certificates();
+                    let used = certificates.of_site(&self.id);
+                    let used = used.into_iter().chain(certificates.earlier(&self.id));
+                    let used: Vec<_> = used.map(|used| Arc::clone(used.key())).collect();
+                    let place = self
+                        .store
+                        .place(file, site, &text, now, &self.before, &used);
+                    unsaved = place?;
                     Ok(true)
                 }
                 None => Ok(false),

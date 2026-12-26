@@ -8,6 +8,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
@@ -226,10 +227,22 @@ impl Store {
         self.0.join(SITES).join(format!("{id}.json"))
     }
 
-    /// What is known about a site. Without a usable file, Pitu starts over.
-    pub(super) fn state(&self, id: &str) -> State {
+    /// Whether the certificate in use is the one in this folder. A site can also use one from
+    /// memory, because this folder has none or none that is any good.
+    pub(super) fn has(&self, id: &str, used: &CertifiedKey) -> bool {
+        certificates::is_saved(&certificate(&self.0, id), used)
+    }
+
+    /// What is known about a site and the certificate that it uses. Without a usable file,
+    /// Pitu starts over.
+    pub(super) fn state(&self, id: &str, used: Option<&CertifiedKey>) -> State {
         let text = certificates::read(&self.state_file(id), true).unwrap_or_default();
-        serde_json::from_slice(&text).unwrap_or_default()
+        let mut state: State = serde_json::from_slice(&text).unwrap_or_default();
+        if !used.is_some_and(|used| self.has(id, used)) {
+            // What the file says is about another one, and this folder needs its own.
+            state.directory = None;
+        }
+        state
     }
 
     pub(super) fn save_state(&self, id: &str, state: &State) -> Result<(), Failure> {
@@ -242,17 +255,21 @@ impl Store {
     }
 
     /// Give a new certificate its own name. What the site still needs from earlier ones is
-    /// saved first, so a crash in between loses nothing. If that fails, the new one gets its
-    /// place all the same, and the result says why.
+    /// saved first, so a crash in between loses nothing. After a change of the folder it can
+    /// be in one of those `before`. If that fails, the new one gets its place all the same,
+    /// and the result says why.
     pub(super) fn place(
         &self,
         file: Unfinished,
         site: &Site,
         text: &str,
         now: u64,
+        before: &[PathBuf],
+        used: &[Arc<CertifiedKey>],
     ) -> Result<Option<String>, Failure> {
         let id = site.id();
-        let (path, others) = (certificate(&self.0, &id), earlier(&self.0, &id));
+        let earlier_of = |folder: &Path| earlier(folder, &id);
+        let (path, others) = (certificate(&self.0, &id), earlier_of(&self.0));
         let read = |path: &Path, most| {
             let text = certificates::read_saved(path, most);
             text.map_err(|_| Failure::new(format!("{}: cannot be used", path.display())))
@@ -265,7 +282,16 @@ impl Store {
             text.unwrap_or_default()
         };
         let (old, saved) = (text_of(&current), text_of(&earlier));
-        let kept = certificates::worth_keeping(&old, &saved, text.as_bytes(), site, now);
+        let mut others_too = saved.clone();
+        for folder in before {
+            let files = [
+                read(&certificate(folder, &id), MOST_BYTES),
+                read(&earlier_of(folder), MOST_EARLIER_BYTES),
+            ];
+            others_too.extend(files.iter().flat_map(text_of));
+        }
+        let new = text.as_bytes();
+        let kept = certificates::worth_keeping(&old, &others_too, new, used, site, now);
         // Never replace a file that is there but cannot be read.
         let is_saved = earlier.and_then(|_| {
             if kept.before == saved {
@@ -279,14 +305,14 @@ impl Store {
             // A key that nobody needs should not stay. The next certificate tries again.
             let _ = replace(&others, &kept.after);
         }
-        let failure = is_saved.and(current).err();
-        Ok(failure.filter(|_| !kept.missing.is_empty()).map(|failure| {
-            let names = kept.missing.join(", ");
-            format!(
-                "an earlier certificate for {names} could not be saved: {}",
-                failure.why
-            )
-        }))
+        let (names, why) = match (is_saved, current) {
+            (Err(failure), _) => (kept.missing, failure.why),
+            (_, Err(failure)) => (kept.unsaved, failure.why),
+            _ => (kept.lost, "it is only in memory".to_owned()),
+        };
+        let names = Some(names.join(", ")).filter(|names| !names.is_empty());
+        Ok(names
+            .map(|names| format!("an earlier certificate for {names} could not be saved: {why}")))
     }
 
     pub(super) fn save_status(&self, status: &impl Serialize) -> Result<(), Failure> {
@@ -430,7 +456,7 @@ mod tests {
         fs::write(root.join("sites/.shop.json.new"), "half").unwrap();
         store.save_state("shop", &state).unwrap();
         let old: State = serde_json::from_reader(old).unwrap();
-        assert_eq!((old, store.state("shop")), (State::default(), state));
+        assert_eq!((old, store.state("shop", None)), (State::default(), state));
         store.certificate("shop", "x").unwrap().finish().unwrap();
 
         assert_eq!(mode(&root), 0o700);
@@ -461,7 +487,7 @@ mod tests {
         let root = folder("broken");
         let store = Store::open(&root).unwrap();
         fs::write(store.state_file("shop"), "{").unwrap();
-        assert_eq!(store.state("shop"), State::default());
+        assert_eq!(store.state("shop", None), State::default());
         let directory = "https://acme.example.com/directory";
         store.account(directory).unwrap();
         fs::write(store.account_file(directory), "{").unwrap();
@@ -485,7 +511,7 @@ mod tests {
         let file = store.certificate("shop", &new).unwrap();
         // It ends before the new certificate has its name.
         fs::remove_file(root.join("sites/.shop.pem.new")).unwrap();
-        assert!(store.place(file, &site(), &new, NOW).is_err());
+        assert!(store.place(file, &site(), &new, NOW, &[], &[]).is_err());
         assert_eq!(fs::read_to_string(certificate(&root, "shop")).unwrap(), a);
         let saved = fs::read_to_string(&others).unwrap();
         assert!(
@@ -495,7 +521,7 @@ mod tests {
         assert!(saved.contains(&a), "it is needed from then on");
         // The next attempt ends well, and nothing useless stays.
         let file = store.certificate("shop", &new).unwrap();
-        store.place(file, &site(), &new, NOW).unwrap();
+        store.place(file, &site(), &new, NOW, &[], &[]).unwrap();
         assert_eq!(fs::read_to_string(certificate(&root, "shop")).unwrap(), new);
         assert_eq!(fs::read_to_string(&others).unwrap(), a);
         assert_eq!(mode(&others), 0o600);
@@ -519,10 +545,10 @@ mod tests {
         let new = text(&["a.example.com"], 0);
         let file = store.certificate("shop", &new).unwrap();
         fs::remove_file(root.join("sites/.shop.pem.new")).unwrap();
-        assert!(store.place(file, &site, &new, NOW).is_err());
+        assert!(store.place(file, &site, &new, NOW, &[], &[]).is_err());
         assert_eq!(fs::read_to_string(&others).unwrap(), working);
         let file = store.certificate("shop", &new).unwrap();
-        store.place(file, &site, &new, NOW).unwrap();
+        store.place(file, &site, &new, NOW, &[], &[]).unwrap();
         assert!(!others.exists());
         fs::remove_dir_all(root).unwrap();
     }
@@ -544,13 +570,13 @@ mod tests {
         let new = text(&[&names[8]], 0);
         let file = store.certificate(&id, &new).unwrap();
         fs::remove_file(root.join(format!("sites/.{id}.pem.new"))).unwrap();
-        assert!(store.place(file, &site, &new, NOW).is_err());
+        assert!(store.place(file, &site, &new, NOW, &[], &[]).is_err());
         let saved = fs::read_to_string(&others).unwrap();
         for (name, text) in names.iter().zip(&texts) {
             assert!(saved.contains(text), "{name}");
         }
         let file = store.certificate(&id, &new).unwrap();
-        store.place(file, &site, &new, NOW).unwrap();
+        store.place(file, &site, &new, NOW, &[], &[]).unwrap();
         let saved = fs::read_to_string(&others).unwrap();
         for (at, text) in texts.iter().enumerate() {
             assert_eq!(saved.contains(text), at < 8, "{at}");
@@ -576,7 +602,7 @@ mod tests {
             }
             let new = text(&["a.example.com"], 0);
             let file = store.certificate("shop", &new).unwrap();
-            let placed = store.place(file, &site(), &new, NOW);
+            let placed = store.place(file, &site(), &new, NOW, &[], &[]);
             let told = placed.unwrap();
             assert!(told.is_some());
             assert_eq!(fs::read_to_string(certificate(&root, "shop")).unwrap(), new);
@@ -588,7 +614,7 @@ mod tests {
         put(&certificate(&root, "shop"), 0o644, &old);
         let new = text(&["a.example.com"], 0);
         let file = store.certificate("shop", &new).unwrap();
-        let told = store.place(file, &site(), &new, NOW).unwrap();
+        let told = store.place(file, &site(), &new, NOW, &[], &[]).unwrap();
         assert!(told.is_some());
         assert!(!others.exists());
         fs::remove_dir_all(root).unwrap();
@@ -605,7 +631,7 @@ mod tests {
         put(&others, 0o600, &text(&["b.example.com"], 2200 << 10));
         let new = text(&["c.example.com"], 0);
         let file = store.certificate("shop", &new).unwrap();
-        store.place(file, &site(), &new, NOW).unwrap();
+        store.place(file, &site(), &new, NOW, &[], &[]).unwrap();
         assert_eq!(fs::read_to_string(&others).unwrap(), a);
         fs::remove_dir_all(root).unwrap();
     }
