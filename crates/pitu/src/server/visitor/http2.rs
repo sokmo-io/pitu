@@ -15,7 +15,7 @@ use pitu_http::visitor::Upload;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::super::{Facts, Gateway, Origin, Reply, amount, seconds};
+use super::super::{Facts, Farewell, Gateway, Origin, Reply, amount, seconds};
 use super::Arriving;
 use crate::dates;
 use crate::watch::{Alarm, ClientSocket, Uploads, Watch};
@@ -62,16 +62,14 @@ impl Gateway {
         // A request has its place until its answer left, not only until Pitu read it.
         let connection = connection.refusing(Reply::is_refusal).keeping(Reply::read);
         let mut connection = connection.telling(Reply::tell_room).leaving(S::left);
-        let goodbye = connection.goodbye();
         let mut stop = pin!(async {
             let _ = stopping.wait_for(|&stop| stop).await;
         });
-        let mut stopped = false;
+        let mut farewell = Farewell::default();
         let mut alarm = Alarm::default();
         poll_fn(|cx| {
-            if !stopped && stop.as_mut().poll(cx).is_ready() {
-                stopped = true;
-                goodbye.say();
+            if farewell.is_due(&self, origin, || stop.as_mut().poll(cx).is_ready()) {
+                connection.goodbye().say();
             }
             loop {
                 // The visitor heard why it ended, or is gone.

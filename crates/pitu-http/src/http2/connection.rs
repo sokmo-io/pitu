@@ -27,7 +27,7 @@ use super::hpack::{Decoder, Encoder};
 use super::news::{From, News, SLOTS};
 use super::output::Output;
 use super::streams::{MOST_OPEN, Stream, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
-use super::work::{Answer, Head, Incoming, Read, Tell, Work};
+use super::work::{Answer, Head, Incoming, Read, Tell, Why, Work};
 use crate::patience::{Longest, Patience};
 use crate::room;
 use crate::visitor::{Goodbye, Upload};
@@ -292,10 +292,11 @@ where
     }
 
     /// Keep each answer until its last byte left or its request ended, for a caller who counts
-    /// what is open. `read` tells it before that when nobody asks it for more, so that a slow
-    /// visitor does not hold up whoever made it. Without this, the answer is dropped then.
+    /// what is open. `read` tells it before that when nobody asks it for more, and why, so that
+    /// a slow visitor does not hold up whoever made it. Without this, the answer is dropped
+    /// then.
     #[must_use]
-    pub fn keeping(mut self, read: fn(Pin<&mut B>)) -> Self {
+    pub fn keeping(mut self, read: fn(Pin<&mut B>, Why)) -> Self {
         self.read = Some(read);
         self
     }
@@ -653,11 +654,14 @@ where
         }
         let late = self.streams.iter();
         let late = late.filter(|stream| is_late(self.limits.of_stream(stream)));
-        // An application that is quiet costs the visitor nothing.
-        let price = |stream| u32::from(waits_for_visitor(stream)) * u32::from(self.early);
-        let late = late.map(|stream| (stream.id, price(stream)));
-        let late: Vec<(u32, u32)> = late.collect();
-        for (id, price) in late {
+        let late = late.map(|stream| (stream.id, waits_for_visitor(stream)));
+        let late: Vec<(u32, bool)> = late.collect();
+        for (id, is_visitor) in late {
+            // An application that is quiet costs the visitor nothing.
+            let price = u32::from(is_visitor) * u32::from(self.early);
+            if !is_visitor {
+                self.tell_quiet(id);
+            }
             if let Err(error) = self.give_up(id, Code::Cancel, price, now) {
                 return self.fail(error, now);
             }
@@ -666,6 +670,16 @@ where
             Stage::Asked(since) if now >= since + ROUND_TRIP => self.name_the_last(),
             Stage::Open if is_late(self.idle_deadline()) => self.leave(now),
             _ => {}
+        }
+    }
+
+    /// Tell the answer on a stream that it ends because its application was quiet.
+    fn tell_quiet(&mut self, id: u32) {
+        let stream = self.streams.iter_mut().find(|stream| stream.id == id);
+        if let (Some(read), Some(stream)) = (self.read, stream) {
+            if let Answer::Body(body) = &mut stream.work.answer {
+                body.tell_quiet(read);
+            }
         }
     }
 

@@ -226,7 +226,7 @@ From HTTP/1.1 for visitors, whose RFC is written at the same time:
 
 From the client for applications: a way to read at most as many bytes as the visitor can take now. `Exchange::limit_parts` is that way, and `Connection::telling` says the number.
 
-And for Pitu's count of open requests: `Connection::keeping` keeps the body of an answer until the socket took its last byte, or until the stream or the connection ended. The body hears earlier that nobody asks it for more, and gives the connection to the application back then.
+And for Pitu's count of open requests: `Connection::keeping` keeps the body of an answer until the socket took its last byte, or until the stream or the connection ended. The body hears earlier that nobody asks it for more, and gives the connection to the application back then. It also hears when its stream ends because it gave nothing for too long, since that is no request that the visitor dropped.
 
 ### Shared with HTTP/3
 

@@ -16,7 +16,9 @@ use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
-use super::{Arriving, BoxError, Facts, Gateway, Origin, Reply, Transfer, amount, seconds};
+use super::{
+    Arriving, BoxError, Facts, Farewell, Gateway, Origin, Reply, Transfer, amount, seconds,
+};
 use crate::batch::Batch;
 use crate::config::{Server, VisitorEngine};
 use crate::parts::Part;
@@ -181,11 +183,10 @@ impl Gateway {
         let mut stop = pin!(async {
             let _ = stopping.wait_for(|&stop| stop).await;
         });
-        let mut stopped = false;
+        let mut farewell = Farewell::default();
         let mut alarm = Alarm::default();
         poll_fn(|cx| {
-            if !stopped && stop.as_mut().poll(cx).is_ready() {
-                stopped = true;
+            if farewell.is_due(&self, origin, || stop.as_mut().poll(cx).is_ready()) {
                 streams.leave();
                 connection.as_mut().graceful_shutdown();
             }

@@ -40,7 +40,7 @@ pub enum Action<'a> {
     /// Send the request to this site. Its headers are ready to forward.
     Proxy(&'a Site),
     /// Answer with a permanent redirect to this URL.
-    Redirect(HeaderValue),
+    Redirect(&'a Site, HeaderValue),
     /// Answer an issuer that checks who controls the name.
     Challenge(Arc<str>),
 }
@@ -102,7 +102,7 @@ fn act<'a>(
     if let Some(port) = secure {
         // Pitu's own port is one between a proxy and Pitu.
         let port = Some(port).filter(|&port| port != 443 && client.proxy.is_none());
-        return location("https", host, port, request);
+        return location(site, "https", host, port, request);
     }
     match route {
         Route::Proxy(site) => {
@@ -115,7 +115,7 @@ fn act<'a>(
             }
             Ok(Action::Proxy(site))
         }
-        Route::Redirect(_) => location(client.scheme(), host, authority.port(), request),
+        Route::Redirect(site) => location(site, client.scheme(), host, authority.port(), request),
     }
 }
 
@@ -129,6 +129,7 @@ fn small(name: &str) -> Cow<'_, str> {
 
 /// A redirect to the same path on another scheme, host or port.
 fn location<'a>(
+    site: &'a Site,
     scheme: &str,
     host: &str,
     port: Option<u16>,
@@ -141,7 +142,7 @@ fn location<'a>(
     let query = request.uri.query().map(|query| format!("?{query}"));
     let query = query.unwrap_or_default();
     HeaderValue::try_from(format!("{scheme}://{host}{port}{path}{query}"))
-        .map(Action::Redirect)
+        .map(|location| Action::Redirect(site, location))
         .map_err(|_| Refusal::InvalidTarget)
 }
 
@@ -207,7 +208,7 @@ mod tests {
         };
         Ok(match decide(&router, https, &mut request, &peer).1? {
             Action::Challenge(answer) => format!("answer {answer}"),
-            Action::Redirect(location) => location.to_str().unwrap().to_owned(),
+            Action::Redirect(_, location) => location.to_str().unwrap().to_owned(),
             Action::Proxy(site) => {
                 assert_eq!(request.headers["x-forwarded-for"], "192.0.2.1");
                 let host = request.headers["host"].to_str().unwrap();

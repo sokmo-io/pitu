@@ -309,6 +309,18 @@ fn a_proxy_that_names_nobody_is_one_visitor_and_the_log_says_so() {
 }
 
 #[test]
+fn a_redirect_says_too_what_the_proxy_could_do_better() {
+    let (proxy, _) = serve("", free_port(), "cf-connecting-ip");
+    let ask = "GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n";
+    let mut wire = proxy.connect();
+    wire.send(ask);
+    assert_eq!(status(&wire.head().unwrap()), 308);
+    let log = proxy.log_after_the_end();
+    let line = "Site example.com: a trusted proxy did not say who the visitor is";
+    assert!(log.len() == 1 && log[0].starts_with(line), "{log:?}");
+}
+
+#[test]
 fn a_reload_changes_whom_a_site_believes() {
     let app = mirror();
     let (proxy, _) = serve("", app.port, "x-forwarded-for");
@@ -425,7 +437,11 @@ fn a_visitor_who_drops_requests_leaves_the_others_on_the_same_connection_alone()
     // After a while, the busy one is welcome again.
     eventually("all is over", || proxy.load.requests.count() == 0);
     let mut waited = 0;
-    while shared.status(&of(busy, "GET", "/")) == Some(429) {
+    loop {
+        match shared.status(&of(busy, "GET", "/")) {
+            Some(200) => break,
+            status => assert_eq!(status, Some(429)),
+        }
         waited += 1;
         assert!(waited < 300, "still refused");
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -433,6 +449,9 @@ fn a_visitor_who_drops_requests_leaves_the_others_on_the_same_connection_alone()
     assert!(shared.is_answered_now());
     drop(shared);
     proxy.assert_settles(100);
+    let log = proxy.log_after_the_end();
+    let line = "Site example.com: a visitor behind a proxy dropped too many requests";
+    assert!(!log.is_empty() && log.iter().all(|text| text.starts_with(line)), "{log:?}");
 }
 
 /// Files need no application, and count in the same way.
@@ -472,5 +491,89 @@ fn a_visitor_who_drops_files_leaves_the_others_on_the_same_connection_alone() {
     assert_eq!(shared.status(&of(other, "GET", "/empty.txt")), Some(200));
     eventually("the files are closed", || proxy.load.files.count() == 0);
     drop(shared);
+    proxy.assert_settles(100);
+}
+
+/// Only a visitor who does not go on dropped the request.
+#[test]
+fn an_application_that_goes_quiet_does_not_count_against_the_visitor() {
+    let app = App::start(|wire, _| {
+        wire.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+        wire.assert_closed();
+        false
+    });
+    let certificates = Certificates::new("proxies-quiet");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let limits = "limits = { stream_idle_seconds = 1 }\nredirect_from";
+    let config = config("", app.port, "x-forwarded-for").replace("redirect_from", limits);
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let mut shared = Http2::with_settings(&client, &proxy, &[(1, 0)]);
+    // Each round ends 100 requests, and time makes up for ten in its second.
+    let mut round = |visitor: &str, method: &str| -> Vec<Option<u16>> {
+        let streams = (0..100).map(|_| match method {
+            "POST" => shared.start(&of(visitor, method, "/")),
+            _ => shared.get(&of(visitor, method, "/")),
+        });
+        let streams: Vec<u32> = streams.collect();
+        let answers = streams.into_iter().map(|stream| shared.answer(stream));
+        let answers = answers.map(|answer| {
+            assert!(answer.reset.is_some() || answer.status == Some(429), "{answer:?}");
+            answer.status
+        });
+        answers.collect()
+    };
+    for number in 0..4 {
+        let found = round("192.0.2.1", "GET");
+        assert!(found.iter().all(|&status| status == Some(200)), "{number}: {found:?}");
+    }
+    // This one does not send the uploads that it announced.
+    let mut rounds = 0;
+    while !round("192.0.2.2", "POST").contains(&Some(429)) {
+        rounds += 1;
+        assert!(rounds < 10, "nobody counts them");
+    }
+    assert!(round("192.0.2.1", "GET").iter().all(|&status| status == Some(200)));
+    drop(shared);
+    proxy.assert_settles(100);
+}
+
+/// How Pitu counts dropped requests is decided for a whole connection.
+#[test]
+fn a_connection_over_http2_ends_gently_when_a_reload_changes_whether_it_is_a_proxy() {
+    let (app, release, arrivals) = holding();
+    let certificates = Certificates::new("proxies-reload");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let with_list = |list: &str| {
+        let text = config("", app.port, "x-forwarded-for");
+        text.replace("['127.0.0.1']", list)
+    };
+    let (named, others) = ("['127.0.0.1']", "['10.0.0.0/8']");
+    let proxy = Proxy::secured(&with_list(named), certificates.path(), PATIENCE);
+    let path = file("proxies-reload.toml");
+    let reload = |list: &str| {
+        write_config(&path, &with_list(list));
+        proxy.live.reload(&path).unwrap();
+    };
+    for (same, changed) in [("['127.0.0.0/8', '10.0.0.0/8']", others), ("['10.0.0.5']", named)] {
+        let mut wire = Http2::with_settings(&client, &proxy, &[(1, 0)]);
+        let held = wire.get(&of("192.0.2.1", "GET", "/held"));
+        arrivals.recv_timeout(PATIENCE).unwrap();
+        // It is still a proxy, or still none.
+        reload(same);
+        for _ in 0..3 {
+            assert_eq!(wire.status(&of("192.0.2.1", "GET", "/")), Some(200), "{same}");
+            assert!(wire.is_answered_now(), "{same}");
+        }
+        reload(changed);
+        // The visitor could not know that yet, so this one still gets its answer.
+        assert_eq!(wire.status(&of("192.0.2.1", "GET", "/")), Some(200), "{changed}");
+        while wire.leaving.is_none() {
+            wire.frame().unwrap();
+        }
+        assert_eq!(wire.leaving, Some(0), "{changed}");
+        release.send(()).unwrap();
+        assert_eq!(wire.answer(held).status, Some(200), "{changed}");
+        wire.read_to_end();
+    }
     proxy.assert_settles(100);
 }

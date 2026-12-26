@@ -87,6 +87,8 @@ pub enum Reason {
     ManyRequests,
     /// A visitor of a proxy dropped too many requests.
     Dropped,
+    /// All visitors on one connection of a proxy did, together.
+    DroppedTogether,
     /// A trusted proxy did not say who the visitor is.
     NoVisitor,
     /// A visitor used HTTPS, and a trusted proxy asked for the page without it, across the
@@ -102,7 +104,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::NotListening,
         Self::NotAccepted,
         Self::Unreachable,
@@ -123,6 +125,7 @@ impl Reason {
         Self::ManyConnections,
         Self::ManyRequests,
         Self::Dropped,
+        Self::DroppedTogether,
         Self::NoVisitor,
         Self::Exposed,
         Self::Others,
@@ -179,7 +182,7 @@ impl Reason {
             | Self::InvalidAnswer
             | Self::NotSent => Some(StatusCode::BAD_GATEWAY),
             Self::NotRead | Self::NoAnswer => Some(StatusCode::GATEWAY_TIMEOUT),
-            Self::ManyRequests | Self::Dropped => Some(StatusCode::TOO_MANY_REQUESTS),
+            Self::ManyRequests | Self::Dropped | Self::DroppedTogether => Some(StatusCode::TOO_MANY_REQUESTS),
             // The application answers instead of a file.
             Self::FileRefused
             | Self::FileSlow
@@ -278,6 +281,10 @@ impl Reason {
             Self::Dropped => f.write_str(
                 "a visitor behind a proxy dropped too many requests, so Pitu refuses new ones of \
                  this visitor for some seconds",
+            ),
+            Self::DroppedTogether => f.write_str(
+                "the visitors on one connection of a proxy dropped too many requests together, so \
+                 Pitu refuses new ones on this connection for a moment",
             ),
             Self::NoVisitor => f.write_str(
                 "a trusted proxy did not say who the visitor is, so the request counts for the \

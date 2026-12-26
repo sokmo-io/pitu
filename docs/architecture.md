@@ -117,7 +117,8 @@ entry, so a request without a proxy adds one to a number and takes no lock.
 Over HTTP/2, a visitor can open a request and drop it at once. That costs them almost
 nothing, and the application may work on it already. 200 of these are the most, and each
 complete answer of an application makes up for one. A file that Pitu sends itself counts
-in the same way.
+in the same way. A request that Pitu ends because the application or the disk was too slow
+does not count.
 
 - **A visitor who connects directly** loses the connection after that.
 - **Behind a proxy that a site trusts**, one connection has requests of many visitors, so
@@ -129,6 +130,10 @@ in the same way.
   requests on this connection get 429 until time made up for it.
 - **What the proxy itself does wrong** still ends its connection, such as frames that break
   the rules of HTTP/2.
+
+A reload can change whether an address is such a proxy. Then an open HTTP/2 connection
+from it asks for its end with the next thing that it sends. What is open still gets its
+answer, and the next connection counts in the new way. All others stay as they are.
 
 The counts belong to one connection and go with it. An entry stays only for visitors who
 dropped something that nothing made up for yet, so the second limit bounds the memory too.

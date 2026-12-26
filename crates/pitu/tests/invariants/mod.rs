@@ -135,7 +135,7 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
 
     match action {
         Action::Challenge(answer) => check_challenge(&before, &answer, &claims),
-        Action::Redirect(location) => {
+        Action::Redirect(_, location) => {
             assert!(claims.iter().all(|host| host == "www.example.com"));
             let location = location.as_bytes();
             assert!(location.starts_with(b"https://example.com"));
@@ -306,7 +306,7 @@ fn check_names(request: &Parts) {
             let host = request.headers.get("host").map(HeaderValue::as_bytes);
             assert_eq!(simple_host(claim.or(host).unwrap()), "example.com");
         }
-        Ok(Action::Redirect(location)) => {
+        Ok(Action::Redirect(_, location)) => {
             assert!(location.as_bytes().starts_with(b"https://example.com"));
         }
         Ok(Action::Challenge(_)) | Err(_) => {}
@@ -315,7 +315,7 @@ fn check_names(request: &Parts) {
     for (site, names) in ROUTER.config().sites.iter().zip(&*NAMES) {
         match decide(&ROUTER, https(), &mut request.clone(), &peer(Some(names))).1 {
             Ok(Action::Proxy(found)) => assert_eq!(found, site),
-            Ok(Action::Redirect(location)) => {
+            Ok(Action::Redirect(_, location)) => {
                 let start = format!("https://{}", site.host);
                 assert!(location.as_bytes().starts_with(start.as_bytes()));
             }
@@ -328,7 +328,7 @@ fn check_names(request: &Parts) {
     match decide(&ROUTER, https(), &mut request.clone(), &peer(None)).1 {
         Ok(_) if request.uri.scheme_str() == Some("https") => panic!("served without TLS"),
         Ok(Action::Proxy(_)) => panic!("not sent to HTTPS"),
-        Ok(Action::Redirect(location)) => {
+        Ok(Action::Redirect(_, location)) => {
             let host = Uri::try_from(location.as_bytes());
             // A path can be too strange for a URL of its own.
             assert!(host.is_err() || NAMES[0].allow(host.unwrap().host().unwrap()));

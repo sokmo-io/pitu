@@ -14,6 +14,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::config::counted;
+use crate::failures::Reason;
 use crate::streams::MOST_CANCELLED;
 
 /// The time that makes up for one dropped request of a visitor.
@@ -100,16 +101,25 @@ impl Drops {
     ///
     /// # Errors
     ///
-    /// Returns how long the visitor has to wait after too many dropped requests.
-    pub fn begin(self: &Arc<Self>, visitor: IpAddr, now: Instant) -> Result<Pending, Duration> {
+    /// Returns how long the visitor has to wait after too many dropped requests, and whose
+    /// they were.
+    pub fn begin(
+        self: &Arc<Self>,
+        visitor: IpAddr,
+        now: Instant,
+    ) -> Result<Pending, (Duration, Reason)> {
         let visitor = counted(visitor);
         let mut counts = self.counts();
         let own = counts.each.get_mut(&visitor);
         let own = own.and_then(|debt| debt.wait(now, MOST_CANCELLED, PAUSE));
         let all = (counts.all).wait(now, MOST_CANCELLED * TOGETHER, PAUSE / TOGETHER);
+        let reason = match own {
+            Some(_) => Reason::Dropped,
+            None => Reason::DroppedTogether,
+        };
         // The longer one, and `None` is less than any.
         if let Some(wait) = own.max(all) {
-            return Err(wait);
+            return Err((wait, reason));
         }
         Ok(Pending(Some(Box::new((Arc::clone(self), visitor)))))
     }
@@ -189,11 +199,11 @@ mod tests {
             assert!(may_ask(&drops, ONE, now));
             drops.dropped(ONE, now);
         }
-        assert_eq!(drops.begin(ONE, now).unwrap_err(), PAUSE);
+        assert_eq!(drops.begin(ONE, now).unwrap_err(), (PAUSE, Reason::Dropped));
         assert!(may_ask(&drops, OTHER, now));
         // Those that were open at the same time make the wait longer.
         (0..99).for_each(|_| drops.dropped(ONE, now));
-        assert_eq!(drops.begin(ONE, now).unwrap_err(), PAUSE * 100);
+        assert_eq!(drops.begin(ONE, now).unwrap_err().0, PAUSE * 100);
         assert!(!may_ask(&drops, ONE, now + PAUSE * 99));
         assert!(may_ask(&drops, ONE, now + PAUSE * 100));
         open.let_go();
@@ -215,6 +225,26 @@ mod tests {
             let counts = drops.counts();
             let found = (counts.each[&ONE].requests, counts.all.requests);
             assert_eq!(found, (expected, expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn whoever_dropped_too_many_is_the_reason_also_when_all_did() {
+        let (drops, now) = drops();
+        for number in 0..MOST_CANCELLED * TOGETHER {
+            let visitor = if number < MOST_CANCELLED { ONE } else { OTHER };
+            drops.dropped(visitor, now);
+        }
+        for (visitor, reason) in [
+            (ONE, Reason::Dropped),
+            (OTHER, Reason::Dropped),
+            (IpAddr::V4(Ipv4Addr::LOCALHOST), Reason::DroppedTogether),
+        ] {
+            assert_eq!(
+                drops.begin(visitor, now).unwrap_err().1,
+                reason,
+                "{visitor}"
+            );
         }
     }
 
@@ -253,7 +283,9 @@ mod tests {
             assert!(may_ask(&drops, address(number), now), "{number}");
             drops.dropped(address(number), now);
         }
-        assert_eq!(drops.begin(OTHER, now).unwrap_err(), PAUSE / TOGETHER);
+        // This one dropped nothing, and the log must not say so.
+        let refused = (PAUSE / TOGETHER, Reason::DroppedTogether);
+        assert_eq!(drops.begin(OTHER, now).unwrap_err(), refused);
         // As many as time allows after that, for ten minutes.
         let mut number = most;
         for step in 1..=600 {

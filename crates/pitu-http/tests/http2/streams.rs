@@ -609,7 +609,7 @@ fn keeping(window: u32) -> Server {
         };
         Counted::answer(answer)
     });
-    let mut server = server.change(|old| old.keeping(|_| READ.set(READ.get() + 1)));
+    let mut server = server.change(|old| old.keeping(|_, _| READ.set(READ.get() + 1)));
     server.send(PREFACE);
     server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(window)]));
     server.got();

@@ -38,6 +38,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use pitu_http::Stage;
 use pitu_http::answer::{ends_with_head, one_length};
+use pitu_http::http2::Why;
 use pitu_http::patience::Longest;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
@@ -56,6 +57,7 @@ use crate::forwarding::{Peer, is_websocket, strip_hop_by_hop};
 use crate::limits::{self, MAX_WAITING, Pace};
 use crate::live::{Live, Revision, View};
 use crate::load::{Asked, Connected, Load, Taken, Visitor};
+use crate::parts::Waiting;
 use crate::pool::Pool;
 use crate::proxy::{self, Action, Https, upstream};
 use crate::room::{self, Room};
@@ -767,24 +769,28 @@ impl Gateway {
             *place = None;
             return ControlFlow::Break(later(Duration::ZERO));
         }
+        let site = match &action {
+            Ok(Action::Proxy(site) | Action::Redirect(site, _)) => Some(site),
+            _ => None,
+        };
+        if let (Some(site), Some(proxy)) = (site, client.proxy) {
+            self.log.arrived(revision, site, proxy);
+        }
         ControlFlow::Break(match action {
             Ok(Action::Proxy(site)) => {
-                if let Some(proxy) = client.proxy {
-                    self.log.arrived(revision, site, proxy);
-                }
                 let Some(drops) = &origin.drops else {
                     return ControlFlow::Continue((site, Pending::default()));
                 };
                 match drops.begin(client.address, Instant::now()) {
                     Ok(pending) => return ControlFlow::Continue((site, pending)),
-                    Err(wait) => {
-                        self.log.note(Some(&site.id()), Reason::Dropped, 0);
+                    Err((wait, reason)) => {
+                        self.log.note(Some(&site.id()), reason, 0);
                         *place = None;
                         later(wait)
                     }
                 }
             }
-            Ok(Action::Redirect(location)) => {
+            Ok(Action::Redirect(_, location)) => {
                 let mut response = status(StatusCode::PERMANENT_REDIRECT);
                 response.headers_mut().insert(header::LOCATION, location);
                 response
@@ -1622,6 +1628,34 @@ enum Reading {
     Over,
 }
 
+/// Whether Pitu asked an HTTP/2 connection to end.
+#[derive(Debug, Default)]
+struct Farewell {
+    is_said: bool,
+    /// The version of the configuration at the last look.
+    seen: u32,
+}
+
+impl Farewell {
+    /// Whether to ask it now, once. That is when Pitu `stops`, or when a reload changed
+    /// whether a proxy opened the connection. Its counts and its engine were made for the one
+    /// or the other, and those of the next connection are right.
+    ///
+    /// Without a reload since the last look, this reads one number. No reload wakes a
+    /// connection for it.
+    fn is_due(&mut self, gateway: &Gateway, origin: &Origin, stops: impl FnOnce() -> bool) -> bool {
+        if self.is_said {
+            return false;
+        }
+        let version = gateway.view.version();
+        let is_new = mem::replace(&mut self.seen, version) != version;
+        let is_outdated =
+            || gateway.view.current().is_proxy(origin.address) != origin.drops.is_some();
+        self.is_said = stops() || (is_new && is_outdated());
+        self.is_said
+    }
+}
+
 /// A response body on its way to the client. It holds everything that the
 /// request uses, and dropping it gives all of that back.
 struct Reply {
@@ -1707,6 +1741,9 @@ impl Reply {
             mem::take(&mut self.pending).answered();
             self.give_back();
         } else {
+            if self.watch.waiting().is_some_and(Waiting::is_quiet) {
+                mem::take(&mut self.pending).let_go();
+            }
             // A connection with half a response on it is of no use.
             self.body = Answer::Text(Full::default());
             self.lease = None;
@@ -1714,9 +1751,15 @@ impl Reply {
         self.reading = Reading::Over;
     }
 
-    /// An engine read all of it, and the visitor may still wait for the rest.
-    fn read(self: Pin<&mut Self>) {
-        self.get_mut().end();
+    /// An engine read all of it, and the visitor may still wait for the rest. Or it ends the
+    /// request because the application or the disk was quiet. With hyper, the watch knows
+    /// that.
+    fn read(self: Pin<&mut Self>, why: Why) {
+        let this = self.get_mut();
+        match why {
+            Why::Read => this.end(),
+            Why::Quiet => mem::take(&mut this.pending).let_go(),
+        }
     }
 
     /// The answer ends too early. If Pitu cut off the request, that is why.

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use http::{Request, StatusCode};
 use pitu_http::http2::frame::{PREFACE, Setting, flag, kind, write};
-use pitu_http::http2::{Error, Limit, Limits, Rule};
+use pitu_http::http2::{Error, Limit, Limits, Rule, Why};
 use pitu_http::visitor::Upload;
 
 use crate::server::{Answer, Got, Io, SECOND, Server, Tap, data, raw, usual, whole};
@@ -104,6 +104,47 @@ fn one_of_many_visitors_takes_no_answers() {
         }
     }
     assert!(server.ended.is_none() && !server.is_shut());
+}
+
+thread_local! {
+    /// The answers that ended because their application was quiet.
+    static QUIET: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The caller counts what the visitors drop, so it has to know what is not their doing.
+#[test]
+fn an_answer_hears_that_its_application_was_too_quiet() {
+    for (what, path, window, is_dropped, quiet) in [
+        ("the application gives nothing", "/quiet", 1_000, false, 1),
+        ("the visitor allows nothing", "/quiet", 0, false, 0),
+        ("the visitor takes nothing", "/size/10", 0, false, 0),
+        ("the visitor drops a quiet one", "/quiet", 1_000, true, 0),
+    ] {
+        QUIET.set(0);
+        let server = Server::new(|request: Request<Upload>| async move {
+            if request.uri().path() == "/quiet" {
+                return Tap::default().answer();
+            }
+            usual(request).await
+        });
+        let mut server = server.change(|old| {
+            let old = old.shared(true).limited(|_| SECOND * 5);
+            old.keeping(|_, why| QUIET.set(QUIET.get() + u32::from(why == Why::Quiet)))
+        });
+        server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(window)]));
+        server.get(1, path);
+        assert_eq!(server.connection.open(), 1, "{what}");
+        if is_dropped {
+            server.send(&reset(1));
+        } else {
+            server.wait(SECOND * 5);
+        }
+        assert_eq!(
+            (server.connection.open(), QUIET.get()),
+            (0, quiet),
+            "{what}"
+        );
+    }
 }
 
 /// An answer that the application had to work for makes up for a request that was dropped,
