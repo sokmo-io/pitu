@@ -28,7 +28,7 @@ Pitu is developed for [Sokmo](https://github.com/sokmo-io/sokmo), a server panel
 
 ## Limitations
 
-- PHP-FPM, static files, HTTP/3, access logs and metrics are not supported yet.
+- PHP-FPM, HTTP/3, access logs and metrics are not supported yet.
 - Applications must run on the same server and accept HTTP/1.1 on `127.0.0.1`.
 
 See [Status and targets](docs/status.md) for details.

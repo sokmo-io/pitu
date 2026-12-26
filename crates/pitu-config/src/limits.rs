@@ -250,9 +250,19 @@ impl Config {
     ) -> Result<Option<u32>, ConfigError> {
         let cores = u64::try_from(cores.max(LEAST_CORES)).unwrap_or(u64::MAX);
         let listeners = self.server.http.len() + self.server.https.len();
+        let sites = self.sites.iter();
+        let folders = sites.flat_map(|site| [&site.public, &site.storage]);
+        let folders = folders.flatten().count();
+        // During a reload, the folders of both revisions are open. Whoever looks for a file
+        // has one more folder open on the way.
+        let of_folders = match u64::try_from(folders).unwrap_or(u64::MAX) {
+            0 => 0,
+            folders => folders.saturating_mul(2).saturating_add(cores),
+        };
         let other = cores
             .saturating_mul(CORE_FILES)
             .saturating_add(OTHER_FILES)
+            .saturating_add(of_folders)
             .saturating_add(u64::try_from(listeners).unwrap_or(u64::MAX));
         let wanted = self.server.connections();
         let room = open_files.saturating_sub(other) / 2;
@@ -528,7 +538,12 @@ mod tests {
     fn connections_must_fit_the_open_files() {
         let stated = document("server", "max_connections = 1000");
         let many = document("server", "https = ['[::]:1', '[::]:2', '[::]:3']");
+        // Two folders, which a reload opens again, and one on the way to a file for each core.
+        let folders = format!("{SITE}public = '/a'\nstorage = '/b'\n");
         for (input, files, cores, expected) in [
+            (&*folders, 20_076, 1, Ok(None)),
+            (&folders, 20_075, 1, Ok(Some(9_999))),
+            (&folders, 20_076, 9, Ok(Some(9_997))),
             (SITE, 20_064, 1, Ok(None)),
             (SITE, 20_063, 8, Ok(Some(9_999))),
             (&many, 20_066, 1, Ok(None)),

@@ -62,6 +62,40 @@ fn the_check_reports_certificates_and_still_succeeds() {
 }
 
 #[test]
+fn the_check_names_a_folder_that_pitu_cannot_use() {
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-folders");
+    for name in ["shop/public", "whole/public"] {
+        std::fs::create_dir_all(format!("{folder}/{name}")).unwrap();
+    }
+    std::fs::write(format!("{folder}/whole/artisan"), "").unwrap();
+    let file = format!("{folder}/pitu.toml");
+    for (name, reason) in [
+        ("shop/public", None),
+        ("shop/none", Some("it does not exist")),
+        (
+            "whole",
+            Some("it has artisan in it, so it is the whole application. Name its public folder"),
+        ),
+    ] {
+        let public = format!("{folder}/{name}");
+        let site = format!("[[sites]]\nhost = 'example.com'\nport = 8001\npublic = '{public}'\n");
+        std::fs::write(&file, site).unwrap();
+        let output = run(&["--check", &file]);
+        // As with a certificate, this is no reason to refuse the file.
+        assert!(output.status.success());
+        let said = String::from_utf8(output.stderr).unwrap();
+        let line = reason.map(|reason| {
+            format!(
+                "Site example.com: the public folder \"{public}\" is not used: {reason}. The \
+                 application gets these requests.\n"
+            )
+        });
+        assert_eq!(said.contains("is not used"), line.is_some(), "{said}");
+        assert!(said.contains(&line.unwrap_or_default()), "{said}");
+    }
+}
+
+#[test]
 fn the_check_looks_at_the_authority_of_a_test_issuer() {
     let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-authority");
     let _ = std::fs::create_dir(folder);

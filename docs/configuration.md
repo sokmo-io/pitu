@@ -30,6 +30,8 @@ port = 8002
 | `aliases` | No | `[]` | More names that show the same site, without a redirect |
 | `redirect_from` | No | `[]` | Names that redirect to `host` with 308 and keep the path and query, such as the `www` name or an old domain |
 | `port` | Yes | | The port of the application on `127.0.0.1`, from 1 to 65535 |
+| `public` | No | | The folder with the files that Pitu sends itself. See [files](#files) |
+| `storage` | No | | The folder for `/storage/…`, where the uploads are. It needs `public` |
 | `limits` | No | | See [limits of a site](#limits-of-a-site) |
 
 ### Rules
@@ -39,6 +41,28 @@ port = 8002
 - A name uses letters, digits, hyphens and dots. Write an international name in its `xn--` form. IP addresses and wildcards are not accepted.
 - The application must be on the same machine. There is no setting for another address.
 - An unknown key is an error, so a spelling mistake never goes unnoticed.
+
+## Files
+
+```toml
+[[sites]]
+host = "shop.example.com"
+port = 8002
+public = "/srv/shop/current/public"
+storage = "/srv/shop/shared/storage/app/public"
+```
+
+With `public`, Pitu sends the files in this folder itself. [The guide](guides/files.md) shows how to turn it on and what a deploy has to do.
+
+- Both are whole paths without `..`. `/storage/…` comes from `storage`, and never from `public/storage`. Without `storage`, the application gets these requests.
+- Only `GET` and `HEAD` without a body can get a file, and never a WebSocket. A file wins against the application. If there is none, the application gets the request as it came, with every header.
+- The name needs an ending, such as `.css`. Below `/storage/` and `/.well-known/` it does not. So a file such as `public/LICENSE` is left to the application.
+- Pitu never sends a PHP file, a name that begins with a dot, or anything behind a link inside the folder. It lists no folder and looks for no `index.html`. An address that can be read in two ways, such as one with `%2f`, is no file.
+- `ETag`, `Last-Modified`, the four conditions and one range for each request work as in RFC 9110. A file below `/build/assets/` with a hash in its name gets `Cache-Control: public, max-age=31536000, immutable`. Every file has `X-Content-Type-Options: nosniff`.
+- Pitu opens the folders at the start and at a reload. After a deploy, [reload it](#reloading).
+- Links on the way to the folder are followed, such as `current`. The first place on the way that belongs neither to root nor to the user of Pitu decides: the folder must have the same owner. A folder with `artisan` or `.env` in it is refused, because it is the whole application.
+- A file that needs more than one part counts for `max_connections` in the same way as a connection to an application.
+- If the disk says nothing for five seconds, the application gets the request.
 
 ## Limits of a site
 
@@ -295,6 +319,7 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 - A new or changed site gets its certificate after the reload, without another signal.
 - An open order ends if its site, its issuer or the `[acme]` table is gone. It goes on if they come back in time.
 - If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked. A certificate that has expired, or is not valid yet, never replaces one that is valid now. For a certificate that Pitu got itself, five minutes are allowed, because the clock of the server can be slow. Send the signal again when the files are right. Pitu keeps the last certificate only in memory, so after a restart the files count.
+- Pitu opens the folders in `public` and `storage` again. A request that has started gets its file from the old folder to the end. If a folder has a problem, Pitu says so and the site keeps the last one that worked.
 - `application_client` counts from the next request on. Unused connections of the other one close within 35 seconds.
 - `visitor_engine` counts for new connections, over HTTP/1.1 and HTTP/2. An open one keeps its engine.
 - The addresses in `http` and `https` cannot change. Pitu refuses such a file and asks for a restart.
@@ -347,6 +372,8 @@ Over HTTP/1.1, the connection closes after 400, 408, 413, 421, 431, 501 and 503.
 
 The [request checks](architecture.md#request-checks) list every case.
 
+For a [file](#files), Pitu answers with 200, with 206 for a part of it, 304 if the copy of the browser is current, 412 if the request is about another version, and 416 if the file ends before the part begins.
+
 ## When a request fails
 
 If a request fails and it is not the fault of the visitor, `pitu --serve` writes a line to its standard error, where a service manager such as systemd keeps it:
@@ -376,6 +403,10 @@ A line has nothing of the request: no address, no path, no query and no header. 
 | the request did not reach the application on port … in time | Usually the application hangs in the middle of an upload. Over HTTP/2, all uploads of a visitor share one limit, so it can also be another upload, whose application takes nothing. The time is `stream_idle_seconds`. |
 | the application on port … did not answer in time | It works on the request for longer than `response_seconds`. Move long work to a queue, or raise the limit. |
 | an answer of the application on port … broke off in the middle | It crashed or was stopped while it answered, or a part of the answer was not valid HTTP. Its own log has the error. The visitor already had the status, and sees a page or a download that ends too early. |
+| Pitu has no right to read a file of the public folder, so the application on port … got the request | Give the user of Pitu the right to read the files, and to go through every folder on the way. A deploy has to do that for each release. |
+| the disk did not find a file of the public folder in time, so the application on port … got the request | The disk is very slow or hangs. Look at its load, and at the network if the folder is on another server. |
+| Pitu could not read a file of the public folder, so the application on port … got the request | Usually Pitu has no file handle left. Raise the number as above. If that is not it, look for errors of the disk in the log of the system. |
+| a file of the public folder changed or could not be read any more while it was sent | Something wrote into a file that visitors load. [Write a new file instead](guides/files.md#uploads). The visitor sees a download that ends too early. |
 | No room for another connection or request: max_connections is … | The visitor got a 503. A new connection over HTTPS was closed without an answer. Raise `max_connections` if the server has the memory for it. If the number of visitors is usual, look for an application that became slow, because its requests stay open for longer. |
 | More requests failed than the log can tell apart | Thousands of sites fail at the same time, so look for what they share, such as a database or the memory of the server. Or nobody read the log for a long time while reloads changed very many sites. Then look at the service that reads it. There is room for 10,000 pairs of a site and a reason. |
 | Pitu cannot accept new connections now, because it has no file descriptor left | The same as for the files above. Visitors who came before still get their answers. New ones wait, or their connection closes. |

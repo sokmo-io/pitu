@@ -88,7 +88,7 @@ What the less common lines do:
 | `StateDirectory` | Creates `/var/lib/pitu` for the certificates. Only the user `pitu` can read it. |
 | `LimitNOFILE` | Room for 10,000 connections, which need two open files each |
 | `TimeoutStopSec` | Longer than the 30 seconds that open requests get when Pitu stops |
-| `ProtectSystem` and the lines below | Pitu can write only into its own folder, and sees no home folders |
+| `ProtectSystem` and the lines below | Pitu can write only into its own folder, and sees no home folders. For [files](files.md) below `/home`, write `ProtectHome=read-only` |
 
 ## 5. Start it
 

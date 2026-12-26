@@ -28,6 +28,9 @@ port = 8001
 id = "shop"
 host = "shop.example.com"
 port = 8002
+# Pitu sends these files itself. Reload it after each deploy.
+public = "/srv/shop/current/public"
+storage = "/srv/shop/shared/storage/app/public"
 
 [sites.limits]
 body_mib = 64

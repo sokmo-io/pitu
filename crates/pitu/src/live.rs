@@ -12,21 +12,28 @@ use tokio::sync::Notify;
 use crate::acme::Challenges;
 use crate::certificates::{Folder, Problem};
 use crate::config::{Config, ConfigError, LoadError, Server};
+use crate::files::folder::Folders;
 use crate::routing::Router;
 use crate::tls::Certificates;
 
-/// The routes of one configuration, and the certificates that were read with
-/// it.
+/// The routes of one configuration, and the certificates and folders that were
+/// opened with it.
 #[derive(Debug)]
 pub struct Revision {
     router: Arc<Router<'static>>,
     certificates: Certificates,
+    folders: Arc<Folders>,
 }
 
 impl Revision {
     /// The certificates for new connections.
     pub fn certificates(&self) -> &Certificates {
         &self.certificates
+    }
+
+    /// The folders with the files of the sites, and what is wrong with them.
+    pub fn folders(&self) -> &Folders {
+        &self.folders
     }
 }
 
@@ -125,9 +132,11 @@ impl Live {
     fn start(router: Router<'static>, certificates: Certificates, folder: Option<Folder>) -> Self {
         let times = Times::default();
         times.set(router.server());
+        let folders = Folders::open(router.config(), &Folders::default());
         let revision = Revision {
             router: Arc::new(router),
             certificates,
+            folders: Arc::new(folders),
         };
         Self {
             times,
@@ -177,8 +186,8 @@ impl Live {
     }
 
     /// Replace the configuration with the content of a file, and read the
-    /// certificates again. A certificate that cannot be used is no error. Its
-    /// site keeps the last one.
+    /// certificates and open the folders again. One that cannot be used is no
+    /// error. Its site keeps the last one.
     ///
     /// # Errors
     ///
@@ -205,7 +214,8 @@ impl Live {
             Some(folder) => folder.load(router.config(), &current.certificates),
             None => Default::default(),
         };
-        self.publish(Arc::new(router), certificates);
+        let folders = Folders::open(router.config(), &current.folders);
+        self.publish(Arc::new(router), certificates, Arc::new(folders));
         self.reloaded.notify_one();
         Ok(Reloaded { lowered, problems })
     }
@@ -234,16 +244,23 @@ impl Live {
         let current = self.current();
         let last = &current.certificates;
         let (certificates, problems) = folder.refresh(current.config(), last, id, now);
-        self.publish(Arc::clone(&current.router), certificates);
+        let folders = Arc::clone(&current.folders);
+        self.publish(Arc::clone(&current.router), certificates, folders);
         Ok(Some(problems))
     }
 
     /// Only for the holder of the `reloading` lock.
-    fn publish(&self, router: Arc<Router<'static>>, certificates: Certificates) {
+    fn publish(
+        &self,
+        router: Arc<Router<'static>>,
+        certificates: Certificates,
+        folders: Arc<Folders>,
+    ) {
         self.times.set(router.server());
         let revision = Arc::new(Revision {
             router,
             certificates,
+            folders,
         });
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = revision;
         self.version.fetch_add(1, Ordering::Release);

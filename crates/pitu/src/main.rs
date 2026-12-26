@@ -2,6 +2,7 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::fmt::Display;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -10,10 +11,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pitu::acme::Manager;
-use pitu::certificates::{self, Folder, Problem};
+use pitu::certificates::{self, Folder};
 use pitu::config::{Config, LoadError, check_overlap};
 use pitu::cores;
 use pitu::failures::{Failures, Writer};
+use pitu::files::folder::Folders;
 use pitu::live::{Live, Reloaded};
 use pitu::open_files;
 use pitu::server::{Listeners, Server};
@@ -145,6 +147,8 @@ fn check(path: &Path, options: &Options) -> Result<(), Error> {
     println!("{}: configuration is valid", path.display());
     let (_, problems) = options.folder()?.load(&config, &Certificates::default());
     report_problems(&problems, write_now);
+    let folders = Folders::open(&config, &Folders::default());
+    report_problems(folders.problems(), write_now);
     Ok(())
 }
 
@@ -153,7 +157,7 @@ fn write_now(line: &str) {
     eprintln!("{line}");
 }
 
-fn report_problems(problems: &[Problem], say: impl Fn(&str)) {
+fn report_problems(problems: &[impl Display], say: impl Fn(&str)) {
     for problem in problems {
         say(&problem.to_string());
     }
@@ -191,17 +195,14 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         report_problems(&problems, write_now);
         live
     };
+    report_problems(live.current().folders().problems(), write_now);
     let live = live.with_open_files(open_files, cores);
     // An issuer always asks over plain HTTP first.
     let automatic = !http.is_empty() && !https.is_empty();
     if live.current().config().acme.is_some() && !automatic {
         eprintln!("No certificate is requested, because that needs both HTTP and HTTPS");
     }
-    // Only for signals, reloads and new connections. Requests run on the cores.
-    let runtime = runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
+    run(async {
         // Before the first message, so that whoever reads it can send signals.
         let hangup = signal(SignalKind::hangup())?;
         let mut terminate = signal(SignalKind::terminate())?;
@@ -262,7 +263,19 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         writer.finish().await;
         served?;
         Ok(())
-    })
+    })?
+}
+
+/// Run this to its end, and then wait for nothing that it left behind: a reload can hang for as
+/// long as the disk with a folder does. Only for signals, reloads and new connections, because
+/// requests run on the cores.
+fn run<T>(work: impl Future<Output = T>) -> io::Result<T> {
+    let runtime = runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let done = runtime.block_on(work);
+    runtime.shutdown_background();
+    Ok(done)
 }
 
 async fn bind(addresses: Vec<SocketAddr>) -> Result<Vec<TcpListener>, Error> {
@@ -286,9 +299,11 @@ async fn reload(
         let live = Arc::clone(&live);
         let file = path.clone();
         // New connections are accepted on this thread, so it does not wait for the files.
-        let reloaded = spawn_blocking(move || live.reload(&file)).await;
+        let reloading = Arc::clone(&live);
+        let reloaded = spawn_blocking(move || reloading.reload(&file)).await;
         match reloaded {
             Ok(Ok(Reloaded { lowered, problems })) => {
+                report_problems(live.current().folders().problems(), |line| log.say(line));
                 report_lowered(lowered, open_files, |line| log.say(line));
                 report_problems(&problems, |line| log.say(line));
                 log.say(format!("{}: reloaded", path.display()));
@@ -299,5 +314,34 @@ async fn reload(
             }
             Err(error) => log.say(format!("Reload failed: {error}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::thread;
+
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    #[test]
+    fn a_reload_that_hangs_does_not_hold_up_the_stop() {
+        let (_open, gate) = channel::<()>();
+        let (stopped, stops) = channel();
+        thread::spawn(move || {
+            let done = run(async {
+                let (began, begins) = oneshot::channel();
+                spawn_blocking(move || {
+                    let _ = began.send(());
+                    gate.recv()
+                });
+                begins.await
+            });
+            stopped.send(done.unwrap())
+        });
+        let done = stops.recv_timeout(Duration::from_secs(20));
+        assert_eq!(done.expect("the stop waits for the reload"), Ok(()));
     }
 }

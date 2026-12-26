@@ -94,4 +94,5 @@ If your own domain gets 421, look for a spelling mistake in `host`, `aliases` or
 ## Next
 
 - [Turn on HTTPS](https.md) for the names of your sites.
+- [Let Pitu send the files](files.md) in the public folder.
 - [Every setting of a site](../configuration.md#sites) is in the configuration reference.

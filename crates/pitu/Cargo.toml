@@ -25,6 +25,8 @@ pin-project-lite = "0.2"
 pitu-config = { path = "../pitu-config", version = "0.0.2" }
 pitu-http = { path = "../pitu-http", version = "0.0.2" }
 rlimit = "0.12"
+# Opens a file from a folder that is open already, which the standard library cannot do.
+rustix = { version = "1", features = ["fs", "process"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }

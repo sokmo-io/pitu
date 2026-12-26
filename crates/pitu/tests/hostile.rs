@@ -5,6 +5,7 @@
 mod invariants;
 mod issue;
 
+use invariants::file::check_file;
 use invariants::{check_certificate, check_config, check_request};
 use pitu::request::MOST_HEADERS;
 
@@ -150,6 +151,85 @@ fn no_request_breaks_an_invariant() {
     // Otherwise the generator no longer tests anything.
     assert!(accepted > ROUNDS / 20, "{accepted} accepted");
     assert!(refused > ROUNDS / 20, "{refused} refused");
+}
+
+/// A path of a few parts that mean something, and conditions about the file.
+fn request_for_a_file(random: &mut Random) -> Vec<u8> {
+    let size = random.pick(&["0", "1", "1000", "18446744073709551615"]);
+    let method = random.pick(&["GET", "GET", "GET", "HEAD", "POST"]);
+    let mut path = String::new();
+    for _ in 0..random.below(4) {
+        path += random.pick(&[
+            "a/",
+            "a/",
+            "storage/",
+            "storage/",
+            ".well-known/",
+            "build/assets/",
+            "%61%25/",
+            "b.d/",
+            "../",
+            "/",
+            ".git/",
+            "%2e%2E/",
+            "%2f",
+            "%5C",
+            "%00",
+            "%",
+        ]);
+    }
+    path += random.pick(&[
+        "b.css",
+        "b.css",
+        "photo",
+        "app-BkX3f9aZ.js",
+        "%2Etxt",
+        "a%2Etxt",
+        "a.PhP",
+        "a.phar",
+        "",
+    ]);
+    let mut text = format!("{size} 784111777\n{method} /{path} HTTP/1.1");
+    for _ in 0..random.below(4) {
+        text += "\n";
+        text += random.pick(&[
+            "Range:",
+            "Range:bytes=",
+            "If-None-Match:",
+            "If-Match:",
+            "If-Range:",
+        ]);
+        text += random.pick(&[
+            "0-",
+            "5-9",
+            "-5",
+            "9-5",
+            "-0",
+            "0-18446744073709551615",
+            "*",
+            "\"a\"",
+        ]);
+    }
+    text.into_bytes()
+}
+
+#[test]
+fn no_request_for_a_file_breaks_an_invariant() {
+    let mut random = Random(0x5eed);
+    let (mut files, mut others) = (0, 0);
+    for round in 0..ROUNDS {
+        let mut input = request_for_a_file(&mut random);
+        if round % 2 == 0 {
+            random.damage(&mut input);
+        }
+        match check_file(&input) {
+            Some(true) => files += 1,
+            Some(false) => others += 1,
+            None => {}
+        }
+    }
+    assert!(files > ROUNDS / 20, "{files} for a file");
+    assert!(others > ROUNDS / 20, "{others} for the application");
 }
 
 /// Found by fuzzing. Pitu adds headers of its own to a request that already has

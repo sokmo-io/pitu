@@ -2,6 +2,7 @@ mod applications;
 mod command;
 mod cores;
 mod failures;
+mod files;
 mod frames;
 mod http2;
 #[path = "../issue/mod.rs"]

@@ -211,6 +211,36 @@ fn a_mistake_in_the_file_changes_nothing() {
 }
 
 #[test]
+fn a_reload_names_a_folder_that_pitu_cannot_use_and_goes_on() {
+    let app = App::echo("app");
+    let folder = file("reloaded-site");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join("public")).unwrap();
+    fs::write(folder.join("public/a.txt"), "file").unwrap();
+    let with = |name: &str| {
+        let public = folder.join(name);
+        format!("{}public = '{}'\n", revision(app.port), public.display())
+    };
+    let mut pitu = Pitu::start("folders.toml", app.port);
+    let mut client = Wire::open(pitu.address);
+    assert_eq!(client.ask(get("/a.txt")), (200, "app".into()));
+    assert!(pitu.reload(&with("public")).ends_with(": reloaded"));
+    assert_eq!(client.ask(get("/a.txt")), (200, "file".into()));
+
+    let line = format!(
+        "Site example.com: the public folder \"{}\" is not used: it does not exist. The site \
+         keeps the last folder that worked.",
+        folder.join("none").display()
+    );
+    assert_eq!(pitu.reload(&with("none")), line);
+    assert!(pitu.message().ends_with(": reloaded"));
+    assert_eq!(client.ask(get("/a.txt")), (200, "file".into()));
+    // Without the setting, nothing is kept.
+    assert!(pitu.reload(&revision(app.port)).ends_with(": reloaded"));
+    assert_eq!(client.ask(get("/a.txt")), (200, "app".into()));
+}
+
+#[test]
 fn a_pipe_as_the_file_does_not_hold_pitu_up() {
     let app = App::echo("");
     let mut pitu = Pitu::start("pipe.toml", app.port);

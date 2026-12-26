@@ -15,6 +15,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | --- | --- |
 | [Sites and domains](guides/sites.md) | Add a site, use more than one domain, and move a site to a new one |
 | [HTTPS certificates](guides/https.md) | Get certificates by themselves, use your own, and what to do when one does not come |
+| [Files from the public folder](guides/files.md) | Let Pitu send styles, pictures and uploads, and what a deploy has to do |
 | [Reload the settings](guides/reload.md) | Check, reload and undo a change without closing a connection |
 | [Uploads and time limits](guides/limits.md) | Allow larger uploads, give a slow page more time, and size the server |
 | [WebSockets and live streams](guides/websockets.md) | What works without a setting, and how long a quiet connection stays open |
@@ -49,6 +50,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [RFC 0005: HTTP/2](rfcs/0005-http2-for-visitors.md) · draft | HTTP/2 for visitors in our own engine: memory, fairness and limits |
 | [RFC 0006: HTTP/3](rfcs/0006-http3.md) · draft | HTTP/3: the library for QUIC, our own layer above it, and the limits |
 | [RFC 0007: HTTP/1.1](rfcs/0007-http1-for-visitors.md) · draft | HTTP/1.1 for visitors: what a request may look like, and where the engine ends and Pitu begins |
+| [RFC 0008: Public files](rfcs/0008-public-files.md) | How Pitu finds a file, what it never sends, and how the disk is kept away from requests |
 | [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
 | [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
 

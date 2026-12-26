@@ -16,6 +16,8 @@ pub struct Load {
     pub requests: Arc<Gauge>,
     /// Connections to applications, including those that are kept for later.
     pub upstreams: Arc<Gauge>,
+    /// Files that are open for visitors.
+    pub files: Arc<Gauge>,
     /// Requests that wait for an application to come back.
     pub waiting: Waiting,
     /// The client connections of each core.
@@ -29,6 +31,7 @@ impl Load {
             connections: Arc::default(),
             requests: Arc::default(),
             upstreams: Arc::default(),
+            files: Arc::default(),
             waiting: Waiting::default(),
             cores: (0..cores).map(|_| Arc::default()).collect(),
         }

@@ -3,6 +3,8 @@
 //! The seeded tests in `hostile.rs` and the fuzz targets in `fuzz/` share
 //! these checks. Each function panics when an invariant is broken.
 
+pub mod file;
+
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::LazyLock;

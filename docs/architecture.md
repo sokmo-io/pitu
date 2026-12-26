@@ -39,7 +39,9 @@ The rest of this document describes the intended server. It uses hyper and rustl
 3. **Redirect or proxy.** Answer the [check of an issuer](#automatic-certificates)
    first. Send plain HTTP to HTTPS if the name has a certificate. For a name in
    `redirect_from`, use the configured primary name and retain the path and query. An alias serves the site
-   directly. Apply the site's size limits and timeouts, then forward to
+   directly. If the site has a public folder, look for a
+   [file](rfcs/0008-public-files.md) there and send it. If there is none,
+   apply the site's size limits and timeouts, then forward to
    `127.0.0.1` on the active release's port. Derive the client address and
    scheme from the connection and replace untrusted forwarding headers.
    Accept forwarded details only from the site's trusted proxies. For
@@ -589,6 +591,9 @@ weight as busy ones.
   must verify port ownership before requesting a switch. Certificate keys are
   in `/var/lib/pitu/certs` and `/var/lib/pitu/acme`, outside site directories. Pitu refuses a key that other
   users can use, and no message contains any part of one.
+- **Files.** Pitu opens a file only from the open public folder of the site and
+  never through a link. The user of a site cannot lead it to a folder of
+  somebody else ([RFC 0008](rfcs/0008-public-files.md)).
 - **Rust code.** Every crate inherits `unsafe_code = "forbid"`. This covers
   Pitu's own code. Dependencies need separate review and advisory checks.
 

@@ -39,6 +39,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A temporary setting [`visitor_engine`](docs/configuration.md#the-engine-for-visitors) to test `pitu-http` for visitors over HTTP/1.1, with and without TLS. hyper stays the default. With `"pitu-http"`, a request with both `Content-Length` and `Transfer-Encoding` gets 400. [Measured](docs/rfcs/0003-pitu-http.md#result-for-part-2) over HTTPS, it needs 40% less memory with 1,000 busy connections at about the same speed.
 - With `visitor_engine = "pitu-http"`, an answer no longer holds memory that has already left. With 200 slow clients that load 1 MB, Pitu went from about 16 to 10 MiB.
 - Pitu says in its log why a request failed: the application does not listen, closed the connection, did not answer in time and [others](docs/configuration.md#when-a-request-fails), each with the site and what to do. A burst becomes three lines and a count for each minute. There is also a line when `max_connections` is reached, and when the system has no file left. No line has anything of the request, and no request and no stop waits for whoever reads the log. With `application_client = "hyper"`, an answer to `HEAD` with a broken `Content-Length` is a 502 now, and a length that is there twice leaves once, as with `pitu-http` ([#161](https://github.com/sokmo-io/pitu/issues/161)).
+- Pitu sends the files in the `public` folder of a site itself, also while the application is stopped, and uploads from `storage` ([guide](docs/guides/files.md), [#32](https://github.com/sokmo-io/pitu/issues/32)). With conditions, ranges and a year in the browser for build files with a hash. Every request without a file goes to the application as it came. It never sends PHP or a hidden file and follows no link inside the folder. A deploy has to end with a reload of Pitu.
 - Per-site request, status and byte counters and a latency histogram.
 - The connection of a visitor over HTTP/2 in `pitu-http`: headers, frames, streams, flow control, priorities, limits against the known attacks and a clean end. It has tests, fuzz targets and a [draft](docs/rfcs/0005-http2-for-visitors.md) with every rule. Pitu uses it with `visitor_engine = "pitu-http"`, for tests. hyper stays the default. The [differences](docs/configuration.md#the-engine-for-visitors) are listed, and it is not measured on Linux yet.
 - With `visitor_engine = "pitu-http"`, Pitu reads only as much of an answer from the application as the visitor can take now over HTTP/2. The rest waits in the socket of the application and not in Pitu.
@@ -71,6 +72,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- An answer of Pitu itself to `HEAD`, such as a 502, has no body over HTTP/2 any more. hyper sent the text of the error there.
 - Headers in which a client names its own address, scheme or port no longer reach the application when they are written with a dot or another sign in place of the hyphen. `Remote-Addr`, `Https` and `Server-Port` are removed as well.
 - Pitu starts no more requests of an HTTP/2 connection that used up its budget of 200 dropped requests. Before, with hyper, it still passed on what arrived in the last 5 seconds. Now such a request is refused in a way that tells the browser that it can safely send it again. Each complete answer of an application gives one back, also while its upload still goes on, and an answer of Pitu itself, such as 421, does not.
 - With `visitor_engine = "pitu-http"`, a long answer without a length uses the room of its small parts again as they leave, also when the visitor is always a little behind. Before, the buffer could grow with the answer.
@@ -118,6 +120,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Docs
 
+- [RFC 0008](docs/rfcs/0008-public-files.md) has the reasons behind files from the public folder.
 - How [cores share the work](docs/architecture.md#cores), and why Pitu does not use `SO_REUSEPORT`.
 - A [documentation index](docs/README.md), a [getting started guide](docs/getting-started.md), a [configuration reference](docs/configuration.md) and a [roadmap](docs/roadmap.md) with an issue for each piece of work.
 - The README says what works today and how to try it.

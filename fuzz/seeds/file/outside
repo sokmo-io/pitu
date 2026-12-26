@@ -1,0 +1,5 @@
+9 784111777
+GET /.well-known/%2e%2e/..%2f.env.txt HTTP/1.1
+Host:example.com
+If-Match:*
+If-Unmodified-Since:Sun, 06 Nov 1994 08:49:36 GMT

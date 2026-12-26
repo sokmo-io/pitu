@@ -57,6 +57,7 @@ sequenceDiagram
 - Open connections stay open, and a request that has started ends as it began.
 - New limits, names and ports count from the next request.
 - New certificates count for new connections.
+- [Files from the public folder](files.md) come from the release that `current` points at now. So a deploy ends with a reload.
 
 ## What needs a restart
 
