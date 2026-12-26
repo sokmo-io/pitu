@@ -246,12 +246,29 @@ fn uploads_end_beside_an_answer_that_fills_the_socket() {
 fn uploads_without_a_window_end_when_their_visitor_does_not_read() {
     let app = app();
     let (proxy, client, _certificates) = serve("patience-no-window", app.port);
+    // Beside a full socket, the system can need seconds for the uploads. Then Pitu is done with
+    // the visitor before all of them are there, and that says nothing.
+    let visitor = (0..5).find_map(|_| fill_the_window(&proxy, &client));
+    let _visitor = visitor.expect("the uploads are always too late");
+    let start = Instant::now();
+    eventually("the visitor is gone", || {
+        proxy.load.requests.count() == 0 && proxy.load.connections.count() == 0
+    });
+    let elapsed = start.elapsed();
+    assert!(elapsed < LONGER * 2 + SHORT, "{elapsed:?}");
+}
+
+/// A visitor who reads nothing of a download, and whose uploads use up their window. None if
+/// Pitu closed the connection before they were there.
+fn fill_the_window(proxy: &Proxy, client: &Client) -> Option<Http2> {
     let settings = [(FIRST_WINDOW, (1 << 31) - 1)];
-    let mut http2 = Http2::with_settings(&client, &proxy, &settings);
+    let mut http2 = Http2::with_settings(client, proxy, &settings);
     http2.settle();
     http2.allow(0, 1 << 30);
-    // It knows all of the window for its uploads.
-    assert!(http2.is_answered_now());
+    // All of the window for its uploads. The answer to a `PING` can come before it.
+    while http2.window[&0] < BODIES as usize {
+        http2.frame().unwrap();
+    }
     http2.get(&fields("GET", "/download"));
     // The socket is full after that.
     sleep(SHORT / 4);
@@ -259,21 +276,20 @@ fn uploads_without_a_window_end_when_their_visitor_does_not_read() {
     upload.push(("content-length", "1000000"));
     let mut sent = 0;
     for _ in 0..20 {
-        let stream = http2.start(&upload);
+        let stream = http2.try_start(&upload).ok()?;
         for size in [1 << 14, 1 << 10, 1 << 5, 1] {
-            while http2.try_part(stream, &vec![b'a'; size]).unwrap() {
+            while http2.try_part(stream, &vec![b'a'; size]).ok()? {
                 sent += size;
             }
         }
     }
     assert_eq!(sent, BODIES as usize, "the window is used up");
-    eventually("the requests are open", || proxy.load.requests.count() == 21);
-    let start = Instant::now();
-    eventually("the visitor is gone", || {
-        proxy.load.requests.count() == 0 && proxy.load.connections.count() == 0
+    let mut are_open = false;
+    eventually("the requests are open or the visitor is gone", || {
+        are_open = proxy.load.requests.count() == 21;
+        are_open || proxy.load.connections.count() == 0
     });
-    let elapsed = start.elapsed();
-    assert!(elapsed < LONGER * 2 + SHORT, "{elapsed:?}");
+    are_open.then_some(http2)
 }
 
 #[test]

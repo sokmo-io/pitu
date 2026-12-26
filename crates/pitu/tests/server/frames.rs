@@ -64,7 +64,7 @@ pub struct Http2 {
     pub ignores_pings: bool,
     pub settings: HashMap<u16, u32>,
     /// Bytes that the server allows for each stream, and for all with 0.
-    window: HashMap<u32, usize>,
+    pub window: HashMap<u32, usize>,
     spent: HashMap<u32, usize>,
     spent_in_total: usize,
     next: u32,
@@ -125,16 +125,25 @@ impl Http2 {
         self.head(fields, END_HEADERS)
     }
 
+    /// The same for a server that can be gone.
+    pub fn try_start(&mut self, fields: Fields<'_>) -> io::Result<u32> {
+        self.try_head(fields, END_HEADERS)
+    }
+
     /// Send a request without a body. Returns its stream.
     pub fn get(&mut self, fields: Fields<'_>) -> u32 {
         self.head(fields, END_HEADERS | END)
     }
 
     fn head(&mut self, fields: Fields<'_>, flags: u8) -> u32 {
+        self.try_head(fields, flags).unwrap()
+    }
+
+    fn try_head(&mut self, fields: Fields<'_>, flags: u8) -> io::Result<u32> {
         let stream = self.next;
         self.next += 2;
-        self.send(HEADERS, flags, stream, block(fields));
-        stream
+        self.try_send(HEADERS, flags, stream, block(fields))?;
+        Ok(stream)
     }
 
     /// Read one frame, and answer those that need it.
