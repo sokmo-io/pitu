@@ -924,6 +924,9 @@ fn upload(
     }
     let is_open = !request.body().is_end_stream();
     let open = is_open.then(|| watch.upload_began());
+    if let Some(waiting) = watch.waiting() {
+        waiting.passed_on_by(&transfer);
+    }
     request.map(|body| Upload {
         body,
         left: site.limits.body_bytes(),
@@ -992,7 +995,7 @@ enum Cut {
 
 /// The way of one request to the application, as far as time matters.
 #[derive(Debug)]
-struct Transfer {
+pub(crate) struct Transfer {
     progress: Mutex<Progress>,
     /// Tells who waits that the request is over, or that the application took some of it.
     done: Notify,
@@ -1131,6 +1134,15 @@ impl Transfer {
     fn broken(&self, reason: Reason) -> Failure {
         self.cut()
             .map_or(Failure::Application(reason), Failure::Client)
+    }
+
+    /// Whether the client could have made the request go on until `now`: the application
+    /// would take more of it, and the client was allowed to send that.
+    pub(crate) fn waits_for_client(&self, now: Moment) -> bool {
+        let Progress {
+            waiting, collects, ..
+        } = *self.progress();
+        !collects && waiting.is_some_and(|since| !now.was_held_since(since))
     }
 
     /// Whose fault a `failure` is when no byte moved for too long. It is not the fault of
@@ -2186,6 +2198,41 @@ mod tests {
             let blamed = matches!(failure, Failure::Client(Cut::TooSlow));
             assert_eq!(blamed, starved);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_client_that_may_send_what_is_wanted_is_waited_for() {
+        let uploads = Arc::new(Uploads::default());
+        let watch = Watch::of_request(&Settings::default(), Arc::clone(&uploads));
+        let time = || watch.upload_time();
+        let transfer = Transfer::new(None);
+        assert!(!transfer.waits_for_client(time()), "nobody asked for more");
+        transfer.starved(time);
+        sleep(SECOND * 5).await;
+        assert!(transfer.waits_for_client(time()));
+        // The own client has parts that the application does not take.
+        transfer.held();
+        assert!(!transfer.waits_for_client(time()), "it takes nothing");
+        // hyper asks for more all the same.
+        transfer.progress().collects = true;
+        transfer.starved(time);
+        assert!(!transfer.waits_for_client(time()), "hyper only collects");
+        transfer.took();
+        assert!(transfer.waits_for_client(time()));
+        // The window of the connection is used up, and opens shortly before the end.
+        uploads.set_held(true);
+        sleep(SECOND * 5).await;
+        assert!(!transfer.waits_for_client(time()), "it may not send");
+        uploads.set_held(false);
+        sleep(SECOND / 10).await;
+        assert!(!transfer.waits_for_client(time()), "it could not send");
+        // Another part arrived, and from then on it may send.
+        transfer.moved();
+        transfer.starved(time);
+        sleep(SECOND).await;
+        assert!(transfer.waits_for_client(time()));
+        transfer.finish();
+        assert!(!transfer.waits_for_client(time()), "all of it arrived");
     }
 
     #[test]

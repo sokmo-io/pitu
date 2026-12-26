@@ -246,23 +246,32 @@ impl Http2 {
     /// Send a body as the windows of the server allow, and stop when it answers.
     pub fn upload(&mut self, stream: u32, mut body: &[u8]) {
         while !body.is_empty() && !self.answers.contains_key(&stream) {
-            let size = body.len().min(1 << 14);
-            let spent = self.spent.entry(stream).or_default();
-            if self.window[&0] < self.spent_in_total + size
-                || self.window.get(&stream).unwrap_or(&FIRST_WINDOW) < &(*spent + size)
-            {
-                if self.frame().is_err() {
-                    return;
+            let (part, rest) = body.split_at(body.len().min(1 << 14));
+            let is_over = match self.try_part(stream, part) {
+                Ok(true) => {
+                    body = rest;
+                    false
                 }
-                continue;
-            }
-            *spent += size;
-            self.spent_in_total += size;
-            if self.try_send(DATA, 0, stream, &body[..size]).is_err() {
+                Ok(false) => self.frame().is_err(),
+                Err(_) => true,
+            };
+            if is_over {
                 return;
             }
-            body = &body[size..];
         }
+    }
+
+    /// Send a part of a body if the windows of the server allow it now. Returns whether they
+    /// did.
+    pub fn try_part(&mut self, stream: u32, part: &[u8]) -> io::Result<bool> {
+        let spent = self.spent.entry(stream).or_default();
+        let window = self.window.get(&stream).unwrap_or(&FIRST_WINDOW);
+        if self.window[&0] < self.spent_in_total + part.len() || *window < *spent + part.len() {
+            return Ok(false);
+        }
+        *spent += part.len();
+        self.spent_in_total += part.len();
+        self.try_send(DATA, 0, stream, part).map(|()| true)
     }
 
     /// Let the server send more bytes for one stream, or for all with 0.

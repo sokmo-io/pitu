@@ -13,7 +13,7 @@ use tokio::time::Instant;
 
 use crate::config::Server;
 use crate::limits::{Hold, LINGER};
-use crate::parts::earlier;
+use crate::parts::{Waiting, earlier};
 use crate::watch::{Observe, Uploads, Watch};
 
 /// Requests that one connection may have open.
@@ -261,6 +261,8 @@ enum End {
     Answered,
     /// The client has an answer of Pitu itself.
     Refused,
+    /// The application was quiet for too long.
+    Quiet,
     /// The client gave it up, or a limit did.
     Cancelled,
 }
@@ -448,7 +450,7 @@ impl Requests {
             (0, _) => 0,
             (credit, End::Answered) => (credit + 1).min(MOST_CANCELLED),
             // It costs a client nothing, so it does not make up for dropped requests.
-            (credit, End::Refused) => credit,
+            (credit, End::Refused | End::Quiet) => credit,
             (credit, End::Cancelled) => credit - 1,
         };
     }
@@ -681,12 +683,14 @@ pub struct Open {
 impl Drop for Open {
     fn drop(&mut self) {
         let (complete, stream) = self.watch.result();
+        let waiting = self.watch.waiting();
         let end = match complete {
             true if self.watch.is_refused() => End::Refused,
             true => End::Answered,
+            false if waiting.is_some_and(Waiting::is_quiet) => End::Quiet,
             false => End::Cancelled,
         };
-        if let Some(waiting) = self.watch.waiting() {
+        if let Some(waiting) = waiting {
             waiting.forget();
         }
         let mut requests = self.streams.requests();
