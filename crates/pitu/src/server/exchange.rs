@@ -54,12 +54,21 @@ const FEW: usize = 4;
 
 /// A socket to an application that is counted for as long as it is open.
 #[derive(Debug)]
-pub(super) struct Socket {
-    stream: TcpStream,
+pub(super) struct Socket<S = TcpStream> {
+    stream: S,
     _place: Taken,
 }
 
-impl AsyncRead for Socket {
+impl<S> Socket<S> {
+    pub(super) fn new(stream: S, place: Taken) -> Self {
+        Self {
+            stream,
+            _place: place,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Socket<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -69,7 +78,7 @@ impl AsyncRead for Socket {
     }
 }
 
-impl AsyncWrite for Socket {
+impl<S: AsyncWrite + Unpin> AsyncWrite for Socket<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -140,7 +149,7 @@ impl Gateway {
                 }
                 let mut alarm = Alarm::default();
                 let head = poll_fn(|cx| {
-                    let head = advance(&mut exchange, &transfer, cx, |exchange, cx| {
+                    let head = advance(&mut *exchange, &transfer, cx, |exchange, cx| {
                         exchange.poll_head(cx)
                     });
                     if let Poll::Ready(head) = head {
@@ -217,10 +226,7 @@ impl Gateway {
     /// Open a connection to the application.
     async fn dial(&self, site: &Site) -> Result<Connection<Socket>, Failure> {
         let (stream, place) = self.open(site).await?;
-        Ok(Connection::new(Socket {
-            stream,
-            _place: place,
-        }))
+        Ok(Connection::new(Socket::new(stream, place)))
     }
 
     /// Keep a connection for the next request on this core.
@@ -292,7 +298,7 @@ impl Gateway {
 }
 
 /// Why an exchange got no answer from an application.
-fn why(error: &Error) -> Why {
+pub(super) fn why(error: &Error) -> Why {
     match error {
         Error::Refused(_) => Why::InvalidAnswer,
         Error::Unsent | Error::Closed | Error::Cut | Error::Io(_) => Why::Closed,
@@ -446,7 +452,7 @@ async fn both_ways(
     while !exchange.is_end_stream() {
         let uploading = exchange.stage() != Stage::Sent;
         let upload = poll_fn(|cx| {
-            advance(&mut exchange, &transfer, cx, |exchange, cx| {
+            advance(&mut *exchange, &transfer, cx, |exchange, cx| {
                 exchange.poll_upload(cx)
             })
         });
@@ -461,7 +467,7 @@ async fn both_ways(
         };
         let Ok(place) = place else { return };
         let data = poll_fn(|cx| {
-            advance(&mut exchange, &transfer, cx, |exchange, cx| {
+            advance(&mut *exchange, &transfer, cx, |exchange, cx| {
                 exchange.poll_data(cx)
             })
         });
@@ -479,26 +485,57 @@ async fn both_ways(
     finish(&mut exchange, &transfer, rest).await;
 }
 
-/// Poll an exchange. It can ask the body for more while it still has bytes, and then
-/// the application may not take them. That time is not the client's.
-pub(super) fn advance<S, B, T>(
-    exchange: &mut pitu_http::Exchange<S, Upload<B>>,
-    transfer: &Transfer,
-    cx: &mut Context<'_>,
-    poll: impl FnOnce(&mut pitu_http::Exchange<S, Upload<B>>, &mut Context<'_>) -> Poll<T>,
-) -> Poll<T>
+/// A request on its way, over HTTP or FastCGI.
+pub(super) trait Way {
+    fn stage(&self) -> Stage;
+    fn sent_bytes(&self) -> u64;
+}
+
+impl<S, B> Way for pitu_http::Exchange<S, Upload<B>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
     B: Body<Data = Bytes> + Unpin,
 {
+    fn stage(&self) -> Stage {
+        self.stage()
+    }
+
+    fn sent_bytes(&self) -> u64 {
+        self.sent_bytes()
+    }
+}
+
+impl<S, B> Way for pitu_http::fastcgi::Exchange<S, Upload<B>>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    B: Body<Data = Bytes> + Unpin,
+{
+    fn stage(&self) -> Stage {
+        self.stage()
+    }
+
+    fn sent_bytes(&self) -> u64 {
+        self.sent_bytes()
+    }
+}
+
+/// Poll an exchange. It can ask the body for more while it still has bytes, and then
+/// the application may not take them. That time is not the client's.
+pub(super) fn advance<E: Way, T>(
+    exchange: &mut E,
+    transfer: &Transfer,
+    cx: &mut Context<'_>,
+    poll: impl FnOnce(&mut E, &mut Context<'_>) -> Poll<T>,
+) -> Poll<T> {
     let sent = exchange.sent_bytes();
     let polled = poll(exchange, cx);
     if exchange.stage() == Stage::Sending {
         transfer.held();
-        // One part can take many writes, and each one is progress.
-        if exchange.sent_bytes() != sent {
-            transfer.took();
-        }
+    }
+    // One part can take many writes, and each one is progress, whoever has to act next. The time
+    // of the visitor or of the answer begins with the last one.
+    if exchange.sent_bytes() != sent {
+        transfer.took();
     }
     polled
 }

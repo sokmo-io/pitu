@@ -35,6 +35,8 @@ const LAST_LINES: Duration = Duration::from_secs(1);
 const MOST_KINDS: usize = 10_000;
 /// So many other messages wait for a log that takes nothing. Later ones are lost.
 const MOST_MESSAGES: usize = 1_000;
+/// So many of them can be there before the next one of a site is lost.
+const MOST_QUOTED: usize = MOST_MESSAGES / 2;
 /// So many bytes of such a message are kept.
 const MOST_TEXT: usize = 4_096;
 
@@ -50,7 +52,7 @@ pub enum Reason {
     NotAccepted,
     /// The system refused a connection to the application for another reason.
     Unreachable,
-    /// A reload gave the port to another site while the request waited.
+    /// A reload gave the port or the socket to another site while the request waited.
     PortMoved,
     /// The system has no free port for this end of a connection to the application.
     NoLocalPort,
@@ -79,6 +81,14 @@ pub enum Reason {
     /// A file changed while it was sent, or could not be read any more. The visitor has
     /// its status already.
     FileCut,
+    /// Every process of PHP-FPM is busy, and so many wait already that its queue is full.
+    Busy,
+    /// Pitu has no right to open the socket of PHP-FPM.
+    SocketRefused,
+    /// No reload found the public folder with the `index.php` of the site.
+    NoProgram,
+    /// The bodies and answers of slow visitors take all the memory that they may have.
+    NoRoom,
     /// There are as many connections or requests as the configuration allows.
     Full,
     /// One address has as many connections as the configuration allows.
@@ -104,7 +114,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 30] = [
         Self::NotListening,
         Self::NotAccepted,
         Self::Unreachable,
@@ -121,6 +131,10 @@ impl Reason {
         Self::FileSlow,
         Self::FileUnread,
         Self::FileCut,
+        Self::Busy,
+        Self::SocketRefused,
+        Self::NoProgram,
+        Self::NoRoom,
         Self::Full,
         Self::ManyConnections,
         Self::ManyRequests,
@@ -180,7 +194,10 @@ impl Reason {
             | Self::NoFile
             | Self::Closed
             | Self::InvalidAnswer
-            | Self::NotSent => Some(StatusCode::BAD_GATEWAY),
+            | Self::NotSent
+            | Self::SocketRefused
+            | Self::NoProgram => Some(StatusCode::BAD_GATEWAY),
+            Self::Busy | Self::NoRoom => Some(StatusCode::SERVICE_UNAVAILABLE),
             Self::NotRead | Self::NoAnswer => Some(StatusCode::GATEWAY_TIMEOUT),
             Self::ManyRequests | Self::Dropped | Self::DroppedTogether => Some(StatusCode::TOO_MANY_REQUESTS),
             // The application answers instead of a file.
@@ -202,68 +219,60 @@ impl Reason {
         }
     }
 
-    /// `number` is the port of the application, or the limit that was reached.
+    /// `number` is the port of the application, 0 for PHP-FPM, or the limit that was reached.
     fn describe(self, number: u32, f: &mut Formatter<'_>) -> fmt::Result {
+        let app = App(number);
         match self {
-            Self::NotListening => write!(f, "the application does not listen on port {number}"),
-            Self::NotAccepted => write!(
-                f,
-                "the application on port {number} did not take the connection in time"
-            ),
-            Self::Unreachable => {
-                write!(f, "the application on port {number} cannot be reached")
+            Self::NotListening if number == 0 => {
+                f.write_str("PHP-FPM does not listen on its socket")
             }
+            Self::NotListening => write!(f, "the application does not listen on port {number}"),
+            Self::NotAccepted => write!(f, "{app} did not take the connection in time"),
+            Self::Unreachable => {
+                write!(f, "{app} cannot be reached")
+            }
+            Self::PortMoved if number == 0 => f.write_str("its socket belongs to another site now"),
             Self::PortMoved => write!(f, "its port {number} belongs to another site now"),
-            Self::NoLocalPort => write!(
-                f,
-                "the system has no free port left to connect to the application on port {number}"
-            ),
-            Self::NoFile => write!(
-                f,
-                "the system has no file left to connect to the application on port {number}"
-            ),
+            Self::NoLocalPort => write!(f, "the system has no free port left to connect to {app}"),
+            Self::NoFile => write!(f, "the system has no file left to connect to {app}"),
             Self::Closed => write!(
                 f,
-                "the application on port {number} closed the connection before it answered, \
+                "{app} closed the connection before it answered, \
                  or spoke before the request"
             ),
-            Self::InvalidAnswer => write!(
-                f,
-                "Pitu refused the answer of the application on port {number}"
-            ),
-            Self::NotSent => write!(
-                f,
-                "Pitu could not pass a request on to the application on port {number}"
-            ),
-            Self::NotRead => write!(
-                f,
-                "the request did not reach the application on port {number} in time"
-            ),
+            Self::InvalidAnswer => write!(f, "Pitu refused the answer of {app}"),
+            Self::NotSent => write!(f, "Pitu could not pass a request on to {app}"),
+            Self::NotRead => write!(f, "the request did not reach {app} in time"),
             Self::NoAnswer => {
-                write!(f, "the application on port {number} did not answer in time")
+                write!(f, "{app} did not answer in time")
             }
-            Self::CutOff => write!(
-                f,
-                "an answer of the application on port {number} broke off in the middle"
-            ),
+            Self::CutOff => write!(f, "an answer of {app} broke off in the middle"),
             Self::FileRefused => write!(
                 f,
-                "Pitu has no right to read a file of the public folder, so the application on \
-                 port {number} got the request"
+                "Pitu has no right to read a file of the public folder, so {app} got the request"
             ),
             Self::FileSlow => write!(
                 f,
-                "the disk did not find a file of the public folder in time, so the application \
-                 on port {number} got the request"
+                "the disk did not find a file of the public folder in time, so {app} got the \
+                 request"
             ),
             Self::FileUnread => write!(
                 f,
-                "Pitu could not read a file of the public folder, so the application on port \
-                 {number} got the request"
+                "Pitu could not read a file of the public folder, so {app} got the request"
             ),
             Self::FileCut => f.write_str(
                 "a file of the public folder changed or could not be read any more while it was \
                  sent",
+            ),
+            Self::Busy => f.write_str("every process of PHP-FPM is busy, and its queue is full"),
+            Self::SocketRefused => f.write_str("Pitu has no right to open the socket of PHP-FPM"),
+            Self::NoProgram => f.write_str(
+                "the socket or the public folder with its index.php cannot be used, see the last \
+                 reload",
+            ),
+            Self::NoRoom => f.write_str(
+                "slow visitors of PHP sites hold as much memory as they may, and there is no room \
+                 for another body",
             ),
             Self::Full => write!(
                 f,
@@ -301,6 +310,18 @@ impl Reason {
             Self::NoVisitors => f.write_str(
                 "Pitu cannot accept new connections now, because the system gives it none",
             ),
+        }
+    }
+}
+
+/// What answers the requests of a site, by its port or by 0.
+struct App(u32);
+
+impl Display for App {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            0 => f.write_str("PHP-FPM"),
+            port => write!(f, "the application on port {port}"),
         }
     }
 }
@@ -496,6 +517,28 @@ impl Failures {
         // A burst wakes nobody.
         if has_line {
             self.news.notify_one();
+        }
+    }
+
+    /// Pass on what the program of a site wrote for the log, a line for each of its lines. A
+    /// site that writes a lot cannot push out the messages of the server.
+    pub fn quote(&self, site: &str, text: &str) {
+        let lines = text.lines().map(str::trim_end);
+        for line in lines.filter(|line| !line.is_empty()) {
+            if self.state().messages.len() >= MOST_QUOTED {
+                return;
+            }
+            let line = line.strip_prefix("PHP message: ").unwrap_or(line);
+            let time = dates::utc(clock());
+            let mut message = format!("{time} Site {}: PHP wrote: ", site.escape_debug());
+            for character in line.chars() {
+                match character {
+                    '"' | '\'' | '\\' => message.push(character),
+                    // The end of a line or a colour of the terminal could look like another line.
+                    _ => message.extend(character.escape_debug()),
+                }
+            }
+            self.say(message);
         }
     }
 
@@ -1110,18 +1153,22 @@ mod tests {
         assert!(lines[FEW].contains("and 99,997 more"), "{lines:?}");
     }
 
-    #[tokio::test]
-    async fn messages_keep_their_order_and_wait_in_a_list_that_ends() {
-        let (writer, allow, lines) = held();
-        let failures = writer.failures();
+    /// Let the writer wait for the disk with a first message. Otherwise it could take some of
+    /// the others while they are added.
+    fn say_the_first(failures: &Failures) {
         failures.say("0".to_owned());
-        // The writer waits for the disk with the first one. Otherwise it could take some of
-        // the others while they are added.
         let start = Instant::now();
         while !failures.state().messages.is_empty() {
             assert!(start.elapsed() < SECOND * 20, "nobody takes the first one");
             std::thread::yield_now();
         }
+    }
+
+    #[tokio::test]
+    async fn messages_keep_their_order_and_wait_in_a_list_that_ends() {
+        let (writer, allow, lines) = held();
+        let failures = writer.failures();
+        say_the_first(&failures);
         for number in 1..=2 * MOST_MESSAGES {
             failures.say(number.to_string());
         }
@@ -1132,6 +1179,53 @@ mod tests {
         let written = std::iter::from_fn(|| lines.recv_timeout(SECOND * 20).ok());
         let written: Vec<usize> = written.map(|line| line.parse().unwrap()).collect();
         assert_eq!(written, Vec::from_iter(0..=MOST_MESSAGES));
+    }
+
+    #[tokio::test]
+    async fn a_site_that_writes_a_lot_pushes_out_no_message_of_the_server() {
+        let (writer, allow, lines) = held();
+        let failures = writer.failures();
+        say_the_first(&failures);
+        failures.quote(
+            "shop",
+            "PHP message: App\\Shop: \"no\u{e9}l\" \u{1b}[31m\u{2028}.\r\n\n  b",
+        );
+        for _ in 0..MOST_MESSAGES {
+            failures.quote("shop", "x\ny\nz");
+        }
+        assert_eq!(failures.state().messages.len(), MOST_QUOTED);
+        failures.say("the server".to_owned());
+        drop(allow);
+        writer.finish().await;
+        let lines = std::iter::from_fn(|| lines.recv_timeout(SECOND * 20).ok());
+        let lines: Vec<_> = lines.collect();
+        assert_eq!(lines.len(), 1 + MOST_QUOTED + 1);
+        for (line, end) in [
+            (
+                &lines[1],
+                "Site shop: PHP wrote: App\\Shop: \"no\u{e9}l\" \\u{1b}[31m\\u{2028}.",
+            ),
+            (&lines[2], "Site shop: PHP wrote:   b"),
+            (&lines[1 + MOST_QUOTED], "the server"),
+        ] {
+            assert!(line.ends_with(end), "{line}");
+        }
+    }
+
+    #[test]
+    fn php_has_no_port_in_any_line() {
+        for reason in Reason::ALL {
+            let line = Line {
+                time: TIME,
+                site: Some("shop".into()),
+                reason,
+                number: 0,
+                more: None,
+            };
+            let line = line.to_string();
+            let is_of_app = line.contains("the application on port");
+            assert!(!is_of_app && !line.contains("  "), "{line}");
+        }
     }
 
     /// The ledger has them in the order of the sites.

@@ -90,6 +90,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "fastcgi"
+path = "fuzz_targets/fastcgi.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "http3_request"
 path = "fuzz_targets/http3_request.rs"
 test = false

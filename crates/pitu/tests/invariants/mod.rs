@@ -493,7 +493,13 @@ pub fn check_config(input: &str) -> bool {
         let local = address.ip().to_canonical();
         let receives = local.is_unspecified() && (local.is_ipv4() || takes_all)
             || local == IpAddr::from(Ipv4Addr::LOCALHOST);
-        assert!(!receives || config.sites.iter().all(|site| site.port != address.port()));
+        assert!(
+            !receives
+                || config
+                    .sites
+                    .iter()
+                    .all(|site| site.port != Some(address.port()))
+        );
     }
     true
 }

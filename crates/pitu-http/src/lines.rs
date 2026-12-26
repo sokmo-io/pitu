@@ -18,12 +18,12 @@ pub(crate) struct Lines {
 }
 
 impl Lines {
-    /// The length of the head, once all of it is there.
+    /// The length of the head, once all of it is there. The first line counts too.
     pub(crate) fn end(
         &mut self,
         bytes: &[u8],
         most_bytes: usize,
-        most_headers: usize,
+        most_lines: usize,
     ) -> Result<Option<usize>, Refusal> {
         let within = &bytes[..bytes.len().min(most_bytes)];
         while let Some(found) = memchr(b'\n', &within[self.searched..]) {
@@ -36,7 +36,7 @@ impl Lines {
                 return Ok(Some(self.searched));
             }
             self.count += 1;
-            if self.count - 1 > most_headers {
+            if self.count > most_lines {
                 return Err(Refusal::TooManyHeaders);
             }
         }
@@ -58,17 +58,27 @@ pub(crate) fn split<T>(
     separate: bool,
     first: impl FnOnce(&[u8]) -> Result<T, Refusal>,
 ) -> Result<(T, HeaderMap), Refusal> {
-    let mut at = 0;
     // Every line feed has a carriage return before it, or the end was not found.
+    let end = memchr(b'\n', bytes).unwrap_or_default();
+    let first = first(&bytes[..end.saturating_sub(1)])?;
+    let headers = fields(bytes, end + 1, count.saturating_sub(1), separate)?;
+    Ok((first, headers))
+}
+
+/// Read `count` headers of a complete head, from the byte `at` on.
+pub(crate) fn fields(
+    bytes: &Bytes,
+    mut at: usize,
+    count: usize,
+    separate: bool,
+) -> Result<HeaderMap, Refusal> {
     let mut next = || {
         let start = at;
-        let end = start + memchr(b'\n', &bytes[start..])?;
+        let end = start + memchr(b'\n', bytes.get(start..)?)?;
         at = end + 1;
         Some(start..end - 1)
     };
-    let first = first(next().map_or(b"", |line| &bytes[line]))?;
-    let most = count.saturating_sub(1);
-    let mut headers = HeaderMap::try_with_capacity(most).map_err(|_| Refusal::TooManyHeaders)?;
+    let mut headers = HeaderMap::try_with_capacity(count).map_err(|_| Refusal::TooManyHeaders)?;
     while let Some(line) = next().filter(|line| !line.is_empty()) {
         let text = &bytes[line];
         let colon = memchr(b':', text).ok_or(Refusal::HeaderLine)?;
@@ -84,7 +94,7 @@ pub(crate) fn split<T>(
         let added = headers.try_append(name, value);
         added.map_err(|_| Refusal::TooManyHeaders)?;
     }
-    Ok((first, headers))
+    Ok(headers)
 }
 
 /// Without the spaces and tabs around it. `trim_ascii` would also hide control

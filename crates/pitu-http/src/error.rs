@@ -126,6 +126,11 @@ pub enum Refusal {
     /// 101 without a question for it, before the end of the request, or for
     /// another protocol.
     Upgrade,
+    /// A FastCGI record of a kind, for a request or of a length that is not expected, or one
+    /// that refuses the request.
+    Record,
+    /// A FastCGI answer that ends in the middle of its head.
+    HeadEnd,
 }
 
 impl fmt::Display for Refusal {
@@ -156,6 +161,8 @@ impl fmt::Display for Refusal {
             Self::TrailersTooLarge => "the trailers are too large",
             Self::InterimBody => "an interim answer has a body",
             Self::Upgrade => "nobody asked to switch to this protocol",
+            Self::Record => "a FastCGI record is not allowed",
+            Self::HeadEnd => "the head has no end",
         })
     }
 }

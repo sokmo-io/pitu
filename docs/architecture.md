@@ -12,7 +12,7 @@ flowchart LR
         front["TLS and HTTP<br/>rustls · hyper"] --> route["Routing · limits<br/>metrics"] --> http["pitu-http<br/>our own client"]
     end
     http -->|HTTP| app["Rust or Go site<br/>127.0.0.1:port"]
-    route -.->|"FastCGI (planned)"| php["PHP site<br/>PHP-FPM"]
+    route -->|"FastCGI"| php["PHP site<br/>PHP-FPM"]
 ```
 
 The client [`pitu-http`](rfcs/0003-pitu-http.md) is the default, because it is [measured](rfcs/0003-pitu-http.md#result-for-part-1) within all limits. For two releases, [a setting](configuration.md#the-client-for-applications) goes back to hyper. The part of it that reads visitors over HTTP/1.1 and HTTP/2 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
@@ -42,8 +42,10 @@ The rest of this document describes the intended server. It uses hyper and rustl
    directly. If the site has a public folder, look for a
    [file](rfcs/0008-public-files.md) there and send it. If there is none,
    apply the site's size limits and timeouts, then forward to
-   `127.0.0.1` on the active release's port. [Who the visitor is](#who-the-visitor-is)
-   comes from the connection, or from a proxy that the site trusts.
+   `127.0.0.1` on the active release's port, or to the
+   [socket of PHP-FPM](rfcs/0009-php-fpm.md).
+   [Who the visitor is](#who-the-visitor-is) comes from the connection, or from
+   a proxy that the site trusts.
 4. **Finish the request.** Stream the response, account for the status,
    bytes and elapsed time, and write an access log entry. A request keeps
    its chosen upstream even if the agent switches releases mid-response.
@@ -650,6 +652,10 @@ weight as busy ones.
 - **Files.** Pitu opens a file only from the open public folder of the site and
   never through a link. The user of a site cannot lead it to a folder of
   somebody else ([RFC 0008](rfcs/0008-public-files.md)).
+- **PHP.** Whoever can open the socket of PHP-FPM can run code as the site, so only
+  Pitu and the site may have that right. Pitu uses a socket only if nobody but root and
+  Pitu can change the way to it. It always runs `index.php` of the public
+  folder, and no header can change a setting of PHP ([RFC 0009](rfcs/0009-php-fpm.md)).
 - **Rust code.** Every crate inherits `unsafe_code = "forbid"`. This covers
   Pitu's own code. Dependencies need separate review and advisory checks.
 

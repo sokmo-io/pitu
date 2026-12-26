@@ -32,11 +32,32 @@ pub fn count(open_files: u64) -> usize {
     available.min(affordable).max(1)
 }
 
+/// Counts the work of one core that goes on after its connection closed. A core that stops
+/// waits for that too.
+#[derive(Debug, Clone, Default)]
+pub struct Later(watch::Sender<()>);
+
+/// Some work that [`Later`] counts until this is dropped.
+#[derive(Debug)]
+pub struct Working {
+    _counted: watch::Receiver<()>,
+}
+
+impl Later {
+    /// Count some work.
+    pub fn begin(&self) -> Working {
+        Working {
+            _counted: self.0.subscribe(),
+        }
+    }
+}
+
 /// The cores of a running server. Dropping this tells them to stop.
 #[derive(Debug)]
 pub struct Cores<T> {
     cores: Vec<Core<T>>,
-    /// Each result is the number of connections that a core cut off.
+    /// Each result is the number of connections that a core cut off, with those to PHP that
+    /// only finish some work.
     results: JoinSet<Result<usize, oneshot::error::RecvError>>,
 }
 
@@ -52,7 +73,7 @@ impl<T: Send + 'static> Cores<T> {
     ///
     /// `prepare` makes the function that serves the connections of one core.
     /// That function also gets a signal to finish. A core that stops has
-    /// `drain` to finish its connections.
+    /// `drain` to finish its connections and what [`Later`] counts.
     ///
     /// # Errors
     ///
@@ -61,7 +82,7 @@ impl<T: Send + 'static> Cores<T> {
     pub fn start<Serve, Serving>(
         open: &[Arc<Gauge>],
         drain: Duration,
-        prepare: impl Fn(usize) -> Serve,
+        prepare: impl Fn(usize, &Later) -> Serve,
     ) -> io::Result<Self>
     where
         Serve: Fn(T, watch::Receiver<bool>) -> Serving + Send + 'static,
@@ -73,7 +94,8 @@ impl<T: Send + 'static> Cores<T> {
             let (queue, connections) = mpsc::unbounded_channel();
             let (report, result) = oneshot::channel();
             let (started, start) = std::sync::mpsc::channel();
-            let serve = prepare(index);
+            let later = Later::default();
+            let serve = prepare(index, &later);
             thread::Builder::new()
                 .name(format!("core-{index}"))
                 .spawn(move || {
@@ -84,7 +106,7 @@ impl<T: Send + 'static> Cores<T> {
                     match runtime {
                         Ok(runtime) => {
                             let _ = started.send(Ok(()));
-                            let cut_off = runtime.block_on(run(connections, serve, drain));
+                            let cut_off = runtime.block_on(run(connections, serve, later, drain));
                             // Ends every task that is left, before anyone hears of it.
                             drop(runtime);
                             let _ = report.send(cut_off);
@@ -142,6 +164,7 @@ fn failure() -> io::Error {
 async fn run<T, Serving>(
     mut queue: mpsc::UnboundedReceiver<(T, Taken)>,
     serve: impl Fn(T, watch::Receiver<bool>) -> Serving,
+    later: Later,
     drain: Duration,
 ) -> usize
 where
@@ -162,9 +185,13 @@ where
         }
     }
     let _ = stop.send(true);
-    let finished = async { while connections.join_next().await.is_some() {} };
+    let finished = async {
+        while connections.join_next().await.is_some() {}
+        // Only a connection begins such work, so no more of it comes now.
+        later.0.closed().await;
+    };
     let _ = timeout(drain, finished).await;
-    connections.len()
+    connections.len() + later.0.receiver_count()
 }
 
 pin_project_lite::pin_project! {
@@ -214,7 +241,7 @@ mod tests {
     async fn each_connection_goes_to_the_core_with_the_fewest() {
         let open = gauges(3);
         let (closed, _) = tokio::sync::broadcast::channel::<usize>(100);
-        let cores = Cores::start(&open, DRAIN, |core| {
+        let cores = Cores::start(&open, DRAIN, |core, _| {
             let closed = closed.clone();
             // Each connection ends when its core is named.
             move |(), _| {
@@ -250,7 +277,7 @@ mod tests {
     #[tokio::test]
     async fn a_connection_that_panics_ends_alone() {
         let open = gauges(2);
-        let mut cores = Cores::start(&open, DRAIN, |_| {
+        let mut cores = Cores::start(&open, DRAIN, |_, _| {
             |panics: bool, _| async move {
                 assert!(!panics, "expected in this test");
                 pending::<()>().await;
@@ -271,7 +298,7 @@ mod tests {
     async fn a_core_that_fails_is_reported() {
         let open = gauges(2);
         for stopping in [false, true] {
-            let mut cores = Cores::start(&open, DRAIN, |core| {
+            let mut cores = Cores::start(&open, DRAIN, |core, _| {
                 move |(), _| {
                     assert_ne!(core, 1, "expected in this test");
                     pending()

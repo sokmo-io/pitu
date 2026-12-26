@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::mem;
 use std::net::SocketAddr;
 use std::ops::Deref;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::Duration;
@@ -211,6 +211,23 @@ impl Live {
     #[must_use]
     pub fn with_open_addresses(mut self, open: Vec<SocketAddr>) -> Self {
         self.open = Some(open);
+        self
+    }
+
+    /// Take the folders down to `above` as they are on the way to a socket, so that a test can
+    /// have its sockets in a folder for temporary files. This is not a setting.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn trusting(mut self, above: PathBuf) -> Self {
+        let current = self.current.get_mut();
+        let current = current.unwrap_or_else(PoisonError::into_inner);
+        let folders = Folders::open(current.config(), &Folders::trusting(above));
+        *current = Arc::new(Revision {
+            router: Arc::clone(&current.router),
+            certificates: current.certificates.clone(),
+            folders: Arc::new(folders),
+            told: Told::of(current.config(), &current.told),
+        });
         self
     }
 
@@ -453,7 +470,7 @@ mod tests {
             done.send(placed.unwrap().is_some()).unwrap();
         });
         assert_eq!(result.recv_timeout(wait), Ok(true), "it waits for the disk");
-        let port = || live.current().config().sites[0].port;
+        let port = || live.current().config().sites[0].port.unwrap();
         assert_eq!(port(), 1);
         disk.send(()).unwrap();
         reload.join().unwrap();
@@ -542,7 +559,7 @@ mod tests {
         let live = Live::new(Config::parse(&text(1)).unwrap()).unwrap();
         let file = std::env::temp_dir().join(format!("pitu-live-{}.toml", std::process::id()));
         fs::write(&file, text(2)).unwrap();
-        let port = || live.current().config().sites[0].port;
+        let port = || live.current().config().sites[0].port.unwrap();
         thread::scope(|scope| {
             let placed = live.replace("example.com", 0, || {
                 scope.spawn(|| live.reload(&file).unwrap());

@@ -2,6 +2,8 @@
 
 Laravel sees every request come from `127.0.0.1`, because Pitu asks it from there. Tell Laravel to trust that address, and it knows the visitor, the scheme and the host.
 
+This page is for a site with a `port`. A site [with PHP-FPM](php.md) needs none of it, because PHP gets the visitor directly.
+
 ## Trust Pitu
 
 In `bootstrap/app.php`:

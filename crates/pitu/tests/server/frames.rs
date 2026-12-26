@@ -285,14 +285,27 @@ impl Http2 {
     /// Send a part of a body if the windows of the server allow it now. Returns whether they
     /// did.
     pub fn try_part(&mut self, stream: u32, part: &[u8]) -> io::Result<bool> {
-        let spent = self.spent.entry(stream).or_default();
-        let window = self.window.get(&stream).unwrap_or(&FIRST_WINDOW);
-        if self.window[&0] < self.spent_in_total + part.len() || *window < *spent + part.len() {
+        if !self.has_room(stream, part.len()) {
             return Ok(false);
         }
-        *spent += part.len();
+        *self.spent.entry(stream).or_default() += part.len();
         self.spent_in_total += part.len();
         self.try_send(DATA, 0, stream, part).map(|()| true)
+    }
+
+    /// Send the last part of a body, with the end of the stream on it, as soon as the windows
+    /// allow it or the server answers.
+    pub fn last_part(&mut self, stream: u32, part: &[u8]) {
+        while !self.has_room(stream, part.len()) && !self.answers.contains_key(&stream) {
+            self.frame().unwrap();
+        }
+        self.send(DATA, END, stream, part);
+    }
+
+    fn has_room(&self, stream: u32, bytes: usize) -> bool {
+        let spent = self.spent.get(&stream).copied().unwrap_or_default();
+        let window = self.window.get(&stream).unwrap_or(&FIRST_WINDOW);
+        self.window[&0] >= self.spent_in_total + bytes && *window >= spent + bytes
     }
 
     /// Let the server send more bytes for one stream, or for all with 0.

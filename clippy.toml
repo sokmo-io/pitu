@@ -1,0 +1,2 @@
+# Names that are no code, beside those that clippy knows.
+doc-valid-idents = ["FastCGI", ".."]

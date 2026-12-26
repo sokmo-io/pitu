@@ -3,6 +3,7 @@ mod command;
 mod cores;
 mod failures;
 mod files;
+mod fpm;
 mod frames;
 mod http2;
 #[path = "../issue/mod.rs"]
@@ -10,6 +11,7 @@ mod issue;
 mod lessons;
 mod limits;
 mod patience;
+mod php;
 mod proxies;
 mod quiet;
 mod raw;

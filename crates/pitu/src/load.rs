@@ -23,6 +23,11 @@ pub struct Load {
     pub upstreams: Arc<Gauge>,
     /// Files that are open for visitors.
     pub files: Arc<Gauge>,
+    /// The bytes that wait in memory so that no process of PHP has to wait.
+    pub for_php: Arc<Gauge>,
+    /// The same for parts of answers that nobody can refuse, so they must not take the room of the
+    /// forms: what came together with a head, and what an engine has until it left.
+    pub passing: Arc<Gauge>,
     /// Requests that wait for an application to come back.
     pub waiting: Waiting,
     /// The client connections of each core.
@@ -38,6 +43,8 @@ impl Load {
             visitors: Visitors::default(),
             upstreams: Arc::default(),
             files: Arc::default(),
+            for_php: Arc::default(),
+            passing: Arc::default(),
             waiting: Waiting::default(),
             cores: (0..cores).map(|_| Arc::default()).collect(),
         }
@@ -62,6 +69,33 @@ impl Gauge {
     pub fn take(self: &Arc<Self>, limit: usize) -> Option<Taken> {
         raise(&self.0, limit).then(|| Taken(Arc::clone(self)))
     }
+
+    /// Count this many more, unless that is more than `limit` together.
+    pub fn try_hold(self: &Arc<Self>, number: usize, limit: usize) -> Option<Held> {
+        let mut count = self.count();
+        loop {
+            let next = count.checked_add(number).filter(|&next| next <= limit)?;
+            let (won, lost) = (Ordering::AcqRel, Ordering::Acquire);
+            match self.0.compare_exchange_weak(count, next, won, lost) {
+                Ok(_) => {
+                    return Some(Held {
+                        gauge: Arc::clone(self),
+                        number,
+                    });
+                }
+                Err(changed) => count = changed,
+            }
+        }
+    }
+
+    /// Count this many more, whatever the number is.
+    pub fn hold(self: &Arc<Self>, number: usize) -> Held {
+        self.0.fetch_add(number, Ordering::AcqRel);
+        Held {
+            gauge: Arc::clone(self),
+            number,
+        }
+    }
 }
 
 /// Add one, unless there are already `limit` or more.
@@ -75,6 +109,39 @@ fn raise(number: &AtomicUsize, limit: usize) -> bool {
         }
     }
     false
+}
+
+/// Some of the things that a [`Gauge`] counts, together.
+#[derive(Debug)]
+pub struct Held {
+    gauge: Arc<Gauge>,
+    number: usize,
+}
+
+impl Held {
+    /// Count another number in its place, in one step, so that nobody sees both.
+    pub fn set(&mut self, number: usize) {
+        let more = number.saturating_sub(self.number);
+        if more > 0 {
+            self.gauge.0.fetch_add(more, Ordering::AcqRel);
+        } else {
+            self.gauge
+                .0
+                .fetch_sub(self.number - number, Ordering::AcqRel);
+        }
+        self.number = number;
+    }
+
+    /// Count at most this many from now on.
+    pub fn shrink(&mut self, number: usize) {
+        self.set(self.number.min(number));
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.gauge.0.fetch_sub(self.number, Ordering::AcqRel);
+    }
 }
 
 /// One of the things that a [`Gauge`] counts.
@@ -253,6 +320,46 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    #[test]
+    fn a_gauge_counts_what_is_held_together_back_to_zero() {
+        let gauge = Arc::new(Gauge::default());
+        let (one, mut two) = (gauge.hold(5), gauge.hold(7));
+        assert_eq!(gauge.count(), 12);
+        two.set(3);
+        assert_eq!(gauge.count(), 8);
+        two.set(9);
+        drop(one);
+        assert_eq!(gauge.count(), 9);
+        drop(two);
+        assert_eq!(gauge.count(), 0);
+    }
+
+    #[test]
+    fn many_at_once_never_hold_more_than_the_limit() {
+        const LIMIT: usize = 100;
+        let gauge = Arc::new(Gauge::default());
+        thread::scope(|scope| {
+            for number in [7, 30, 41, 99] {
+                let gauge = &gauge;
+                scope.spawn(move || {
+                    for _ in 0..5_000 {
+                        let held = gauge.try_hold(number, LIMIT);
+                        assert!(gauge.count() <= LIMIT);
+                        if let Some(mut held) = held {
+                            held.shrink(number / 2);
+                            held.shrink(number);
+                            assert!(gauge.count() <= LIMIT);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(gauge.count(), 0);
+        let all = gauge.try_hold(LIMIT, LIMIT);
+        assert!(all.is_some() && gauge.try_hold(1, LIMIT).is_none());
+        assert!(gauge.try_hold(usize::MAX, usize::MAX).is_none());
+    }
 
     #[test]
     fn a_gauge_never_exceeds_its_limit_and_counts_back_to_zero() {

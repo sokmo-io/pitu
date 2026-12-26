@@ -52,7 +52,10 @@ impl Setup<'_> {
         let sites: String = (0..)
             .zip(&self.sites.sites)
             .map(|(index, entry)| {
-                let port = if index == 0 { self.active } else { entry.port };
+                let port = match entry.port {
+                    Some(port) if index > 0 => port,
+                    _ => self.active,
+                };
                 site.replace("@host@", &entry.host)
                     .replace("@port@", &port.to_string())
             })

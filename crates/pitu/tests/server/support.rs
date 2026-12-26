@@ -464,7 +464,8 @@ impl Proxy {
         cores: usize,
         drain: Duration,
     ) -> Self {
-        let live = Arc::new(live);
+        // The sockets of PHP-FPM are there, and everybody may write in it.
+        let live = Arc::new(live.trusting(Path::new("/tmp").canonicalize().unwrap()));
         let mut server = Server::new(Arc::clone(&live), cores);
         if let Some((window, socket)) = SHORT_PATIENCE.take() {
             server = server.with_patience(window, socket);

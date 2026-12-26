@@ -125,17 +125,17 @@ pub struct Releases {
 }
 
 impl Releases {
-    /// Start with the ports in a validated configuration.
+    /// Start with the ports in a validated configuration. A site without one has no release here.
     pub fn new(config: &Config) -> Self {
         let sites = config
             .sites
             .iter()
-            .map(|site| {
+            .filter_map(|site| {
                 let state = Site {
-                    active: RwLock::new(Release::new(site.port)),
+                    active: RwLock::new(Release::new(site.port?)),
                     switching: Mutex::new(()),
                 };
-                (site.host.clone(), state)
+                Some((site.host.clone(), state))
             })
             .collect();
         Self { sites }

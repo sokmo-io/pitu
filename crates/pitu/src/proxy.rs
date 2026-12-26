@@ -18,9 +18,10 @@ use crate::forwarding::{self, Peer};
 use crate::request::{Refusal, announced_length, validate};
 use crate::routing::{Route, Router};
 
-/// Resolve a validated site to its local application server.
-pub fn upstream(site: &Site) -> SocketAddrV4 {
-    SocketAddrV4::new(Ipv4Addr::LOCALHOST, site.port)
+/// Resolve a validated site to its local application server, unless PHP-FPM serves it.
+pub fn upstream(site: &Site) -> Option<SocketAddrV4> {
+    let port = site.port?;
+    Some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
 }
 
 /// What a visitor without HTTPS can be told about it.
@@ -212,7 +213,7 @@ mod tests {
             Action::Proxy(site) => {
                 assert_eq!(request.headers["x-forwarded-for"], "192.0.2.1");
                 let host = request.headers["host"].to_str().unwrap();
-                format!("{} for {host}", upstream(site))
+                format!("{} for {host}", upstream(site).unwrap())
             }
         })
     }

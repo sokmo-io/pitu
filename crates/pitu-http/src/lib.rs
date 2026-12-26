@@ -19,6 +19,8 @@
 //! - [`http3`] has the first pieces for that version, and [`fields`] what it shares with
 //!   HTTP/2.
 //!
+//! [`fastcgi`] is the client for PHP-FPM, which speaks no HTTP.
+//!
 //! [`patience`] says how long a visitor may leave bytes waiting. Pitu asks it for both
 //! engines.
 //!
@@ -58,6 +60,7 @@ pub mod chunked;
 mod connection;
 mod error;
 mod exchange;
+pub mod fastcgi;
 pub mod fields;
 pub mod http2;
 pub mod http3;
