@@ -1,0 +1,16 @@
+h1:1:16:1          pitu-w1base             19142/s   52.1 us  p50 0.82 p99 1.22 ms     4.2 MiB  busy 100%, load 89%  failed 0  runs 8
+h1:1:16:1          pitu-w1ab               18190/s   54.8 us  p50 0.84 p99 1.33 ms     4.3 MiB  busy 99%, load 88%  failed 0  runs 8  rps 93.9% (84.5–114.5)  core_us 106.4% (87.0–114.2)  p50 103.3% (87.5–106.9)  p99 109.2% (94.7–335.0)  mem 102.4% (98.9–104.9)
+h1:1:16:1          pitu-w1base:pitu-http   18902/s   52.5 us  p50 0.82 p99 1.26 ms     3.9 MiB  busy 100%, load 90%  failed 0  runs 8  rps 99.5% (95.4–116.8)  core_us 99.3% (85.1–102.4)  p50 95.6% (88.8–103.0)  p99 98.1% (90.0–117.6)  mem 92.9% (88.6–95.1)
+h1:1:16:1          pitu-w1ab:pitu-http     19326/s   51.5 us  p50 0.82 p99 1.21 ms     3.9 MiB  busy 99%, load 90%  failed 0  runs 8  rps 101.0% (94.7–109.1)  core_us 98.9% (91.0–106.2)  p50 100.5% (93.0–105.6)  p99 98.1% (94.7–106.2)  mem 91.7% (88.6–95.1)
+h1:1:16:1          1 disturbed runs do not count
+h2:1:8:8           pitu-w1base             22897/s   43.6 us  p50 2.77 p99 3.92 ms     4.7 MiB  busy 100%, load 68%  failed 0  runs 8
+h2:1:8:8           pitu-w1ab               22596/s   44.2 us  p50 2.80 p99 4.08 ms     4.7 MiB  busy 100%, load 67%  failed 0  runs 8  rps 97.8% (93.8–113.9)  core_us 102.3% (88.1–105.9)  p50 102.4% (89.7–108.0)  p99 100.8% (82.2–112.4)  mem 98.9% (95.9–102.2)
+h2:1:8:8           pitu-w1base:pitu-http   24298/s   40.7 us  p50 2.58 p99 4.03 ms     4.0 MiB  busy 99%, load 78%  failed 0  runs 8  rps 112.9% (77.4–122.6)  core_us 88.6% (81.5–114.1)  p50 88.7% (83.5–100.0)  p99 85.4% (80.3–277.7)  mem 85.9% (79.6–90.1)
+h2:1:8:8           pitu-w1ab:pitu-http     25442/s   39.3 us  p50 2.50 p99 3.33 ms     4.0 MiB  busy 100%, load 76%  failed 0  runs 8  rps 118.3% (109.7–124.2)  core_us 84.8% (81.5–91.5)  p50 86.7% (81.4–89.5)  p99 81.6% (67.2–86.6)  mem 84.8% (80.0–87.2)
+h2:1:8:8           3 disturbed runs do not count
+h2:100:8:8         pitu-w1base              3781/s  264.0 us  p50 16.77 p99 22.53 ms    10.4 MiB  busy 100%, load 68%  failed 0  runs 8
+h2:100:8:8         pitu-w1ab                4054/s  245.4 us  p50 15.68 p99 22.27 ms    10.4 MiB  busy 100%, load 71%  failed 0  runs 8  rps 105.7% (99.7–110.3)  core_us 94.5% (90.6–99.6)  p50 95.0% (90.9–100.0)  p99 97.7% (73.1–111.4)  mem 100.5% (99.1–102.0)
+h2:100:8:8         pitu-w1base:pitu-http    4592/s  217.7 us  p50 13.76 p99 22.02 ms     4.9 MiB  busy 100%, load 83%  failed 0  runs 8  rps 119.6% (111.9–123.7)  core_us 83.8% (80.8–90.0)  p50 82.7% (78.5–90.8)  p99 96.0% (79.0–101.1)  mem 47.3% (45.2–48.5)
+h2:100:8:8         pitu-w1ab:pitu-http      4710/s  212.2 us  p50 13.18 p99 22.91 ms     4.9 MiB  busy 100%, load 83%  failed 0  runs 8  rps 123.0% (109.2–131.0)  core_us 81.3% (77.4–91.3)  p50 79.6% (75.4–89.2)  p99 100.0% (73.9–105.7)  mem 47.3% (46.1–48.1)
+h2:100:8:8         2 disturbed runs do not count
+DONE

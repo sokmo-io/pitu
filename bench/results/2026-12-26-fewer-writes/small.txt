@@ -1,0 +1,9 @@
+== pitu-w1base:pitu-http h2:1up100:8:8: 2977/s, failed 0, steal 0.3%
+  whole WINDOW_UPDATE frames: 2.39 writes for each upload with 2.49 frames (35: 2.30, 48: 0.09, 61: 0.00)
+  other below 1,000: 1.07 writes for each upload (744: 1.07)
+  1,000 and more: 0.20
+== pitu-w6ab:pitu-http h2:1up100:8:8: 2965/s, failed 0, steal 1.1%
+  whole WINDOW_UPDATE frames: 1.25 writes for each upload with 1.35 frames (35: 1.16, 48: 0.09, 61: 0.00)
+  other below 1,000: 1.01 writes for each upload (744: 1.01)
+  1,000 and more: 0.18
+DONE

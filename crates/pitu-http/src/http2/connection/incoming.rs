@@ -21,7 +21,7 @@ use super::super::news::From;
 use super::super::priority::Priority;
 use super::super::streams::Headers;
 use super::super::work::{Answer, Head, Incoming, Word, Work};
-use super::{Began, Connection, GOODBYE, SMALL, Stage, TURN, waker};
+use super::{Began, Connection, GOODBYE, SMALL, Stage, waker};
 use crate::fields::request::{self, Gather, check_trailer};
 use crate::fields::{self, Excess};
 use crate::request::status;
@@ -68,14 +68,16 @@ where
     B: Body<Data = Bytes>,
     B::Error: Into<Box<dyn StdError + Send + Sync>>,
 {
-    /// Read once and handle every frame that is complete. 0 is the end.
+    /// Read once, at most `most` bytes, and handle every frame that is complete. 0 is
+    /// the end.
     pub(super) fn poll_read(
         &mut self,
         cx: &mut Context<'_>,
         now: Instant,
+        most: usize,
     ) -> Poll<io::Result<usize>> {
         room::lend(|room| {
-            let most = room.len().min(TURN);
+            let most = room.len().min(most);
             let mut buffer = ReadBuf::new(&mut room[..most]);
             ready!(Pin::new(&mut self.io).poll_read(cx, &mut buffer))?;
             if let Err(error) = self.read(buffer.filled(), now) {

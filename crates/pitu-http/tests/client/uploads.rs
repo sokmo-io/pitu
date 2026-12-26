@@ -387,6 +387,8 @@ struct Writes {
     seen: Arc<Mutex<Vec<Vec<u8>>>>,
     /// It takes nothing at first, and is gone when somebody looks again.
     leaves: bool,
+    /// It takes one write and never another one.
+    stops: bool,
 }
 
 impl AsyncRead for Writes {
@@ -416,6 +418,9 @@ impl AsyncWrite for Writes {
         cx: &mut Context<'_>,
         parts: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
+        if self.stops && !self.seen.lock().unwrap().is_empty() {
+            return Poll::Pending;
+        }
         let bytes: Vec<u8> = parts.iter().flat_map(|part| part.iter().copied()).collect();
         let size = bytes.len();
         self.seen.lock().unwrap().push(bytes);
@@ -445,11 +450,8 @@ fn parts_that_are_there_leave_together_and_none_waits_for_the_next() {
     let data = Part::Data(FRAME);
     let small = Part::Data(b"ab");
     for (parts, expected) in [
-        // 64 KiB with the head, and then the rest.
-        (
-            vec![data.clone(); 6],
-            vec![4 * FRAME.len(), 2 * FRAME.len()],
-        ),
+        // All that is there leaves with the head.
+        (vec![data.clone(); 6], vec![6 * FRAME.len()]),
         // Eight parts at once, however small they are, and then the error.
         (vec![small.clone(); 10], vec![16, 4]),
         (
@@ -457,21 +459,15 @@ fn parts_that_are_there_leave_together_and_none_waits_for_the_next() {
             vec![FRAME.len() + 2],
         ),
         (vec![Part::Silence], vec![0]),
-        // One part in each turn, as over HTTP/1.1. The first leaves with the head, two
-        // are enough for a write, and a turn without a part ends the wait.
+        // One part in each turn, as over HTTP/1.1. The first leaves with the head, and a
+        // turn without a part ends the wait.
         (
             [&[&data; 5][..], &[&data, &Part::Turn], &[&data]]
                 .concat()
                 .into_iter()
                 .flat_map(|part| [part.clone(), Part::Turn])
                 .collect(),
-            vec![
-                FRAME.len(),
-                2 * FRAME.len(),
-                2 * FRAME.len(),
-                FRAME.len(),
-                FRAME.len(),
-            ],
+            vec![FRAME.len(), 5 * FRAME.len(), FRAME.len()],
         ),
         (vec![Part::Break], vec![0]),
     ] {
@@ -487,6 +483,185 @@ fn parts_that_are_there_leave_together_and_none_waits_for_the_next() {
     }
 }
 
+/// An upload that arrived, one part of 16 KiB in each turn as over HTTP/1.1.
+fn arrived(size: usize) -> Vec<Part> {
+    const TEXT: &[u8] = &[b'x'; 16 * 1024];
+    let whole = std::iter::repeat_n(TEXT, size / TEXT.len());
+    let parts = whole.chain([&TEXT[..size % TEXT.len()]]);
+    let parts = parts.filter(|part| !part.is_empty());
+    parts
+        .flat_map(|part| [Part::Data(part), Part::Turn])
+        .collect()
+}
+
+/// What each write of an upload brings, without the head.
+fn writes(exchange: &mut Exchange<Writes, Visitor>, seen: &Mutex<Vec<Vec<u8>>>) -> Vec<usize> {
+    let _ = run(exchange.head());
+    let seen = seen.lock().unwrap();
+    let head = seen[0].windows(4).position(|part| part == b"\r\n\r\n");
+    let mut sizes: Vec<usize> = seen.iter().map(Vec::len).collect();
+    sizes[0] -= head.unwrap() + 4;
+    sizes
+}
+
+#[test]
+fn an_upload_that_has_arrived_needs_few_writes() {
+    const PART: usize = 16 * 1024;
+    for (size, expected) in [
+        (PART, vec![PART]),
+        (100_000, vec![PART, 100_000 - PART]),
+        // With parts of 16 KiB no write has more than 128 KiB.
+        (20 * PART, vec![PART, 8 * PART, 8 * PART, 3 * PART]),
+    ] {
+        for length in [Some(size), None] {
+            let app = Writes::default();
+            let seen = Arc::clone(&app.seen);
+            let mut exchange = post(app, length, Visitor::new(&arrived(size)));
+            let mut found = writes(&mut exchange, &seen);
+            if length.is_none() {
+                found = chunks(&seen);
+                // The end can come a turn after the last part.
+                found.retain(|&size| size > 0);
+            }
+            assert_eq!(found, expected, "{size} {length:?}");
+        }
+    }
+}
+
+/// Whatever is missing, and however little of it.
+#[test]
+fn nothing_waits_for_the_rest_of_an_upload() {
+    const PART: usize = 16 * 1024;
+    for there in [1, 100, PART, 3 * PART, 5 * PART + 7, 100_000 - 1] {
+        let mut parts = arrived(there);
+        // A visitor who is silent wakes nobody, so the client has to do that itself.
+        assert!(matches!(parts.pop(), Some(Part::Turn)));
+        parts.push(Part::Silence);
+        for length in [Some(100_000), None] {
+            let visitor = Visitor::new(&parts);
+            let taken = Arc::clone(&visitor.taken);
+            let app = Writes::default();
+            let seen = Arc::clone(&app.seen);
+            let mut exchange = post(app, length, visitor);
+            let mut sizes = writes(&mut exchange, &seen);
+            if length.is_none() {
+                sizes = chunks(&seen);
+            }
+            assert_eq!(taken.load(Ordering::Relaxed), there);
+            assert_eq!(sizes.iter().sum::<usize>(), there, "{there} {length:?}");
+            assert_eq!(exchange.stage(), Stage::Receiving);
+        }
+    }
+}
+
+/// The size of the chunk in each write.
+fn chunks(seen: &Mutex<Vec<Vec<u8>>>) -> Vec<usize> {
+    let seen = seen.lock().unwrap();
+    let sizes = seen.iter().map(|write| {
+        let start = write.windows(4).position(|part| part == b"\r\n\r\n");
+        let start = start.filter(|_| write.starts_with(b"POST"));
+        chunk(&write[start.map_or(0, |start| start + 4)..]).0
+    });
+    sizes.collect()
+}
+
+/// The last part goes along as a whole. So an application that takes nothing leaves less
+/// than 128 KiB and one part here, and the visitor is not asked for more.
+#[test]
+fn an_upload_holds_at_most_one_part_more_than_it_gathers() {
+    const TEXT: &[u8] = &[b'x'; 64 * 1024];
+    for part in [16 * 1024, 40_000, 48 * 1024, TEXT.len()] {
+        let gathered = (128 * 1024_usize).div_ceil(part) * part;
+        assert!(gathered < 128 * 1024 + part);
+        for (has_length, at_once) in [(true, false), (false, false), (true, true), (false, true)] {
+            let mut parts = vec![Part::Data(&TEXT[..part])];
+            if !at_once {
+                parts.push(Part::Turn);
+            }
+            let visitor = Visitor::new(&vec![parts; 20].concat());
+            let taken = Arc::clone(&visitor.taken);
+            let app = Writes {
+                stops: true,
+                ..Writes::default()
+            };
+            let mut exchange = post(app, has_length.then_some(20 * part), visitor);
+            assert!(run(exchange.head()).is_none());
+            assert_eq!(exchange.stage(), Stage::Sending);
+            // Only what is there at once leaves with the head.
+            let first = if at_once { gathered } else { part };
+            assert_eq!(taken.load(Ordering::Relaxed), first + gathered);
+        }
+    }
+}
+
+/// Many uploads at once would hold much more memory, so they gather more only while few run.
+#[test]
+fn an_upload_gathers_much_only_while_few_run() {
+    const PART: usize = 16 * 1024;
+    // It waits for its visitor, and holds nothing.
+    let waiting = || {
+        let parts = [Part::Silence];
+        let mut exchange = post(Writes::default(), Some(100_000), Visitor::new(&parts));
+        let _ = run(exchange.head());
+        assert_eq!(exchange.stage(), Stage::Receiving);
+        exchange
+    };
+    let upload = |parts: &[Part]| {
+        let app = Writes::default();
+        let seen = Arc::clone(&app.seen);
+        let mut exchange = post(app, Some(100_000), Visitor::new(parts));
+        writes(&mut exchange, &seen)
+    };
+    let next = || upload(&arrived(100_000));
+    let few = [PART, 100_000 - PART];
+    let many = [PART, 2 * PART, 2 * PART, 100_000 - 5 * PART];
+    let mut others: Vec<_> = (0..15).map(|_| waiting()).collect();
+    assert_eq!(next(), few);
+    // One that ended does not count, although its connection is still there.
+    let app = Writes::default();
+    let seen = Arc::clone(&app.seen);
+    let mut ended = post(app, Some(100_000), Visitor::new(&arrived(100_000)));
+    assert_eq!(writes(&mut ended, &seen), few);
+    assert_eq!(next(), few);
+    others.push(waiting());
+    assert_eq!(next(), many);
+    // What is there without another look leaves in parts too.
+    let at_once: Vec<_> = arrived(100_000)
+        .into_iter()
+        .filter(|part| matches!(part, Part::Data(_)))
+        .collect();
+    assert_eq!(upload(&at_once), [4 * PART, 100_000 - 4 * PART]);
+    // One that is given up does not count either.
+    others.pop();
+    assert_eq!(next(), few);
+    // One that failed does not count either, although somebody still has it.
+    let broken = [Part::Data(b"ab"), Part::Break];
+    let mut failed = post(Writes::default(), Some(5), Visitor::new(&broken));
+    assert!(run(failed.head()).unwrap().is_err());
+    assert_eq!(next(), few);
+    // One that is sent again counts, also when its visitor has nothing left to give.
+    let gone = Writes {
+        leaves: true,
+        ..Writes::default()
+    };
+    let mut exchange = post(gone, Some(100_000), Visitor::new(&at_once));
+    assert!(run(exchange.head()).unwrap().is_err());
+    let request = exchange.into_request().unwrap();
+    assert_eq!(next(), few);
+    let mut again = Connection::new(Writes::default())
+        .send(request, Settings::default())
+        .unwrap();
+    assert_eq!(next(), many);
+    assert!(run(again.head()).is_none());
+    assert_eq!(again.stage(), Stage::Sent);
+    assert_eq!(next(), few);
+    // Requests without a body are no uploads.
+    let _requests: Vec<_> = (0..20)
+        .map(|_| post(Writes::default(), Some(0), Visitor::new(&[])))
+        .collect();
+    assert_eq!(next(), few);
+}
+
 #[test]
 fn parts_without_a_length_leave_together_as_one_chunk() {
     const FRAME: &[u8] = &[b'x'; 16 * 1024];
@@ -494,10 +669,7 @@ fn parts_without_a_length_leave_together_as_one_chunk() {
     let small = Part::Data(b"ab");
     // The size of the chunk in each write, or 0 for none, and whether the body ends.
     for (parts, expected) in [
-        (
-            vec![data.clone(); 6],
-            vec![(4 * FRAME.len(), false), (2 * FRAME.len(), true)],
-        ),
+        (vec![data.clone(); 6], vec![(6 * FRAME.len(), true)]),
         (vec![small.clone(); 10], vec![(16, false), (4, true)]),
         (vec![], vec![(0, true)]),
         // Nothing waits for a visitor who is silent.
@@ -512,9 +684,7 @@ fn parts_without_a_length_leave_together_as_one_chunk() {
                 .collect(),
             vec![
                 (FRAME.len(), false),
-                (2 * FRAME.len(), false),
-                (2 * FRAME.len(), false),
-                (2, false),
+                (4 * FRAME.len() + 2, false),
                 (2, true),
             ],
         ),
