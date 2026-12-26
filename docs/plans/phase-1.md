@@ -66,7 +66,8 @@ forwarding header from a client is replaced.
 
 [`server`](../../crates/pitu/src/server.rs) is the only module that uses hyper.
 It is off by default. `pitu --serve <config> --listen <address>` starts it, and
-it is not for production: it has no access logs.
+it is not for production: it has no access logs. It
+says [why requests fail](../configuration.md#when-a-request-fails).
 
 | Event | What happens |
 | --- | --- |

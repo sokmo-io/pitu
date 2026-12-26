@@ -20,6 +20,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::mem;
 use std::net::{self, IpAddr, Shutdown, SocketAddr};
 use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -33,7 +34,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use pitu_http::Stage;
-use pitu_http::answer::ends_with_head;
+use pitu_http::answer::{ends_with_head, one_length};
 use pitu_http::patience::Longest;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
@@ -44,6 +45,7 @@ use crate::config::{ApplicationClient, Limits, Site, VisitorEngine};
 use crate::cores::Cores;
 use crate::dates;
 use crate::early::Early;
+use crate::failures::{Failures, Reason};
 use crate::forwarding::{Peer, is_websocket, strip_hop_by_hop};
 use crate::limits::{self, MAX_WAITING, Pace};
 use crate::live::{Live, View};
@@ -103,6 +105,7 @@ pub struct Server {
     live: Arc<Live>,
     load: Arc<Load>,
     patience: Longest,
+    log: Log,
 }
 
 impl Server {
@@ -114,7 +117,16 @@ impl Server {
             live,
             load,
             patience: Longest::default(),
+            log: Log(None),
         }
+    }
+
+    /// Tell `failures` why requests fail. Whoever started its
+    /// [`Writer`](crate::failures::Writer) also finishes it, after the server.
+    #[must_use]
+    pub fn reporting(self, failures: Arc<Failures>) -> Self {
+        let log = Log(Some(failures));
+        Self { log, ..self }
     }
 
     /// Wait less long than usual for a visitor who allows too little, and for a socket that
@@ -151,6 +163,7 @@ impl Server {
             live,
             load,
             patience,
+            log,
         } = self;
         let Listeners { http, https } = listeners;
         let plain = http.len();
@@ -173,6 +186,7 @@ impl Server {
                 room: Arc::clone(&room),
                 https: Arc::clone(&https),
                 patience,
+                log: log.clone(),
                 core,
             });
             move |client, stopping| Arc::clone(&gateway).connection(client, stopping)
@@ -194,12 +208,19 @@ impl Server {
                 }
                 accepted = accept(&listeners, &mut next) => accepted,
             };
-            let Ok((stream, client)) = accepted else {
-                failures = failures.saturating_add(1);
-                if limits::accept_waits(failures) {
-                    sleep(ACCEPT_RETRY).await;
+            let (stream, client) = match accepted {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    failures = failures.saturating_add(1);
+                    let stays = limits::accept_waits(failures);
+                    if let Some(reason) = Reason::of_accept(&error, stays) {
+                        log.note(None, reason, 0);
+                    }
+                    if stays {
+                        sleep(ACCEPT_RETRY).await;
+                    }
+                    continue;
                 }
-                continue;
             };
             failures = 0;
             // The core registers the socket with its own runtime.
@@ -209,6 +230,7 @@ impl Server {
             let limit = live.current().server().connections();
             let secure = index >= plain;
             let Some(place) = load.connections.take(amount(limit)) else {
+                log.note(None, Reason::Full, limit);
                 // Without a handshake there is no way to say why.
                 if !secure {
                     let _ = turn_away(stream);
@@ -225,6 +247,23 @@ impl Server {
         }
         drop(listeners);
         cores.stop().await
+    }
+}
+
+/// Where to say why a request failed, if somebody wants to know.
+#[derive(Clone)]
+struct Log(Option<Arc<Failures>>);
+
+impl Log {
+    fn note(&self, site: Option<&str>, reason: Reason, number: u32) {
+        if let Some(failures) = &self.0 {
+            failures.note(site, reason, number);
+        }
+    }
+
+    /// A request failed at the application of a site.
+    fn failed(&self, owner: &Owner, reason: Reason) {
+        self.note(Some(&owner.site), reason, owner.port.into());
     }
 }
 
@@ -358,6 +397,7 @@ struct Gateway {
     https: Arc<[u16]>,
     /// How long bytes wait for a visitor who takes too few of them.
     patience: Longest,
+    log: Log,
     core: usize,
 }
 
@@ -541,6 +581,7 @@ impl Gateway {
             // Without a body, because what follows belongs to the WebSocket.
             let agreed = agreed.filter(|_| own && body.is_end_stream() && is_websocket(&parts));
             let mut response = if place.is_none() {
+                self.log.note(None, Reason::Full, server.connections());
                 refuse(StatusCode::SERVICE_UNAVAILABLE)
             } else {
                 let certificates = revision.certificates();
@@ -597,7 +638,12 @@ impl Gateway {
                                 is_refusal = false;
                                 response
                             }
-                            Err(failure) => failure.response(),
+                            Err(failure) => {
+                                if let Failure::Application(reason) = failure {
+                                    self.log.failed(&Owner::new(site), reason);
+                                }
+                                failure.response()
+                            }
                         }
                     }
                     Err(refusal) => refuse(refusal.status()),
@@ -654,9 +700,13 @@ impl Gateway {
             match answer {
                 Ok(response) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
                     // The Upgrade header was removed, so nobody asked for this.
-                    return Err(Failure::Broken);
+                    return Err(Failure::Application(Reason::InvalidAnswer));
                 }
                 Ok(mut response) => {
+                    // hyper lets a list of equal lengths pass, and after HEAD anything.
+                    if one_length(response.headers_mut()).is_err() {
+                        return Err(Failure::Application(Reason::InvalidAnswer));
+                    }
                     let ends = !has_late_body(is_head, &response);
                     strip_hop_by_hop(response.headers_mut());
                     if many {
@@ -677,7 +727,7 @@ impl Gateway {
                     // The application closed an unused connection. hyper gives
                     // the request back only if it did not write any of it.
                     Some(unsent) if reused => request = unsent,
-                    _ => return Err(transfer.cut().map_or(Failure::Broken, Failure::Client)),
+                    _ => return Err(transfer.broken(of_hyper(error.error()))),
                 },
             }
         }
@@ -707,35 +757,49 @@ impl Gateway {
     async fn open(&self, site: &Site) -> Result<(TcpStream, Taken), Failure> {
         let limit = seconds(site.limits.restart_wait_seconds);
         let mut wait = None;
+        let lacks_files = AtomicBool::new(false);
+        let failed = |reason| Failure::Application(reason);
         loop {
             // It counts before it is open, or many at once would not see each other.
             let place = self.load.upstreams.take(usize::MAX);
-            let place = place.ok_or(Failure::Unreachable)?;
+            let place = place.ok_or(failed(Reason::Unreachable))?;
             // Unused connections must not push the open files over the limit.
             let is_full = self.is_full();
             let time = seconds(site.limits.connect_seconds);
             // On the heap, so that other requests do not keep room for it.
             let make_room = || Box::pin(self.make_room());
-            let dialed = room::with_room(time, is_full, || dial(site), make_room).await;
+            let dial = || async {
+                lacks_files.store(false, Ordering::Relaxed);
+                let dialed = dial(site).await;
+                let lacks = dialed.as_ref().is_err_and(limits::lacks_files);
+                lacks_files.store(lacks, Ordering::Relaxed);
+                dialed
+            };
+            let dialed = room::with_room(time, is_full, dial, make_room).await;
             // Only now, or the port could change hands between this look and the dial.
             if self.is_given_away(site) {
-                return Err(Failure::Unreachable);
+                return Err(failed(Reason::PortMoved));
             }
-            match dialed {
+            let reason = match dialed {
                 Ok(Ok(stream)) => return Ok((stream, place)),
-                Ok(Err(error)) if limits::passes(error.kind()) => {}
-                _ => return Err(Failure::Unreachable),
-            }
+                Ok(Err(error)) if limits::passes(error.kind()) => Reason::of_dial(&error),
+                Ok(Err(error)) => return Err(failed(Reason::of_dial(&error))),
+                // The time passed with one try after the other.
+                Err(_) if lacks_files.load(Ordering::Relaxed) => {
+                    return Err(failed(Reason::NoFile));
+                }
+                Err(_) => return Err(failed(Reason::NotAccepted)),
+            };
             drop(place);
             let now = Instant::now();
             let (since, place) = if let Some(waiting) = &wait {
                 waiting
             } else {
                 let place = self.load.waiting.enter(&site.id(), MAX_WAITING);
-                wait.insert((now, place.ok_or(Failure::Unreachable)?))
+                wait.insert((now, place.ok_or(failed(reason))?))
             };
             let pause = limits::retry_pause(now - *since, limit, place.number());
-            sleep(pause.ok_or(Failure::Unreachable)?).await;
+            sleep(pause.ok_or(failed(reason))?).await;
         }
     }
 
@@ -792,7 +856,7 @@ impl Gateway {
         let (sender, connection) = builder
             .handshake(TokioIo::new(socket))
             .await
-            .map_err(|_| Failure::Broken)?;
+            .map_err(|error| Failure::Application(of_hyper(&error)))?;
         let task = tokio::spawn(async move {
             let _ = connection.await;
             drop(place);
@@ -887,12 +951,8 @@ async fn dial(site: &Site) -> io::Result<TcpStream> {
 /// Why a request got no response from the application.
 #[derive(Debug, Clone, Copy)]
 enum Failure {
-    /// The application does not accept connections.
-    Unreachable,
-    /// The connection broke, or the answer was not HTTP.
-    Broken,
-    /// The application took too long to read the request or to answer it.
-    TimedOut,
+    /// The visitor did nothing wrong.
+    Application(Reason),
     /// The body from the client was cut off.
     Client(Cut),
 }
@@ -900,12 +960,22 @@ enum Failure {
 impl Failure {
     fn response(self) -> Response<Answer> {
         match self {
-            Self::Unreachable | Self::Broken => status(StatusCode::BAD_GATEWAY),
-            Self::TimedOut => status(StatusCode::GATEWAY_TIMEOUT),
+            Self::Application(reason) => status(reason.status().unwrap_or(StatusCode::BAD_GATEWAY)),
             Self::Client(Cut::TooLarge) => refuse(StatusCode::PAYLOAD_TOO_LARGE),
             Self::Client(Cut::TooSlow) => refuse(StatusCode::REQUEST_TIMEOUT),
             Self::Client(Cut::Unreadable) => refuse(StatusCode::BAD_REQUEST),
         }
+    }
+}
+
+/// Why hyper got no answer from an application.
+fn of_hyper(error: &hyper::Error) -> Reason {
+    if error.is_parse() {
+        Reason::InvalidAnswer
+    } else if error.is_user() {
+        Reason::NotSent
+    } else {
+        Reason::Closed
     }
 }
 
@@ -946,9 +1016,15 @@ struct Progress {
 /// a limit on the time without a byte, and the answer has one after the last byte.
 fn overdue(stage: Stage, limits: &Limits) -> (Duration, Failure) {
     let (limit, failure) = match stage {
-        Stage::Sending => (limits.stream_idle_seconds, Failure::TimedOut),
+        Stage::Sending => (
+            limits.stream_idle_seconds,
+            Failure::Application(Reason::NotRead),
+        ),
         Stage::Receiving => (limits.stream_idle_seconds, Failure::Client(Cut::TooSlow)),
-        Stage::Sent => (limits.response_seconds, Failure::TimedOut),
+        Stage::Sent => (
+            limits.response_seconds,
+            Failure::Application(Reason::NoAnswer),
+        ),
     };
     (seconds(limit), failure)
 }
@@ -1050,12 +1126,19 @@ impl Transfer {
         }
     }
 
+    /// The connection to the application broke, for this `reason` unless Pitu cut off the
+    /// body of the visitor.
+    fn broken(&self, reason: Reason) -> Failure {
+        self.cut()
+            .map_or(Failure::Application(reason), Failure::Client)
+    }
+
     /// Whose fault a `failure` is when no byte moved for too long. It is not the fault of
     /// a client that was not allowed to send.
     fn blame(&self, failure: Failure, watch: &Watch) -> Failure {
         let waiting = self.progress().waiting;
         if waiting.is_some_and(|since| watch.upload_time().was_held_since(since)) {
-            return Failure::TimedOut;
+            return Failure::Application(Reason::NotRead);
         }
         failure
     }
@@ -1386,6 +1469,7 @@ impl Body for Reply {
         }
         let frame = ready!(poll_data(&mut this.body, cx));
         if let Some(Err(error)) = frame {
+            this.note_cut_off();
             this.error = Some(error);
             cx.waker().wake_by_ref();
             return Poll::Pending;
@@ -1440,6 +1524,25 @@ impl Reply {
     /// An engine read all of it, and the visitor may still wait for the rest.
     fn read(self: Pin<&mut Self>) {
         self.get_mut().end();
+    }
+
+    /// The answer ends too early. If Pitu cut off the request, that is why.
+    fn note_cut_off(&self) {
+        let is_cut = |transfer: &Arc<Transfer>| transfer.cut().is_some();
+        if self.transfer.as_ref().is_some_and(is_cut) {
+            return;
+        }
+        let from = match &self.body {
+            Answer::Own(body) => Some(body.origin()),
+            Answer::Early(body) => Some(body.origin()),
+            Answer::Text(_) | Answer::Incoming(_) => {
+                let lease = self.lease.as_ref();
+                lease.map(|lease| (&*lease.gateway, &lease.route.owner))
+            }
+        };
+        if let Some((gateway, owner)) = from {
+            gateway.log.failed(owner, Reason::CutOff);
+        }
     }
 
     /// The application sent all of the answer, so its connection can serve another
@@ -2056,7 +2159,7 @@ mod tests {
         };
         let ((elapsed, failure), ()) = tokio::join!(overdue, sending);
         assert_eq!(elapsed, 155);
-        assert!(matches!(failure, Failure::TimedOut));
+        assert!(matches!(failure, Failure::Application(Reason::NoAnswer)));
 
         // hyper has the end of the request, and the application does not take it.
         let start = Instant::now();
@@ -2068,7 +2171,7 @@ mod tests {
         };
         let (failure, ()) = tokio::join!(transfer.overdue(&limits, &watch), ending);
         assert_eq!(start.elapsed().as_secs(), 60);
-        assert!(matches!(failure, Failure::TimedOut));
+        assert!(matches!(failure, Failure::Application(Reason::NotRead)));
 
         // An application that reads nothing, and then a client that sends
         // nothing.
@@ -2105,6 +2208,7 @@ mod tests {
             room: Arc::new(Room::new(2)),
             https: [].into(),
             patience: Longest::default(),
+            log: Log(None),
             core: 0,
         };
         let owner = Owner::new(&site);

@@ -65,6 +65,24 @@ pub(crate) fn unix(date: [u32; 3], time: [u32; 3]) -> Option<u64> {
     })
 }
 
+/// Write a second as RFC 3339 does, such as `2026-12-28T10:00:00Z`. The reverse of
+/// [`rfc3339`].
+pub(crate) fn utc(second: u64) -> String {
+    let second = second.min(LAST);
+    let (days, second) = (second / 86_400, second % 86_400);
+    // Years start in March here too, and 400 of them always have the same length.
+    let days = days + 719_468;
+    let (cycle, day) = (days / 146_097, days % 146_097);
+    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let shifted = (5 * day + 2) / 153;
+    let day = day - (153 * shifted + 2) / 5 + 1;
+    let month = (shifted + 2) % 12 + 1;
+    let year = year + cycle * 400 + u64::from(month < 3);
+    let (hour, minute, second) = (second / 3600, second / 60 % 60, second % 60);
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 /// Read a number of exactly this many digits from the start of a text.
 pub(crate) fn digits(text: &mut &[u8], count: usize) -> Option<u32> {
     let (number, rest) = text.split_at_checked(count)?;
@@ -143,6 +161,25 @@ mod tests {
             ("9999-12-31T23:59:59Z", 253_402_300_799),
         ] {
             assert_eq!(rfc3339(text), Some(expected), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_second_is_written_as_it_is_read() {
+        for (second, expected) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (5_097_600, "1970-03-01T00:00:00Z"),
+            (951_827_401, "2000-02-29T12:30:01Z"),
+            (1_797_897_600, "2026-12-22T00:00:00Z"),
+            (LAST, "9999-12-31T23:59:59Z"),
+            (u64::MAX, "9999-12-31T23:59:59Z"),
+        ] {
+            assert_eq!(utc(second), expected);
+        }
+        // Every day of 800 years, each at another time.
+        for day in 0..292_200 {
+            let second = day * 86_400 + day % 86_400;
+            assert_eq!(rfc3339(&utc(second)), Some(second));
         }
     }
 

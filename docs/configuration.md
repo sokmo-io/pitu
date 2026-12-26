@@ -25,7 +25,7 @@ port = 8002
 
 | Key | Required | Default | Meaning |
 | --- | --- | --- | --- |
-| `id` | No | `host` | A name for the site that stays the same when its domain changes. Pitu counts waiting requests by it, and logs and metrics will use it. |
+| `id` | No | `host` | A name for the site that stays the same when its domain changes. Pitu counts waiting requests by it and names the site with it in [the log](#when-a-request-fails), and metrics will use it. |
 | `host` | Yes | | The main name of the site |
 | `aliases` | No | `[]` | More names that show the same site, without a redirect |
 | `redirect_from` | No | `[]` | Names that redirect to `host` with 308 and keep the path and query, such as the `www` name or an old domain |
@@ -337,10 +337,46 @@ With `--listen` or `--listen-https`, Pitu uses no address from the file. The sam
 | 421 | No site has this name, or it does not belong on [this TLS connection](architecture.md#names-on-a-tls-connection) |
 | 431 | The headers are larger than `header_kib`, or there are more than 100 |
 | 501 | Pitu does not support the method `CONNECT` or this transfer coding |
-| 502 | The application did not accept the connection, or broke it before it answered |
+| 502 | The application did not accept the connection, or broke it before it answered. [The log](#when-a-request-fails) has the reason |
 | 503 | There are already `max_connections` connections or requests |
-| 504 | The application did not answer within `response_seconds`, or did not read the body |
+| 504 | The application did not answer within `response_seconds`, or did not get the whole body in time. [The log](#when-a-request-fails) says which |
 
 Over HTTP/1.1, the connection closes after 400, 408, 413, 421, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
 
 The [request checks](architecture.md#request-checks) list every case.
+
+## When a request fails
+
+If a request fails and it is not the fault of the visitor, `pitu --serve` writes a line to its standard error, where a service manager such as systemd keeps it:
+
+```text
+2026-12-26T03:14:05Z Site shop: the application does not listen on port 8001 (502)
+2026-12-26T03:14:05Z Site shop: the application does not listen on port 8001 (502)
+2026-12-26T03:14:06Z Site shop: the application does not listen on port 8001 (502)
+2026-12-26T03:15:05Z Site shop: the application does not listen on port 8001 (502), and 1,240 more in the last minute
+```
+
+It has the time in UTC, the `id` of the site, the reason and the status that Pitu chose. A visitor who left can still cause a line, if Pitu did not notice it yet. For each site and reason, the first three failures have a line of their own. While it goes on, one line a minute has the number of the others. After a minute without that failure, the next three have a line again. A reload that changes the port starts anew too, so a line always names the port that failed. The last three in the table below have one line at first. The last two have no number either.
+
+A line has nothing of the request: no address, no path, no query and no header. Requests never wait for the log to be written. If whoever reads it stands still, the failures are still counted, and the lines come when it goes on. A stop waits one second for that. Lines that cannot be written, because the disk is full, are lost. If the failure goes on, there is a new line within a minute after there is room again.
+
+| The log says | What to do |
+| --- | --- |
+| the application does not listen on port … | Is the application running? If it is, compare the port on which it listens with `port` of the site. A restart that takes longer than `restart_wait_seconds` shows up here too, and so do more than 1,000 requests that wait for one. |
+| the application on port … did not take the connection in time | It runs, and is too busy to take connections, or it hangs. Look at its processor time and its number of workers, and restart it if it hangs. The time is `connect_seconds`. |
+| the application on port … cannot be reached | The system refuses the connection. Look at the rules of the firewall for 127.0.0.1. |
+| its port … belongs to another site now | A reload gave the port away while requests still waited for it. It ends by itself. |
+| the system has no free port left to connect to the application on port … | Very many short connections. An application that keeps its connections open needs fewer of them. |
+| the system has no file left to connect to the application on port … | Raise the number of files that Pitu may open (`LimitNOFILE` in systemd, `ulimit -n` in a shell), or that the whole system may open. |
+| the application on port … closed the connection before it answered, or spoke before the request | It crashed or was stopped during the request. Its own log has the error. Memory that ran out is a common reason. If it runs and its log has nothing, something else can listen on that port that speaks first, such as a mail server or a database. |
+| Pitu refused the answer of the application on port … | It was not HTTP, because something else listens on that port, such as an application that expects HTTPS. Or the application makes headers of its own that contradict each other. Or the headers are too large: there can be 100 of them with 64 KiB together. With `application_client = "hyper"`, it is at least 400 KiB over HTTP/1.1. Look for very long cookies or a header for debugging. A WebSocket ends here too with that client. |
+| Pitu could not pass a request on to the application on port … | A mistake in Pitu. Please [report it](https://github.com/sokmo-io/pitu/issues). |
+| the request did not reach the application on port … in time | Usually the application hangs in the middle of an upload. Over HTTP/2, all uploads of a visitor share one limit, so it can also be another upload, whose application takes nothing. The time is `stream_idle_seconds`. |
+| the application on port … did not answer in time | It works on the request for longer than `response_seconds`. Move long work to a queue, or raise the limit. |
+| an answer of the application on port … broke off in the middle | It crashed or was stopped while it answered, or a part of the answer was not valid HTTP. Its own log has the error. The visitor already had the status, and sees a page or a download that ends too early. |
+| No room for another connection or request: max_connections is … | The visitor got a 503. A new connection over HTTPS was closed without an answer. Raise `max_connections` if the server has the memory for it. If the number of visitors is usual, look for an application that became slow, because its requests stay open for longer. |
+| More requests failed than the log can tell apart | Thousands of sites fail at the same time, so look for what they share, such as a database or the memory of the server. Or nobody read the log for a long time while reloads changed very many sites. Then look at the service that reads it. There is room for 10,000 pairs of a site and a reason. |
+| Pitu cannot accept new connections now, because it has no file descriptor left | The same as for the files above. Visitors who came before still get their answers. New ones wait, or their connection closes. |
+| Pitu cannot accept new connections now, because the system gives it none | The system has no memory for more connections, or its network has a problem. Its own log says more. |
+
+There is no line when the visitor is the reason, as with 400, 408, 413 and 421, or when Pitu noticed that the visitor left. An error that the application sends itself is an answer like any other, also a 502. An answer that ends because no byte moved for `stream_idle_seconds` has none either.

@@ -654,6 +654,99 @@ fn unused_connections_of_other_cores_make_room_too() {
     assert_eq!(without_an_answer("second", first.map(|(_, client)| client)), 0);
 }
 
+/// The first visitor gets the last file. So there is none for the application, and none for
+/// the next visitor.
+#[test]
+fn the_log_says_when_the_system_has_no_file_left() {
+    let taken = FILES - own_files(FILES) - 1;
+    let (mut pitu, mut clients) = with_few_files(FILES, 1, taken, [1; 2]);
+    assert_eq!(without_an_answer("second", clients.iter_mut()), 1);
+    // Linux says it before the next visitor comes, so this can be the first line.
+    let next = Wire::open(pitu.address);
+    let mut lines = [pitu.message(), pitu.message()];
+    lines.sort_by_key(|line| line.contains("new connections"));
+    let [application, visitors] = &lines;
+    let expected = "Z Site second: the system has no file left to connect to the application on";
+    assert!(application.contains(expected) && application.ends_with(" (502)"), "{lines:?}");
+    let expected =
+        "Z Pitu cannot accept new connections now, because it has no file descriptor left";
+    assert!(visitors.ends_with(expected), "{lines:?}");
+    drop((clients, next));
+    // macOS closes the connection of a visitor without a file, and Linux lets it wait.
+    eventually("there is a file again", || {
+        let mut client = Wire::open(pitu.address);
+        let asked = client.try_send("GET / HTTP/1.1\r\nHost: none\r\n\r\n");
+        asked.is_ok() && client.response().is_some_and(|(status, _)| status == 421)
+    });
+}
+
+const SITES: usize = 400;
+
+/// A log that nobody reads, with three lines for each site. That is more than a pipe holds.
+/// Nothing listens on the port of the result.
+fn unread(name: &str, app: &App) -> (Pitu, u16) {
+    let port = free_port();
+    let sites = (0..SITES).map(|number| {
+        format!(
+            "[[sites]]\nhost = 's{number}'\nport = {port}\nlimits = {{ restart_wait_seconds = 0 }}\n"
+        )
+    });
+    let config = file(name);
+    write(&config, &(revision(app.port) + &sites.collect::<String>()));
+    let mut command = Command::new(BINARY);
+    command.arg("--serve").arg(&config);
+    command.args(["--listen", "127.0.0.1:0"]);
+    let pitu = Pitu::launch(&mut command, config);
+    let mut client = Wire::open(pitu.address);
+    for _ in 0..4 {
+        for number in 0..SITES {
+            let request = format!("GET / HTTP/1.1\r\nHost: s{number}\r\n\r\n");
+            assert_eq!(client.ask(request).0, 502);
+        }
+    }
+    assert_eq!(Wire::open(pitu.address).ask(get("/")).0, 200);
+    (pitu, port)
+}
+
+#[test]
+fn a_log_that_nobody_reads_holds_up_no_visitor() {
+    let app = App::echo("");
+    let (mut pitu, port) = unread("unread.toml", &app);
+    // Nothing is lost for somebody who reads it later.
+    let lines: Vec<_> = (0..3 * SITES).map(|_| pitu.message()).collect();
+    assert!(lines.iter().map(String::len).sum::<usize>() > 64 * 1024);
+    for number in [0, SITES - 1] {
+        let site = format!("Site s{number}: the application does not listen on port {port} (502)");
+        let count = lines.iter().filter(|line| line.ends_with(&site)).count();
+        assert_eq!(count, 3, "{site}");
+    }
+}
+
+/// A service manager waits long for that, and kills Pitu in the end.
+#[test]
+fn a_log_that_nobody_reads_holds_up_no_stop() {
+    let app = App::echo("");
+    let (mut pitu, _) = unread("unread-stop.toml", &app);
+    // The message about a reload waits too.
+    let added = revision(app.port) + &revision(app.port).replace("example.com", "added.test");
+    write(&pitu.config, &added);
+    pitu.signal("-HUP");
+    let request = get("/").replace("example.com", "added.test");
+    eventually("the reload is over", || {
+        Wire::open(pitu.address).ask(&request).0 == 200
+    });
+    pitu.signal("-TERM");
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = pitu.process.try_wait().unwrap() {
+            break status;
+        }
+        assert!(start.elapsed() < PATIENCE, "it does not stop");
+        thread::sleep(Duration::from_millis(5));
+    };
+    assert!(status.success());
+}
+
 #[test]
 fn connections_that_do_not_fit_the_open_files_are_refused() {
     let app = App::echo("");

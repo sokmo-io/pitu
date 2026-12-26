@@ -13,6 +13,7 @@ pub mod config;
 pub mod cores;
 mod dates;
 mod early;
+pub mod failures;
 pub mod forwarding;
 pub mod limits;
 pub mod live;

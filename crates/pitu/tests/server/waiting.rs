@@ -115,7 +115,8 @@ fn a_full_queue_refuses_at_once_and_the_queue_is_served_later() {
 
     let app = App::echo_on(port, "back");
     for client in clients.iter_mut().chain([&mut late]) {
-        assert_eq!(client.response(), Some((200, "back".into())));
+        let response = client.response();
+        assert_eq!(response, Some((200, "back".into())), "{:?}", proxy.log());
     }
     assert_eq!(app.requests().len(), PLACES - 99);
     bystander.assert_served();
@@ -220,6 +221,10 @@ fn an_application_that_does_not_take_connections_gives_502_after_the_connect_tim
     // Only a refused connection is tried again.
     let elapsed = start.elapsed();
     assert!(elapsed >= SECOND && elapsed < SECOND * 5, "{elapsed:?}");
+    proxy.assert_log(&[format!(
+        "Site example.com: the application on port {} did not take the connection in time (502)",
+        address.port()
+    )]);
     bystander.assert_served();
     proxy.assert_settles(1);
 }

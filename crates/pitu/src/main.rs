@@ -2,6 +2,7 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -12,6 +13,7 @@ use pitu::acme::Manager;
 use pitu::certificates::{self, Folder, Problem};
 use pitu::config::{Config, LoadError, check_overlap};
 use pitu::cores;
+use pitu::failures::{Failures, Writer};
 use pitu::live::{Live, Reloaded};
 use pitu::open_files;
 use pitu::server::{Listeners, Server};
@@ -142,20 +144,27 @@ fn check(path: &Path, options: &Options) -> Result<(), Error> {
     let config = Config::load_or_wait(path)?;
     println!("{}: configuration is valid", path.display());
     let (_, problems) = options.folder()?.load(&config, &Certificates::default());
-    report_problems(&problems);
+    report_problems(&problems, write_now);
     Ok(())
 }
 
-fn report_problems(problems: &[Problem]) {
+/// Not while the server runs, because this waits for whoever reads it.
+fn write_now(line: &str) {
+    eprintln!("{line}");
+}
+
+fn report_problems(problems: &[Problem], say: impl Fn(&str)) {
     for problem in problems {
-        eprintln!("{problem}");
+        say(&problem.to_string());
     }
 }
 
 /// Tell the operator that the default number of connections did not fit.
-fn report_lowered(lowered: Option<u32>, open_files: u64) {
+fn report_lowered(lowered: Option<u32>, open_files: u64, say: impl Fn(&str)) {
     if let Some(connections) = lowered {
-        eprintln!("max_connections lowered to {connections}: only {open_files} files may be open");
+        say(&format!(
+            "max_connections lowered to {connections}: only {open_files} files may be open"
+        ));
     }
 }
 
@@ -174,12 +183,12 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
     };
     let invalid = |error| LoadError::config(path, error);
     let lowered = config.fit_open_files(open_files, cores).map_err(invalid)?;
-    report_lowered(lowered, open_files);
+    report_lowered(lowered, open_files, write_now);
     let live = if https.is_empty() {
         Live::new(config)?
     } else {
         let (live, problems) = Live::with_certificates(config, options.folder()?)?;
-        report_problems(&problems);
+        report_problems(&problems, write_now);
         live
     };
     let live = live.with_open_files(open_files, cores);
@@ -192,7 +201,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
     let runtime = runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let cut_off = runtime.block_on(async {
+    runtime.block_on(async {
         // Before the first message, so that whoever reads it can send signals.
         let hangup = signal(SignalKind::hangup())?;
         let mut terminate = signal(SignalKind::terminate())?;
@@ -215,30 +224,45 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
             }
         }
 
-        let _manager = if automatic {
-            let report = |line: &str| eprintln!("{line}");
+        // From here on, all messages go to one thread. A pipe that nobody reads holds up no
+        // reload and no stop, and one that is closed is no reason to stop.
+        let writer = Writer::start(|line| drop(writeln!(io::stderr(), "{line}")))?;
+        let log = writer.failures();
+        let manager = if automatic {
+            let log = Arc::clone(&log);
+            let report = move |line: &str| log.say(line);
             Some(Manager::start(Arc::clone(&live), Arc::default(), report)?)
         } else {
             None
         };
-        let reloads = reload(hangup, Arc::clone(&live), path.to_owned(), open_files);
+        let reloads = reload(
+            hangup,
+            Arc::clone(&live),
+            path.to_owned(),
+            open_files,
+            Arc::clone(&log),
+        );
         tokio::spawn(reloads);
-        let shutdown = async move {
+        let shutdown = async {
             tokio::select! {
                 _ = terminate.recv() => {}
                 _ = interrupt.recv() => {}
             }
-            eprintln!("Stopping");
+            log.say("Stopping");
         };
-        let cut_off = Server::new(live, cores)
+        let served = Server::new(live, cores)
+            .reporting(Arc::clone(&log))
             .serve(listeners, shutdown, DRAIN_LIMIT)
-            .await?;
-        Ok::<_, Error>(cut_off)
-    })?;
-    if cut_off > 0 {
-        eprintln!("Stopped with {cut_off} connections still open");
-    }
-    Ok(())
+            .await;
+        // It can still have something to say.
+        drop(manager);
+        if let Ok(cut_off @ 1..) = served {
+            log.say(format!("Stopped with {cut_off} connections still open"));
+        }
+        writer.finish().await;
+        served?;
+        Ok(())
+    })
 }
 
 async fn bind(addresses: Vec<SocketAddr>) -> Result<Vec<TcpListener>, Error> {
@@ -251,18 +275,29 @@ async fn bind(addresses: Vec<SocketAddr>) -> Result<Vec<TcpListener>, Error> {
 }
 
 /// Load the file again on every signal. A mistake in it changes nothing.
-async fn reload(mut hangup: Signal, live: Arc<Live>, path: PathBuf, open_files: u64) {
+async fn reload(
+    mut hangup: Signal,
+    live: Arc<Live>,
+    path: PathBuf,
+    open_files: u64,
+    log: Arc<Failures>,
+) {
     while hangup.recv().await.is_some() {
         let live = Arc::clone(&live);
         let file = path.clone();
-        match spawn_blocking(move || live.reload(&file)).await {
+        // New connections are accepted on this thread, so it does not wait for the files.
+        let reloaded = spawn_blocking(move || live.reload(&file)).await;
+        match reloaded {
             Ok(Ok(Reloaded { lowered, problems })) => {
-                report_lowered(lowered, open_files);
-                report_problems(&problems);
-                eprintln!("{}: reloaded", path.display());
+                report_lowered(lowered, open_files, |line| log.say(line));
+                report_problems(&problems, |line| log.say(line));
+                log.say(format!("{}: reloaded", path.display()));
             }
-            Ok(Err(error)) => eprintln!("{error}\nKeeping the previous configuration"),
-            Err(error) => eprintln!("Reload failed: {error}"),
+            Ok(Err(error)) => {
+                log.say(error.to_string());
+                log.say("Keeping the previous configuration");
+            }
+            Err(error) => log.say(format!("Reload failed: {error}")),
         }
     }
 }
