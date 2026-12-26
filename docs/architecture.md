@@ -440,6 +440,15 @@ changing different ones.
   [one wake-up of the application serves several](research/engine-prototypes.md#small-answers-over-http11).
   With more than 128 client connections for each core, and over HTTP/2, this would
   only cost time, and nobody waits.
+- **Uploads with `pitu-http`.** The parts that have arrived go to the application
+  [together](../crates/pitu-http/src/outgoing.rs), because each write costs more than the
+  bytes in it. What is there at once leaves together up to 64 KiB, and an upload with less
+  than 32 KiB looks for more in another turn. While at most 16 uploads run on the core,
+  both limits are 128 KiB. With more uploads that would need too much memory. At most 8
+  parts leave together. The last one goes along as a whole, so there can be almost one part
+  more than the limit. Over HTTP/1.1 a part has up to 64 KiB with our own engine and about
+  `header_kib` with hyper. A turn that brings nothing new ends this, so nothing waits for
+  the client.
 - **Reload.** Pitu publishes the new revision and then a new version number. A core
   compares the number at every request, and a request keeps the revision that it
   started with. After a reload has finished, no core starts a request with the old

@@ -216,6 +216,7 @@ where
 
     fn fail(&mut self, error: Error) -> Error {
         self.reading = Reading::Failed;
+        self.outgoing.give_up();
         self.unread = BytesMut::new();
         error
     }

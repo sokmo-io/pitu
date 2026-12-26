@@ -1,0 +1,118 @@
+h1:1up100:16:1
+  A and B, hyper for visitors         rps * 114.2 (103.3–116.9)  core_us *  87.6 (85.2–96.6)  p99 *  89.7 (86.5–98.9)  mem * 119.2 (117.3–121.6)  rounds 16
+  A, own engine                       rps   107.5 (98.5–114.8)  core_us    93.4 (88.0–102.8)  p99    93.1 (89.5–100.0)  mem * 154.7 (152.3–156.5)  rounds 16
+  B, own engine                       rps    98.1 (95.0–104.7)  core_us   102.6 (95.2–106.1)  p99   103.4 (94.4–105.4)  mem * 151.2 (150.0–153.5)  rounds 16
+  A and B, own engine                 rps   100.8 (97.6–108.8)  core_us    97.2 (92.4–100.5)  p99    95.4 (92.6–100.0)  mem   102.3 (100.0–104.8)  rounds 16
+  before to nginx-memory, hyper       rps *  93.9 (89.2–99.2)  core_us * 107.6 (101.9–112.6)  p99 *  88.5 (79.3–95.0)  mem *  41.4 (40.8–41.6)  rounds 16
+  before to nginx-memory, own engine  rps    98.6 (95.1–106.4)  core_us   101.0 (95.5–105.1)  p99 *  78.1 (71.4–84.1)  mem *  34.4 (34.1–35.2)  rounds 16
+h2:1up100:8:8
+  A and B, hyper for visitors         rps * 101.0 (100.2–103.2)  core_us    98.7 (96.8–100.1)  p99   101.1 (97.6–103.9)  mem    98.4 (91.1–113.2)  rounds 16
+  A, own engine                       rps   106.9 (99.0–112.1)  core_us    93.8 (88.4–101.2)  p99    95.6 (89.6–100.8)  mem * 132.4 (130.1–136.6)  rounds 16
+  B, own engine                       rps * 110.6 (105.5–112.8)  core_us *  90.3 (88.3–95.1)  p99 *  92.4 (89.7–94.4)  mem * 135.2 (132.9–136.8)  rounds 16
+  A and B, own engine                 rps * 110.1 (106.8–114.4)  core_us *  91.2 (87.5–93.9)  p99 *  91.7 (87.7–98.3)  mem * 103.5 (101.4–107.0)  rounds 16
+  before to nginx-memory, hyper       rps *  91.6 (87.0–98.8)  core_us * 110.2 (101.6–115.8)  p99   103.9 (83.4–108.8)  mem *  56.9 (53.1–64.1)  rounds 16
+  before to nginx-memory, own engine  rps *  79.0 (74.7–87.5)  core_us * 127.7 (116.1–134.6)  p99 * 163.4 (125.8–172.2)  mem *  39.7 (39.0–40.9)  rounds 16
+h1:1chunk100:16:1
+  A and B, hyper for visitors         rps * 103.7 (101.3–106.1)  core_us *  96.1 (93.4–97.9)  p99    97.2 (94.8–100.0)  mem * 108.2 (105.5–109.9)  rounds 16
+  A, own engine                       rps   100.1 (97.5–105.3)  core_us    99.9 (94.5–101.9)  p99    98.1 (95.1–102.5)  mem * 155.8 (153.5–159.5)  rounds 16
+  B, own engine                       rps    97.9 (95.6–102.4)  core_us   101.8 (98.9–104.2)  p99   102.4 (100.0–105.8)  mem * 152.3 (150.0–157.1)  rounds 16
+  A and B, own engine                 rps *  95.0 (92.5–99.9)  core_us * 104.3 (100.2–111.6)  p99 * 104.6 (102.6–108.8)  mem * 102.4 (101.2–104.7)  rounds 16
+  before to nginx-memory, hyper       rps    97.5 (93.8–100.7)  core_us   102.9 (98.3–105.9)  p99 * 104.0 (101.1–111.5)  mem *  43.1 (42.0–43.8)  rounds 16
+  before to nginx-memory, own engine  rps * 112.9 (106.0–116.3)  core_us *  87.4 (84.2–93.4)  p99 *  91.3 (86.7–97.7)  mem *  33.3 (32.6–33.6)  rounds 16
+h2:1chunk100:8:8
+  A and B, hyper for visitors         rps   100.7 (99.2–103.4)  core_us    99.5 (96.1–101.2)  p99    98.1 (94.3–102.4)  mem    99.5 (93.8–125.7)  rounds 16
+  A, own engine                       rps   103.9 (98.1–108.7)  core_us    96.5 (91.2–102.2)  p99    96.2 (92.8–101.5)  mem * 130.8 (130.1–133.6)  rounds 16
+  B, own engine                       rps * 112.1 (107.5–114.9)  core_us *  89.1 (86.9–93.0)  p99 *  88.8 (86.0–91.4)  mem * 134.3 (133.3–136.1)  rounds 16
+  A and B, own engine                 rps * 109.6 (103.9–111.9)  core_us *  91.3 (88.9–96.2)  p99 *  89.2 (86.4–96.7)  mem * 102.1 (101.4–104.2)  rounds 16
+  before to nginx-memory, hyper       rps    95.4 (91.3–100.8)  core_us   105.9 (98.7–109.7)  p99    88.5 (62.5–101.2)  mem *  50.0 (48.7–56.1)  rounds 16
+  before to nginx-memory, own engine  rps *  83.0 (79.0–87.9)  core_us * 121.9 (114.0–127.0)  p99   149.2 (98.5–158.1)  mem *  36.9 (36.7–37.4)  rounds 16
+h1:1up100:1000:1
+  A and B, hyper for visitors         rps   103.9 (98.4–110.4)  core_us    96.4 (90.6–101.5)  p99    93.9 (82.4–104.8)  mem * 102.9 (101.3–103.8)  rounds 16
+  A, own engine                       rps * 107.2 (101.4–111.7)  core_us *  93.4 (89.5–98.8)  p99    93.7 (85.7–103.3)  mem * 118.9 (114.3–119.8)  rounds 16
+  B, own engine                       rps    98.0 (94.6–106.7)  core_us   101.8 (93.4–105.8)  p99    98.6 (82.5–104.3)  mem * 117.3 (112.7–119.2)  rounds 16
+  A and B, own engine                 rps * 105.2 (101.5–111.1)  core_us *  95.2 (90.3–98.5)  p99    93.6 (84.0–100.3)  mem   101.2 (98.4–102.5)  rounds 16
+  before to nginx-memory, hyper       rps *  73.1 (70.0–83.9)  core_us * 137.1 (118.9–142.9)  p99 * 244.7 (224.6–285.4)  mem * 105.8 (103.2–112.2)  rounds 16
+  before to nginx-memory, own engine  rps   101.5 (97.0–107.1)  core_us    98.5 (93.1–103.1)  p99 * 195.9 (187.8–235.5)  mem *  24.8 (23.4–26.1)  rounds 16
+h2:1up100:1000:1
+  A and B, hyper for visitors         rps   102.3 (92.6–105.3)  core_us    97.6 (95.7–108.4)  p99    99.0 (91.8–107.5)  mem   100.3 (97.9–102.9)  rounds 16
+  A, own engine                       rps   101.4 (95.8–107.0)  core_us    98.1 (93.3–104.2)  p99    95.4 (93.4–106.3)  mem * 115.9 (113.7–117.2)  rounds 16
+  B, own engine                       rps * 106.0 (103.2–109.5)  core_us *  94.1 (90.9–97.1)  p99    94.9 (91.2–102.4)  mem * 118.3 (115.6–120.5)  rounds 16
+  A and B, own engine                 rps   107.1 (95.1–115.2)  core_us    93.4 (86.9–104.5)  p99   100.0 (90.0–124.2)  mem * 101.0 (100.3–102.1)  rounds 16
+  before to nginx-memory, hyper       rps *  91.0 (86.5–96.1)  core_us * 110.0 (104.7–115.4)  p99 * 252.6 (205.9–284.9)  mem * 130.4 (126.7–134.8)  rounds 16
+  before to nginx-memory, own engine  rps   103.2 (98.5–108.5)  core_us    97.2 (92.7–101.5)  p99 * 223.7 (194.9–237.8)  mem *  20.5 (19.7–21.4)  rounds 16
+first: 36 runs do not count, 0 requests failed. * is a range without 100
+h1:1:16:1
+  A and B, hyper for visitors         rps    93.9 (84.5–114.5)  core_us   106.4 (87.0–114.2)  p99   109.2 (94.7–335.0)  mem   102.4 (98.9–104.9)  rounds 8
+  A and B, own engine                 rps   101.5 (93.4–107.2)  core_us    98.7 (94.8–107.0)  p99    98.7 (88.0–110.1)  mem   100.0 (97.4–101.3)  rounds 8
+h2:1:8:8
+  A and B, hyper for visitors         rps    97.8 (93.8–113.9)  core_us   102.3 (88.1–105.9)  p99   100.8 (82.2–112.4)  mem    98.9 (95.9–102.2)  rounds 8
+  A and B, own engine                 rps   103.7 (98.0–129.8)  core_us    96.9 (81.1–103.1)  p99    84.5 (31.2–102.0)  mem   100.0 (96.4–102.6)  rounds 8
+h2:100:8:8
+  A and B, hyper for visitors         rps   105.7 (99.7–110.3)  core_us *  94.5 (90.6–99.6)  p99    97.7 (73.1–111.4)  mem   100.5 (99.1–102.0)  rounds 8
+  A and B, own engine                 rps    96.5 (90.8–113.9)  core_us   103.4 (87.5–109.9)  p99   103.5 (93.6–115.6)  mem   101.0 (98.0–104.2)  rounds 8
+answers: 6 runs do not count, 0 requests failed. * is a range without 100
+h1:1up100:16:1
+  new A and B, hyper for visitors     rps * 105.1 (101.4–111.7)  core_us *  94.5 (88.9–98.7)  p99    95.0 (87.4–102.3)  mem * 116.2 (114.5–117.3)  rounds 16
+  before to nginx-memory, hyper       rps *  87.9 (86.5–91.5)  core_us * 113.2 (109.3–116.0)  p99 *  94.0 (86.4–98.0)  mem *  60.0 (59.2–60.8)  rounds 16
+  both to nginx-memory, hyper         rps *  95.2 (90.9–97.4)  core_us * 105.0 (102.0–108.5)  p99 *  87.0 (84.3–95.8)  mem *  69.6 (68.8–70.4)  rounds 16
+h2:1up100:8:8
+  new A and B, hyper for visitors     rps   101.6 (98.3–103.8)  core_us    98.2 (95.3–102.1)  p99 *  96.3 (93.8–98.1)  mem    96.6 (92.7–103.4)  rounds 16
+  before to nginx-memory, hyper       rps *  87.5 (84.5–91.0)  core_us * 114.3 (110.3–118.3)  p99 * 109.6 (103.8–117.4)  mem *  71.1 (67.3–78.6)  rounds 16
+  both to nginx-memory, hyper         rps *  88.9 (86.4–92.8)  core_us * 112.9 (108.1–116.8)  p99   106.7 (100.0–110.1)  mem *  70.0 (65.6–74.9)  rounds 16
+h1:1chunk100:16:1
+  new A and B, hyper for visitors     rps    99.8 (92.2–109.8)  core_us   100.0 (90.7–107.0)  p99    98.2 (94.0–108.0)  mem * 106.5 (105.1–109.1)  rounds 16
+  before to nginx-memory, hyper       rps *  92.4 (87.5–97.2)  core_us * 108.7 (102.5–115.8)  p99 * 113.2 (100.7–121.4)  mem *  59.8 (59.1–61.7)  rounds 16
+  both to nginx-memory, hyper         rps *  93.5 (89.7–96.1)  core_us * 106.4 (104.4–112.1)  p99 * 111.4 (105.5–123.5)  mem *  64.5 (63.4–67.2)  rounds 16
+h2:1chunk100:8:8
+  new A and B, hyper for visitors     rps   101.4 (97.3–104.7)  core_us    98.5 (95.7–102.4)  p99    98.7 (86.8–100.0)  mem   101.2 (94.3–107.8)  rounds 16
+  before to nginx-memory, hyper       rps *  88.8 (87.0–94.7)  core_us * 112.7 (106.0–115.1)  p99   104.1 (100.0–126.3)  mem *  66.8 (60.5–72.2)  rounds 16
+  both to nginx-memory, hyper         rps *  92.6 (88.4–94.2)  core_us * 109.0 (106.0–112.8)  p99   104.8 (95.9–110.7)  mem *  69.1 (61.5–73.8)  rounds 16
+h1:1up100:1000:1
+  new A and B, hyper for visitors     rps    99.2 (96.1–105.6)  core_us   100.4 (94.7–104.0)  p99    99.4 (94.3–110.2)  mem    99.9 (98.8–101.8)  rounds 16
+  before to nginx-memory, hyper       rps *  74.8 (73.2–80.9)  core_us * 133.9 (124.3–136.7)  p99 * 235.8 (219.8–251.5)  mem * 107.8 (101.3–115.8)  rounds 16
+  both to nginx-memory, hyper         rps *  79.7 (74.4–81.4)  core_us * 125.5 (122.7–134.7)  p99 * 238.8 (181.1–255.4)  mem * 107.5 (102.1–115.9)  rounds 16
+h2:1up100:1000:1
+  new A and B, hyper for visitors     rps   101.9 (96.8–105.2)  core_us    98.0 (92.8–103.6)  p99    97.7 (95.4–106.6)  mem    99.7 (98.5–102.6)  rounds 16
+  before to nginx-memory, hyper       rps *  89.0 (85.2–96.8)  core_us * 112.6 (103.2–117.4)  p99 * 255.5 (198.0–268.7)  mem * 131.8 (129.9–135.3)  rounds 16
+  both to nginx-memory, hyper         rps *  91.5 (85.8–98.6)  core_us * 109.0 (101.4–116.2)  p99 * 251.1 (160.0–280.3)  mem * 132.8 (130.8–136.8)  rounds 16
+hyper: 8 runs do not count, 0 requests failed. * is a range without 100
+h1:1up100:16:1
+  new A, own engine                   rps * 110.8 (104.4–124.8)  core_us *  89.2 (82.1–95.5)  p99 *  92.0 (65.0–95.1)  mem   100.8 (100.0–101.5)  rounds 16
+  B, own engine                       rps   107.6 (98.6–110.3)  core_us    94.3 (92.0–100.7)  p99    96.3 (80.0–104.2)  mem   100.0 (100.0–102.3)  rounds 16
+  new A and B, own engine             rps * 112.8 (104.5–116.2)  core_us *  89.3 (87.0–94.8)  p99 *  89.9 (67.6–95.1)  mem   101.5 (100.0–101.5)  rounds 16
+  before to nginx-memory, own engine  rps *  92.1 (83.9–96.5)  core_us * 107.4 (102.2–118.0)  p99 *  89.6 (77.0–98.3)  mem *  52.8 (52.4–53.2)  rounds 16
+  both to nginx-memory, own engine    rps    99.5 (94.6–106.5)  core_us    97.7 (95.0–104.4)  p99 *  75.4 (58.8–79.3)  mem *  53.4 (52.8–53.8)  rounds 16
+h2:1up100:8:8
+  new A, own engine                   rps   101.0 (98.2–103.9)  core_us   100.4 (96.2–102.2)  p99    97.8 (95.3–101.6)  mem   101.0 (98.9–101.6)  rounds 16
+  B, own engine                       rps * 107.6 (103.2–115.8)  core_us *  92.9 (86.2–96.0)  p99    93.4 (85.6–112.9)  mem * 101.6 (100.5–103.2)  rounds 16
+  new A and B, own engine             rps * 110.3 (108.3–115.5)  core_us *  91.2 (86.3–93.0)  p99 *  92.7 (88.5–94.5)  mem * 102.1 (101.0–103.7)  rounds 16
+  before to nginx-memory, own engine  rps *  78.9 (74.4–82.4)  core_us * 126.7 (122.5–134.8)  p99 * 168.7 (159.5–175.8)  mem *  52.6 (51.9–54.6)  rounds 16
+  both to nginx-memory, own engine    rps *  87.2 (82.8–89.6)  core_us * 114.8 (111.9–121.5)  p99 * 153.6 (143.2–160.4)  mem *  53.8 (53.6–54.9)  rounds 16
+h1:1chunk100:16:1
+  new A, own engine                   rps * 106.7 (102.3–112.1)  core_us *  92.8 (89.9–97.5)  p99    95.8 (88.4–105.8)  mem   101.5 (100.0–101.5)  rounds 16
+  B, own engine                       rps   104.3 (98.3–107.3)  core_us    97.2 (94.5–103.0)  p99    96.1 (87.9–101.2)  mem   101.5 (100.0–101.5)  rounds 16
+  new A and B, own engine             rps * 107.8 (103.6–113.7)  core_us *  91.7 (88.2–96.2)  p99    92.1 (86.8–101.2)  mem   101.5 (100.0–101.5)  rounds 16
+  before to nginx-memory, own engine  rps   104.7 (96.9–110.4)  core_us    96.7 (90.0–100.6)  p99    98.9 (79.2–116.4)  mem *  51.2 (50.2–52.7)  rounds 16
+  both to nginx-memory, own engine    rps * 110.5 (104.6–117.5)  core_us *  89.0 (84.1–96.2)  p99    89.2 (76.7–103.8)  mem *  51.3 (51.1–52.8)  rounds 16
+h2:1chunk100:8:8
+  new A, own engine                   rps    96.2 (92.9–102.2)  core_us   103.9 (97.5–107.2)  p99   102.2 (97.6–106.1)  mem    99.5 (97.9–101.1)  rounds 16
+  B, own engine                       rps * 107.2 (103.7–116.6)  core_us *  93.7 (87.1–96.3)  p99 *  91.8 (86.0–96.9)  mem * 102.1 (101.1–103.2)  rounds 16
+  new A and B, own engine             rps * 108.9 (102.5–116.9)  core_us *  92.4 (85.7–97.5)  p99    90.6 (86.4–100.0)  mem * 102.1 (101.1–104.3)  rounds 16
+  before to nginx-memory, own engine  rps *  76.3 (73.7–80.4)  core_us * 131.6 (124.9–136.6)  p99 * 172.6 (164.7–177.2)  mem *  49.0 (48.5–49.5)  rounds 16
+  both to nginx-memory, own engine    rps *  84.4 (77.1–87.0)  core_us * 119.6 (115.2–130.2)  p99 * 157.7 (148.8–173.2)  mem *  50.1 (49.5–51.0)  rounds 16
+h1:1up100:1000:1
+  new A, own engine                   rps   105.7 (94.6–109.7)  core_us    94.5 (91.2–106.6)  p99    93.0 (75.6–101.5)  mem    98.6 (96.3–100.0)  rounds 16
+  B, own engine                       rps    97.9 (92.2–102.6)  core_us   102.1 (97.7–108.9)  p99    99.3 (82.1–110.3)  mem    99.3 (97.2–100.7)  rounds 16
+  new A and B, own engine             rps   104.2 (96.5–108.7)  core_us    96.2 (91.9–103.9)  p99 *  92.3 (79.1–98.9)  mem    99.3 (96.6–100.7)  rounds 16
+  before to nginx-memory, own engine  rps   104.3 (96.3–115.3)  core_us    96.1 (86.6–104.5)  p99 * 194.6 (172.8–265.7)  mem *  30.1 (28.9–31.5)  rounds 16
+  both to nginx-memory, own engine    rps   110.4 (99.9–118.3)  core_us    90.4 (84.8–100.8)  p99 * 204.3 (164.9–230.4)  mem *  30.2 (29.2–31.4)  rounds 16
+h2:1up100:1000:1
+  new A, own engine                   rps   102.0 (93.9–105.9)  core_us    98.0 (95.0–106.4)  p99    97.7 (94.1–102.4)  mem    99.4 (98.8–100.6)  rounds 16
+  B, own engine                       rps   108.4 (99.6–113.1)  core_us    91.8 (88.1–100.5)  p99    97.0 (90.5–102.5)  mem   100.9 (100.0–102.4)  rounds 16
+  new A and B, own engine             rps   102.9 (92.6–109.2)  core_us    96.8 (91.9–107.8)  p99   103.9 (91.6–149.5)  mem   101.8 (100.0–103.0)  rounds 16
+  before to nginx-memory, own engine  rps   101.4 (93.6–107.6)  core_us    99.2 (93.8–107.0)  p99 * 228.0 (220.0–241.2)  mem *  24.0 (23.7–24.4)  rounds 16
+  both to nginx-memory, own engine    rps   101.8 (96.0–104.4)  core_us    98.6 (95.7–104.7)  p99 * 241.1 (220.6–313.2)  mem *  24.3 (23.7–24.8)  rounds 16
+own: 20 runs do not count, 0 requests failed. * is a range without 100
+h2:1up100:8:8
+  today to the deciding run, own      rps    99.0 (91.0–108.0)  core_us   100.8 (93.8–109.5)  p99   104.4 (94.7–111.7)  mem   100.0 (99.0–101.0)  rounds 24
+control: 3 runs do not count, 0 requests failed. * is a range without 100

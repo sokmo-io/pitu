@@ -1,0 +1,37 @@
+h1:1up100:16:1     pitu-w1base:pitu-http    4522/s  216.1 us  p50 3.46 p99 5.28 ms     6.6 MiB  busy 98%, load 90%  failed 0  runs 16
+h1:1up100:16:1     pitu-w2a:pitu-http       5002/s  195.5 us  p50 3.15 p99 4.83 ms     6.7 MiB  busy 98%, load 93%  failed 0  runs 16  rps 110.8% (104.4–124.8)  core_us 89.2% (82.1–95.5)  p50 90.2% (86.1–96.3)  p99 92.0% (65.0–95.1)  mem 100.8% (100.0–101.5)
+h1:1up100:16:1     pitu-w1b:pitu-http       4570/s  214.3 us  p50 3.34 p99 5.38 ms     6.7 MiB  busy 98%, load 91%  failed 0  runs 16  rps 107.6% (98.6–110.3)  core_us 94.3% (92.0–100.7)  p50 96.3% (91.6–100.0)  p99 96.3% (80.0–104.2)  mem 100.0% (100.0–102.3)
+h1:1up100:16:1     pitu-w2ab:pitu-http      4876/s  197.6 us  p50 3.22 p99 4.93 ms     6.7 MiB  busy 98%, load 92%  failed 0  runs 16  rps 112.8% (104.5–116.2)  core_us 89.3% (87.0–94.8)  p50 91.8% (86.0–97.2)  p99 89.9% (67.6–95.1)  mem 101.5% (100.0–101.5)
+h1:1up100:16:1     nginx-memory             4844/s  202.6 us  p50 3.07 p99 6.56 ms    12.5 MiB  busy 98%, load 90%  failed 0  runs 16  rps 108.7% (103.6–119.2)  core_us 93.1% (84.7–97.8)  p50 87.9% (83.5–94.1)  p99 111.6% (101.7–130.1)  mem 189.4% (188.1–190.8)
+h1:1up100:16:1     1 disturbed runs do not count
+h2:1up100:8:8      pitu-w1base:pitu-http    3516/s  281.8 us  p50 17.15 p99 33.15 ms     9.5 MiB  busy 100%, load 88%  failed 0  runs 16
+h2:1up100:8:8      pitu-w2a:pitu-http       3523/s  283.6 us  p50 17.28 p99 32.77 ms     9.6 MiB  busy 100%, load 88%  failed 0  runs 16  rps 101.0% (98.2–103.9)  core_us 100.4% (96.2–102.2)  p50 99.8% (93.8–104.4)  p99 97.8% (95.3–101.6)  mem 101.0% (98.9–101.6)
+h2:1up100:8:8      pitu-w1b:pitu-http       3674/s  269.4 us  p50 16.00 p99 30.85 ms     9.7 MiB  busy 100%, load 89%  failed 0  runs 16  rps 107.6% (103.2–115.8)  core_us 92.9% (86.2–96.0)  p50 91.4% (88.1–94.5)  p99 93.4% (85.6–112.9)  mem 101.6% (100.5–103.2)
+h2:1up100:8:8      pitu-w2ab:pitu-http      3914/s  254.9 us  p50 15.62 p99 30.08 ms     9.7 MiB  busy 100%, load 88%  failed 0  runs 16  rps 110.3% (108.3–115.5)  core_us 91.2% (86.3–93.0)  p50 89.0% (84.0–92.7)  p99 92.7% (88.5–94.5)  mem 102.1% (101.0–103.7)
+h2:1up100:8:8      nginx-memory             4522/s  220.4 us  p50 13.89 p99 20.10 ms    18.2 MiB  busy 100%, load 88%  failed 0  runs 16  rps 126.7% (121.4–134.5)  core_us 79.0% (74.2–81.7)  p50 80.3% (76.6–87.2)  p99 59.3% (56.9–62.7)  mem 190.1% (183.2–192.6)
+h2:1up100:8:8      2 disturbed runs do not count
+h1:1chunk100:16:1  pitu-w1base:pitu-http    4428/s  221.6 us  p50 3.52 p99 5.50 ms     6.6 MiB  busy 98%, load 92%  failed 0  runs 16
+h1:1chunk100:16:1  pitu-w2a:pitu-http       4693/s  209.4 us  p50 3.38 p99 5.38 ms     6.7 MiB  busy 98%, load 93%  failed 0  runs 16  rps 106.7% (102.3–112.1)  core_us 92.8% (89.9–97.5)  p50 93.7% (90.5–98.2)  p99 95.8% (88.4–105.8)  mem 101.5% (100.0–101.5)
+h1:1chunk100:16:1  pitu-w1b:pitu-http       4390/s  223.6 us  p50 3.54 p99 5.38 ms     6.7 MiB  busy 99%, load 91%  failed 0  runs 16  rps 104.3% (98.3–107.3)  core_us 97.2% (94.5–103.0)  p50 98.2% (95.2–101.4)  p99 96.1% (87.9–101.2)  mem 101.5% (100.0–101.5)
+h1:1chunk100:16:1  pitu-w2ab:pitu-http      4735/s  204.5 us  p50 3.34 p99 5.12 ms     6.7 MiB  busy 97%, load 93%  failed 0  runs 16  rps 107.8% (103.6–113.7)  core_us 91.7% (88.2–96.2)  p50 93.6% (89.8–97.1)  p99 92.1% (86.8–101.2)  mem 101.5% (100.0–101.5)
+h1:1chunk100:16:1  nginx-memory             4187/s  236.4 us  p50 3.78 p99 5.73 ms    12.9 MiB  busy 99%, load 84%  failed 0  runs 16  rps 95.6% (90.6–103.4)  core_us 103.4% (99.5–111.1)  p50 104.4% (100.9–109.9)  p99 101.2% (85.9–128.2)  mem 195.5% (189.7–199.2)
+h1:1chunk100:16:1  2 disturbed runs do not count
+h2:1chunk100:8:8   pitu-w1base:pitu-http    3364/s  297.2 us  p50 18.18 p99 34.82 ms     9.5 MiB  busy 100%, load 89%  failed 0  runs 16
+h2:1chunk100:8:8   pitu-w2a:pitu-http       3340/s  296.7 us  p50 18.30 p99 35.07 ms     9.4 MiB  busy 100%, load 89%  failed 0  runs 16  rps 96.2% (92.9–102.2)  core_us 103.9% (97.5–107.2)  p50 102.0% (97.7–107.6)  p99 102.2% (97.6–106.1)  mem 99.5% (97.9–101.1)
+h2:1chunk100:8:8   pitu-w1b:pitu-http       3772/s  264.9 us  p50 16.32 p99 31.62 ms     9.7 MiB  busy 100%, load 89%  failed 0  runs 16  rps 107.2% (103.7–116.6)  core_us 93.7% (87.1–96.3)  p50 93.3% (84.1–96.2)  p99 91.8% (86.0–96.9)  mem 102.1% (101.1–103.2)
+h2:1chunk100:8:8   pitu-w2ab:pitu-http      3620/s  275.6 us  p50 16.90 p99 31.74 ms     9.7 MiB  busy 100%, load 90%  failed 0  runs 16  rps 108.9% (102.5–116.9)  core_us 92.4% (85.7–97.5)  p50 92.0% (84.8–97.6)  p99 90.6% (86.4–100.0)  mem 102.1% (101.1–104.3)
+h2:1chunk100:8:8   nginx-memory             4374/s  227.7 us  p50 14.59 p99 20.35 ms    19.4 MiB  busy 100%, load 88%  failed 0  runs 16  rps 131.0% (124.4–135.7)  core_us 76.0% (73.2–80.1)  p50 77.5% (76.0–82.8)  p99 58.0% (56.4–60.7)  mem 204.2% (202.1–206.4)
+h2:1chunk100:8:8   4 disturbed runs do not count
+h1:1up100:1000:1   pitu-w1base:pitu-http    4000/s  249.8 us  p50 237.57 p99 286.72 ms    14.4 MiB  busy 100%, load 98%  failed 0  runs 16
+h1:1up100:1000:1   pitu-w2a:pitu-http       4246/s  236.3 us  p50 230.40 p99 264.19 ms    14.3 MiB  busy 100%, load 99%  failed 0  runs 16  rps 105.7% (94.6–109.7)  core_us 94.5% (91.2–106.6)  p50 97.1% (90.8–108.7)  p99 93.0% (75.6–101.5)  mem 98.6% (96.3–100.0)
+h1:1up100:1000:1   pitu-w1b:pitu-http       3921/s  254.8 us  p50 253.95 p99 288.77 ms    14.3 MiB  busy 100%, load 97%  failed 0  runs 16  rps 97.9% (92.2–102.6)  core_us 102.1% (97.7–108.9)  p50 105.0% (99.1–110.2)  p99 99.3% (82.1–110.3)  mem 99.3% (97.2–100.7)
+h1:1up100:1000:1   pitu-w2ab:pitu-http      4265/s  233.8 us  p50 229.38 p99 286.72 ms    14.4 MiB  busy 100%, load 98%  failed 0  runs 16  rps 104.2% (96.5–108.7)  core_us 96.2% (91.9–103.9)  p50 94.4% (89.7–104.9)  p99 92.3% (79.1–98.9)  mem 99.3% (96.6–100.7)
+h1:1up100:1000:1   nginx-memory             3840/s  259.9 us  p50 67.07 p99 146.43 ms    48.4 MiB  busy 100%, load 88%  failed 0  runs 16  rps 95.9% (86.7–103.9)  core_us 104.1% (95.7–115.4)  p50 27.8% (26.6–31.6)  p99 51.5% (37.6–57.9)  mem 332.8% (317.2–346.6)
+h1:1up100:1000:1   7 disturbed runs do not count
+h2:1up100:1000:1   pitu-w1base:pitu-http    3246/s  307.6 us  p50 299.01 p99 339.97 ms    16.9 MiB  busy 100%, load 96%  failed 0  runs 16
+h2:1up100:1000:1   pitu-w2a:pitu-http       3229/s  309.9 us  p50 303.10 p99 342.02 ms    16.8 MiB  busy 100%, load 96%  failed 0  runs 16  rps 102.0% (93.9–105.9)  core_us 98.0% (95.0–106.4)  p50 98.7% (96.1–107.6)  p99 97.7% (94.1–102.4)  mem 99.4% (98.8–100.6)
+h2:1up100:1000:1   pitu-w1b:pitu-http       3508/s  284.8 us  p50 278.53 p99 319.49 ms    17.1 MiB  busy 100%, load 97%  failed 0  runs 16  rps 108.4% (99.6–113.1)  core_us 91.8% (88.1–100.5)  p50 92.4% (90.3–94.6)  p99 97.0% (90.5–102.5)  mem 100.9% (100.0–102.4)
+h2:1up100:1000:1   pitu-w2ab:pitu-http      3226/s  308.2 us  p50 305.15 p99 344.06 ms    17.1 MiB  busy 100%, load 96%  failed 0  runs 16  rps 102.9% (92.6–109.2)  core_us 96.8% (91.9–107.8)  p50 98.0% (90.5–106.9)  p99 103.9% (91.6–149.5)  mem 101.8% (100.0–103.0)
+h2:1up100:1000:1   nginx-memory             3340/s  298.9 us  p50 116.22 p99 146.43 ms    70.4 MiB  busy 100%, load 86%  failed 0  runs 16  rps 98.7% (93.0–106.8)  core_us 100.8% (93.5–106.6)  p50 39.6% (38.3–40.8)  p99 43.9% (41.5–45.5)  mem 416.0% (409.9–422.5)
+h2:1up100:1000:1   4 disturbed runs do not count
+DONE

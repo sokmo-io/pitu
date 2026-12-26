@@ -472,9 +472,19 @@ fn answers_that_nobody_takes_end_beside_a_slow_download() {
     for _ in 0..500 {
         take(&mut http2);
     }
-    let given_up = http2.answers.values();
-    let given_up = given_up.filter(|one| one.reset == Some(CANCEL)).count();
-    assert_eq!(given_up, COUNT);
+    let given_up = |http2: &Http2| {
+        let answers = http2.answers.values();
+        answers.filter(|one| one.reset == Some(CANCEL)).count()
+    };
+    // The news about them stands behind the part of the download that the system holds. That
+    // can be more than 500 frames.
+    for _ in 0..5000 {
+        if given_up(&http2) == COUNT {
+            break;
+        }
+        take(&mut http2);
+    }
+    assert_eq!(given_up(&http2), COUNT);
     assert_eq!(proxy.load.requests.count(), 1);
     assert_eq!(http2.leaving, None);
 }

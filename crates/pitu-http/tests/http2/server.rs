@@ -38,6 +38,8 @@ pub const SECOND: Duration = Duration::from_secs(1);
 #[derive(Default)]
 struct Wire {
     to_server: VecDeque<u8>,
+    /// The most bytes of one read, as TLS gives one record at a time.
+    record: Option<usize>,
     is_closed: bool,
     to_visitor: Vec<u8>,
     /// How many bytes the socket still takes.
@@ -47,6 +49,8 @@ struct Wire {
     layer: Option<Vec<u8>>,
     /// All bytes that the socket took.
     left: u64,
+    /// How often somebody wrote to it.
+    writes: usize,
     is_shut: bool,
     reader: Option<Waker>,
     writer: Option<Waker>,
@@ -91,6 +95,7 @@ impl AsyncRead for Io {
             return Poll::Pending;
         }
         let most = buffer.remaining().min(wire.to_server.len());
+        let most = most.min(wire.record.unwrap_or(most));
         let bytes: Vec<u8> = wire.to_server.drain(..most).collect();
         buffer.put_slice(&bytes);
         Poll::Ready(Ok(()))
@@ -105,6 +110,7 @@ impl AsyncWrite for Io {
     ) -> Poll<io::Result<usize>> {
         let mut wire = self.0.borrow_mut();
         assert!(!wire.is_shut, "bytes after the end");
+        wire.writes += 1;
         if wire.layer.is_some() {
             if !wire.empty_layer(cx) {
                 return Poll::Pending;
@@ -230,19 +236,25 @@ impl Server {
 
     /// Poll as long as somebody wakes the connection.
     pub fn run(&mut self) {
-        let waker = Waker::from(Arc::clone(&self.flag));
         for _ in 0..100_000 {
-            if self.ended.is_some() || !self.flag.0.swap(false, Ordering::SeqCst) {
+            if !self.turn() {
                 return;
-            }
-            let polled = self
-                .connection
-                .poll(&mut Context::from_waker(&waker), self.now);
-            if let Poll::Ready(result) = polled {
-                self.ended = Some(result);
             }
         }
         panic!("the connection never rests");
+    }
+
+    /// Poll once if somebody woke the connection. Returns whether that was so.
+    pub fn turn(&mut self) -> bool {
+        if self.ended.is_some() || !self.flag.0.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        let waker = Waker::from(Arc::clone(&self.flag));
+        let mut cx = Context::from_waker(&waker);
+        if let Poll::Ready(result) = self.connection.poll(&mut cx, self.now) {
+            self.ended = Some(result);
+        }
+        true
     }
 
     /// Let time pass, and wake the connection at its deadlines.
@@ -364,6 +376,24 @@ impl Server {
 
     pub fn open_window(&mut self, stream: u32, by: u32) {
         self.frame(|output| write::window_update(output, stream, by));
+    }
+
+    /// Give the connection at most this many bytes for each read.
+    #[allow(dead_code, reason = "not every user of this file needs it")]
+    pub fn set_record(&mut self, record: usize) {
+        self.wire.borrow_mut().record = Some(record);
+    }
+
+    /// How many bytes for the connection nobody read yet.
+    #[allow(dead_code, reason = "not every user of this file needs it")]
+    pub fn unread(&self) -> usize {
+        self.wire.borrow().to_server.len()
+    }
+
+    /// How many writes the visitor got since the last call.
+    #[allow(dead_code, reason = "not every user of this file needs it")]
+    pub fn writes(&mut self) -> usize {
+        std::mem::take(&mut self.wire.borrow_mut().writes)
     }
 
     pub fn has_bytes(&self) -> bool {

@@ -31,7 +31,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Property tests and fuzz targets for requests, configurations, certificates, TLS handshakes and the TLS records after them, run in CI.
 - The crate `pitu-http` with an HTTP/1.1 client for the application, the first part of [our own engine](docs/rfcs/0003-pitu-http.md). **Pitu uses it for every application now**, in place of hyper ([measured](docs/rfcs/0003-pitu-http.md#result-for-part-1)). It passes WebSockets.
 - A temporary setting [`application_client`](docs/configuration.md#the-client-for-applications). `"hyper"` is the way back, for two releases.
-- The parts of an upload leave together, up to 64 KiB, with a length or without one. An upload of 100 KB with a length is 5% faster than with hyper over HTTP/2 and 11% over HTTP/1.1, and without a length 7% and 54%. Over HTTP/2 both ranges contain 100%, so the gain is not certain there.
+- The parts of an upload leave together, with a length or without one. An upload of 100 KB with a length is 5% faster than with hyper over HTTP/2 and 11% over HTTP/1.1, and without a length 7% and 54%. Over HTTP/2 both ranges contain 100%, so the gain is not certain there.
 - Small answers over HTTP/1.1 are no longer slower than with hyper (1 KB, 16 connections): 107%, with a range of 99.7% to 109.1%. They were 4% slower.
 - Answers over HTTP/2 need less memory. What Pitu gathers for one TLS record took up to twice the room of that record. With 1,000 answers of 100 KB a second, the heap went from 2.3 to 1.6 MiB.
 - Time in which the application does not take an upload no longer counts against the visitor, with either [`application_client`](docs/configuration.md#the-client-for-applications).
@@ -67,6 +67,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A request that waits for the application needs less memory, most of all over HTTP/2 with `visitor_engine = "pitu-http"`.
 - With `visitor_engine = "pitu-http"`, a visitor over HTTP/2 who is behind has one record of 16 KiB waiting in Pitu, and not four. Only the first batch that has to wait can still have four.
 - With `visitor_engine = "pitu-http"`, the header table of a visitor over HTTP/2 no longer fills up with old dates.
+- An upload that has arrived goes to the application in fewer writes, about 128 KiB at once, while at most 16 uploads run on a core. Pitu takes 5% more uploads of 100 KB with a length over HTTP/1.1 from 16 connections, and needs about 1 MiB more for that ([measured](docs/research/engine-prototypes.md#fewer-writes-for-an-upload)).
+- With `visitor_engine = "pitu-http"`, Pitu reads all that arrived over HTTP/2 before it answers, up to 64 KiB and at most what two TLS records bring. With 8 connections and 8 uploads of 100 KB on each, that and the change above took about 10% more of them, measured before a last repair of both ([measured](docs/research/engine-prototypes.md#fewer-writes-for-an-upload)).
 - With `visitor_engine = "hyper"`, up to 64 KiB of large answers over HTTP/2 leave in one system call when the visitor keeps up, and not 16.
 - Release builds optimize the whole program as one unit.
 
