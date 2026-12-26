@@ -1,0 +1,5 @@
+70000 784111777
+GET /build/assets/app-BkX3f9aZ.js?v=1 HTTP/1.1
+Host:example.com
+Range:bytes=0-65535
+If-Range:"1-2-11170"

@@ -75,11 +75,13 @@ fn app() -> App {
                 let _ = wire.exactly(length.unwrap());
                 return false;
             }
-            // Without a length, and with a date that stays the same.
+            // Without a length, and with a date that stays the same. Pitu has to know that
+            // the connection closes, or it sends the next request on it.
             "/200" | "/204" | "/304" => {
                 let status = &path[1..];
                 wire.send(format!(
-                    "HTTP/1.1 {status} Fine\r\nDate: Fri, 25 Dec 2026 00:00:00 GMT\r\n\r\n"
+                    "HTTP/1.1 {status} Fine\r\nConnection: close\r\n\
+                     Date: Fri, 25 Dec 2026 00:00:00 GMT\r\n\r\n"
                 ));
                 return false;
             }
@@ -376,7 +378,8 @@ fn an_answer_without_a_body_ends_with_its_head_beside_a_download() {
             loop {
                 let frame = http2.frame().unwrap();
                 if (frame.kind, frame.stream) == (HEADERS, stream) {
-                    assert_eq!(frame.flags & END, END, "{method} {path}");
+                    let status = http2.answers[&stream].status;
+                    assert_eq!(frame.flags & END, END, "{method} {path}: {status:?}");
                     return frame.payload;
                 }
             }

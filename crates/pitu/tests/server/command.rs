@@ -42,6 +42,22 @@ impl Pitu {
         Self::launch(&mut command, config)
     }
 
+    /// The shell lowers the hard limit too, so Pitu cannot raise it again.
+    fn with_few_files(config: &Path) -> Command {
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                "ulimit -n 256 && exec \"$@\"",
+                "sh",
+                BINARY,
+                "--serve",
+            ])
+            .arg(config)
+            .args(["--listen", "127.0.0.1:0"]);
+        command
+    }
+
     /// Start the command and wait until it listens.
     fn launch(command: &mut Command, config: PathBuf) -> Self {
         let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
@@ -161,7 +177,7 @@ fn a_reload_under_load_loses_no_request_and_no_connection() {
                 (old.port, "old")
             };
             let before = answered.load(Ordering::Relaxed);
-            assert!(pitu.reload(&revision(port)).ends_with(": reloaded"));
+            assert_reloaded(&pitu.reload(&revision(port)));
             // Every request after the reload uses the new revision.
             assert_eq!(probe.ask(get("/")), (200, expected.into()));
             let start = Instant::now();
@@ -198,6 +214,11 @@ fn an_open_response_survives_a_reload() {
     assert_eq!(client.ask(get("/")), (200, "new".into()));
 }
 
+#[track_caller]
+fn assert_reloaded(message: &str) {
+    assert!(message.ends_with(": reloaded"), "{message}");
+}
+
 #[test]
 fn a_mistake_in_the_file_changes_nothing() {
     let app = App::echo("");
@@ -207,7 +228,44 @@ fn a_mistake_in_the_file_changes_nothing() {
     assert!(error.contains("mistake.toml:3:8: Site 1"), "{error}");
     assert_eq!(pitu.message(), "Keeping the previous configuration");
     assert_eq!(client.ask(get("/")).0, 200);
-    assert!(pitu.reload(&revision(app.port)).ends_with(": reloaded"));
+    assert_reloaded(&pitu.reload(&revision(app.port)));
+}
+
+#[test]
+fn a_reload_names_a_folder_that_pitu_cannot_use_and_goes_on() {
+    let app = App::echo("app");
+    let folder = file("reloaded-site");
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join("public")).unwrap();
+    fs::write(folder.join("public/a.txt"), "file").unwrap();
+    let with = |name: &str| {
+        let public = folder.join(name);
+        format!("{}public = '{}'\n", revision(app.port), public.display())
+    };
+    let few = file("few-folders.toml");
+    write(&few, &revision(app.port));
+    // A system that allows few open files has one more message for each reload.
+    for mut pitu in [
+        Pitu::start("folders.toml", app.port),
+        Pitu::launch(&mut Pitu::with_few_files(&few), few),
+    ] {
+        let mut client = Wire::open(pitu.address);
+        assert_eq!(client.ask(get("/a.txt")), (200, "app".into()));
+        assert_reloaded(&pitu.reload(&with("public")));
+        assert_eq!(client.ask(get("/a.txt")), (200, "file".into()));
+
+        let line = format!(
+            "Site example.com: the public folder \"{}\" is not used: it does not exist. The site \
+             keeps the last folder that worked.",
+            folder.join("none").display()
+        );
+        assert_eq!(pitu.reload(&with("none")), line);
+        assert_reloaded(&pitu.message());
+        assert_eq!(client.ask(get("/a.txt")), (200, "file".into()));
+        // Without the setting, nothing is kept.
+        assert_reloaded(&pitu.reload(&revision(app.port)));
+        assert_eq!(client.ask(get("/a.txt")), (200, "app".into()));
+    }
 }
 
 #[test]
@@ -263,7 +321,7 @@ fn a_redirect_follows_the_order_of_the_addresses_after_a_reload() {
     };
     let expected = |port| Some(format!("https://example.com:{port}/"));
     assert_eq!(location(), expected(first));
-    assert!(pitu.reload(&revision([second, first])).ends_with(": reloaded"));
+    assert_reloaded(&pitu.reload(&revision([second, first])));
     assert_eq!(location(), expected(second));
 }
 
@@ -402,7 +460,7 @@ fn a_reload_cannot_let_a_site_point_at_pitu() {
     assert_eq!(pitu.message(), "Keeping the previous configuration");
     let mut client = Wire::open(pitu.address);
     assert_eq!(client.ask(get("/")).0, 200);
-    assert!(pitu.reload(&revision(app.port)).ends_with(": reloaded"));
+    assert_reloaded(&pitu.reload(&revision(app.port)));
 }
 
 #[test]
@@ -438,7 +496,7 @@ fn addresses_that_the_options_replace_refuse_no_site() {
         if port == app.port {
             assert_eq!(Wire::open(pitu.address).ask(get("/")).0, 200);
         }
-        assert!(pitu.reload(&revision).ends_with(": reloaded"));
+        assert_reloaded(&pitu.reload(&revision));
     }
 }
 
@@ -529,7 +587,7 @@ fn a_reload_applies_the_limits_to_the_next_request() {
     let body = "a".repeat(1_048_577);
     assert_eq!(client.ask(post.to_owned() + &body).0, 200);
     let lower = revision(app.port) + "limits = { body_mib = 1 }\n";
-    assert!(pitu.reload(&lower).ends_with(": reloaded"));
+    assert_reloaded(&pitu.reload(&lower));
     assert_eq!(client.ask(post).0, 413);
 
     let error = pitu.reload(&(revision(app.port) + "limits = { body_mib = 0 }\n"));
@@ -762,23 +820,8 @@ fn connections_that_do_not_fit_the_open_files_are_refused() {
         let server = format!("[server]\nmax_connections = {count}\n");
         server + &revision(app.port)
     };
-    // The shell lowers the hard limit too, so Pitu cannot raise it again.
-    let command = |path: &Path| {
-        let mut command = Command::new("sh");
-        command
-            .args([
-                "-c",
-                "ulimit -n 256 && exec \"$@\"",
-                "sh",
-                BINARY,
-                "--serve",
-            ])
-            .arg(path)
-            .args(["--listen", "127.0.0.1:0"]);
-        command
-    };
     write_config(&config, &stated(97));
-    let output = command(&config).output().unwrap();
+    let output = Pitu::with_few_files(&config).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     let error = String::from_utf8(output.stderr).unwrap();
     for part in ["files.toml", "97", "258", "256", "at most 96"] {
@@ -787,7 +830,7 @@ fn connections_that_do_not_fit_the_open_files_are_refused() {
 
     // A default is lowered instead, and a reload repeats the check.
     write_config(&config, &revision(app.port));
-    let mut pitu = Pitu::launch(&mut command(&config), config.clone());
+    let mut pitu = Pitu::launch(&mut Pitu::with_few_files(&config), config.clone());
     assert!(
         pitu.notes[0].starts_with("max_connections lowered to 96"),
         "{:?}",
@@ -796,8 +839,8 @@ fn connections_that_do_not_fit_the_open_files_are_refused() {
     let error = pitu.reload(&stated(97));
     assert!(error.contains("at most 96"), "{error}");
     assert_eq!(pitu.message(), "Keeping the previous configuration");
-    assert!(pitu.reload(&stated(96)).ends_with(": reloaded"));
-    assert!(pitu.reload(&revision(app.port)).ends_with(": reloaded"));
+    assert_reloaded(&pitu.reload(&stated(96)));
+    assert_reloaded(&pitu.reload(&revision(app.port)));
     assert_eq!(pitu.notes.len(), 2);
     assert!(pitu.notes[1].contains("lowered to 96"));
 
@@ -828,7 +871,7 @@ fn a_signal_replaces_the_certificate_without_closing_connections() {
     };
     check();
     let new = certificates.issue("example.com", &["example.com"]);
-    assert!(pitu.reload(&revision(app.port)).ends_with(": reloaded"));
+    assert_reloaded(&pitu.reload(&revision(app.port)));
     check();
     assert!(connect(&new).is_ok());
     assert!(connect(&old).is_err());
@@ -839,7 +882,7 @@ fn a_signal_replaces_the_certificate_without_closing_connections() {
     let message = pitu.reload(&revision(app.port));
     assert!(message.contains("keeps its last certificate"), "{message}");
     assert!(message.contains("mode 0640"), "{message}");
-    assert!(pitu.message().ends_with(": reloaded"));
+    assert_reloaded(&pitu.message());
     check();
     assert!(connect(&new).is_ok());
 }

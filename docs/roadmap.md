@@ -37,7 +37,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] Access rules and rate limits ([#20](https://github.com/sokmo-io/pitu/issues/20), [#21](https://github.com/sokmo-io/pitu/issues/21))
 - [ ] Response rules ([#22](https://github.com/sokmo-io/pitu/issues/22))
 - [ ] Maintenance mode ([#23](https://github.com/sokmo-io/pitu/issues/23))
-- [ ] Files from the public directory ([#32](https://github.com/sokmo-io/pitu/issues/32))
+- [ ] Files from the public directory ([design](rfcs/0008-public-files.md), [#32](https://github.com/sokmo-io/pitu/issues/32))
 - [ ] PHP sites through PHP-FPM, built in ([#39](https://github.com/sokmo-io/pitu/issues/39)). [What nginx and Apache reach](research/engine-prototypes.md#php-behind-nginx-and-apache) is measured
 - [ ] Every parity check on a test server ([#25](https://github.com/sokmo-io/pitu/issues/25))
 

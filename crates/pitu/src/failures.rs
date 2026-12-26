@@ -70,6 +70,15 @@ pub enum Reason {
     NoAnswer,
     /// An answer ended in the middle. The visitor has its status already.
     CutOff,
+    /// Pitu has no right to read a file of the public folder.
+    FileRefused,
+    /// The disk did not say in time whether there is a file.
+    FileSlow,
+    /// A file of the public folder could not be read, for another reason.
+    FileUnread,
+    /// A file changed while it was sent, or could not be read any more. The visitor has
+    /// its status already.
+    FileCut,
     /// There are as many connections or requests as the configuration allows.
     Full,
     /// Whatever has no room for an entry of its own.
@@ -82,7 +91,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 20] = [
         Self::NotListening,
         Self::NotAccepted,
         Self::Unreachable,
@@ -95,6 +104,10 @@ impl Reason {
         Self::NotRead,
         Self::NoAnswer,
         Self::CutOff,
+        Self::FileRefused,
+        Self::FileSlow,
+        Self::FileUnread,
+        Self::FileCut,
         Self::Full,
         Self::Others,
         Self::NoFileForVisitors,
@@ -150,10 +163,16 @@ impl Reason {
             | Self::InvalidAnswer
             | Self::NotSent => Some(StatusCode::BAD_GATEWAY),
             Self::NotRead | Self::NoAnswer => Some(StatusCode::GATEWAY_TIMEOUT),
+            // The application answers instead of a file.
+            Self::FileRefused
+            | Self::FileSlow
+            | Self::FileUnread
             // Most get a 503 when Pitu is full. Without a handshake there is no way to say so.
-            Self::Full
+            | Self::Full
             | Self::Others
+            // The answer has begun.
             | Self::CutOff
+            | Self::FileCut
             | Self::NoFileForVisitors
             | Self::NoVisitors => None,
         }
@@ -202,6 +221,25 @@ impl Reason {
             Self::CutOff => write!(
                 f,
                 "an answer of the application on port {number} broke off in the middle"
+            ),
+            Self::FileRefused => write!(
+                f,
+                "Pitu has no right to read a file of the public folder, so the application on \
+                 port {number} got the request"
+            ),
+            Self::FileSlow => write!(
+                f,
+                "the disk did not find a file of the public folder in time, so the application \
+                 on port {number} got the request"
+            ),
+            Self::FileUnread => write!(
+                f,
+                "Pitu could not read a file of the public folder, so the application on port \
+                 {number} got the request"
+            ),
+            Self::FileCut => f.write_str(
+                "a file of the public folder changed or could not be read any more while it was \
+                 sent",
             ),
             Self::Full => write!(
                 f,

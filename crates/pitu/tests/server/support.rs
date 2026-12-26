@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use pitu::certificates::Folder;
 use pitu::config::Config;
+use pitu::disk::Disk;
 use pitu::failures::Writer;
 use pitu::live::Live;
 use pitu::load::Load;
@@ -385,6 +386,7 @@ pub struct Proxy {
     pub https: Option<SocketAddr>,
     pub live: Arc<Live>,
     pub load: Arc<Load>,
+    pub disk: Arc<Disk>,
     log: Arc<Mutex<Vec<String>>>,
     stop: oneshot::Sender<()>,
     thread: thread::JoinHandle<usize>,
@@ -473,6 +475,7 @@ impl Proxy {
         let writer = writer.unwrap();
         server = server.reporting(writer.failures());
         let load = server.load();
+        let disk = server.disk();
         let address = listeners[0].local_addr().unwrap();
         let https = secured.first().map(|first| first.local_addr().unwrap());
         let (stop, stopped) = oneshot::channel::<()>();
@@ -498,6 +501,7 @@ impl Proxy {
             https,
             live,
             load,
+            disk,
             log,
             stop,
             thread,
@@ -552,6 +556,7 @@ impl Proxy {
                 ("requests", load.requests.count(), 0),
                 ("connections on cores", on_cores, 0),
                 ("waiting", load.waiting.count(), 0),
+                ("files", load.files.count(), 0),
                 (
                     "connections to applications",
                     load.upstreams.count(),

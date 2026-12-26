@@ -14,7 +14,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use toml::de::DeTable;
@@ -60,6 +60,14 @@ pub struct Site {
     /// TCP port on 127.0.0.1. The agent cannot select a remote address.
     #[serde(deserialize_with = "port")]
     pub port: u16,
+    /// The folder whose files Pitu serves itself. Without it, the application gets every
+    /// request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public: Option<PathBuf>,
+    /// The folder behind `/storage`. Pitu does not follow a link of that name in
+    /// [`public`](Self::public), because the site itself could change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<PathBuf>,
     /// How much and how long a request may take.
     #[serde(default)]
     pub limits: Limits,
@@ -263,6 +271,21 @@ impl Config {
             if let Some((key, problem)) = out_of_range(&site.limits.numbers()) {
                 return Err(invalid(Field::Limit(key), problem));
             }
+            for (key, folder) in [("public", &site.public), ("storage", &site.storage)] {
+                if folder
+                    .as_deref()
+                    .is_some_and(|folder| !valid_folder(folder))
+                {
+                    let problem = format!(
+                        "{key} must be the whole path of a folder, from / on and without \"..\"."
+                    );
+                    return Err(invalid(Field::Folder(key), problem));
+                }
+            }
+            if site.storage.is_some() && site.public.is_none() {
+                let problem = "storage needs public, the folder with the other files.".into();
+                return Err(invalid(Field::Folder("storage"), problem));
+            }
             let aliases = site.aliases.iter().enumerate();
             let redirects = site.redirect_from.iter().enumerate();
             let hosts = std::iter::once((Field::Host, &site.host))
@@ -376,6 +399,7 @@ enum Field {
     Alias(usize),
     RedirectFrom(usize),
     Port,
+    Folder(&'static str),
     Limit(&'static str),
 }
 
@@ -405,6 +429,7 @@ impl Key {
                     Field::Alias(name) => site.get("aliases")?.get_ref().get(name)?,
                     Field::RedirectFrom(name) => site.get("redirect_from")?.get_ref().get(name)?,
                     Field::Port => site.get("port")?,
+                    Field::Folder(key) => site.get(key)?,
                     Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
                 }
             }
@@ -424,6 +449,15 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.'))
+}
+
+/// Whether this names one folder, and not all files of the server.
+fn valid_folder(path: &Path) -> bool {
+    let mut parts = path.components();
+    parts.next() == Some(Component::RootDir)
+        && parts.clone().next().is_some()
+        && parts.all(|part| matches!(part, Component::Normal(_)))
+        && !path.as_os_str().as_encoded_bytes().contains(&0)
 }
 
 fn valid_host(name: &str) -> bool {
@@ -603,6 +637,57 @@ mod tests {
             assert!(error.message().ends_with("by site 1."), "{error}");
             assert_eq!(error.location().unwrap().line, line, "{error}");
         }
+    }
+
+    #[test]
+    fn a_folder_is_a_whole_path() {
+        let base = "[[sites]]\nhost = 'example.com'\nport = 1\n";
+        let config = Config::parse(base).unwrap();
+        assert_eq!(config.sites[0].public, None);
+        let text = toml::to_string(&config).unwrap();
+        assert!(!text.contains("public"), "{text}");
+
+        let both = "public = '/home/shop/current/public'\nstorage = '/home/shop/files'\n";
+        let config = Config::parse(&format!("{base}{both}")).unwrap();
+        let site = &config.sites[0];
+        assert_eq!(
+            site.public.as_deref(),
+            Some(Path::new("/home/shop/current/public"))
+        );
+        assert_eq!(site.storage.as_deref(), Some(Path::new("/home/shop/files")));
+        let text = toml::to_string(&config).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), config);
+
+        for path in [
+            "",
+            "public",
+            "./public",
+            "/",
+            "//",
+            "/a/../b",
+            "/..",
+            "/a\\u0000b",
+        ] {
+            let path = path.replace("\\\\", "\\");
+            for (key, other, column) in [("public", "", 10), ("storage", "public = '/a'\n", 11)] {
+                let input = format!("{base}{other}{key} = \"{path}\"");
+                let error = Config::parse(&input).unwrap_err();
+                let message = error.message();
+                assert!(message.starts_with("Site 1: "), "{input}: {error}");
+                assert!(message.contains(key), "{input}: {error}");
+                let line = if other.is_empty() { 4 } else { 5 };
+                assert_eq!(error.location(), Some(Location { line, column }), "{error}");
+            }
+        }
+        let error = Config::parse(&format!("{base}storage = '/a'")).unwrap_err();
+        assert!(error.message().contains("storage needs public"), "{error}");
+        assert_eq!(
+            error.location(),
+            Some(Location {
+                line: 4,
+                column: 11
+            })
+        );
     }
 
     #[test]

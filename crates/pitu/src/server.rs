@@ -8,6 +8,7 @@
 //! engine for HTTP/1.1.
 
 mod exchange;
+mod files;
 mod reported;
 mod secured;
 mod tunnel;
@@ -44,6 +45,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, tim
 use crate::config::{ApplicationClient, Limits, Site, VisitorEngine};
 use crate::cores::Cores;
 use crate::dates;
+use crate::disk::Disk;
 use crate::early::Early;
 use crate::failures::{Failures, Reason};
 use crate::forwarding::{Peer, is_websocket, strip_hop_by_hop};
@@ -57,6 +59,7 @@ use crate::streams::{self, Uploading};
 use crate::tls::Certificate;
 use crate::watch::{Alarm, ClientSocket, Moment, Observe, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
+use files::Sending;
 use reported::{Current, Reported};
 use tunnel::Tunnel;
 use visitor::Arriving;
@@ -68,6 +71,8 @@ const IDLE_CHECK: Duration = Duration::from_secs(5);
 /// How often Pitu looks whether a slow client has sent more of a request that was
 /// answered already.
 const CLIENT_CHECK: Duration = Duration::from_secs(1);
+/// So many threads wait for the disk at least. With more cores there is one for each.
+const DISK_THREADS: usize = 4;
 /// Pause while every accept fails, which usually means too many open files.
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 /// The most that Linux keeps for a client before it sends it. Without this it takes up to
@@ -106,6 +111,7 @@ pub struct Server {
     load: Arc<Load>,
     patience: Longest,
     log: Log,
+    disk: Arc<Disk>,
 }
 
 impl Server {
@@ -116,6 +122,7 @@ impl Server {
         Self {
             live,
             load,
+            disk: Arc::new(Disk::new(cores.max(DISK_THREADS))),
             patience: Longest::default(),
             log: Log(None),
         }
@@ -143,6 +150,12 @@ impl Server {
         Arc::clone(&self.load)
     }
 
+    /// The threads that wait for the disk, so that a test can keep them busy.
+    #[doc(hidden)]
+    pub fn disk(&self) -> Arc<Disk> {
+        Arc::clone(&self.disk)
+    }
+
     /// Serve until `shutdown` completes, then finish open requests.
     ///
     /// Returns the number of connections that were still busy after `drain`
@@ -164,6 +177,7 @@ impl Server {
             load,
             patience,
             log,
+            disk,
         } = self;
         let Listeners { http, https } = listeners;
         let plain = http.len();
@@ -184,6 +198,7 @@ impl Server {
                 load: Arc::clone(&load),
                 pools: Arc::clone(&pools),
                 room: Arc::clone(&room),
+                disk: Arc::clone(&disk),
                 https: Arc::clone(&https),
                 patience,
                 log: log.clone(),
@@ -393,6 +408,8 @@ struct Gateway {
     pools: Arc<[Pool<Route, Application>]>,
     /// For those that only their core can close.
     room: Arc<Room>,
+    /// The threads that look for files.
+    disk: Arc<Disk>,
     /// The ports for HTTPS.
     https: Arc<[u16]>,
     /// How long bytes wait for a visitor who takes too few of them.
@@ -566,6 +583,9 @@ impl Gateway {
             uploading,
         } = facts;
         let (mut parts, body) = request.into_parts();
+        // Before the headers are prepared, which takes away what says so.
+        let for_websocket = is_websocket(&parts);
+        let is_head = parts.method == Method::HEAD;
         async move {
             let revision = self.view.current();
             let server = revision.server();
@@ -579,7 +599,7 @@ impl Gateway {
 
             let own = server.application_client == ApplicationClient::PituHttp;
             // Without a body, because what follows belongs to the WebSocket.
-            let agreed = agreed.filter(|_| own && body.is_end_stream() && is_websocket(&parts));
+            let agreed = agreed.filter(|_| own && body.is_end_stream() && for_websocket);
             let mut response = if place.is_none() {
                 self.log.note(None, Reason::Full, server.connections());
                 refuse(StatusCode::SERVICE_UNAVAILABLE)
@@ -596,31 +616,28 @@ impl Gateway {
                 };
                 match proxy::decide(&revision, https, &mut parts, &peer) {
                     Ok(Action::Challenge(answer)) => {
-                        let mut response = status(StatusCode::OK);
                         let answer = Bytes::copy_from_slice(answer.as_bytes());
-                        *response.body_mut() = Answer::Text(Full::from(answer));
-                        response
+                        status(StatusCode::OK).map(|_| Answer::Text(Full::from(answer)))
                     }
                     Ok(Action::Redirect(location)) => {
                         let mut response = status(StatusCode::PERMANENT_REDIRECT);
                         response.headers_mut().insert(header::LOCATION, location);
                         response
                     }
-                    Ok(Action::Proxy(site)) => {
+                    Ok(Action::Proxy(site)) => 'answered: {
+                        let more = for_websocket || !is_empty(&body);
+                        let file = self.file(&revision, site, &parts, more, many).await;
+                        if let Some(response) = file {
+                            stream_idle = seconds(site.limits.stream_idle_seconds);
+                            is_refusal = false;
+                            break 'answered response;
+                        }
                         let request = Request::from_parts(parts, body);
                         let shared = Arc::new(Transfer::new(place.take()));
                         transfer = Some(Arc::clone(&shared));
                         let request = upload(request, site, &watch, shared, uploading);
                         let forwarded = if own {
-                            let mut settings = pitu_http::Settings {
-                                // hyper remembers header values for as long as a connection
-                                // over HTTP/2 is open, and each would keep a whole buffer.
-                                separate_values: many && !tells_room,
-                                ..Default::default()
-                            };
-                            if tells_room {
-                                settings.part_bytes = FIRST_PART;
-                            }
+                            let settings = settings(many, tells_room);
                             self.exchange(request, site, many, settings, agreed, &watch)
                                 .await
                         } else {
@@ -649,10 +666,7 @@ impl Gateway {
                     Err(refusal) => refuse(refusal.status()),
                 }
             };
-            if many {
-                // Only this request was refused, and not the connection.
-                response.headers_mut().remove(header::CONNECTION);
-            }
+            fit(&mut response, is_head, many);
             watch.answering(stream_idle);
             // An answer of Pitu itself has its place in the same way.
             let own = place.map(|place| Arc::new(Transfer::new(Some(place))));
@@ -815,11 +829,6 @@ impl Gateway {
         }
     }
 
-    /// Whether there are more connections to applications than the configuration allows now.
-    fn is_full(&self) -> bool {
-        self.load.upstreams.count() > amount(self.view.current().server().connections())
-    }
-
     /// Close an unused connection, so that there is room for another one. Returns whether
     /// there was one.
     async fn make_room(&self) -> bool {
@@ -867,6 +876,20 @@ impl Gateway {
             task: Some(task),
         })
     }
+}
+
+/// How our own client reads an answer for a visitor.
+fn settings(many: bool, tells_room: bool) -> pitu_http::Settings {
+    let mut settings = pitu_http::Settings {
+        // hyper remembers header values for as long as a connection over HTTP/2 is open, and
+        // each would keep a whole buffer.
+        separate_values: many && !tells_room,
+        ..Default::default()
+    };
+    if tells_room {
+        settings.part_bytes = FIRST_PART;
+    }
+    settings
 }
 
 fn seconds(number: u32) -> Duration {
@@ -937,6 +960,12 @@ fn upload(
         open,
         _uploading: uploading,
     })
+}
+
+/// Whether nothing can follow. Over HTTP/2, the end of a body can come later than its length,
+/// and only one of the two engines looks at that by itself.
+fn is_empty(body: &impl Body) -> bool {
+    body.is_end_stream() || body.size_hint().exact() == Some(0)
 }
 
 /// Connect to the application once.
@@ -1396,6 +1425,9 @@ enum Answer {
     Own(Own),
     /// The same, while the request is still on its way.
     Early(EarlyAnswer),
+    /// A file that is too large for one part. On the heap, or every answer would have room
+    /// for it.
+    File(Box<Sending>),
 }
 
 impl Body for Answer {
@@ -1411,6 +1443,7 @@ impl Body for Answer {
             Self::Incoming(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
             Self::Own(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
             Self::Early(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+            Self::File(body) => Pin::new(body).poll_frame(cx),
         }
     }
 
@@ -1420,6 +1453,7 @@ impl Body for Answer {
             Self::Incoming(body) => body.is_end_stream(),
             Self::Own(body) => body.is_end_stream(),
             Self::Early(body) => body.is_end_stream(),
+            Self::File(body) => body.is_end_stream(),
         }
     }
 
@@ -1429,6 +1463,7 @@ impl Body for Answer {
             Self::Incoming(body) => body.size_hint(),
             Self::Own(body) => body.size_hint(),
             Self::Early(body) => body.size_hint(),
+            Self::File(body) => body.size_hint(),
         }
     }
 }
@@ -1547,6 +1582,7 @@ impl Reply {
         let from = match &self.body {
             Answer::Own(body) => Some(body.origin()),
             Answer::Early(body) => Some(body.origin()),
+            Answer::File(body) => return body.note_cut_off(),
             Answer::Text(_) | Answer::Incoming(_) => {
                 let lease = self.lease.as_ref();
                 lease.map(|lease| (&*lease.gateway, &lease.route.owner))
@@ -1572,8 +1608,10 @@ impl Reply {
 
     /// The engine can send this many bytes now, so there is no use in more.
     fn tell_room(self: Pin<&mut Self>, bytes: usize) {
-        if let Answer::Own(body) = &mut self.get_mut().body {
-            body.limit_parts(bytes);
+        match &mut self.get_mut().body {
+            Answer::Own(body) => body.limit_parts(bytes),
+            Answer::File(body) => body.limit_parts(bytes),
+            Answer::Text(_) | Answer::Incoming(_) | Answer::Early(_) => {}
         }
     }
 }
@@ -1621,6 +1659,27 @@ fn status(code: StatusCode) -> Response<Answer> {
     let plain = HeaderValue::from_static("text/plain; charset=utf-8");
     response.headers_mut().insert(header::CONTENT_TYPE, plain);
     response
+}
+
+/// Make an answer fit its request: `HEAD` or not, and alone on its connection or one of `many`.
+fn fit(response: &mut Response<Answer>, is_head: bool, many: bool) {
+    if many {
+        // Only this request was refused, and not the connection.
+        response.headers_mut().remove(header::CONNECTION);
+    }
+    // hyper sends over HTTP/2 whatever it gets, also after HEAD.
+    let Answer::Text(text) = response.body_mut() else {
+        return;
+    };
+    if !is_head {
+        return;
+    }
+    let length = text.size_hint().exact().filter(|&length| length > 0);
+    *text = Full::default();
+    if let Some(length) = length {
+        let known = response.headers_mut().entry(header::CONTENT_LENGTH);
+        known.or_insert_with(|| length.into());
+    }
 }
 
 #[cfg(test)]
@@ -2253,6 +2312,7 @@ mod tests {
             load: Arc::new(Load::new(2)),
             pools: [Pool::default(), Pool::default()].into(),
             room: Arc::new(Room::new(2)),
+            disk: Arc::new(Disk::new(1)),
             https: [].into(),
             patience: Longest::default(),
             log: Log(None),

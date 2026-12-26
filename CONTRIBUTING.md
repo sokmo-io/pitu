@@ -39,7 +39,7 @@ mkdir -p fuzz/corpus/request
 cargo +nightly fuzz run request fuzz/corpus/request fuzz/seeds/request -- -max_total_time=60
 ```
 
-The other targets are `config`, `certificate`, `records` and `handshake`. The
+The other targets are `file`, `config`, `certificate`, `records` and `handshake`. The
 last two are TLS clients that seal whatever they want with the right keys. All
 of them use the checks in `crates/pitu/tests/invariants`. `answer`, `chunked` and
 `exchange` test `pitu-http`, with the checks in
