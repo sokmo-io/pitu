@@ -19,15 +19,15 @@ use crate::support::{
     status, write_config,
 };
 
-const BINARY: &str = env!("CARGO_BIN_EXE_pitu");
+pub const BINARY: &str = env!("CARGO_BIN_EXE_pitu");
 
-struct Pitu {
+pub struct Pitu {
     process: Child,
     messages: BufReader<ChildStderr>,
     config: PathBuf,
-    address: SocketAddr,
+    pub address: SocketAddr,
     /// What it said besides the results that the tests wait for.
-    notes: Vec<String>,
+    pub notes: Vec<String>,
 }
 
 impl Pitu {
@@ -59,7 +59,7 @@ impl Pitu {
     }
 
     /// Start the command and wait until it listens.
-    fn launch(command: &mut Command, config: PathBuf) -> Self {
+    pub fn launch(command: &mut Command, config: PathBuf) -> Self {
         let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
         let messages = BufReader::new(process.stderr.take().unwrap());
         let mut pitu = Self {
@@ -83,13 +83,13 @@ impl Pitu {
         pitu
     }
 
-    fn message(&mut self) -> String {
+    pub fn message(&mut self) -> String {
         let mut line = String::new();
         self.messages.read_line(&mut line).unwrap();
         line.trim_end().to_owned()
     }
 
-    fn signal(&self, name: &str) {
+    pub fn signal(&self, name: &str) {
         let id = self.process.id().to_string();
         let sent = Command::new("kill").args([name, &id]).status().unwrap();
         assert!(sent.success());
@@ -109,7 +109,7 @@ impl Pitu {
         }
     }
 
-    fn wait(mut self) -> ExitStatus {
+    pub fn wait(mut self) -> ExitStatus {
         self.process.wait().unwrap()
     }
 }

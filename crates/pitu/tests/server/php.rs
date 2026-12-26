@@ -21,10 +21,10 @@ use crate::support::{
 const LARGE: usize = 24 << 20;
 
 /// A site with a public folder that has an `index.php`.
-struct Place(PathBuf);
+pub struct Place(pub PathBuf);
 
 impl Place {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self::at(&file("php"))
     }
 
@@ -42,22 +42,22 @@ impl Place {
         place
     }
 
-    fn write(&self, name: &str, content: &str) {
+    pub fn write(&self, name: &str, content: &str) {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
 
-    fn config(&self, socket: &Path) -> String {
+    pub fn config(&self, socket: &Path) -> String {
         config(&self.0.join("public"), socket, "")
     }
 
-    fn serve(&self, fpm: &Fpm) -> Proxy {
+    pub fn serve(&self, fpm: &Fpm) -> Proxy {
         Proxy::serve(&self.config(&fpm.socket), PATIENCE)
     }
 }
 
-fn config(public: &Path, socket: &Path, limits: &str) -> String {
+pub fn config(public: &Path, socket: &Path, limits: &str) -> String {
     format!(
         "[[sites]]\nhost = 'example.com'\naliases = ['shop.example.com']\npublic = '{}'\n\
          php = {{ socket = '{}' }}\nlimits = {{ {limits} }}\n",
@@ -67,18 +67,18 @@ fn config(public: &Path, socket: &Path, limits: &str) -> String {
 }
 
 /// The same for a site that trusts a proxy at the address `front`.
-fn behind(front: &str, place: &Place, socket: &Path, limits: &str) -> String {
+pub fn behind(front: &str, place: &Place, socket: &Path, limits: &str) -> String {
     let trusts = "trusted_proxies = { from = ['front'], header = 'x-forwarded-for' }\nlimits =";
     let site = config(&place.0.join("public"), socket, limits).replace("limits =", trusts);
     format!("[networks]\nfront = ['{front}']\n{site}")
 }
 
-fn post(headers: &str, body: &str) -> String {
+pub fn post(headers: &str, body: &str) -> String {
     format!("POST /form HTTP/1.1\r\nHost: example.com\r\n{headers}\r\n{body}")
 }
 
 /// A page whose text is the whole body that came.
-fn echo(asked: &mut Asked) {
+pub fn echo(asked: &mut Asked) {
     let (body, is_whole) = asked.body();
     assert!(is_whole);
     asked.say("Content-Type: text/plain\r\n\r\n");
@@ -470,9 +470,9 @@ fn a_body_that_is_too_large_never_reaches_php() {
     let mut client = proxy.connect();
     client.send(post(&format!("Content-Length: {}\r\n", most + 1), ""));
     assert_eq!(client.response().unwrap().0, 413);
-    // One without a length is refused as soon as it has no room in memory, however long it
-    // gets, and whether its end is near or not.
-    for (length, ends) in [(65_537, true), (65_537, false), (most + 1, true), (most, false)] {
+    // One without a length is refused as soon as it is too large, whether its end is near or
+    // not.
+    for (length, ends) in [(most + 1, true), (most + 1, false)] {
         let mut client = proxy.connect();
         let body = "x".repeat(length);
         let end = if ends { "0\r\n\r\n" } else { "" };
@@ -482,7 +482,7 @@ fn a_body_that_is_too_large_never_reaches_php() {
         );
         // Pitu can answer and close before all of it is written.
         let _ = client.try_send(request);
-        assert_eq!(client.response().unwrap().0, 411, "{length} {ends}");
+        assert_eq!(client.response().unwrap().0, 413, "{length} {ends}");
     }
     proxy.assert_settles(0);
     assert_eq!(fpm.connections(), 0);
@@ -496,20 +496,14 @@ fn a_visitor_who_leaves_gives_the_process_back() {
     let started = Mutex::new(started);
     let fpm = Fpm::start(1, move |asked| {
         let address = asked.names["REQUEST_URI"].clone();
-        if address != "/upload" {
-            asked.body();
-        }
+        asked.body();
         if address != "/" {
             if address == "/answer" {
                 asked.say("\r\nhello");
             }
             started.lock().unwrap().send(()).unwrap();
-            if address == "/upload" {
-                assert!(!asked.body().1);
-            } else {
-                // A real script ends here as soon as it writes something.
-                asked.wait_for_close();
-            }
+            // A real script ends here as soon as it writes something.
+            asked.wait_for_close();
             return;
         }
         asked.say("\r\nfree");
@@ -527,14 +521,9 @@ fn a_visitor_who_leaves_gives_the_process_back() {
         assert!(start.elapsed() < Duration::from_secs(5), "{what}");
         proxy.assert_settles(0);
     };
-    for path in ["/head", "/answer", "/upload"] {
+    for path in ["/head", "/answer"] {
         let mut visitor = client.connect(&proxy, "example.com").unwrap();
-        if path == "/upload" {
-            let start = post("Content-Length: 300000\r\n", &"x".repeat(100_000));
-            visitor.send(start.replace("/form", path));
-        } else {
-            visitor.send(get(path));
-        }
+        visitor.send(get(path));
         starts.recv_timeout(PATIENCE).unwrap();
         drop(visitor);
         is_free(path);
@@ -577,98 +566,8 @@ fn a_body_arrives_with_its_length() {
         assert!(!names.contains_key("HTTP_TRANSFER_ENCODING"));
     }
     let long = "x".repeat(64 * 1024 + 1);
-    let mut other = proxy.connect();
-    // Pitu can answer and close before all of it is written.
-    let _ = other.try_send(post(chunked, &chunk(&long)));
-    assert_eq!(other.response().map(|answer| answer.0), Some(411));
-    assert_eq!(fpm.seen().len(), 6);
-    // The other connection still works.
+    assert_eq!(client.ask(post(chunked, &chunk(&long))), (200, long.clone()));
     assert_eq!(client.ask(post(&with(&long), &long)), (200, long));
-}
-
-/// An engine can know with the last part that nothing more comes.
-#[test]
-fn a_large_body_without_a_length_is_refused_over_http2_too() {
-    let place = Place::new();
-    let fpm = Fpm::start(1, echo);
-    let certificates = Certificates::new("lengths");
-    let client = certificates.issue("example.com", &["example.com", "shop.example.com"]);
-    let proxy = Proxy::secured(&place.config(&fpm.socket), certificates.path(), PATIENCE);
-    for (size, expected) in [(65_536, 200), (65_537, 411)] {
-        let mut http2 = Http2::open(&client, &proxy);
-        let stream = http2.start(&fields("POST", "/form"));
-        let body = vec![b'x'; size];
-        http2.upload(stream, &body[1..]);
-        http2.last_part(stream, &body[..1]);
-        assert_eq!(http2.answer(stream).status, Some(expected), "{size}");
-    }
-    assert_eq!(fpm.connections(), 1);
-}
-
-#[test]
-fn a_large_upload_reaches_php_while_it_is_sent() {
-    let place = Place::new();
-    let (received, parts) = channel();
-    let received = Mutex::new(received);
-    let fpm = Fpm::start(1, move |asked| {
-        let mut size = 0;
-        while let Some(part) = asked.part().unwrap() {
-            size += part.len();
-            received.lock().unwrap().send(size).unwrap();
-        }
-        asked.say(format!("\r\n{size}"));
-        asked.end();
-    });
-    let proxy = place.serve(&fpm);
-    let mut client = proxy.connect();
-    let part = "x".repeat(100_000);
-    client.send(post("Content-Length: 300000\r\n", &part));
-    for number in 1..=3 {
-        let start = Instant::now();
-        while parts.recv_timeout(PATIENCE).unwrap() < number * 100_000 {
-            assert!(start.elapsed() < PATIENCE);
-        }
-        if number < 3 {
-            client.send(&part);
-        }
-    }
-    assert_eq!(client.response(), Some((200, "300000".into())));
-    drop(client);
-    proxy.assert_settles(0);
-}
-
-#[test]
-fn an_upload_that_breaks_off_never_looks_complete_to_php() {
-    let place = Place::new();
-    let (ended, end) = channel();
-    let ended = Mutex::new(ended);
-    let fpm = Fpm::start(1, move |asked| {
-        let (body, is_whole) = asked.body();
-        let length = asked.names["CONTENT_LENGTH"].parse::<usize>().unwrap();
-        let told = (body.len() < length, is_whole);
-        ended.lock().unwrap().send(told).unwrap();
-        asked.say("\r\nsaved");
-        asked.end();
-    });
-    let proxy = place.serve(&fpm);
-    for (length, sent) in [(300_000, 100_000), (100_000, 99_999)] {
-        let mut client = proxy.connect();
-        let headers = format!("Content-Length: {length}\r\n");
-        client.send(post(&headers, &"x".repeat(sent)));
-        eventually("PHP hears of it", || proxy.load.upstreams.count() == 1);
-        drop(client);
-        // The guide tells the script to compare the two lengths.
-        assert_eq!(end.recv_timeout(PATIENCE), Ok((true, false)), "{length}");
-        proxy.assert_settles(0);
-    }
-    // A small one that breaks off never gets there.
-    let connections = fpm.connections();
-    let mut client = proxy.connect();
-    client.send(post("Content-Length: 10\r\n", "x"));
-    eventually("the request is there", || proxy.load.requests.count() == 1);
-    drop(client);
-    proxy.assert_settles(0);
-    assert_eq!(fpm.connections(), connections);
 }
 
 #[test]
@@ -709,7 +608,7 @@ fn visitors_who_are_slow_hold_no_process() {
     assert_eq!(proxy.load.for_php.count(), 0);
 }
 
-/// It is refused when the memory for all of them is in use. Only a large one may stream.
+/// It is refused when the memory for all of them is in use. Only a large one has the disk.
 #[test]
 fn a_small_form_never_reaches_php_in_half() {
     let place = Place::new();
@@ -734,7 +633,8 @@ fn a_small_form_never_reaches_php_in_half() {
     assert_eq!(proxy.connect().ask(chunked), (200, "abc".into()));
     let mut client = proxy.connect();
     client.send(post("Content-Length: 65537\r\n", &full[..1000]));
-    eventually("PHP hears of the large one", || fpm.connections() == 3);
+    eventually("the large one is on the disk", || proxy.uploads.used() == 1000);
+    assert_eq!(fpm.connections(), 2);
     client.send(&full[1000..]);
     client.send("x");
     assert_eq!(client.response(), Some((200, full + "x")));
