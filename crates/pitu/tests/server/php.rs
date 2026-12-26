@@ -256,7 +256,8 @@ fn drop_answers_of_php(is_named: bool) {
     let mut dropped = 0;
     while shared.is_answered_now() {
         let stream = shared.get(&of("192.0.2.2", "/open"));
-        while !shared.answers.contains_key(&stream) && shared.is_answered_now() {}
+        // Without a `PING` in each turn: a thousand of them end the connection too.
+        while !shared.answers.contains_key(&stream) && shared.frame().is_ok() {}
         let status = shared.answers.get(&stream).and_then(|answer| answer.status);
         if status != Some(200) {
             // The last request of a stranger is refused without a status, or lost.
@@ -822,9 +823,11 @@ fn an_answer_that_came_with_its_head_counts_while_it_waits() {
     let open = http2.get(&fields("GET", "/open"));
     let count = || proxy.load.passing.count();
     let ahead = || proxy.load.for_php.count();
-    eventually("all of them wait", || (6 * SIZE - 60_000..=6 * SIZE).contains(&(count() + ahead())));
-    // They take no room from a form, but nothing more is read ahead because of them. A socket of macOS holds
-    // only 8 KiB, so little can come with a head there, and the rest is read ahead.
+    let all = 6 * SIZE - 60_000..=6 * SIZE;
+    eventually("all of them wait", || all.contains(&(count() + ahead())));
+    // They take no room from a form, but nothing more is read ahead because of them. A socket
+    // of macOS holds only 8 KiB, so little can come with a head there, and the rest is read
+    // ahead.
     if cfg!(target_os = "linux") {
         assert!(ahead() <= 10_000);
     }
