@@ -79,7 +79,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
-- When many visitors come at once, up to 4,096 of them can wait until Pitu takes their connection, or as many as the system allows. Before, there was room for 128, and the others tried again after a second.
+- When many visitors come at once, up to 4,096 of them can wait until Pitu takes their connection, or as many as the system allows. Before, there was room for 128, and in a measurement the others waited a second or longer.
 - An answer of Pitu itself to `HEAD`, such as a 502, has no body over HTTP/2 any more. hyper sent the text of the error there.
 - Headers in which a client names its own address, scheme or port no longer reach the application when they are written with a dot or another sign in place of the hyphen. `Remote-Addr`, `Https` and `Server-Port` are removed as well.
 - Pitu starts no more requests of an HTTP/2 connection that used up its budget of 200 dropped requests. Before, with hyper, it still passed on what arrived in the last 5 seconds. Now such a request is refused in a way that tells the browser that it can safely send it again. Each complete answer of an application gives one back, also while its upload still goes on, and an answer of Pitu itself, such as 421, does not.

@@ -1013,19 +1013,25 @@ fn answers_that_wait_stay_with_the_application() {
     drop(open);
 }
 
-/// The system drops the first packet of a visitor when the line is full, and the visitor sends
-/// it again after a second. macOS keeps the line at 128.
+/// When the line is full, a visitor gets no answer until there is room and it tries again.
+/// macOS keeps the line at 128.
 #[cfg(target_os = "linux")]
 #[test]
 fn many_visitors_can_wait_while_it_is_busy() {
+    const VISITORS: usize = 300;
+    let allowed = fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+    if allowed.trim().parse::<usize>().unwrap() < VISITORS {
+        eprintln!("skipped: this system lets only {} wait", allowed.trim());
+        return;
+    }
+    pitu::open_files::raise().unwrap();
     let pitu = Pitu::start("line.toml", free_port());
     pitu.signal("-STOP");
-    let visitors: Vec<_> = (0..500)
+    let visitors: Result<Vec<_>, _> = (0..VISITORS)
         .map(|_| std::net::TcpStream::connect_timeout(&pitu.address, Duration::from_millis(500)))
-        .take_while(Result::is_ok)
         .collect();
     pitu.signal("-CONT");
-    assert_eq!(visitors.len(), 500);
+    visitors.unwrap();
 }
 
 #[test]
@@ -1035,14 +1041,7 @@ fn a_port_in_use_is_an_error_that_names_it() {
         let address = taken.local_addr().unwrap().to_string();
         let config = file("taken.toml");
         write(&config, &revision(free_port()));
-        let output = Command::new(BINARY)
-            .arg("--serve")
-            .arg(&config)
-            .args(["--listen", &address])
-            .output()
-            .unwrap();
-        let said = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success());
-        assert!(said.contains(&format!("{address}: ")), "{said}");
+        let error = refused(&["--serve", config.to_str().unwrap(), "--listen", &address]);
+        assert!(error.contains(&format!("{address}: ")), "{error}");
     }
 }

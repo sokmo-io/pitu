@@ -280,7 +280,7 @@ fn run<T>(work: impl Future<Output = T>) -> io::Result<T> {
 
 /// The new connections that can wait until Pitu takes them. The system lowers this to its own
 /// limit, `net.core.somaxconn`, which is 4,096 on Linux. When no more can wait, a visitor
-/// tries again after a second. `TcpListener::bind` has room for only 128.
+/// waits longer or gets no connection. `TcpListener::bind` has room for only 128.
 const WAITING: u32 = 4096;
 
 /// Only inside a runtime, like every socket of tokio.
