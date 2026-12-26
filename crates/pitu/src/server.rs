@@ -2093,7 +2093,7 @@ mod tests {
     }
 
     /// One core of two, with a site at the port of `app`.
-    fn gateway(server: &str, app: &TcpListener) -> (Gateway, Site, Route) {
+    pub(super) fn gateway(server: &str, app: &TcpListener) -> (Gateway, Site, Route) {
         let port = app.local_addr().unwrap().port();
         let text = format!("[server]\n{server}\n[[sites]]\nhost = 'shop'\nport = {port}\n");
         let config = crate::config::Config::parse(&text).unwrap();

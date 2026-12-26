@@ -259,8 +259,12 @@ impl Gateway {
                     let close = || {
                         close_unused();
                     };
-                    self.room.answer(self.core, has_one, close).await;
-                    continue;
+                    if self.room.answer(self.core, has_one, close).await {
+                        continue;
+                    }
+                    // Nothing on this core ran since then, so nothing was kept. The next one
+                    // starts another task.
+                    return;
                 }
             }
             let revision = self.view.current();
@@ -503,8 +507,13 @@ pub(super) async fn finish<S, B>(
 
 #[cfg(test)]
 mod tests {
+    use std::pin::pin;
     use std::sync::Mutex;
+    use std::task::Waker;
 
+    use tokio::net::TcpListener;
+
+    use super::super::tests::gateway;
     use super::*;
 
     #[tokio::test]
@@ -527,5 +536,37 @@ mod tests {
         drop(tidying);
         assert!(!room.ask(0).await);
         assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn a_core_without_unused_connections_is_asked_once() {
+        // The last one is closed for the other core, or a request takes it.
+        for is_taken in [false, true] {
+            let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (gateway, site, _) = gateway("", &app);
+            let gateway = Arc::new(gateway);
+            let mut connections = Vec::new();
+            for _ in 0..2 {
+                connections.push(gateway.dial(&site).await.ok().unwrap());
+            }
+            tokio::time::pause();
+            // It is asked again when it has another one.
+            for connection in connections {
+                let start = Instant::now();
+                gateway.keep(Owner::new(&site), connection);
+                let used = is_taken.then(|| {
+                    let taken = with_unused(|unused| unused.take(&Owner::new(&site)));
+                    taken.flatten().unwrap()
+                });
+                assert_eq!(gateway.room.ask(1).await, !is_taken);
+                // It is busy now, so nothing else runs before the next request is told.
+                let mut next = pin!(gateway.room.ask(1));
+                let told = next.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                assert_eq!(told, Poll::Ready(false), "{is_taken}");
+                assert_eq!(start.elapsed(), Duration::ZERO);
+                drop(used);
+            }
+            tokio::time::resume();
+        }
     }
 }

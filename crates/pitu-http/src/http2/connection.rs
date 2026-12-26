@@ -630,9 +630,11 @@ where
         }
         let late = self.streams.iter();
         let late = late.filter(|stream| is_late(self.limits.of_stream(stream)));
-        let late: Vec<u32> = late.map(|stream| stream.id).collect();
-        for id in late {
-            if let Err(error) = self.give_up(id, Code::Cancel, 1, now) {
+        // An application that is quiet costs the visitor nothing.
+        let late = late.map(|stream| (stream.id, u32::from(waits_for_visitor(stream))));
+        let late: Vec<(u32, u32)> = late.collect();
+        for (id, price) in late {
+            if let Err(error) = self.give_up(id, Code::Cancel, price, now) {
                 return self.fail(error, now);
             }
         }
@@ -643,7 +645,7 @@ where
         }
     }
 
-    /// Reset an open stream because of its visitor, at this price.
+    /// Reset an open stream. The price is 0 if its visitor is not the reason.
     fn give_up(&mut self, id: u32, code: Code, price: u32, now: Instant) -> Result<(), Error> {
         write::reset(&mut self.output.control, id, code);
         if let Some(index) = self.streams.find(id) {
@@ -739,6 +741,13 @@ where
     pub fn open(&self) -> usize {
         self.streams.len()
     }
+}
+
+/// Whether the visitor can make the stream go on: it takes no more of the answer, or sends
+/// nothing of an upload that somebody wants. Else only the application can.
+fn waits_for_visitor<F, B>(stream: &Stream<Work<F, B>>) -> bool {
+    let work = &stream.work;
+    matches!(work.answer, Answer::Head(_)) || work.has_more() || stream.pace.is_waiting()
 }
 
 /// The waker for a slot. It stays when the next stream gets the slot, which only means
