@@ -1,8 +1,8 @@
 //! The connection of a visitor over HTTP/2.
 //!
 //! One task runs it with all of its requests. [`Connection::poll`] takes turns: read
-//! once, start and continue requests, and write what they have. `incoming` has the
-//! frames that arrive, and `outgoing` those that leave.
+//! what arrived, start and continue requests, and write what they have. `incoming` has
+//! the frames that arrive, and `outgoing` those that leave.
 
 mod incoming;
 mod outgoing;
@@ -33,9 +33,12 @@ use crate::room;
 use crate::visitor::{Goodbye, Upload};
 use incoming::Block;
 
-/// The most bytes that one poll reads, and that it writes. Then other connections of
-/// the core go first.
+/// After this many bytes that one poll read, or wrote, other connections of the core go
+/// first. The last read has room for two [`RECORD`]s, so a poll reads less than 96 KiB.
 const TURN: usize = 64 * 1024;
+/// The most bytes in one TLS record. One read can complete two of them, because the start
+/// of the first can be there already. To cut one would cost another read for its rest.
+const RECORD: usize = 16 * 1024;
 /// The most rounds of one poll. tokio lets a task do only so much, and tells every
 /// socket after that to come again at once.
 const ROUNDS: usize = 16;
@@ -327,7 +330,7 @@ where
         self.end_what_is_late(now);
         let (mut read, mut written) = (0, 0);
         let (mut can_read, mut can_write) = (true, true);
-        for _ in 0..ROUNDS {
+        for round in 1..=ROUNDS {
             if matches!(self.stage, Stage::Ending { .. }) {
                 // Calls for requests that are gone would wake the task forever.
                 let _ = self.news.take();
@@ -335,12 +338,19 @@ where
             }
             let mut is_moving = false;
             if can_read && read < TURN && self.output.control.len() < MOST_CONTROL {
-                match self.poll_read(cx, now) {
+                match self.poll_read(cx, now, (TURN - read).max(2 * RECORD)) {
                     Poll::Ready(Ok(0)) => return Poll::Ready(self.left()),
                     Poll::Ready(Err(error)) => return Poll::Ready(self.broken(error)),
                     Poll::Ready(Ok(bytes)) => {
                         read += bytes;
                         is_moving = true;
+                        // TLS gives one record at a time, and the next one can be there
+                        // too. Work and writes for each of them would cost more than the
+                        // bytes. Nothing waits for a visitor here: a read that finds
+                        // nothing ends this, and so does the last round.
+                        if round < ROUNDS {
+                            continue;
+                        }
                     }
                     Poll::Pending => can_read = false,
                 }

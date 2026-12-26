@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::error::Error as StdError;
 use std::io::{self, ErrorKind, IoSlice, Write};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 
 use bytes::{Buf, Bytes};
@@ -18,11 +20,18 @@ use crate::Error;
 /// Parts of a body leave together, up to this many and until they have this many
 /// bytes. Each write is a system call and can wake the application, and an upload
 /// arrives in parts of 16 KiB. Without a length, together they are one chunk.
+///
+/// The last part goes along as a whole, so there can be almost one part more. Its bytes
+/// are in memory already. To hold back some of them would free nothing, and cost a write.
 const PARTS: usize = 8;
 const TOGETHER: usize = 64 * 1024;
 /// With this many bytes there is no other look for more. Over HTTP/1.1 each look takes
 /// a part from the client that would not be in memory otherwise.
 const ENOUGH: usize = 32 * 1024;
+/// Both limits while at most [`FEW`] uploads run on the core. Each write costs more than
+/// the bytes in it, but 1,000 uploads would hold 100 MiB with this.
+const MUCH: usize = 128 * 1024;
+const FEW: usize = 16;
 const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
 const CHUNK_END: &[u8] = b"\r\n";
 const CHUNK_END_AND_LAST: &[u8] = b"\r\n0\r\n\r\n";
@@ -33,6 +42,34 @@ enum Leaving {
     Now,
     /// After one more look at the body, when other tasks had a turn.
     NextTurn,
+}
+
+thread_local! {
+    /// How many uploads of this core still run.
+    static RUNNING: Arc<AtomicUsize> = Arc::default();
+}
+
+/// Counts an upload as long as it runs. An exchange can end on another thread, so this
+/// knows where it began.
+#[derive(Debug)]
+struct Running(Arc<AtomicUsize>);
+
+impl Running {
+    fn new() -> Option<Self> {
+        let running = RUNNING.try_with(Arc::clone).ok()?;
+        running.fetch_add(1, Ordering::Relaxed);
+        Some(Self(running))
+    }
+
+    fn is_one_of_few(&self) -> bool {
+        self.0.load(Ordering::Relaxed) <= FEW
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Parts of a body that nobody sent, because the connection was of no use. They
@@ -55,6 +92,8 @@ pub(crate) struct Outgoing<B> {
     /// Bytes that the body still has to deliver. `None` stands for chunks.
     left: Option<u64>,
     leaving: Leaving,
+    /// `None` for a request without a body, and after the end of it.
+    running: Option<Running>,
     /// Why the body ends too early. The parts before that leave first.
     broken: Option<Error>,
     /// The last chunk is written or among the bytes that go out next.
@@ -110,14 +149,22 @@ impl<B> Outgoing<B> {
             let _ = write!(framing, "content-length: {length}\r\n");
         }
         framing.extend_from_slice(b"\r\n");
+        let left = left.map(|left| left.saturating_sub(ready));
+        // What a request brings from an earlier try still has to leave.
+        let running = if left == Some(0) && ready == 0 {
+            None
+        } else {
+            Running::new()
+        };
         Ok(Self {
             framing,
             written: 0,
             parts: taken,
             tail: b"",
             body: Some(body),
-            left: left.map(|left| left.saturating_sub(ready)),
+            left,
             leaving: Leaving::Now,
+            running,
             broken: None,
             ended: false,
             unflushed: false,
@@ -146,6 +193,11 @@ impl<B> Outgoing<B> {
         self.sent
     }
 
+    /// The exchange failed. What is here stays, because the request may be sent again.
+    pub fn give_up(&mut self) {
+        self.running = None;
+    }
+
     /// Send nothing more.
     pub fn stop(&mut self) {
         self.framing = Vec::new();
@@ -153,6 +205,7 @@ impl<B> Outgoing<B> {
         self.parts = VecDeque::new();
         self.tail = b"";
         self.body = None;
+        self.running = None;
         self.unflushed = false;
         self.stopped = true;
     }
@@ -224,6 +277,7 @@ impl<B> Outgoing<B> {
             self.parts = VecDeque::new();
             // What the body has beyond its length must not reach the application.
             self.body = None;
+            self.running = None;
         }
     }
 }
@@ -267,7 +321,13 @@ where
     fn poll_gather(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
         let mut size: usize = self.parts.iter().map(Bytes::len).sum();
         let mut news = false;
-        while !self.is_complete() && size < TOGETHER && self.parts.len() < PARTS {
+        let is_one_of_few = self.running.as_ref().is_some_and(Running::is_one_of_few);
+        let (enough, most) = if is_one_of_few {
+            (MUCH, MUCH)
+        } else {
+            (ENOUGH, TOGETHER)
+        };
+        while !self.is_complete() && size < most && self.parts.len() < PARTS {
             match self.poll_part(cx) {
                 Poll::Ready(Ok(Some(part))) if part.is_empty() => break,
                 Poll::Ready(Ok(Some(part))) => {
@@ -286,7 +346,7 @@ where
                 }
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                 // The head does not wait, so that the application can start.
-                Poll::Pending if news && size < ENOUGH && self.written == self.framing.len() => {
+                Poll::Pending if news && size < enough && self.written == self.framing.len() => {
                     self.leaving = Leaving::NextTurn;
                     cx.waker().wake_by_ref();
                     return Poll::Pending;

@@ -59,13 +59,13 @@ Three ideas are common to the fast ones, and this design follows them: buffers b
 
 **One turn** of the task:
 
-1. Read once, at most 64 KiB, into the buffer of the core. If the start of a frame is left over, the connection keeps that part, at most 9 + 16,384 bytes.
-2. Handle every frame, and start the requests.
+1. Read into the buffer of the core and handle every frame, until nothing more is there or 64 KiB were read. TLS gives one record of up to 16 KiB at a time, and one read can complete two, because the start of the first can be there already. The last read has room for both, so a turn reads less than 96 KiB. If the start of a frame is left over, the connection keeps that part, at most 9 + 16,384 bytes.
+2. Start the requests.
 3. Poll the requests that have news, and put what they give into the batch in the [order of their priority](#priorities).
 4. Encrypt the batch and give it to the socket in one system call.
 5. If more is to do, start again, or let other connections go first.
 
-No turn reads more than 64 KiB, or starts another batch after it wrote as much, so a fast visitor cannot keep the others on its core waiting.
+No turn reads after 64 KiB, and it reads less than 96 KiB with the last read. None starts another batch after it wrote 64 KiB, so a fast visitor cannot keep the others on its core waiting.
 
 **A quiet connection** has a socket, its TLS keys, a small task and the tables of headers as far as they were used. Everything else belongs to the core. HTTP/1.1 connections rest in the same way today.
 
@@ -181,7 +181,7 @@ What else a visitor can make expensive, from RFC 9113, section 10.5, and RFC 754
 
 **Why 300 headers.** A browser may send each cookie as a header of its own. 100 headers and 200 parts of a cookie leave room for more cookies than a site should have.
 
-**The limits of [today](../architecture.md#limits-over-http2) stay.** One of them has nothing left to do: 20 requests that were dropped before Pitu saw them. Here a request starts in the turn in which it arrives.
+**The limits of [today](../architecture.md#limits-over-http2) stay.** One of them has nothing left to do: 20 requests that were dropped before Pitu saw them. Here a request starts in the turn in which it arrives. One that is dropped before the end of the same reads never starts, and costs 1 of the 200 as every other one.
 
 **Two numbers for each server**: connections that a limit closed, and which limit it was.
 

@@ -1,0 +1,4 @@
+h2:1up100:8:8      pitu-w2ab:pitu-http      3427/s  289.4 us  p50 17.41 p99 33.79 ms     9.7 MiB  busy 100%, load 89%  failed 0  runs 24
+h2:1up100:8:8      pitu-w6ab:pitu-http      3360/s  295.5 us  p50 17.92 p99 35.33 ms     9.7 MiB  busy 99%, load 88%  failed 0  runs 24  rps 99.0% (91.0–108.0)  core_us 100.8% (93.8–109.5)  p50 97.3% (93.0–107.8)  p99 104.4% (94.7–111.7)  mem 100.0% (99.0–101.0)
+h2:1up100:8:8      8 disturbed runs do not count
+DONE

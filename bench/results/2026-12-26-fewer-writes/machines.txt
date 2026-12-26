@@ -1,0 +1,37 @@
+# one machine, servers and load
+A shared cloud server with 2 processors and 4 GB, Ubuntu 24.04, kernel 6.8, nginx 1.30.9 from nginx.org. Other
+services of the machine stood idle beside.
+# the programs, built on a Mac with cargo zigbuild for glibc 2.39, because the server has no Rust
+pitu-w1base  before: main with the change for issue 161
+             sha256 282718215d0c
+pitu-w2a     only A, final form, before the review
+             sha256 8f7e0c76f37e88dc1b33090b7f66784cf95e909e5e3eff28e3960912b277af9d
+pitu-w1b     only B
+             sha256 2e6d1e0207cb0b77a5fc3ea8bb101597eebb934c1ccf1c14d4d6dd59623e9711
+pitu-w2ab    both, final form, before the review
+             sha256 1932c60aeaddc26a9f4de0757c203eb6c8408b083afa1442af16dd5051a6946a
+pitu-w6ab    both, after the review: the program that goes in
+             sha256 0fa54418ef896c2daaf83854e83111e4e793cd3f779e22d35d4ca3a1ccfa8355
+pitu-w1a     the first form of A, not kept
+             sha256 007e426a0ab4be35b3c505a0c5b30ad9e840d7d207537e38f0ea9aa8401620a9
+pitu-w1ab    the first form of A, and B
+             sha256 57425688a037e5109f6c8504a3c7e0538f1c6248cd74ad5107a8e26ab15af4f0
+:pitu-http   the same file with visitor_engine = "pitu-http"
+The ports, the names of the services and the folder for state were others than in the scripts, so that nothing else on
+the machine was touched.
+# files
+plan.md      what was to be measured. Each part was written before its run
+full.sh      the first run. Its uploads.jsonl and uploads.txt are first.jsonl and first.txt here
+second.sh    the deciding run
+hyper, own   uploads at full load with the final form, 16 rounds
+first        uploads at full load with the first form of A, 16 rounds. Its memory cannot be compared, see plan.md
+answers      answers of 1 KB and 100 KB with the first form of A, 8 rounds
+check, check-2   every byte of answers and uploads with a reload each second, for the first and the final form. The
+             second one ran after the deciding run. Its first try did not start, because a server of a run that was
+             stopped still had the port
+control      the program after the review against the one of the deciding run, 24 rounds. A third server took part, a
+             variant that does not go in. Its lines are left out, and control.sh does not name it. 5 of the 8 disturbed
+             runs were its own
+small.txt    the small writes to the visitor, counted by small.py with perf. Its speeds are not a result
+judge.py     each change by the rule of the plan. judge.txt is what it prints
+Lines with "disturbed": true do not count. Other machines took more than 1.5% of processor 0 or 3% of processor 1.
