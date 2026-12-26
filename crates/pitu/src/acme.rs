@@ -20,6 +20,7 @@ mod store;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
+use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -231,6 +232,10 @@ struct Busy {
 /// Looks at all sites again and again.
 struct Rounds {
     shared: Arc<Shared>,
+    /// The `storage` folder that the states are from.
+    folder: PathBuf,
+    /// Those before it. They can have an earlier certificate that a site still needs.
+    before: Vec<PathBuf>,
     states: HashMap<String, State>,
     jobs: JoinSet<Outcome>,
     busy: HashMap<Id, Busy>,
@@ -244,6 +249,8 @@ impl Rounds {
     fn new(shared: Arc<Shared>) -> Self {
         Self {
             shared,
+            folder: PathBuf::new(),
+            before: Vec::new(),
             states: HashMap::new(),
             jobs: JoinSet::new(),
             busy: HashMap::new(),
@@ -293,9 +300,20 @@ impl Rounds {
     }
 
     fn finished(&mut self, done: Result<(Id, Outcome), JoinError>) {
+        let id = match &done {
+            Ok((id, _)) => *id,
+            Err(error) => error.id(),
+        };
+        let Some(Busy { id, acme, .. }) = self.busy.remove(&id) else {
+            return;
+        };
+        // The end of a job and a reload can come together. The other folder has a history of
+        // its own, and this one is in the folder of the job.
+        if acme.storage != self.folder {
+            return;
+        }
         match done {
-            Ok((id, outcome)) => {
-                self.busy.remove(&id);
+            Ok((_, outcome)) => {
                 match outcome.state {
                     Some(state) => drop(self.states.insert(outcome.id, state)),
                     // If the site comes back, its state is read again.
@@ -303,9 +321,6 @@ impl Rounds {
                 }
             }
             Err(error) => {
-                let Some(Busy { id, .. }) = self.busy.remove(&error.id()) else {
-                    return;
-                };
                 if error.is_cancelled() {
                     self.states.remove(&id);
                     return;
@@ -326,6 +341,16 @@ impl Rounds {
             self.states.clear();
             return Ok(HOUR);
         };
+        if self.folder != acme.storage {
+            // Like after a restart: only what this folder says is true for its certificates.
+            // This comes first, because the folder can change while no other can be opened.
+            self.states.clear();
+            let old = mem::replace(&mut self.folder, acme.storage.clone());
+            self.before.push(old);
+            let new = &self.folder;
+            self.before
+                .retain(|old| old != new && *old != PathBuf::new());
+        }
         let store = Store::open(&acme.storage)?;
         let now = self.shared.clock.now();
         // The clock can go back, and then this time would last too long.
@@ -341,15 +366,18 @@ impl Rounds {
                 continue;
             }
             let state = self.states.entry(id.clone());
-            let state = state.or_insert_with(|| store.state(&id));
+            let used = revision.certificates().of_site(&id);
+            let state = state.or_insert_with(|| store.state(&id, used.map(|used| &**used.key())));
             let current = Current::of(&revision, &id, &wanted);
-            let busy = self.busy.values().any(|other| other.id == id);
-            if !busy {
-                if state.correct(now) {
-                    // Else a restart would begin the pause again. That is all that a failure does.
-                    let _ = store.save_state(&id, state);
-                }
-                state.find_finished(&id, revision.certificates(), share());
+            let job = self.busy.values().find(|job| job.id == id);
+            // One for another folder can still be there, and it saves nothing in this one.
+            let saves_here = job.is_some_and(|job| job.acme.storage == acme.storage);
+            if state.correct(now) && !saves_here {
+                // Else a restart would begin the pause again. That is all that a failure does.
+                let _ = store.save_state(&id, state);
+            }
+            if job.is_none() {
+                state.find_finished(&store, &id, revision.certificates(), share());
                 state.want(&wanted);
                 state.plan(current.as_ref(), share());
                 let at = state.next_step(current.as_ref(), acme, now);
@@ -376,6 +404,7 @@ impl Rounds {
                     shared: Arc::clone(&self.shared),
                     http: http.clone(),
                     store: store.clone(),
+                    before: self.before.clone(),
                     acme: acme.clone(),
                     state: self.states.get(&id).cloned().unwrap_or_default(),
                     id: id.clone(),
@@ -430,6 +459,65 @@ impl Rounds {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    /// The end of a job and a reload to another folder can come together.
+    #[test]
+    fn a_job_changes_nothing_for_another_folder() {
+        let config = Config::parse("[[sites]]\nhost = 'shop.example.com'\nport = 1\n").unwrap();
+        let shared = Shared {
+            live: Arc::new(Live::new(config).unwrap()),
+            clock: Arc::default(),
+            report: Box::new(|_| {}),
+            registering: tokio::sync::Mutex::default(),
+            hold_until: AtomicU64::new(0),
+        };
+        let mut rounds = Rounds::new(Arc::new(shared));
+        rounds.folder = "/new".into();
+        let state = |issued_at| State {
+            issued_at,
+            ..State::default()
+        };
+        let runtime = runtime::Builder::new_current_thread().build().unwrap();
+        for (storage, ending, expected) in [
+            ("/old", "finished", Some(1)),
+            ("/old", "stopped", Some(1)),
+            ("/old", "cancelled", Some(1)),
+            ("/old", "panicked", Some(1)),
+            ("/new", "finished", Some(2)),
+            ("/new", "stopped", None),
+            ("/new", "cancelled", None),
+        ] {
+            rounds.states.insert("shop".into(), state(1));
+            let done = runtime.block_on(async {
+                let stop = rounds.jobs.spawn(async move {
+                    assert_ne!(ending, "panicked", "a mistake for this test");
+                    Outcome {
+                        id: "shop".into(),
+                        state: (ending == "finished").then(|| state(2)),
+                    }
+                });
+                if ending == "cancelled" {
+                    stop.abort();
+                }
+                let acme = Acme {
+                    storage: storage.into(),
+                    ..Acme::default()
+                };
+                let id = "shop".to_owned();
+                rounds.busy.insert(stop.id(), Busy { id, acme, stop });
+                rounds.jobs.join_next_with_id().await.unwrap()
+            });
+            rounds.finished(done);
+            let left = rounds.states.get("shop");
+            let is_as_expected = left.map(|state| (state.issued_at, state.failures));
+            assert_eq!(
+                is_as_expected,
+                expected.map(|at| (at, 0)),
+                "{storage} {ending}"
+            );
+            assert!(rounds.busy.is_empty(), "{storage} {ending}");
+        }
+    }
 
     #[test]
     fn only_names_that_an_issuer_can_check_are_wanted() {

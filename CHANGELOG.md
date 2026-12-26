@@ -119,6 +119,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - After a reload that gives a name to another site, an HTTPS connection from before gets 421 for that name, also when the name redirects. A browser then opens a new connection and gets the certificate of the new site. Before, the open connection reached the new site with the certificate of the old one. Every other request on it goes on as before.
 - A connection to an application belongs to one site. When a reload gives the port of one site to another, the new owner never uses a connection from before, and a request that still waits for the port gets 502. A reload that keeps the `id` and the `port` of a site keeps its connections.
 - The connection to an application closes after an answer to `HEAD`, unless that says `Content-Length: 0`. With `application_client = "hyper"` it also closes after a 204 or 304 that announces a body, as it did before with `pitu-http`. A body that an application sends there by mistake never becomes the next answer.
+- A reload to another `storage` folder uses the history of that folder. Until now Pitu kept the history of the earlier one, so an empty folder got no certificate before the next renewal, and a folder with a certificate got the wrong time for it. A certificate in the new folder that cannot be used is replaced too, and one that a refused name still needs moves along.
 
 ### Docs
 

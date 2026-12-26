@@ -397,11 +397,22 @@ fn useful(missing: &[String], candidates: &[Arc<CertifiedKey>], now: u64) -> Vec
     useful
 }
 
+/// Whether this file has the certificate and its key, so a restart can use it as well.
+pub(crate) fn is_saved(path: &Path, used: &CertifiedKey) -> bool {
+    let text = read_saved(path, MOST_BYTES).ok().flatten();
+    let saved = text.and_then(|text| pair(&text, &default_provider()).ok());
+    saved.is_some_and(|saved| saved.cert == used.cert)
+}
+
 /// What to save of the certificates that a site had, when it gets a new one.
 #[derive(Debug)]
 pub(crate) struct Kept {
     /// The names that the new one lacks.
     pub missing: Vec<String>,
+    /// Those of them for which there is nothing to save.
+    pub unsaved: Vec<String>,
+    /// Those of them that a valid certificate in memory serves.
+    pub lost: Vec<String>,
     /// Until the new one has its place. It is enough for the names before and after that.
     pub before: Vec<u8>,
     /// From then on.
@@ -409,11 +420,13 @@ pub(crate) struct Kept {
 }
 
 /// Choose from the text of the `current` certificate and those of the `earlier` ones.
-/// Whatever cannot be read is no help.
+/// Whatever cannot be read is no help. The certificates in use only show what is lost,
+/// because nobody can read their keys from memory.
 pub(crate) fn worth_keeping(
     current: &[u8],
     earlier: &[u8],
     new: &[u8],
+    used: &[Arc<CertifiedKey>],
     site: &Site,
     now: u64,
 ) -> Kept {
@@ -430,19 +443,31 @@ pub(crate) fn worth_keeping(
     let (texts, keys): (Vec<_>, Vec<_>) = read.unzip();
     let needed = |missing: &[String]| {
         let useful = useful(missing, &keys, now).into_iter();
-        useful.map(|(index, _)| texts[index]).collect::<Vec<_>>()
+        useful.map(|(index, _)| index).collect::<Vec<_>>()
     };
+    let serves =
+        |key: &CertifiedKey, name: &str| out_of_date(key, now, 0).is_none() && covers(key)(name);
     let lacks = missing(new);
     let after = needed(&lacks);
+    let is_unsaved = |name: &&String| !after.iter().any(|&index| serves(&keys[index], name));
+    let unsaved: Vec<_> = lacks.iter().filter(is_unsaved).cloned().collect();
+    let is_used = |name: &&String| used.iter().any(|key| serves(key, name));
+    let lost = unsaved.iter().filter(is_used).cloned().collect();
     let mut before = after.clone();
     let others = needed(&missing(current)).into_iter();
-    before.extend(others.filter(|text| !after.contains(text)));
+    before.extend(others.filter(|index| !after.contains(index)));
     // The current one can be needed from then on, and all others until then.
     before.truncate(MOST_EARLIER + 1);
+    let concat = |chosen: &[usize]| {
+        let chosen = chosen.iter().map(|&index| texts[index]);
+        chosen.collect::<Vec<_>>().concat()
+    };
     Kept {
         missing: lacks,
-        before: before.concat(),
-        after: after.concat(),
+        unsaved,
+        lost,
+        before: concat(&before),
+        after: concat(&after),
     }
 }
 

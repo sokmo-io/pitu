@@ -18,7 +18,7 @@ mod support;
 use std::collections::HashSet;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use authority::{Faults, LIFETIME, Order, Stop};
@@ -1152,6 +1152,257 @@ fn a_job_ends_when_a_reload_names_another_folder() {
     setup.pause();
     let has_one = [&setup.storage, &new].map(|folder| folder.join("sites/shop.pem").exists());
     assert_eq!(has_one, [false, true], "in the old and the new folder");
+}
+
+/// Another folder for certificates, which does not exist yet.
+fn another_folder(setup: &Setup) -> PathBuf {
+    let new = setup.storage.with_extension("new");
+    // Left over from an earlier run of the same test.
+    let _ = fs::remove_dir_all(&new);
+    new
+}
+
+/// What a folder says about the site.
+fn history(folder: &Path) -> serde_json::Value {
+    let text = fs::read_to_string(folder.join("sites/shop.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// Write a file that only Pitu can read, and its folders.
+fn put(folder: &Path, name: &str, text: &str) {
+    let file = folder.join(name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    for folder in [folder, file.parent().unwrap()] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(&file, text).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+/// Copy what a folder has for the site and its account.
+fn copy(from: &Path, to: &Path) {
+    for part in ["accounts", "sites"] {
+        for file in fs::read_dir(from.join(part)).unwrap() {
+            let file = file.unwrap();
+            let name = format!("{part}/{}", file.file_name().to_string_lossy());
+            put(to, &name, &fs::read_to_string(file.path()).unwrap());
+        }
+    }
+}
+
+#[test]
+fn a_folder_without_a_usable_certificate_gets_one_after_a_reload() {
+    let dates = ["20200101000000Z", "20200201000000Z"];
+    let (certificate, key) = issue::issue_between(&[SHOP, WWW], dates);
+    let expired = key + &certificate;
+    // All but the first folder have the history of a good certificate.
+    for (test, saved) in [
+        ("empty-folder", None),
+        ("lost-in-folder", None),
+        ("broken-in-folder", Some("-----BEGIN PRIVATE KEY-----\n")),
+        ("expired-in-folder", Some(expired.as_str())),
+    ] {
+        let setup = Setup::new(test);
+        let _manager = setup.start();
+        setup.wait_for_certificates(1);
+        // No job runs any more. A reload would stop it, and that looks the same.
+        setup.pause();
+        let first = setup.secured(SHOP).unwrap().0;
+        let new = another_folder(&setup);
+        if test != "empty-folder" {
+            put(
+                &new,
+                "sites/shop.json",
+                &history(&setup.storage).to_string(),
+            );
+        }
+        if let Some(saved) = saved {
+            put(&new, "sites/shop.pem", saved);
+        }
+        setup.set_storage(&new);
+        setup.reload();
+        // The visitors do not wait for the new one.
+        assert!(setup.secured(SHOP).is_ok());
+        setup.wait_until_issued(2);
+        let in_folder = fs::read_to_string(new.join("sites/shop.pem")).unwrap();
+        assert_ne!(Some(in_folder.as_str()), saved, "{test}");
+        assert_ne!(setup.secured(SHOP).unwrap().0, first, "{test}");
+        setup.pause();
+        assert_eq!(setup.authority.count("/order"), 2, "{test}");
+    }
+}
+
+#[test]
+fn a_copy_from_the_middle_of_an_order_gets_the_certificate_too() {
+    let (setup, _manager) = waiting("copied-order");
+    let new = another_folder(&setup);
+    copy(&setup.storage, &new);
+    setup.authority.faults(Faults::default());
+    setup.wait_for_certificates(1);
+    setup.pause();
+    let first = setup.secured(SHOP).unwrap().0;
+    // The certificate in use has the key of the open order, but it is not in this folder.
+    setup.set_storage(&new);
+    setup.reload();
+    let saved = new.join("sites/shop.pem");
+    eventually("the certificate is in the new folder", || saved.exists());
+    setup.pause();
+    assert_eq!(setup.secured(SHOP).unwrap().0, first);
+    // The issuer gave the same one again.
+    assert_eq!(setup.authority.count("/order"), 1);
+    assert!(history(&new)["order"].is_null());
+}
+
+#[test]
+fn a_refused_name_keeps_its_certificate_in_another_folder() {
+    let mut setup = Setup::new("fewer-in-folder");
+    let manager = setup.start();
+    setup.wait_for_certificates(1);
+    setup.pause();
+    let first = setup.secured(WWW).unwrap().0;
+    setup.authority.faults(refused(false, None));
+    let new = another_folder(&setup);
+    setup.set_storage(&new);
+    setup.reload();
+    setup.wait_until_issued(2);
+    setup.stop(manager);
+    let told = |line: &String| line.contains("could not be saved");
+    assert!(!setup.lines().iter().any(told), "{:?}", setup.lines());
+    setup.restart_server();
+    assert_ne!(setup.secured(SHOP).unwrap().0, first);
+    assert_eq!(setup.secured(WWW).unwrap().0, first);
+}
+
+#[test]
+fn a_certificate_that_is_only_in_memory_is_reported() {
+    let setup = Setup::new("only-in-memory");
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    setup.pause();
+    let first = setup.secured(WWW).unwrap().0;
+    setup.authority.faults(refused(false, None));
+    let new = another_folder(&setup);
+    fs::remove_dir_all(&setup.storage).unwrap();
+    setup.set_storage(&new);
+    setup.reload();
+    setup.wait_until_issued(2);
+    setup.wait_for_line(&format!(
+        "Site shop: an earlier certificate for {WWW} could not be saved: "
+    ));
+    assert_eq!(setup.secured(WWW).unwrap().0, first);
+}
+
+#[test]
+fn a_folder_that_could_not_be_opened_leaves_no_history_behind() {
+    let setup = Setup::new("closed-folder");
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    setup.pause();
+    let closed = another_folder(&setup);
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o777)).unwrap();
+    setup.set_storage(&closed);
+    setup.reload();
+    setup.wait_for_line("No site can get a certificate: ");
+    // Meanwhile the first folder is lost.
+    fs::remove_dir_all(&setup.storage).unwrap();
+    setup.set_storage(&setup.storage);
+    setup.reload();
+    setup.wait_until_issued(2);
+    assert!(setup.storage.join("sites/shop.pem").exists());
+}
+
+#[test]
+fn wrong_times_in_another_folder_are_corrected_while_a_job_ends() {
+    let (setup, _manager) = waiting("wrong-times");
+    let new = another_folder(&setup);
+    let dates = ["20200101000000Z", "20400101000000Z"];
+    let (certificate, key) = issue::issue_between(&[SHOP, WWW], dates);
+    put(&new, "sites/shop.pem", &(key + &certificate));
+    let state = serde_json::json!({
+        "wanted": [SHOP, WWW],
+        "directory": setup.authority.url,
+        "issued_at": u64::MAX,
+    });
+    put(&new, "sites/shop.json", &state.to_string());
+    let before = history(&setup.storage);
+    setup.set_storage(&new);
+    // The first look at the new folder comes before the end of the job for the old one.
+    setup.reload();
+    eventually("a time that is not in the future", || {
+        history(&new)["issued_at"].as_u64() <= Some(setup.clock.now())
+    });
+    eventually("the status", || new.join("status.json").exists());
+    assert_eq!(history(&setup.storage), before);
+    assert_eq!(setup.authority.count("/order"), 1);
+}
+
+#[test]
+fn each_folder_keeps_its_own_history() {
+    let setup = Setup::new("two-folders");
+    let first = setup.storage.clone();
+    let second = another_folder(&setup);
+    let window = setup.clock.now() + 4 * DAY;
+    setup.authority.state.lock().unwrap().window = Some((window, window + 60));
+    let manager = setup.start();
+    setup.wait_for_certificates(1);
+    eventually("the first folder knows the window", || {
+        history(&first)["renewal"]["window"].is_array()
+    });
+    setup.stop(manager);
+    // A restart, so both folders have a certificate whatever a reload does. Only a minute
+    // later, because a reload refuses a certificate that begins in more than five.
+    setup.forward(60);
+    setup.set_storage(&second);
+    setup.reload();
+    let _manager = setup.start();
+    setup.wait_until_issued(2);
+    eventually("the second folder knows the window", || {
+        history(&second)["renewal"]["window"].is_array()
+    });
+    setup.pause();
+    let facts = |folder: &Path| {
+        let history = history(folder);
+        let renewal = &history["renewal"];
+        [&history["issued_at"], &renewal["id"], &renewal["at"]].map(Clone::clone)
+    };
+    let before = [&first, &second].map(|folder| facts(folder));
+    assert_ne!(before[0][0], before[1][0], "the times of the two orders");
+    let asked = || {
+        let state = setup.authority.state.lock().unwrap();
+        let about = |path: &&String| path.starts_with("/ari/");
+        state.requests.iter().filter(about).count()
+    };
+    for (round, folder) in [&first, &second, &first].into_iter().enumerate() {
+        let asked_before = asked();
+        setup.set_storage(folder);
+        setup.reload();
+        // Now Pitu asks the issuer about the renewal, and saves what it knows.
+        setup.forward(2 * HOUR);
+        eventually("the issuer is asked about the renewal", || {
+            asked() > asked_before
+        });
+        setup.pause();
+        let after = [&first, &second].map(|folder| facts(folder));
+        assert_eq!(after, before, "round {round}");
+    }
+    assert_eq!(setup.authority.count("/order"), 2);
+}
+
+#[test]
+fn a_reload_with_the_same_folder_orders_nothing() {
+    let setup = Setup::new("same-folder");
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    setup.pause();
+    let before = history(&setup.storage);
+    for _ in 0..3 {
+        setup.forward(20 * 60);
+        setup.reload();
+        setup.pause();
+    }
+    assert_eq!(setup.authority.count("/order"), 1);
+    assert_eq!(history(&setup.storage)["issued_at"], before["issued_at"]);
 }
 
 #[test]
