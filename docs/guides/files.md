@@ -105,6 +105,8 @@ These need nothing:
 | the user of Pitu has no right to open it | Pitu needs the right to go through every folder on the way (`x`), and to read the files (`r`). Below `/home`, look at the service too: with `ProtectHome=yes` it sees nothing there. Write `ProtectHome=read-only`, then `sudo systemctl daemon-reload` and `sudo systemctl restart pitu`. |
 | it has artisan in it, so it is the whole application | Add `/public` to the path. |
 
+If the disk itself hangs, for example because the folder is on another server, a request for a file goes to the application after five seconds. A download that waits for the disk at that moment keeps its file open until the disk answers, also when the visitor left.
+
 A single file that Pitu may not read goes to the application too, and [the log says so](../configuration.md#when-a-request-fails).
 
 ## Next

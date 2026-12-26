@@ -67,8 +67,11 @@ impl Folder {
         let facts = handle.metadata()?;
         way.check(facts.uid())?;
         for name in OF_APPLICATIONS {
-            if statat(&handle, name, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
-                return Err(Fault::Application(name));
+            match statat(&handle, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => return Err(Fault::Application(name)),
+                Err(Errno::NOENT) => {}
+                // Linux opens a folder also without the right to look for a file in it.
+                Err(error) => return Err(error.into()),
             }
         }
         Ok(Self {
@@ -518,6 +521,51 @@ mod tests {
         let folder = Folder::open(&public).unwrap();
         let error = folder.file(&find("/a.txt", false).unwrap()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn a_folder_without_the_right_to_go_into_it_does_not_replace_the_last_one() {
+        // The administrator may go everywhere.
+        if geteuid().is_root() {
+            return;
+        }
+        let place = Place::new("search");
+        place.write("releases/1/public/a.txt", "one");
+        place.write("releases/2/public/a.txt", "two");
+        let current = place.0.join("current");
+        symlink("releases/1", &current).unwrap();
+        let public = current.join("public");
+        let text = format!(
+            "[[sites]]\nhost = 'shop'\nport = 1\npublic = '{}'\n",
+            public.display()
+        );
+        let config = Config::parse(&text).unwrap();
+        let first = Folders::open(&config, &Folders::default());
+        assert!(first.problems().is_empty(), "{:?}", first.problems());
+
+        fs::remove_file(&current).unwrap();
+        symlink("releases/2", &current).unwrap();
+        let rights = |mode| {
+            let rights = fs::Permissions::from_mode(mode);
+            fs::set_permissions(place.0.join("releases/2/public"), rights).unwrap();
+        };
+        for mode in [0o600, 0o400, 0o000] {
+            rights(mode);
+            let next = Folders::open(&config, &first);
+            // Or the folder of this test could not be deleted.
+            rights(0o700);
+            let [problem] = next.problems() else {
+                panic!("{mode:o}: {:?}", next.problems());
+            };
+            let expected = "is not used: the user of Pitu has no right to open it. The site \
+                            keeps the last folder that worked.";
+            assert!(problem.to_string().ends_with(expected), "{problem}");
+            let folder = &next.of(&config.sites[0]).unwrap().public;
+            assert_eq!(read(folder, "/a.txt").unwrap(), "one", "{mode:o}");
+        }
+        let next = Folders::open(&config, &first);
+        let folder = &next.of(&config.sites[0]).unwrap().public;
+        assert_eq!(read(folder, "/a.txt").unwrap(), "two");
     }
 
     #[test]

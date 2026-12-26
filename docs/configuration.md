@@ -120,11 +120,13 @@ A site cannot have a port on which Pitu itself receives connections for `127.0.0
 pitu.toml:3:8: Site 1: "example.com" cannot use port 80, because Pitu itself listens on [::]:80. Write the port of the application.
 ```
 
-**Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
+**Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If a site has `public`, it also needs two for each folder in `public` and `storage` of all sites, because a reload opens the new ones before it closes the old ones, and one for each CPU core, at least 8. With one site that has both folders, that is 12 more. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
 
 ```text
 pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the system allows 4096. Raise that limit (LimitNOFILE in systemd, ulimit -n in a shell) or set at most 2016 connections.
 ```
+
+A request that waits for its application keeps the folders of its time open until the answer begins. So after several deploys within a few minutes there can be more of them. If a reload finds no room for a folder, the site keeps the last one, and the log says so.
 
 `pitu --check` does not look at this, because it may run on another machine or as another user.
 

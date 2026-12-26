@@ -303,9 +303,10 @@ async fn reload(
         let reloaded = spawn_blocking(move || reloading.reload(&file)).await;
         match reloaded {
             Ok(Ok(Reloaded { lowered, problems })) => {
-                report_problems(live.current().folders().problems(), |line| log.say(line));
+                // In the same order as at the start.
                 report_lowered(lowered, open_files, |line| log.say(line));
                 report_problems(&problems, |line| log.say(line));
+                report_problems(live.current().folders().problems(), |line| log.say(line));
                 log.say(format!("{}: reloaded", path.display()));
             }
             Ok(Err(error)) => {

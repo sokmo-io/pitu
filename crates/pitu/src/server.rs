@@ -625,7 +625,7 @@ impl Gateway {
                         response
                     }
                     Ok(Action::Proxy(site)) => 'answered: {
-                        let more = for_websocket || !body.is_end_stream();
+                        let more = for_websocket || !is_empty(&body);
                         let file = self.file(&revision, site, &parts, more, many).await;
                         if let Some(response) = file {
                             stream_idle = seconds(site.limits.stream_idle_seconds);
@@ -960,6 +960,12 @@ fn upload(
         open,
         _uploading: uploading,
     })
+}
+
+/// Whether nothing can follow. Over HTTP/2, the end of a body can come later than its length,
+/// and only one of the two engines looks at that by itself.
+fn is_empty(body: &impl Body) -> bool {
+    body.is_end_stream() || body.size_hint().exact() == Some(0)
 }
 
 /// Connect to the application once.

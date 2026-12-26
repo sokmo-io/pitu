@@ -40,14 +40,14 @@ Files come after every check of a request. A file wins against the application, 
 | Ranges | One range, with 206 or 416. For several ranges, or an `If-Range` with another tag, the whole file. |
 | `Cache-Control` | A year and `immutable` for a file below `/build/assets/` with a hash in its name. Nothing for the others, until [#22](https://github.com/sokmo-io/pitu/issues/22). |
 
-A file that becomes shorter while it is sent ends the connection, or the request over HTTP/2, so nobody takes a part for the whole. The same happens if the size or the date of the content changed before the last part, because then the visitor could have a mixture of two versions. This is a net and no promise: somebody can write into a file and set its old date again. So an upload has to be replaced and not overwritten, as the guide says.
+A file that becomes shorter while it is sent ends the connection, or the request over HTTP/2, so nobody takes a part for the whole. The same happens if the size or the date of the content changed before the last part, because then the visitor could have a mixture of two versions. If it changed before the first part has left, Pitu looks at the file again and sends the new version with its own tag. This is a net and no promise: somebody can write into a file and set its old date again. So an upload has to be replaced and not overwritten, as the guide says.
 
 ## The disk, memory and open files
 
 - **Threads.** No thread that serves connections opens or reads a file. There is a small pool for the whole server, with one thread for each core and at least four, which start when there is work. It is our own and not `spawn_blocking` of tokio: that one panics if the system has no thread left, and it waits for a disk that hangs when Pitu ends.
-- **Work that waits.** At most 1,024 new requests wait for a thread. The next ones go to the application. The work for a request that ended is taken back, with the open file that it holds.
+- **Work that waits.** At most 1,024 new requests wait for a thread. The next ones go to the application. Work that still waits when its request ends is taken back, with the open file that it holds. Work that a thread has begun cannot be stopped: if the disk hangs, the file and its place in `max_connections` come back only when the disk answers. There are never more of these than threads.
 - **Memory.** One part for each request, at most 64 KiB, and 16 KiB for the first one over HTTP/2. The next part is read when the visitor has taken the last.
-- **Open files.** A file that fits into the first part is closed at once. A larger one stays open and counts like a connection to an application, and unused connections make room for it.
+- **Open files.** A file that fits into the first part is closed at once. A larger one stays open and counts like a connection to an application, and unused connections make room for it. The folders of a revision close when no request needs them any more. A core that has nothing to do keeps none.
 - **Engines.** A file is one more kind of body behind `Gateway::answer`, so both engines for visitors run the same code.
 
 **One new library:** `rustix`. The standard library cannot open a file from an open folder, and Pitu has no `unsafe` code of its own.

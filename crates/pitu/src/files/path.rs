@@ -16,7 +16,7 @@ const STORAGE: &[u8] = b"storage";
 const WELL_KNOWN: &[u8] = b".well-known";
 /// Below these, a file needs no ending. Uploads do not always have one, and neither do some
 /// files that other companies look for.
-const WITHOUT_ENDING: [&str; 2] = ["/storage/", "/.well-known/"];
+const WITHOUT_ENDING: [&[u8]; 2] = [STORAGE, WELL_KNOWN];
 
 /// A file that a request can be for. Whether it exists is not known yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,10 +50,10 @@ impl Wanted {
 /// folder of its own for `/storage`.
 pub fn find(path: &str, has_storage: bool) -> Option<Wanted> {
     let names = path.strip_prefix('/')?;
-    let needs_ending = !WITHOUT_ENDING.iter().any(|&start| path.starts_with(start));
+    let (first, last) = (names.split('/').next()?, names.rsplit('/').next()?);
     // Most requests for an application end here, before anything is allocated.
-    let last = names.rsplit('/').next()?;
-    if needs_ending && !last.contains(['.', '%']) {
+    let can_be_special = first.contains('%') || WITHOUT_ENDING.contains(&first.as_bytes());
+    if !can_be_special && !last.contains(['.', '%']) {
         return None;
     }
 
@@ -76,8 +76,10 @@ pub fn find(path: &str, has_storage: bool) -> Option<Wanted> {
             return None;
         }
     }
-    let last = decoded.rsplit(|&byte| byte == b'/').next()?;
-    if needs_ending && kind::ending(last).is_none() {
+    let mut names = decoded.split(|&byte| byte == b'/');
+    let (first, last) = (names.next()?, names.next_back());
+    let is_below = last.is_some() && WITHOUT_ENDING.contains(&first);
+    if !is_below && kind::ending(last.unwrap_or(first)).is_none() {
         return None;
     }
 
@@ -163,6 +165,8 @@ mod tests {
             ("/storage/a.png", Some((true, "a.png"))),
             ("/storage/a/b", Some((true, "a|b"))),
             ("/%73torage/a.png", Some((true, "a.png"))),
+            ("/%73torage/photo", Some((true, "photo"))),
+            ("/%2ewell-known/a", Some((false, ".well-known|a"))),
             ("/storage/storage/a.png", Some((true, "storage|a.png"))),
             // Others, which only look like it.
             ("/Storage/a.png", Some((false, "Storage|a.png"))),
@@ -196,6 +200,9 @@ mod tests {
             "/v1.2/orders",
             "/name.",
             "/%6cogin",
+            "/%6cogin/photo",
+            "/%73torages/photo",
+            "/%73torage",
             // A folder.
             "/build/",
             "/a.css/",

@@ -402,6 +402,29 @@ fn a_websocket_goes_to_the_application_also_where_a_file_has_its_name() {
     assert_eq!(body, b"{}");
 }
 
+/// Both engines have to decide in the same way before the end of the stream is there.
+#[test]
+fn a_request_that_says_that_it_is_empty_gets_a_file_before_its_end() {
+    let place = Place::new();
+    place.write("public/app.css", "body {}");
+    let app = App::echo("app");
+    let certificates = Certificates::new("empty");
+    let client = certificates.issue("example.com", &["example.com", "www.example.com"]);
+    let proxy = Proxy::secured(&place.config(app.port), certificates.path(), PATIENCE);
+    let mut http2 = Http2::open(&client, &proxy);
+    let mut asked = fields("GET", "/app.css");
+    // Without its length, a body can still come.
+    let open = http2.start(&asked);
+    asked.push(("content-length", "0"));
+    let empty = http2.start(&asked);
+    assert_eq!(http2.answer(empty).body, b"body {}");
+    http2.send(0, 1, open, []);
+    assert_eq!(http2.answer(open).body, b"app");
+    // The connection still works.
+    let stream = http2.get(&fields("GET", "/app.css"));
+    assert_eq!(http2.answer(stream).body, b"body {}");
+}
+
 #[test]
 fn an_answer_to_head_never_has_a_body() {
     let place = Place::new();

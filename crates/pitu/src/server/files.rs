@@ -32,6 +32,8 @@ use crate::room;
 /// How long a request waits for the disk to say what there is. After that, the application
 /// gets it.
 const LONGEST_LOOK: Duration = Duration::from_secs(5);
+/// So often a file is read again because somebody writes into it.
+const MOST_TRIES: usize = 3;
 
 /// An open file, which counts for as long as it is one.
 struct Source {
@@ -48,11 +50,14 @@ impl Source {
         Ok(bytes.into())
     }
 
-    /// Make sure that nobody wrote into the file since it was opened. The time at which anything
+    /// Whether nobody wrote into the file since its facts were read. The time at which anything
     /// changed says less, because it is another one when the release is deleted.
-    fn check(&self) -> io::Result<()> {
-        let now = facts(&self.file.metadata()?);
-        if (now.length, now.written) == (self.facts.length, self.facts.written) {
+    fn is_as(&self, now: &Facts) -> bool {
+        (now.length, now.written) == (self.facts.length, self.facts.written)
+    }
+
+    fn check(&self, now: &Facts) -> io::Result<()> {
+        if self.is_as(now) {
             Ok(())
         } else {
             Err(io::Error::other("somebody wrote into the file"))
@@ -79,21 +84,41 @@ fn look(
     let Some((file, facts)) = folder.file(wanted)? else {
         return Ok(None);
     };
-    let head = answer::head(wanted, question, &facts);
     let source = Source {
         file,
         facts,
         _place: place,
     };
-    let length = head.bytes.end - head.bytes.start;
-    let size = usize::try_from(length).unwrap_or(usize::MAX).min(part);
-    let first = source.read(head.bytes.start, size)?;
-    let is_all = u64::try_from(size).unwrap_or(u64::MAX) == length;
-    Ok(Some(Found {
-        head,
-        first,
-        rest: (!is_all).then_some(source),
-    }))
+    begin(source, wanted, question, part).map(Some)
+}
+
+/// Decide about an open file and read its first part. If somebody wrote into it since its
+/// facts were read, there are new ones, because nothing has left yet.
+fn begin(
+    mut source: Source,
+    wanted: &Wanted,
+    question: &Question,
+    part: usize,
+) -> io::Result<Found> {
+    let mut tries = 1;
+    loop {
+        let head = answer::head(wanted, question, &source.facts);
+        let length = head.bytes.end - head.bytes.start;
+        let size = usize::try_from(length).unwrap_or(usize::MAX).min(part);
+        let is_all = u64::try_from(size).unwrap_or(u64::MAX) == length;
+        let first = source.read(head.bytes.start, size);
+        let now = facts(&source.file.metadata()?);
+        if source.is_as(&now) || tries == MOST_TRIES {
+            source.check(&now)?;
+            return Ok(Found {
+                head,
+                first: first?,
+                rest: (!is_all).then_some(source),
+            });
+        }
+        source.facts = now;
+        tries += 1;
+    }
 }
 
 /// Why the application gets a request for a file that is there.
@@ -238,7 +263,7 @@ impl Sending {
             let bytes = source.read(at, size)?;
             // Without this part, no visitor takes a mixture of two versions for a file.
             if size == left {
-                source.check()?;
+                source.check(&facts(&source.file.metadata()?))?;
             }
             Ok(bytes)
         })
@@ -280,5 +305,57 @@ impl Body for Sending {
     fn size_hint(&self) -> SizeHint {
         let first = self.first.as_ref().map_or(0, length);
         SizeHint::with_exact(first + (self.end - self.at))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::SystemTime;
+
+    use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+
+    use super::*;
+    use crate::files::path::find;
+    use crate::load::Gauge;
+
+    /// Somebody writes into the file after Pitu looked at it and before it reads.
+    #[test]
+    fn a_short_file_that_is_written_over_has_the_tag_of_its_new_content() {
+        let path = std::env::temp_dir().join(format!("pitu-over-{}.css", std::process::id()));
+        let wanted = find("/over.css", false).unwrap();
+        for (range, old, new, code, expected) in [
+            (None, "old text", "new text", 200, "new text"),
+            (None, "old text", "new", 200, "new"),
+            (None, "old", "new text", 200, "new text"),
+            (Some("bytes=0-2"), "old text", "new text", 206, "new"),
+            (Some("bytes=4-"), "old text", "new", 416, ""),
+        ] {
+            fs::write(&path, old).unwrap();
+            let file = File::options().read(true).write(true).open(&path).unwrap();
+            // Longer ago than the clock of any disk needs to tell the two apart.
+            file.set_modified(SystemTime::now() - Duration::from_secs(60))
+                .unwrap();
+            let before = facts(&file.metadata().unwrap());
+            fs::write(&path, new).unwrap();
+            let source = Source {
+                file,
+                facts: before,
+                _place: Arc::new(Gauge::default()).take(1).unwrap(),
+            };
+            let mut headers = HeaderMap::new();
+            if let Some(range) = range {
+                headers.insert(header::RANGE, HeaderValue::from_static(range));
+            }
+            let question = Question::new(&Method::GET, &headers);
+            let found = begin(source, &wanted, &question, 1024).unwrap();
+            assert_eq!(found.head.status, StatusCode::from_u16(code).unwrap());
+            assert_eq!(found.first, expected);
+            assert!(found.rest.is_none());
+            let now = facts(&fs::metadata(&path).unwrap());
+            let right = answer::head(&wanted, &question, &now).headers;
+            assert_eq!(found.head.headers, right, "{new}");
+        }
+        fs::remove_file(path).unwrap();
     }
 }

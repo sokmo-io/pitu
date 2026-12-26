@@ -1,10 +1,11 @@
 //! The configuration in use, and how a new revision replaces it.
 
+use std::mem;
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use tokio::sync::Notify;
@@ -88,7 +89,13 @@ pub struct Live {
     times: Times,
     /// Changes after `current` does.
     version: AtomicUsize,
+    /// Held for all of a reload, which can hang for as long as the disk with a folder does.
     reloading: Mutex<()>,
+    /// Held while a revision is put together from the last one. Only the certificates are read
+    /// meanwhile, so whoever has a new one never waits for a folder.
+    publishing: Mutex<()>,
+    /// What each core has seen last.
+    views: Mutex<Vec<Weak<Seen>>>,
     /// Tells the part that gets certificates about a new configuration.
     reloaded: Notify,
     challenges: Challenges,
@@ -144,6 +151,8 @@ impl Live {
             folder,
             version: AtomicUsize::new(0),
             reloading: Mutex::new(()),
+            publishing: Mutex::new(()),
+            views: Mutex::default(),
             reloaded: Notify::new(),
             challenges: Challenges::default(),
             open_files: u64::MAX,
@@ -194,11 +203,16 @@ impl Live {
     /// Returns an error and keeps the current revision if the file cannot be
     /// read, is invalid, changes an address or needs too many open files.
     pub fn reload(&self, path: &Path) -> Result<Reloaded, LoadError> {
+        self.reload_with(path, Folders::open)
+    }
+
+    fn reload_with(
+        &self,
+        path: &Path,
+        open: impl FnOnce(&Config, &Folders) -> Folders,
+    ) -> Result<Reloaded, LoadError> {
         // Without this, a slow reload could publish an older file last.
-        let _reloading = self
-            .reloading
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _reloading = lock(&self.reloading);
         let invalid = |error| LoadError::config(path, error);
         let mut config = match &self.open {
             Some(open) => Config::load_for(path, open)?,
@@ -210,11 +224,15 @@ impl Live {
             .fit_open_files(self.open_files, self.cores)
             .map_err(invalid)?;
         let router = Router::owned(config).map_err(invalid)?;
+        // Only a reload changes these, so they are still the last ones afterwards.
+        let folders = open(router.config(), &current.folders);
+        let _publishing = lock(&self.publishing);
+        // There can be a new certificate since then.
+        let current = self.current();
         let (certificates, problems) = match &self.folder {
             Some(folder) => folder.load(router.config(), &current.certificates),
             None => Default::default(),
         };
-        let folders = Folders::open(router.config(), &current.folders);
         self.publish(Arc::new(router), certificates, Arc::new(folders));
         self.reloaded.notify_one();
         Ok(Reloaded { lowered, problems })
@@ -223,7 +241,7 @@ impl Live {
     /// Put a new certificate of one site in place and use it. `now` is the time by which
     /// it was checked.
     ///
-    /// No reload happens while `place` runs, so it sees the configuration that is in use
+    /// No reload ends while `place` runs, so it sees the configuration that is in use
     /// afterwards. If it returns `false`, nothing changes and there is no result.
     pub(crate) fn replace<E>(
         &self,
@@ -231,10 +249,7 @@ impl Live {
         now: u64,
         place: impl FnOnce() -> Result<bool, E>,
     ) -> Result<Option<Vec<Problem>>, E> {
-        let _reloading = self
-            .reloading
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _publishing = lock(&self.publishing);
         if !place()? {
             return Ok(None);
         }
@@ -249,7 +264,7 @@ impl Live {
         Ok(Some(problems))
     }
 
-    /// Only for the holder of the `reloading` lock.
+    /// Only for the holder of the `publishing` lock.
     fn publish(
         &self,
         router: Arc<Router<'static>>,
@@ -264,6 +279,11 @@ impl Live {
         });
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = revision;
         self.version.fetch_add(1, Ordering::Release);
+        // A core without a request would keep the old folders open.
+        lock(&self.views).retain(|seen| {
+            let seen = seen.upgrade();
+            seen.inspect(|seen| drop(refreshed(seen, self))).is_some()
+        });
     }
 
     /// Whether the certificate of a site is not for Pitu to get, because the
@@ -285,9 +305,31 @@ impl Live {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A revision with a second count, for the requests of one core only. Cores that
 /// change the same count slow each other down.
 type Held = Arc<Arc<Revision>>;
+
+/// A version and its revision. Its core takes the lock, and a reload for a moment, so nobody
+/// waits for long.
+type Seen = Mutex<(usize, Held)>;
+
+/// The current revision, which takes the place of an older one.
+fn refreshed(seen: &Seen, live: &Live) -> Held {
+    let mut seen = lock(seen);
+    if seen.0 == live.version.load(Ordering::Acquire) {
+        return Arc::clone(&seen.1);
+    }
+    let last = mem::replace(&mut *seen, View::read(live));
+    let current = Arc::clone(&seen.1);
+    drop(seen);
+    // The last one of these closes its folders, so nobody waits for that.
+    drop(last);
+    current
+}
 
 /// The current revision as one core reads it.
 ///
@@ -296,14 +338,14 @@ type Held = Arc<Arc<Revision>>;
 #[derive(Debug)]
 pub struct View {
     live: Arc<Live>,
-    /// Only the core of this view takes this lock, so nobody waits for it.
-    seen: Mutex<(usize, Held)>,
+    seen: Arc<Seen>,
 }
 
 impl View {
     /// A view for one core.
     pub fn new(live: Arc<Live>) -> Self {
-        let seen = Mutex::new(Self::read(&live));
+        let seen = Arc::new(Mutex::new(Self::read(&live)));
+        lock(&live.views).push(Arc::downgrade(&seen));
         Self { live, seen }
     }
 
@@ -321,20 +363,82 @@ impl View {
 
     /// The same as [`Live::current`]. A finished reload is always seen.
     pub fn current(&self) -> Held {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-        if seen.0 != self.live.version.load(Ordering::Acquire) {
-            *seen = Self::read(&self.live);
-        }
-        Arc::clone(&seen.1)
+        refreshed(&self.seen, &self.live)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
+    use std::sync::mpsc::channel;
     use std::thread;
 
     use super::*;
+
+    fn file(name: &str, text: &str) -> PathBuf {
+        let name = format!("pitu-live-{name}-{}.toml", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        fs::write(&file, text).unwrap();
+        file
+    }
+
+    /// The part of Pitu that gets certificates has one thread. While that waited for the
+    /// folder, Pitu could not stop.
+    #[test]
+    fn a_certificate_is_put_in_place_while_a_folder_hangs() {
+        let text = |port| format!("[[sites]]\nhost = 'example.com'\nport = {port}\n");
+        let live = Arc::new(Live::new(Config::parse(&text(1)).unwrap()).unwrap());
+        let path = file("hangs", &text(2));
+        let (hangs, began) = channel();
+        let (disk, answers) = channel::<()>();
+        let (slow, config) = (Arc::clone(&live), path.clone());
+        let reload = thread::spawn(move || {
+            let open = |config: &Config, last: &Folders| {
+                hangs.send(()).unwrap();
+                answers.recv().unwrap();
+                Folders::open(config, last)
+            };
+            slow.reload_with(&config, open).unwrap();
+        });
+        let wait = Duration::from_secs(20);
+        began.recv_timeout(wait).unwrap();
+        let (done, result) = channel();
+        let renewing = Arc::clone(&live);
+        thread::spawn(move || {
+            let placed = renewing.replace("example.com", 0, || Ok::<_, ()>(true));
+            done.send(placed.unwrap().is_some()).unwrap();
+        });
+        assert_eq!(result.recv_timeout(wait), Ok(true), "it waits for the disk");
+        let port = || live.current().config().sites[0].port;
+        assert_eq!(port(), 1);
+        disk.send(()).unwrap();
+        reload.join().unwrap();
+        assert_eq!(port(), 2);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_core_without_a_request_keeps_no_old_folder_open() {
+        let text = "[[sites]]\nhost = 'example.com'\nport = 1\n";
+        let live = Arc::new(Live::new(Config::parse(text).unwrap()).unwrap());
+        let views = [(); 3].map(|()| View::new(Arc::clone(&live)));
+        let path = file("cores", text);
+        for _ in 0..2 {
+            let last = Arc::downgrade(&live.current().folders);
+            // Only one of them has something to do.
+            drop(views[0].current());
+            live.reload(&path).unwrap();
+            assert!(last.upgrade().is_none());
+        }
+        for view in &views {
+            assert!(Arc::ptr_eq(&*view.current(), &live.current()));
+        }
+        drop(views);
+        live.reload(&path).unwrap();
+        assert!(lock(&live.views).is_empty());
+        fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn no_reload_ends_while_a_certificate_is_put_in_place() {
