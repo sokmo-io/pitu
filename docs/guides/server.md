@@ -1,0 +1,143 @@
+# Run Pitu on a server
+
+Install Pitu as a service on a Linux server, so that it starts with the server and comes back after a crash.
+
+**Do not use Pitu for a site that matters yet.** It is in early development, writes no access logs, and nobody outside the project has reviewed it. Use a server for tests. The [status page](../status.md) says what is missing.
+
+## Before you start
+
+- A Linux server with systemd, and a user that may use `sudo`. The commands are tested on Ubuntu 24.04.
+- Ports 80 and 443 are free. Stop another web server first.
+- An application that answers on a port of `127.0.0.1`.
+
+## 1. Build and install it
+
+There are no finished packages yet, so you build Pitu from its source. You can do that on the server or on another machine with the same system. It needs about 2 GB of memory and a few minutes, and Git, a C compiler, `make` and [Rust](https://rustup.rs) 1.85 or newer.
+
+```sh
+git clone https://github.com/sokmo-io/pitu.git
+cd pitu
+cargo build --release --locked -p pitu
+sudo install -m 755 target/release/pitu /usr/local/bin/pitu
+pitu --version
+```
+
+## 2. Create a user for it
+
+Pitu needs no rights of its own on the server, so it gets a user that can do nothing else:
+
+```sh
+sudo useradd --system --home-dir /var/lib/pitu --shell /usr/sbin/nologin pitu
+sudo mkdir -p /etc/pitu
+```
+
+## 3. Describe your sites
+
+Save this as `/etc/pitu/pitu.toml`, with your own domain and port:
+
+```toml
+[acme]
+directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
+
+[[sites]]
+host = "example.com"
+port = 8001
+```
+
+The `[acme]` table gets certificates by itself. This one uses the test system of Let's Encrypt. [HTTPS certificates](https.md) says how to go on with real ones. Leave the table out if the domain does not lead to this server yet.
+
+## 4. Add the service
+
+Save this as `/etc/systemd/system/pitu.service`:
+
+```ini
+[Unit]
+Description=Pitu web server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pitu
+ExecStartPre=/usr/local/bin/pitu --check /etc/pitu/pitu.toml
+ExecStart=/usr/local/bin/pitu --serve /etc/pitu/pitu.toml
+ExecReload=/usr/local/bin/pitu --check /etc/pitu/pitu.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=40
+LimitNOFILE=65536
+StateDirectory=pitu
+StateDirectoryMode=0700
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+What the less common lines do:
+
+| Line | Why |
+| --- | --- |
+| `AmbientCapabilities` | Lets Pitu use ports 80 and 443 without being root |
+| `StateDirectory` | Creates `/var/lib/pitu` for the certificates. Only the user `pitu` can read it. |
+| `LimitNOFILE` | Room for 10,000 connections, which need two open files each |
+| `TimeoutStopSec` | Longer than the 30 seconds that open requests get when Pitu stops |
+| `ProtectSystem` and the lines below | Pitu can write only into its own folder, and sees no home folders |
+
+## 5. Start it
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now pitu
+systemctl status pitu
+```
+
+If it does not start, the reason is in its log:
+
+```sh
+journalctl -u pitu -n 30
+```
+
+## 6. Open the firewall
+
+With `ufw`:
+
+```sh
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+```
+
+Many providers have a firewall of their own in front of the server. Open both ports there too.
+
+## 7. Look at your site
+
+```sh
+curl --head http://example.com/
+```
+
+The answer comes from your application, or it is a 308 to HTTPS as soon as the certificate is there. A 502 means that nothing answers on the port. [When a site does not answer](troubleshooting.md) helps with the rest.
+
+## Update Pitu
+
+Build the new version, put it in place and restart the service. Read the [changelog](../../CHANGELOG.md) first: settings can still change.
+
+```sh
+cd pitu
+git pull
+cargo build --release --locked -p pitu
+sudo install -m 755 target/release/pitu /usr/local/bin/pitu
+sudo systemctl restart pitu
+```
+
+A restart waits up to 30 seconds for open requests, and nobody can connect during that time. Choose a quiet moment.
+
+## Next
+
+- [Sites and domains](sites.md)
+- [Reload the settings](reload.md)

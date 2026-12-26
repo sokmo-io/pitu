@@ -121,6 +121,9 @@ Plain HTTP on port 8080 now answers 308 to the HTTPS address, because the site h
 
 ## Next
 
+- [Run Pitu on a server](guides/server.md) installs it as a service.
+- [Sites and domains](guides/sites.md) covers more than one domain and redirects.
+- [When a site does not answer](guides/troubleshooting.md) goes from the status to the reason.
 - [Configuration](configuration.md) lists every setting and error.
 - [Architecture](architecture.md) explains what happens to a request.
 - [Roadmap](roadmap.md) shows what comes next, and [where you can help](../CONTRIBUTING.md).

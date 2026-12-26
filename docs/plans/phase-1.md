@@ -43,7 +43,10 @@ problem with busy HTTP/2 connections, which [slice 5](#slice-5-in-detail) solves
 | 14 | **Rate limits** | [#21](https://github.com/sokmo-io/pitu/issues/21) | Rate limits | Memory stays bounded with many client addresses. |
 | 15 | **Response rules** | [#22](https://github.com/sokmo-io/pitu/issues/22) | Security headers, HSTS, Immutable assets, Vite, Compression, Conditional and range requests | Headers from the application win where the inventory says so. Event streams are never compressed into a buffer. |
 | 16 | **Maintenance mode** | [#23](https://github.com/sokmo-io/pitu/issues/23) | Maintenance mode | The page is served with the application stopped, and the bypass cookie works. |
-| 17 | **HTTP/3** | [#24](https://github.com/sokmo-io/pitu/issues/24) | [HTTP/3 over QUIC](../rfcs/0006-http3.md) | The same tests pass over HTTP/3, with shared certificates, routes and counters. |
+| 17 | **Public files** | [#32](https://github.com/sokmo-io/pitu/issues/32) | Public directory | A path never leaves the public folder, also through a link. Everything else goes to the application. |
+| 18 | **PHP sites through PHP-FPM** | [#39](https://github.com/sokmo-io/pitu/issues/39) | FastCGI, PHP-FPM front controller | A Laravel app runs as it does behind nginx. An uploaded file never runs, and a request keeps the files of its own release. |
+
+[HTTP/3](../rfcs/0006-http3.md) was slice 17 until 26 December 2026. It is part of phase 2 now, because more sites need PHP-FPM ([#24](https://github.com/sokmo-io/pitu/issues/24)).
 
 Phase 1 then ends with the parity checks on a test server ([#25](https://github.com/sokmo-io/pitu/issues/25)).
 
