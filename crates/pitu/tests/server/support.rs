@@ -591,7 +591,7 @@ pub fn site(port: u16, limits: &str) -> String {
 }
 
 /// Wait for something that another thread does.
-pub fn eventually(what: &str, done: impl Fn() -> bool) {
+pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let start = Instant::now();
     while !done() {
         assert!(start.elapsed() < PATIENCE, "never: {what}");
