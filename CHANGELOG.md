@@ -120,6 +120,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A connection to an application belongs to one site. When a reload gives the port of one site to another, the new owner never uses a connection from before, and a request that still waits for the port gets 502. A reload that keeps the `id` and the `port` of a site keeps its connections.
 - The connection to an application closes after an answer to `HEAD`, unless that says `Content-Length: 0`. With `application_client = "hyper"` it also closes after a 204 or 304 that announces a body, as it did before with `pitu-http`. A body that an application sends there by mistake never becomes the next answer.
 - A reload to another `storage` folder uses the history of that folder. Until now Pitu kept the history of the earlier one, so an empty folder got no certificate before the next renewal, and a folder with a certificate got the wrong time for it. A certificate in the new folder that cannot be used is replaced too, and one that a refused name still needs moves along.
+- When Pitu stopped before it had saved its new account, and the `email` setting changed before the next start, the issuer kept the earlier address. Now Pitu sends the one from the configuration, or removes it.
+- When the `profile` setting changed while Pitu was stopped, an open order still led to a certificate with the earlier profile. Now Pitu begins a new order and asks for every name again. An order that an earlier version saved goes on.
+- Pitu makes no order that it cannot save. Until now a full disk could cost another order with each restart.
 
 ### Docs
 

@@ -941,6 +941,196 @@ fn a_restart_at_any_step_costs_no_order() {
     }
 }
 
+/// What the issuer knows about its only account.
+fn contact(setup: &Setup) -> Vec<String> {
+    let state = setup.authority.state.lock().unwrap();
+    assert_eq!(state.accounts.len(), 1);
+    let contact = state.accounts[0].1.as_array().into_iter().flatten();
+    contact
+        .map(|one| one.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Pitu stopped when the issuer had its account and Pitu did not know that yet.
+fn stopped_at_the_account(test: &str) -> Setup {
+    let setup = Setup::new(test);
+    setup.authority.faults(Faults {
+        // The directory, a nonce and the account.
+        stop: Some(Stop::Unanswered(3)),
+        ..Faults::default()
+    });
+    let manager = setup.start();
+    eventually("the issuer stops", || {
+        setup.authority.state.lock().unwrap().has_stopped
+    });
+    setup.stop(manager);
+    assert_eq!(setup.authority.count("/account"), 1);
+    assert_eq!(contact(&setup), ["mailto:admin@example.com"]);
+    setup.authority.faults(Faults::default());
+    setup
+}
+
+#[test]
+fn an_account_that_was_there_gets_the_email_address_of_today() {
+    for (test, line, expected) in [
+        ("no-email", "", &[][..]),
+        (
+            "other-email",
+            "email = 'new@example.com'",
+            &["mailto:new@example.com"],
+        ),
+    ] {
+        let setup = stopped_at_the_account(test);
+        setup.set_line("email", line);
+        setup.reload();
+        let _manager = setup.start();
+        setup.wait_for_certificates(1);
+        assert_eq!(contact(&setup), expected, "{test}");
+        // Pitu knows that now, and says it only once.
+        setup.forward(4 * DAY + 60);
+        setup.wait_for_certificates(2);
+        assert_eq!(setup.authority.count("/account/0"), 1, "{test}");
+        assert_eq!(setup.authority.count("/account"), 2, "{test}");
+    }
+}
+
+#[test]
+fn an_email_address_that_the_issuer_did_not_take_is_sent_again() {
+    let setup = stopped_at_the_account("kept-email");
+    setup.authority.faults(Faults {
+        contact: true,
+        ..Faults::default()
+    });
+    setup.set_line("email", "");
+    setup.reload();
+    let _manager = setup.start();
+    // The certificate does not wait for it.
+    setup.wait_for_certificates(1);
+    setup.wait_for_line("the account keeps its email address: ");
+    assert_eq!(contact(&setup), ["mailto:admin@example.com"]);
+    setup.authority.faults(Faults::default());
+    setup.forward(4 * DAY + 60);
+    setup.wait_for_certificates(2);
+    assert_eq!(contact(&setup), [""; 0]);
+}
+
+#[test]
+fn an_address_that_the_issuer_refuses_costs_one_registration_for_all_sites() {
+    let setup = stopped_at_the_account("refused-email");
+    let before = setup.authority.count("/account");
+    setup.authority.faults(Faults {
+        contact: true,
+        ..Faults::default()
+    });
+    setup.set_sites(6);
+    setup.reload();
+    let _manager = setup.start();
+    setup.wait_for_certificates(6);
+    assert_eq!(setup.authority.count("/account"), before + 1);
+}
+
+#[test]
+fn an_email_address_that_is_removed_is_removed_at_the_issuer() {
+    let setup = Setup::new("removed-email");
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    // A job that began before the reload goes on with the earlier address.
+    setup.pause();
+    assert_eq!(contact(&setup), ["mailto:admin@example.com"]);
+    setup.set_line("email", "");
+    setup.reload();
+    setup.forward(4 * DAY + 60);
+    setup.wait_for_certificates(2);
+    assert_eq!(contact(&setup), [""; 0]);
+}
+
+#[test]
+fn another_profile_is_asked_for_all_names() {
+    let (setup, manager) = waiting_after_a_refusal("refused-by-profile");
+    setup.stop(manager);
+    setup.set_line("profile", "");
+    setup.reload();
+    setup.authority.faults(Faults::default());
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    let names = setup.authority.orders(|order| order.names.clone());
+    assert_eq!(names, [vec![SHOP, WWW], vec![SHOP], vec![SHOP, WWW]]);
+    assert!(setup.secured(WWW).is_ok());
+}
+
+#[test]
+fn an_order_that_cannot_be_saved_is_not_made() {
+    let (setup, manager) = waiting("full-disk");
+    setup.stop(manager);
+    setup.set_line("profile", "");
+    setup.reload();
+    setup.authority.faults(Faults::default());
+    // Pitu writes the note under this name first.
+    let blocked = setup.storage.join("sites/.shop.json.new");
+    fs::create_dir(&blocked).unwrap();
+    let mut manager = setup.start();
+    for _ in 0..3 {
+        eventually("a failure", || setup.status_of("shop")["failures"] == 1);
+        manager = setup.restart(manager);
+    }
+    assert_eq!(setup.authority.count("/order"), 1);
+    fs::remove_dir(&blocked).unwrap();
+    setup.forward(15 * 60);
+    setup.wait_for_certificates(1);
+    assert_eq!(setup.authority.count("/order"), 2);
+    drop(manager);
+}
+
+#[test]
+fn an_open_order_goes_on_only_with_the_same_profile() {
+    let short = "profile = 'shortlived'";
+    for (test, before, after, is_old, orders) in [
+        (
+            "to-short",
+            "",
+            short,
+            false,
+            &[None, Some("shortlived")][..],
+        ),
+        ("to-usual", short, "", false, &[Some("shortlived"), None]),
+        ("still-short", short, short, false, &[Some("shortlived")]),
+        ("still-usual", "", "", false, &[None]),
+        // An earlier version did not save the profile.
+        ("from-before", "", short, true, &[None]),
+    ] {
+        let setup = Setup::new(test);
+        // A comment, so that there is a line to change.
+        setup.set_line("profile", &format!("{before} # profile"));
+        setup.reload();
+        setup.authority.faults(Faults {
+            hold: true,
+            ..Faults::default()
+        });
+        let manager = setup.start();
+        eventually("both names are asked for", || {
+            setup.authority.count("/challenge/0/0") + setup.authority.count("/challenge/0/1") == 2
+        });
+        setup.stop(manager);
+        if is_old {
+            let mut saved = history(&setup.storage);
+            let open = saved["order"].as_object_mut().unwrap();
+            open.remove("profile");
+            let file = setup.storage.join("sites/shop.json");
+            fs::write(file, saved.to_string()).unwrap();
+        }
+        setup.set_line(&format!("{before} # profile"), after);
+        setup.reload();
+        setup.authority.faults(Faults::default());
+        let _manager = setup.start();
+        setup.wait_for_certificates(1);
+        let profiles = setup.authority.orders(|order| order.profile.clone());
+        let profiles: Vec<_> = profiles.iter().map(Option::as_deref).collect();
+        assert_eq!(profiles, orders, "{test}");
+        let last = format!("/cert/{}", orders.len() - 1);
+        assert_eq!(setup.authority.count(&last), 1, "{test}");
+    }
+}
+
 #[test]
 fn an_order_whose_certificate_is_in_use_is_not_the_next_renewal() {
     let setup = Setup::new("used-order");

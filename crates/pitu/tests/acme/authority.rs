@@ -57,6 +57,8 @@ pub struct Faults {
     pub other_name: Option<&'static str>,
     /// Refuse an order that says what it replaces.
     pub replaced: bool,
+    /// Keep the contact of every account.
+    pub contact: bool,
     /// Forget all accounts.
     pub forget: bool,
     /// Never answer a request for a new order.
@@ -368,8 +370,11 @@ impl Server {
                     state.accounts.push(account);
                 }
                 let at = vec![("Location", format!("{base}/account/{index}"))];
-                (201, at, "{}".into())
+                // The contact of an account that was there does not change.
+                let status = if known.is_some() { 200 } else { 201 };
+                (status, at, "{}".into())
             }
+            "account" if state.faults.contact => problem(400, "invalidContact", "Not this one."),
             "account" => {
                 state.accounts[number(1)].1 = content["contact"].clone();
                 (200, Vec::new(), "{}".into())

@@ -235,12 +235,13 @@ impl Client {
     }
 
     /// Register the key of an account that has no address yet, or find the
-    /// account with this key. Returns its address.
+    /// account with this key. Returns its address, and whether it was there before. Then
+    /// the issuer can have kept another email address.
     pub(super) async fn register(
         &mut self,
         account: &Account,
         email: Option<&str>,
-    ) -> Result<String, Failure> {
+    ) -> Result<(String, bool), Failure> {
         if self.directory.meta.external_account_required {
             let why = "This issuer needs an account from its own website, which Pitu cannot use";
             return Err(Failure::new(why));
@@ -251,7 +252,8 @@ impl Client {
         }
         let address = Address::parse(&self.directory.new_account)?;
         let answer = self.post(account, &address, &content.to_string()).await?;
-        location(&answer)
+        // RFC 8555, section 7.3.1. A new account has 201.
+        Ok((location(&answer)?, answer.status == StatusCode::OK))
     }
 
     /// Tell the issuer a new address for messages.
