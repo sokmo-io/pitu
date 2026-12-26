@@ -37,7 +37,8 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] Access rules and rate limits ([#20](https://github.com/sokmo-io/pitu/issues/20), [#21](https://github.com/sokmo-io/pitu/issues/21))
 - [ ] Response rules ([#22](https://github.com/sokmo-io/pitu/issues/22))
 - [ ] Maintenance mode ([#23](https://github.com/sokmo-io/pitu/issues/23))
-- [ ] HTTP/3 ([#24](https://github.com/sokmo-io/pitu/issues/24), [design](rfcs/0006-http3.md))
+- [ ] Files from the public directory ([#32](https://github.com/sokmo-io/pitu/issues/32))
+- [ ] PHP sites through PHP-FPM, built in ([#39](https://github.com/sokmo-io/pitu/issues/39)). [What nginx and Apache reach](research/engine-prototypes.md#php-behind-nginx-and-apache) is measured
 - [ ] Every parity check on a test server ([#25](https://github.com/sokmo-io/pitu/issues/25))
 
 ## Phase 2: Sokmo integration
@@ -46,8 +47,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] The agent writes the configuration ([#29](https://github.com/sokmo-io/pitu/issues/29))
 - [ ] Moving a server from Caddy to Pitu and back ([#30](https://github.com/sokmo-io/pitu/issues/30))
 - [ ] Wildcard hosts, DNS-01 and uploaded certificates ([#31](https://github.com/sokmo-io/pitu/issues/31))
-- [ ] Files from the public directory ([#32](https://github.com/sokmo-io/pitu/issues/32))
-- [ ] PHP sites through PHP-FPM, built in ([#39](https://github.com/sokmo-io/pitu/issues/39)). [What nginx and Apache reach](research/engine-prototypes.md#php-behind-nginx-and-apache) is measured
+- [ ] HTTP/3 ([#24](https://github.com/sokmo-io/pitu/issues/24), [design](rfcs/0006-http3.md)). It moved here on 26 December 2026: most Laravel sites need PHP-FPM, and every browser that speaks HTTP/3 also speaks HTTP/2
 - [ ] Active health checks and a status page ([#33](https://github.com/sokmo-io/pitu/issues/33))
 - [ ] Custom redirects ([#34](https://github.com/sokmo-io/pitu/issues/34))
 - [ ] Load balancers and Unix sockets ([#35](https://github.com/sokmo-io/pitu/issues/35))

@@ -13,7 +13,7 @@ What Pitu does today, what it has to do before Sokmo recommends it, and how that
 - Quiet connections that give their memory back.
 - Limits on size, time and connections, and requests that wait while an application restarts.
 
-Certificates over port 443 and release switches come next. PHP-FPM follows in phase 2 ([#39](https://github.com/sokmo-io/pitu/issues/39)). The [roadmap](roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
+Release switches, public files, PHP-FPM and certificates over port 443 come next. HTTP/3 follows in phase 2 ([#24](https://github.com/sokmo-io/pitu/issues/24)). The [roadmap](roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
 
 Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the name.
 

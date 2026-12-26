@@ -1,0 +1,82 @@
+# Reload the settings
+
+Edit the file, check it and tell Pitu to read it again. Open connections stay open.
+
+## Three steps
+
+Check the new version first. This changes nothing on the running server:
+
+```sh
+pitu --check /etc/pitu/pitu.toml
+```
+
+If it says that the configuration is valid, load it. With the service from [Run Pitu on a server](server.md):
+
+```sh
+sudo systemctl reload pitu
+```
+
+Without a service, send the signal yourself:
+
+```sh
+pkill -HUP pitu
+```
+
+Then look at what Pitu says:
+
+```sh
+journalctl -u pitu -n 20
+```
+
+## If the file has a mistake
+
+Pitu checks the whole file before it changes anything. If one line is wrong, it keeps the previous version for every site and says where the mistake is:
+
+```text
+/etc/pitu/pitu.toml:13:8: Site 2: choose a port between 1 and 65535.
+```
+
+With the service, `systemctl reload` fails too, and the line is in the log. Repair the file and reload again.
+
+## What happens to visitors
+
+```mermaid
+sequenceDiagram
+    participant Visitor
+    participant Pitu
+    participant App as Application
+    Visitor->>Pitu: Request
+    Pitu->>App: Request
+    Pitu->>Pitu: Reload
+    App-->>Pitu: Answer
+    Pitu-->>Visitor: Answer
+    Visitor->>Pitu: Next request, same connection
+    Pitu->>App: With the new settings
+```
+
+- Open connections stay open, and a request that has started ends as it began.
+- New limits, names and ports count from the next request.
+- New certificates count for new connections.
+
+## What needs a restart
+
+Only the addresses in `http` and `https` of the `[server]` table. Pitu does not load a file that changes them, and says so in its log. Restart it at a quiet moment:
+
+```sh
+sudo systemctl restart pitu
+```
+
+Pitu gives open requests up to 30 seconds to finish, and an open WebSocket always takes that long. New visitors cannot connect until the new process is there.
+
+## Restart an application
+
+You do not have to tell Pitu when an application restarts. While nothing listens on its port, requests wait for up to 10 seconds and then go on. Visitors see a slower page and no error. `restart_wait_seconds` changes the time, and `0` turns waiting off.
+
+## Write the file with a program
+
+Write the new version to another file in the same folder, and rename it over the old one. So Pitu never reads half a file.
+
+## Next
+
+- [Every rule of a reload](../configuration.md#reloading) is in the reference.
+- [When a site does not answer](troubleshooting.md)
