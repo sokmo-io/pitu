@@ -12,6 +12,7 @@ use http::request::Parts;
 use http::uri::Scheme;
 
 use crate::acme::Challenges;
+use crate::client::Client;
 use crate::config::Site;
 use crate::forwarding::{self, Peer};
 use crate::request::{Refusal, announced_length, validate};
@@ -22,7 +23,7 @@ pub fn upstream(site: &Site) -> SocketAddrV4 {
     SocketAddrV4::new(Ipv4Addr::LOCALHOST, site.port)
 }
 
-/// What a request without TLS can be told about HTTPS.
+/// What a visitor without HTTPS can be told about it.
 #[derive(Clone, Copy)]
 pub struct Https<'a> {
     /// The port for HTTPS, if Pitu serves it.
@@ -46,14 +47,25 @@ pub enum Action<'a> {
 
 /// Check and route one request, and prepare its headers for the application.
 ///
-/// # Errors
-///
-/// Returns the reason to refuse the request. Its headers may have changed.
+/// Returns the visitor too, also with the reason to refuse the request. Its headers may have
+/// changed then.
 pub fn decide<'a>(
     router: &'a Router<'_>,
     https: Https<'_>,
     request: &mut Parts,
     peer: &Peer<'_>,
+) -> (Client, Result<Action<'a>, Refusal>) {
+    let mut client = Client::direct(peer);
+    let action = act(router, https, request, peer, &mut client);
+    (client, action)
+}
+
+fn act<'a>(
+    router: &'a Router<'_>,
+    https: Https<'_>,
+    request: &mut Parts,
+    peer: &Peer<'_>,
+    client: &mut Client,
 ) -> Result<Action<'a>, Refusal> {
     let authority = validate(request)?;
     match peer.names {
@@ -68,6 +80,8 @@ pub fn decide<'a>(
     if peer.names.is_some_and(|names| !names.are_of(site)) {
         return Err(Refusal::OtherCertificate);
     }
+    // All checks before this are about the connection, whoever is behind it.
+    *client = Client::of(router.config(), site, &authority, &request.headers, peer);
     // Before every other rule, because the answer proves control of the name
     // and nothing else.
     if matches!(request.method, Method::GET | Method::HEAD) {
@@ -84,15 +98,16 @@ pub fn decide<'a>(
     // A site without a certificate stays on HTTP, where the issuer can reach it.
     let secure = https
         .port
-        .filter(|_| peer.names.is_none() && (https.covers)(host));
+        .filter(|_| !client.is_secure && (https.covers)(host));
     if let Some(port) = secure {
-        let port = Some(port).filter(|&port| port != 443);
+        // Pitu's own port is one between a proxy and Pitu.
+        let port = Some(port).filter(|&port| port != 443 && client.proxy.is_none());
         return location("https", host, port, request);
     }
     match route {
         Route::Proxy(site) => {
             let host = authority.to_string();
-            forwarding::prepare(&mut request.headers, &host, peer)?;
+            forwarding::prepare(&mut request.headers, &host, client)?;
             // The server counts the bytes too, because a chunked body has no
             // announced length.
             if announced_length(&request.headers) > Some(site.limits.body_bytes()) {
@@ -100,7 +115,7 @@ pub fn decide<'a>(
             }
             Ok(Action::Proxy(site))
         }
-        Route::Redirect(_) => location(peer.scheme(), host, authority.port(), request),
+        Route::Redirect(_) => location(client.scheme(), host, authority.port(), request),
     }
 }
 
@@ -190,7 +205,7 @@ mod tests {
             port: if secure { 443 } else { 80 },
             names: secure.then_some(&names),
         };
-        Ok(match decide(&router, https, &mut request, &peer)? {
+        Ok(match decide(&router, https, &mut request, &peer).1? {
             Action::Challenge(answer) => format!("answer {answer}"),
             Action::Redirect(location) => location.to_str().unwrap().to_owned(),
             Action::Proxy(site) => {
@@ -477,7 +492,9 @@ mod tests {
             for path in ["/", "/.well-known/acme-challenge/token"] {
                 let request = Request::get(path).header("host", host);
                 let mut request = request.body(()).unwrap().into_parts().0;
-                let decision = decide(&router, plain(&challenges), &mut request, &peer).map(drop);
+                let decision = decide(&router, plain(&challenges), &mut request, &peer)
+                    .1
+                    .map(drop);
                 assert_eq!(decision, expected, "{what}: {host}{path}");
             }
         }
@@ -518,7 +535,9 @@ mod tests {
         ] {
             let request = Request::post("/").header("host", host).header(name, value);
             let mut request = request.body(()).unwrap().into_parts().0;
-            let decision = decide(&router, plain(&challenges), &mut request, &peer).map(drop);
+            let decision = decide(&router, plain(&challenges), &mut request, &peer)
+                .1
+                .map(drop);
             assert_eq!(decision, expected, "{host} {name}: {value}");
         }
     }
@@ -605,7 +624,9 @@ mod tests {
                 port: 443,
                 names: secure.then_some(&names),
             };
-            let decision = decide(&router, plain(&challenges), &mut request, &peer).map(drop);
+            let decision = decide(&router, plain(&challenges), &mut request, &peer)
+                .1
+                .map(drop);
             assert_eq!(decision, expected, "{target} for {host:?}");
         }
     }

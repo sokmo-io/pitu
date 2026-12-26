@@ -12,7 +12,8 @@ use std::sync::LazyLock;
 use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Request, Uri, Version};
 use pitu::acme::Challenges;
-use pitu::config::{Config, Site};
+use pitu::client::Client;
+use pitu::config::{Config, Network, Site};
 use pitu::forwarding::{Peer, is_websocket};
 use pitu::proxy::{Action, Https, decide};
 use pitu::request::MOST_HEADERS;
@@ -107,7 +108,7 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
     let before = request.clone();
     check_names(&before);
     let peer = peer(Some(names_for(&before)));
-    let action = match decide(&ROUTER, https(), &mut request, &peer) {
+    let action = match decide(&ROUTER, https(), &mut request, &peer).1 {
         Ok(action) => action,
         Err(refusal) => {
             let status = refusal.status();
@@ -151,7 +152,8 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
             for claim in &claims {
                 assert!(site.hosts().any(|host| host == claim));
             }
-            check_forwarded(&before.headers, &request.headers, &claims[0]);
+            let client = Client::direct(&peer);
+            check_forwarded(&before.headers, &request.headers, &claims[0], &client);
             if is_websocket(&before) {
                 assert!(before.method == "GET" && before.version == Version::HTTP_11);
                 assert_eq!(count(&before.headers, "upgrade"), 1);
@@ -168,12 +170,116 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
             let once = request.headers.clone();
             // The limit is for the client's headers, before Pitu adds its own.
             if once.len() <= MOST_HEADERS {
-                assert_eq!(decide(&ROUTER, https(), &mut request, &peer), Ok(action));
+                assert_eq!(decide(&ROUTER, https(), &mut request, &peer).1, Ok(action));
                 assert_eq!(request.headers, once, "a second pass changes nothing");
             }
         }
     }
     Some(true)
+}
+
+/// Two sites behind the same proxies, and each believes another header.
+static PROXIED: LazyLock<Router<'static>> = LazyLock::new(|| {
+    let input = "[networks]\nfront = ['10.0.0.0/8', '2001:db8:f::/48']\n\
+                 [[sites]]\nhost = 'example.com'\naliases = ['example.org']\nport = 1\n\
+                 trusted_proxies = { from = ['front'], header = 'x-forwarded-for' }\n\
+                 [[sites]]\nhost = 'shop.example.com'\nport = 2\n\
+                 trusted_proxies = { from = ['front'], header = 'cf-connecting-ip' }\n";
+    Router::owned(Config::parse(input).unwrap()).unwrap()
+});
+
+/// What a request says about its visitor, and which header counts for each site.
+const LIST: &str = "x-forwarded-for";
+const ONE: &str = "cf-connecting-ip";
+
+/// Check whom Pitu believes about the visitor of one request without TLS.
+///
+/// Returns whether a trusted proxy named somebody. `None` means that the request is none, or
+/// that it reaches no site.
+pub fn check_visitor(input: &[u8]) -> Option<bool> {
+    let (before, ()) = read(input)?.into_parts();
+    let none = Challenges::default();
+    let ask = |headers: &HeaderMap, address: IpAddr| {
+        let mut request = before.clone();
+        request.headers = headers.clone();
+        let peer = Peer {
+            address,
+            port: 8080,
+            names: None,
+        };
+        let https = Https {
+            port: None,
+            covers: &|_| false,
+            challenges: &none,
+        };
+        let (client, action) = decide(&PROXIED, https, &mut request, &peer);
+        (client, action, request.headers)
+    };
+    let stranger = IpAddr::from([198, 51, 100, 1]);
+    let proxy = IpAddr::from([10, 0, 0, 1]);
+
+    // Whoever is no proxy is itself, whatever it says.
+    let (client, expected, after) = ask(&before.headers, stranger);
+    assert_eq!(
+        (client.address, client.scheme(), client.port),
+        (stranger, "http", 8080)
+    );
+    assert_eq!(client.proxy, None);
+    let Ok(Action::Proxy(site)) = expected else {
+        // A proxy gets the same answer.
+        assert_eq!(ask(&before.headers, proxy).1, expected);
+        return None;
+    };
+    check_forwarded(&before.headers, &after, &host_of(&after), &client);
+
+    // A proxy says who the visitor is, and never which site or application.
+    let (client, action, after) = ask(&before.headers, proxy);
+    assert_eq!(action, expected);
+    check_forwarded(&before.headers, &after, &host_of(&after), &client);
+    let named = client.proxy.unwrap().names_visitor;
+    let (counts, other) = if site.host == "example.com" {
+        (LIST, ONE)
+    } else {
+        (ONE, LIST)
+    };
+    if named {
+        assert!(before.headers.contains_key(counts));
+    } else {
+        assert_eq!(client.address, proxy);
+    }
+
+    // No other header has a say.
+    let mut without = before.headers.clone();
+    for name in [
+        other,
+        "forwarded",
+        "x-real-ip",
+        "true-client-ip",
+        "x-forwarded-port",
+    ] {
+        without.remove(name);
+    }
+    assert_eq!(ask(&without, proxy).0, client);
+
+    // What a visitor writes at the start of the list changes nothing: a proxy adds at the end.
+    let visitor = IpAddr::from([192, 0, 2, 77]);
+    for forged in ["1.1.1.1", "10.0.0.2", "junk", "", "1.1.1.1, 10.0.0.2,"] {
+        let mut headers = HeaderMap::new();
+        headers.append(LIST, HeaderValue::from_static(forged));
+        for (name, value) in &before.headers {
+            headers.append(name, value.clone());
+        }
+        headers.append(LIST, HeaderValue::from_static("192.0.2.77, 10.0.0.3"));
+        if counts == LIST && headers.len() <= MOST_HEADERS {
+            assert_eq!(ask(&headers, proxy).0.address, visitor);
+        }
+        assert_eq!(ask(&headers, stranger).0.address, stranger);
+    }
+    Some(named)
+}
+
+fn host_of(headers: &HeaderMap) -> String {
+    simple_host(headers["host"].as_bytes())
 }
 
 /// The names on a connection to the site that a request asks for.
@@ -193,7 +299,7 @@ fn names_for(request: &Parts) -> &'static Names {
 /// and a target with `https` is never served without TLS.
 fn check_names(request: &Parts) {
     let first = &ROUTER.config().sites[0];
-    match decide(&ROUTER, https(), &mut request.clone(), &peer(Some(&FIRST))) {
+    match decide(&ROUTER, https(), &mut request.clone(), &peer(Some(&FIRST))).1 {
         Ok(Action::Proxy(site)) => {
             assert_eq!(site, first);
             let claim = request.uri.authority().map(|a| a.as_str().as_bytes());
@@ -207,7 +313,7 @@ fn check_names(request: &Parts) {
     }
     let mut open = 0;
     for (site, names) in ROUTER.config().sites.iter().zip(&*NAMES) {
-        match decide(&ROUTER, https(), &mut request.clone(), &peer(Some(names))) {
+        match decide(&ROUTER, https(), &mut request.clone(), &peer(Some(names))).1 {
             Ok(Action::Proxy(found)) => assert_eq!(found, site),
             Ok(Action::Redirect(location)) => {
                 let start = format!("https://{}", site.host);
@@ -219,7 +325,7 @@ fn check_names(request: &Parts) {
         open += 1;
     }
     assert!(open <= 1, "two sites on one connection");
-    match decide(&ROUTER, https(), &mut request.clone(), &peer(None)) {
+    match decide(&ROUTER, https(), &mut request.clone(), &peer(None)).1 {
         Ok(_) if request.uri.scheme_str() == Some("https") => panic!("served without TLS"),
         Ok(Action::Proxy(_)) => panic!("not sent to HTTPS"),
         Ok(Action::Redirect(location)) => {
@@ -263,7 +369,12 @@ pub fn check_certificate(input: &[u8]) -> bool {
     true
 }
 
-fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str) {
+fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str, client: &Client) {
+    let address = client.address.to_string();
+    let node = match client.address {
+        IpAddr::V4(_) => address.clone(),
+        IpAddr::V6(_) => format!("[{address}]"),
+    };
     let named: Vec<_> = before
         .get_all("connection")
         .iter()
@@ -277,13 +388,13 @@ fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str) {
             .replace(|sign: char| !sign.is_ascii_alphanumeric(), "-");
         match known.as_str() {
             "host" | "x-forwarded-host" => assert_eq!(simple_host(value.as_bytes()), host),
-            "x-forwarded-for" => assert_eq!(value, "192.0.2.1"),
-            "x-forwarded-proto" => assert_eq!(value, "https"),
-            "x-forwarded-port" => assert_eq!(value, "443"),
+            "x-forwarded-for" => assert_eq!(value, &address),
+            "x-forwarded-proto" => assert_eq!(value, client.scheme()),
+            "x-forwarded-port" => assert_eq!(value, &client.port.to_string()),
             "forwarded" => {
                 let value = value.to_str().unwrap();
-                assert!(value.starts_with(&format!("for=\"192.0.2.1\";host=\"{host}")));
-                assert!(value.ends_with("\";proto=https"));
+                assert!(value.starts_with(&format!("for=\"{node}\";host=\"{host}")));
+                assert!(value.ends_with(&format!("\";proto={}", client.scheme())));
                 assert_eq!(value.matches(['"', ';', ',']).count(), 6);
             }
             "connection" | "upgrade" | "expect" | "te" | "transfer-encoding" | "x-real-ip"
@@ -327,6 +438,15 @@ pub fn check_config(input: &str) -> bool {
         }
     };
     let router = Router::new(&config).unwrap();
+    for range in config.proxies() {
+        let text = range.to_string();
+        assert_eq!(Network::try_from(text.clone()), Ok(range));
+        let first: IpAddr = text.split('/').next().unwrap().parse().unwrap();
+        assert!(range.contains(first) && router.is_proxy(first));
+        // Nobody can trust all of the internet.
+        let far = ["0.0.0.1", "255.1.1.1", "::2", "ffff::1"].map(|far| far.parse().unwrap());
+        assert!(!far.into_iter().all(|far| range.contains(far)));
+    }
     for site in &config.sites {
         for host in site.hosts() {
             assert_eq!(router.resolve(host), Some(Route::Proxy(site)));

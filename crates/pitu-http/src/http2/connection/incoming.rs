@@ -473,7 +473,7 @@ where
         if is_answered {
             return Ok(());
         }
-        let spent = self.resets.spend(1);
+        let spent = self.resets.spend(self.early.into());
         spent.map_err(|_| Limit::Resets.into())
     }
 

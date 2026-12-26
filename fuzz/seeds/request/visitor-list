@@ -1,0 +1,6 @@
+GET /a?b HTTP/1.1
+Host:example.com
+Connection:x-forwarded-for
+X-Forwarded-For:1.1.1.1, 192.0.2.9:80
+X-Forwarded-For:[2001:db8:f::1]:443, ::ffff:10.0.0.2
+X-Forwarded-Proto:https

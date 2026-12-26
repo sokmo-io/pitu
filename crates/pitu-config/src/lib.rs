@@ -7,9 +7,10 @@
 mod acme;
 mod error;
 mod limits;
+mod networks;
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::net::{Ipv4Addr, SocketAddr};
@@ -24,6 +25,7 @@ use limits::{conflict, out_of_range, port, takes_in};
 pub use acme::Acme;
 pub use error::{ConfigError, LoadError, Location};
 pub use limits::{ApplicationClient, Limits, Server, VisitorEngine};
+pub use networks::{Network, ProxyHeader, TrustedProxies, counted, is_near};
 
 /// Far more than a configuration needs. This only keeps a wrong file out of memory.
 const MOST_MIB: u64 = 16;
@@ -38,6 +40,9 @@ pub struct Config {
     /// Automatic certificates. Without it, Pitu asks nobody for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acme: Option<Acme>,
+    /// Names for lists of addresses. Sites refer to them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub networks: BTreeMap<String, Vec<Network>>,
     /// At least one site must be present.
     pub sites: Vec<Site>,
 }
@@ -71,6 +76,9 @@ pub struct Site {
     /// How much and how long a request may take.
     #[serde(default)]
     pub limits: Limits,
+    /// Whoever may state the address of a visitor. Without it, nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_proxies: Option<TrustedProxies>,
 }
 
 impl Site {
@@ -249,6 +257,7 @@ impl Config {
         if let Some(acme) = &self.acme {
             acme.check()?;
         }
+        self.check_networks()?;
         if self.sites.is_empty() {
             return Err(Invalid {
                 key: Key::Sites,
@@ -286,6 +295,7 @@ impl Config {
                 let problem = "storage needs public, the folder with the other files.".into();
                 return Err(invalid(Field::Folder("storage"), problem));
             }
+            self.check_proxies(index, site)?;
             let aliases = site.aliases.iter().enumerate();
             let redirects = site.redirect_from.iter().enumerate();
             let hosts = std::iter::once((Field::Host, &site.host))
@@ -388,6 +398,8 @@ enum Key {
     /// An address in one of the two lists.
     Address(&'static str, usize),
     Acme(&'static str),
+    /// A list in `[networks]`.
+    Networks(String),
     Sites,
     Site(usize, Field),
 }
@@ -401,6 +413,9 @@ enum Field {
     Port,
     Folder(&'static str),
     Limit(&'static str),
+    TrustedProxies,
+    /// A name in `from`.
+    TrustedFrom(usize),
 }
 
 impl Key {
@@ -420,6 +435,7 @@ impl Key {
                 }
             }
             Self::Acme(key) => document.get("acme")?.get_ref().get(key)?,
+            Self::Networks(ref name) => document.get("networks")?.get_ref().get(name.as_str())?,
             Self::Sites => document.get("sites")?,
             Self::Site(index, field) => {
                 let site = site(index)?;
@@ -431,6 +447,11 @@ impl Key {
                     Field::Port => site.get("port")?,
                     Field::Folder(key) => site.get(key)?,
                     Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
+                    Field::TrustedProxies => site.get("trusted_proxies")?,
+                    Field::TrustedFrom(name) => {
+                        let proxies = site.get("trusted_proxies")?.get_ref();
+                        proxies.get("from")?.get_ref().get(name)?
+                    }
                 }
             }
         };

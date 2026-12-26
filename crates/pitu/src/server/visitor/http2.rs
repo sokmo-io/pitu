@@ -44,7 +44,7 @@ impl Gateway {
         let mut is_held = false;
         let application = |request: Request<Upload>| {
             let facts = Facts {
-                peer: origin.peer(),
+                origin,
                 many: true,
                 tells_room: true,
                 agreed: None,
@@ -58,6 +58,7 @@ impl Gateway {
         };
         let connection = Connection::new(stream, limits, Instant::now(), application);
         let connection = connection.dated(dates::now).limited(quiet_time);
+        let connection = connection.shared(origin.drops.is_some());
         // A request has its place until its answer left, not only until Pitu read it.
         let connection = connection.refusing(Reply::is_refusal).keeping(Reply::read);
         let mut connection = connection.telling(Reply::tell_room).leaving(S::left);

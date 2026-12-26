@@ -27,6 +27,9 @@ use crate::watch::{Alarm, Watch, Watched};
 
 /// Requests that a client dropped before Pitu saw them. More end the connection.
 const MOST_RESET_EARLY: usize = 20;
+/// The same for a proxy, where all of its visitors share them. They wait for as long as one
+/// read takes.
+const MOST_RESET_EARLY_SHARED: usize = 1_000;
 /// Requests that broke the rules of HTTP/2. More end the connection.
 const MOST_MALFORMED: usize = 100;
 
@@ -40,7 +43,8 @@ impl Gateway {
     pub(super) async fn secured(
         self: Arc<Self>,
         stream: TcpStream,
-        mut origin: Origin,
+        // Not the origin itself, which the future would have room for twice.
+        origin: &mut Origin,
         mut stopping: watch::Receiver<bool>,
     ) {
         // On the heap, because the connection does not need that memory later.
@@ -50,16 +54,17 @@ impl Gateway {
         };
         origin.certificate = Some(certificate);
         if stream.protocol() == Some(b"h2") {
+            origin.drops = self.drops(origin);
             let engine = self.view.current().server().visitor_engine;
             // Each on the heap, as in `http1`.
             match engine {
-                VisitorEngine::Hyper => Box::pin(self.http2(stream, &origin, stopping)).await,
+                VisitorEngine::Hyper => Box::pin(self.http2(stream, origin, stopping)).await,
                 VisitorEngine::PituHttp => {
-                    Box::pin(self.visitor_http2(stream, &origin, stopping)).await;
+                    Box::pin(self.visitor_http2(stream, origin, stopping)).await;
                 }
             }
         } else {
-            self.http1(stream, &origin, stopping).await;
+            self.http1(stream, origin, stopping).await;
         }
     }
 
@@ -120,7 +125,8 @@ impl Gateway {
         mut stopping: watch::Receiver<bool>,
     ) {
         let server = self.view.current().server().clone();
-        let streams = Arc::new(Streams::new(&server, self.patience));
+        let is_shared = origin.drops.is_some();
+        let streams = Arc::new(Streams::new(&server, self.patience, is_shared));
         let service = service_fn(|request| {
             let gateway = Arc::clone(&self);
             let origin = origin.clone();
@@ -136,7 +142,7 @@ impl Gateway {
                 }
                 let watch = REQUEST.with(Arc::clone);
                 let facts = Facts {
-                    peer: origin.peer(),
+                    origin: &origin,
                     many: true,
                     tells_room: false,
                     agreed: None,
@@ -164,7 +170,11 @@ impl Gateway {
             .initial_stream_window_size(BUFFER)
             .initial_connection_window_size(BODIES)
             .max_header_list_size(server.header_kib << 10)
-            .max_pending_accept_reset_streams(MOST_RESET_EARLY)
+            .max_pending_accept_reset_streams(if is_shared {
+                MOST_RESET_EARLY_SHARED
+            } else {
+                MOST_RESET_EARLY
+            })
             .max_local_error_reset_streams(MOST_MALFORMED)
             .serve_connection(TokioIo::new(socket.clone()), service);
         let mut connection = pin!(connection);

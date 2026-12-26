@@ -81,6 +81,17 @@ pub enum Reason {
     FileCut,
     /// There are as many connections or requests as the configuration allows.
     Full,
+    /// One address has as many connections as the configuration allows.
+    ManyConnections,
+    /// One visitor has as many open requests as the configuration allows.
+    ManyRequests,
+    /// A visitor of a proxy dropped too many requests.
+    Dropped,
+    /// A trusted proxy did not say who the visitor is.
+    NoVisitor,
+    /// A visitor used HTTPS, and a trusted proxy asked for the page without it, across the
+    /// internet.
+    Exposed,
     /// Whatever has no room for an entry of its own.
     Others,
     /// The system has no file left for a new visitor.
@@ -91,7 +102,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 25] = [
         Self::NotListening,
         Self::NotAccepted,
         Self::Unreachable,
@@ -109,6 +120,11 @@ impl Reason {
         Self::FileUnread,
         Self::FileCut,
         Self::Full,
+        Self::ManyConnections,
+        Self::ManyRequests,
+        Self::Dropped,
+        Self::NoVisitor,
+        Self::Exposed,
         Self::Others,
         Self::NoFileForVisitors,
         Self::NoVisitors,
@@ -143,7 +159,7 @@ impl Reason {
 
     /// How many of a burst have a line of their own.
     fn lines(self) -> usize {
-        if self.is_of_tries() || self == Self::Others {
+        if self.is_of_tries() || matches!(self, Self::Others | Self::NoVisitor | Self::Exposed) {
             1
         } else {
             FEW
@@ -163,12 +179,17 @@ impl Reason {
             | Self::InvalidAnswer
             | Self::NotSent => Some(StatusCode::BAD_GATEWAY),
             Self::NotRead | Self::NoAnswer => Some(StatusCode::GATEWAY_TIMEOUT),
+            Self::ManyRequests | Self::Dropped => Some(StatusCode::TOO_MANY_REQUESTS),
             // The application answers instead of a file.
             Self::FileRefused
             | Self::FileSlow
             | Self::FileUnread
             // Most get a 503 when Pitu is full. Without a handshake there is no way to say so.
             | Self::Full
+            | Self::ManyConnections
+            // These requests went on.
+            | Self::NoVisitor
+            | Self::Exposed
             | Self::Others
             // The answer has begun.
             | Self::CutOff
@@ -178,7 +199,7 @@ impl Reason {
         }
     }
 
-    /// `number` is the port of the application, or `max_connections`.
+    /// `number` is the port of the application, or the limit that was reached.
     fn describe(self, number: u32, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotListening => write!(f, "the application does not listen on port {number}"),
@@ -244,6 +265,27 @@ impl Reason {
             Self::Full => write!(
                 f,
                 "No room for another connection or request: max_connections is {number}"
+            ),
+            Self::ManyConnections => write!(
+                f,
+                "No room for another connection from one address: max_connections_per_ip is \
+                 {number}. If this is a proxy, name it in trusted_proxies"
+            ),
+            Self::ManyRequests => write!(
+                f,
+                "No room for another request of one visitor: max_requests_per_ip is {number}"
+            ),
+            Self::Dropped => f.write_str(
+                "a visitor behind a proxy dropped too many requests, so Pitu refuses new ones of \
+                 this visitor for some seconds",
+            ),
+            Self::NoVisitor => f.write_str(
+                "a trusted proxy did not say who the visitor is, so the request counts for the \
+                 proxy. Compare the header in trusted_proxies with what the proxy sends",
+            ),
+            Self::Exposed => f.write_str(
+                "visitors use HTTPS, but a trusted proxy asks for their pages over plain HTTP \
+                 across the internet. Let the proxy use HTTPS to this server",
             ),
             Self::Others => f.write_str("More requests failed than the log can tell apart"),
             Self::NoFileForVisitors => f.write_str(
@@ -435,7 +477,7 @@ impl Failures {
     }
 
     /// A request failed. `site` is the `id` of its site if that is known, and `number` the
-    /// port of the application, or `max_connections` if that was the reason.
+    /// port of the application, or the limit if that was the reason.
     ///
     /// This never waits for a file. Whoever writes the lines holds the lock only to take
     /// them.
@@ -448,6 +490,14 @@ impl Failures {
         if has_line {
             self.news.notify_one();
         }
+    }
+
+    /// The same, for something that is said only once. Returns whether the log keeps it. A
+    /// full one has a single line for all that found no room.
+    pub fn keeps(&self, site: &str, reason: Reason) -> bool {
+        self.note(Some(site), reason, 0);
+        let kind = (Some(site.into()), reason, 0);
+        self.state().ledger.entries.contains_key(&kind)
     }
 
     /// Write a message. This never waits for a file either. Of a long one, only the beginning
@@ -762,6 +812,26 @@ mod tests {
             let end = format!(", and 1 more in the last {expected}");
             assert!(lines[FEW].ends_with(&end), "{seconds}: {lines:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn whoever_says_something_once_hears_whether_the_log_keeps_it() {
+        let (writer, allow, lines) = held();
+        let failures = writer.failures();
+        assert!(failures.keeps("first", Reason::Exposed));
+        for number in 1..MOST_KINDS {
+            failures.note(Some(&format!("s{number}")), Closed, 8001);
+        }
+        assert!(!failures.keeps("shop", Reason::Exposed), "there is no room");
+        assert!(
+            failures.keeps("first", Reason::Exposed),
+            "it is still there"
+        );
+        drop(allow);
+        writer.finish().await;
+        let lines: Vec<_> = lines.iter().collect();
+        let of = |site: &str| lines.iter().filter(|line| line.contains(site)).count();
+        assert_eq!((of("Site shop:"), of("More requests failed")), (0, 1));
     }
 
     /// Nobody takes the lines, and each reload has other sites.

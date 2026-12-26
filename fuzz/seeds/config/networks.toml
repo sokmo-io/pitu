@@ -1,0 +1,14 @@
+[networks]
+front = ["10.0.0.0/8", "203.0.113.7", "2001:db8:f::/48"]
+private = ["fc00::/7"]
+unused = ["0.0.0.0/0", "::/0"]
+
+[[sites]]
+host = "a.example"
+port = 1
+trusted_proxies = { from = ["front", "private"], header = "x-forwarded-for" }
+
+[[sites]]
+host = "b.example"
+port = 2
+trusted_proxies = { from = ["front"], header = "cf-connecting-ip" }

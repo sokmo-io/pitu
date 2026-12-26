@@ -20,6 +20,7 @@ use std::future::poll_fn;
 use std::io::{self, ErrorKind, Read, Write};
 use std::mem;
 use std::net::{self, IpAddr, Shutdown, SocketAddr};
+use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -27,6 +28,7 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use http::header::{self, HeaderMap, HeaderValue};
+use http::request::Parts;
 use http::{Method, Request, Response, StatusCode, Uri, Version};
 use http_body_util::Full;
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
@@ -42,16 +44,18 @@ use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 
+use crate::client::Proxy;
 use crate::config::{ApplicationClient, Limits, Site, VisitorEngine};
 use crate::cores::Cores;
 use crate::dates;
 use crate::disk::Disk;
+use crate::drops::{Drops, Pending};
 use crate::early::Early;
 use crate::failures::{Failures, Reason};
 use crate::forwarding::{Peer, is_websocket, strip_hop_by_hop};
 use crate::limits::{self, MAX_WAITING, Pace};
-use crate::live::{Live, View};
-use crate::load::{Load, Taken};
+use crate::live::{Live, Revision, View};
+use crate::load::{Asked, Connected, Load, Taken, Visitor};
 use crate::pool::Pool;
 use crate::proxy::{self, Action, Https, upstream};
 use crate::room::{self, Room};
@@ -124,7 +128,7 @@ impl Server {
             load,
             disk: Arc::new(Disk::new(cores.max(DISK_THREADS))),
             patience: Longest::default(),
-            log: Log(None),
+            log: Log::new(None),
         }
     }
 
@@ -132,7 +136,7 @@ impl Server {
     /// [`Writer`](crate::failures::Writer) also finishes it, after the server.
     #[must_use]
     pub fn reporting(self, failures: Arc<Failures>) -> Self {
-        let log = Log(Some(failures));
+        let log = Log::new(Some(failures));
         Self { log, ..self }
     }
 
@@ -242,22 +246,24 @@ impl Server {
             let Ok(stream) = stream.into_std() else {
                 continue;
             };
-            let limit = live.current().server().connections();
             let secure = index >= plain;
-            let Some(place) = load.connections.take(amount(limit)) else {
-                log.note(None, Reason::Full, limit);
-                // Without a handshake there is no way to say why.
-                if !secure {
-                    let _ = turn_away(stream);
+            let place = match Entrance::new(&live.current(), &load, client.ip()) {
+                Ok(place) => place,
+                Err((reason, limit)) => {
+                    log.note(None, reason, limit);
+                    // Without a handshake there is no way to say why.
+                    if !secure {
+                        let _ = turn_away(stream);
+                    }
+                    continue;
                 }
-                continue;
             };
             cores.assign(Client {
                 stream,
                 address: client.ip(),
                 port: ports[index],
                 secure,
-                _place: place,
+                place,
             });
         }
         drop(listeners);
@@ -267,11 +273,31 @@ impl Server {
 
 /// Where to say why a request failed, if somebody wants to know.
 #[derive(Clone)]
-struct Log(Option<Arc<Failures>>);
+struct Log {
+    failures: Option<Arc<Failures>>,
+}
 
 impl Log {
+    fn new(failures: Option<Arc<Failures>>) -> Self {
+        Self { failures }
+    }
+
+    /// What a trusted proxy could do better.
+    fn arrived(&self, revision: &Revision, site: &Site, proxy: Proxy) {
+        if !proxy.names_visitor {
+            self.note(Some(&site.id()), Reason::NoVisitor, 0);
+        }
+        if proxy.is_exposed {
+            let id = site.id();
+            let failures = self.failures.as_ref();
+            revision.tell_once(&id, || {
+                failures.is_some_and(|failures| failures.keeps(&id, Reason::Exposed))
+            });
+        }
+    }
+
     fn note(&self, site: Option<&str>, reason: Reason, number: u32) {
-        if let Some(failures) = &self.0 {
+        if let Some(failures) = &self.failures {
             failures.note(site, reason, number);
         }
     }
@@ -288,16 +314,49 @@ struct Client {
     address: IpAddr,
     port: u16,
     secure: bool,
-    _place: Taken,
+    place: Entrance,
+}
+
+/// The place of a connection in all counts.
+struct Entrance {
+    _all: Taken,
+    own: Connected,
+}
+
+impl Entrance {
+    /// Returns the reason and the limit if there is no room.
+    fn new(revision: &Revision, load: &Load, address: IpAddr) -> Result<Self, (Reason, u32)> {
+        let server = revision.server();
+        let limit = server.max_connections_per_ip;
+        let own = load
+            .visitors
+            .at(address)
+            .connect(if revision.is_proxy(address) {
+                // It has connections for many visitors.
+                usize::MAX
+            } else {
+                amount(limit)
+            });
+        let own = own.ok_or((Reason::ManyConnections, limit))?;
+        let limit = server.connections();
+        let all = load.connections.take(amount(limit));
+        Ok(Self {
+            _all: all.ok_or((Reason::Full, limit))?,
+            own,
+        })
+    }
 }
 
 /// The parts of a [`Peer`], for the lifetime of a connection.
 #[derive(Clone)]
 struct Origin {
     address: IpAddr,
+    visitor: Arc<Visitor>,
     port: u16,
     /// The certificate that Pitu showed to the client.
     certificate: Option<Arc<Certificate>>,
+    /// The dropped requests, if a proxy has those of many visitors in this connection.
+    drops: Option<Arc<Drops>>,
 }
 
 impl Origin {
@@ -312,7 +371,8 @@ impl Origin {
 
 /// What an engine knows about one request besides its bytes.
 struct Facts<'a> {
-    peer: Peer<'a>,
+    /// Whoever opened the connection.
+    origin: &'a Origin,
     /// The connection can have other requests open at the same time.
     many: bool,
     /// The engine tells each answer how much of it can leave, so that it reads no more.
@@ -426,19 +486,21 @@ impl Gateway {
             address,
             port,
             secure,
-            _place,
+            place,
         } = client;
         let Ok(stream) = TcpStream::from_std(stream) else {
             return;
         };
         let _ = stream.set_nodelay(true);
-        let origin = Origin {
+        let mut origin = Origin {
             address,
+            visitor: Arc::clone(place.own.visitor()),
             port,
             certificate: None,
+            drops: None,
         };
         if secure {
-            self.secured(stream, origin, stopping).await;
+            self.secured(stream, &mut origin, stopping).await;
         } else {
             self.http1(stream, &origin, stopping).await;
         }
@@ -480,7 +542,7 @@ impl Gateway {
             let watch = Arc::clone(&watch);
             async move {
                 let facts = Facts {
-                    peer: origin.peer(),
+                    origin,
                     many: false,
                     tells_room: false,
                     agreed: Some(agreed),
@@ -576,7 +638,7 @@ impl Gateway {
         watch: Arc<Watch>,
     ) -> impl Future<Output = Response<Reply>> {
         let Facts {
-            peer,
+            origin,
             many,
             tells_room,
             agreed,
@@ -590,80 +652,67 @@ impl Gateway {
             let revision = self.view.current();
             let server = revision.server();
             watch.asked(!body.is_end_stream(), server);
-            let mut place = self.load.requests.take(amount(server.connections()));
+            let mut place = self
+                .load
+                .requests
+                .take(amount(server.connections()))
+                .map(Place::new);
             let mut transfer = None;
             let mut is_refusal = true;
             // Bounds an answer of Pitu itself that the client does not read.
             let mut stream_idle = seconds(server.idle_seconds);
             let mut lease = None;
+            let mut pending = Pending::default();
 
             let own = server.application_client == ApplicationClient::PituHttp;
             // Without a body, because what follows belongs to the WebSocket.
             let agreed = agreed.filter(|_| own && body.is_end_stream() && for_websocket);
-            let mut response = if place.is_none() {
-                self.log.note(None, Reason::Full, server.connections());
-                refuse(StatusCode::SERVICE_UNAVAILABLE)
-            } else {
-                let certificates = revision.certificates();
-                let https = Https {
-                    // Only a plain request can be sent there.
-                    port: match peer.names {
-                        None => redirect_port(&server.https, &self.https),
-                        Some(_) => None,
-                    },
-                    covers: &|host| certificates.find(host).is_some(),
-                    challenges: self.view.live().challenges(),
-                };
-                match proxy::decide(&revision, https, &mut parts, &peer) {
-                    Ok(Action::Challenge(answer)) => {
-                        let answer = Bytes::copy_from_slice(answer.as_bytes());
-                        status(StatusCode::OK).map(|_| Answer::Text(Full::from(answer)))
+            let receiver = self.receiver(&revision, &mut parts, origin, &mut place);
+            let mut response = match receiver {
+                ControlFlow::Break(response) => response,
+                ControlFlow::Continue((site, counted)) => 'answered: {
+                    pending = counted;
+                    let more = for_websocket || !is_empty(&body);
+                    let file = self.file(&revision, site, &parts, more, many).await;
+                    if let Some(response) = file {
+                        stream_idle = seconds(site.limits.stream_idle_seconds);
+                        is_refusal = false;
+                        break 'answered response;
                     }
-                    Ok(Action::Redirect(location)) => {
-                        let mut response = status(StatusCode::PERMANENT_REDIRECT);
-                        response.headers_mut().insert(header::LOCATION, location);
-                        response
-                    }
-                    Ok(Action::Proxy(site)) => 'answered: {
-                        let more = for_websocket || !is_empty(&body);
-                        let file = self.file(&revision, site, &parts, more, many).await;
-                        if let Some(response) = file {
+                    let request = Request::from_parts(parts, body);
+                    let shared = Arc::new(Transfer::new(place.take()));
+                    transfer = Some(Arc::clone(&shared));
+                    let request = upload(request, site, &watch, shared, uploading);
+                    let forwarded = if own {
+                        let settings = settings(many, tells_room);
+                        self.exchange(request, site, many, settings, agreed, &watch)
+                            .await
+                    } else {
+                        // On the heap, or every request would keep room for this client.
+                        let forwarded = Box::pin(self.forward(request, site, many, &watch)).await;
+                        forwarded.map(|(response, used)| {
+                            lease = Some(Box::new(used));
+                            response.map(Answer::Incoming)
+                        })
+                    };
+                    match forwarded {
+                        Ok(response) => {
                             stream_idle = seconds(site.limits.stream_idle_seconds);
                             is_refusal = false;
-                            break 'answered response;
+                            response
                         }
-                        let request = Request::from_parts(parts, body);
-                        let shared = Arc::new(Transfer::new(place.take()));
-                        transfer = Some(Arc::clone(&shared));
-                        let request = upload(request, site, &watch, shared, uploading);
-                        let forwarded = if own {
-                            let settings = settings(many, tells_room);
-                            self.exchange(request, site, many, settings, agreed, &watch)
-                                .await
-                        } else {
-                            // On the heap, or every request would keep room for this client.
-                            let forwarded =
-                                Box::pin(self.forward(request, site, many, &watch)).await;
-                            forwarded.map(|(response, used)| {
-                                lease = Some(Box::new(used));
-                                response.map(Answer::Incoming)
-                            })
-                        };
-                        match forwarded {
-                            Ok(response) => {
-                                stream_idle = seconds(site.limits.stream_idle_seconds);
-                                is_refusal = false;
-                                response
+                        Err(failure) => {
+                            // Whoever drops an upload can end it here first.
+                            let pending = mem::take(&mut pending);
+                            if !matches!(failure, Failure::Client(Cut::Unreadable)) {
+                                pending.let_go();
                             }
-                            Err(failure) => {
-                                if let Failure::Application(reason) = failure {
-                                    self.log.failed(&Owner::new(site), reason);
-                                }
-                                failure.response()
+                            if let Failure::Application(reason) = failure {
+                                self.log.failed(&Owner::new(site), reason);
                             }
+                            failure.response()
                         }
                     }
-                    Err(refusal) => refuse(refusal.status()),
                 }
             };
             fit(&mut response, is_head, many);
@@ -679,8 +728,73 @@ impl Gateway {
                 watch,
                 is_refusal,
                 transfer: transfer.or(own),
+                pending,
             }))
         }
+    }
+
+    /// Where to count dropped requests, if a proxy opened the connection.
+    fn drops(&self, origin: &Origin) -> Option<Arc<Drops>> {
+        let is_shared = self.view.current().is_proxy(origin.address);
+        is_shared.then(|| Arc::new(Drops::new(Instant::now())))
+    }
+
+    /// Find the site whose application gets a request, or answer it here. A request above the
+    /// limits loses its place.
+    fn receiver<'a>(
+        &self,
+        revision: &'a Revision,
+        parts: &mut Parts,
+        origin: &Origin,
+        place: &mut Option<Place>,
+    ) -> ControlFlow<Response<Answer>, (&'a Site, Pending)> {
+        let server = revision.server();
+        let Some(taken) = place else {
+            self.log.note(None, Reason::Full, server.connections());
+            return ControlFlow::Break(refuse(StatusCode::SERVICE_UNAVAILABLE));
+        };
+        let certificates = revision.certificates();
+        let https = Https {
+            port: redirect_port(&server.https, &self.https),
+            covers: &|host| certificates.find(host).is_some(),
+            challenges: self.view.live().challenges(),
+        };
+        let (client, action) = proxy::decide(revision, https, parts, &origin.peer());
+        let limit = server.max_requests_per_ip;
+        if !taken.count(&self.load, &origin.visitor, client.address, limit) {
+            self.log.note(None, Reason::ManyRequests, limit);
+            // Or whoever does not read these answers would fill all places.
+            *place = None;
+            return ControlFlow::Break(later(Duration::ZERO));
+        }
+        ControlFlow::Break(match action {
+            Ok(Action::Proxy(site)) => {
+                if let Some(proxy) = client.proxy {
+                    self.log.arrived(revision, site, proxy);
+                }
+                let Some(drops) = &origin.drops else {
+                    return ControlFlow::Continue((site, Pending::default()));
+                };
+                match drops.begin(client.address, Instant::now()) {
+                    Ok(pending) => return ControlFlow::Continue((site, pending)),
+                    Err(wait) => {
+                        self.log.note(Some(&site.id()), Reason::Dropped, 0);
+                        *place = None;
+                        later(wait)
+                    }
+                }
+            }
+            Ok(Action::Redirect(location)) => {
+                let mut response = status(StatusCode::PERMANENT_REDIRECT);
+                response.headers_mut().insert(header::LOCATION, location);
+                response
+            }
+            Ok(Action::Challenge(answer)) => {
+                let answer = Bytes::copy_from_slice(answer.as_bytes());
+                status(StatusCode::OK).map(|_| Answer::Text(Full::from(answer)))
+            }
+            Err(refusal) => refuse(refusal.status()),
+        })
     }
 
     /// Send a request to the application of a site with hyper, and wait for the
@@ -1031,7 +1145,36 @@ pub(crate) struct Transfer {
     cut: OnceLock<Cut>,
     /// Its place among the open requests. The upload and the answer share this
     /// transfer, so the place is free when both are over.
-    _place: Option<Taken>,
+    _place: Option<Place>,
+}
+
+/// The place of a request in all counts.
+#[derive(Debug)]
+struct Place {
+    _all: Taken,
+    /// `None` until Pitu knows who the visitor is.
+    visitor: Option<Asked>,
+}
+
+impl Place {
+    fn new(all: Taken) -> Self {
+        Self {
+            _all: all,
+            visitor: None,
+        }
+    }
+
+    /// Count the request for its visitor too. `peer` opened the connection, and is somebody
+    /// else only behind a proxy. Returns whether there was room.
+    fn count(&mut self, load: &Load, peer: &Arc<Visitor>, address: IpAddr, limit: u32) -> bool {
+        let limit = amount(limit);
+        self.visitor = if peer.is_at(address) {
+            peer.ask(limit)
+        } else {
+            load.visitors.at(address).ask(limit)
+        };
+        self.visitor.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1062,7 +1205,7 @@ fn overdue(stage: Stage, limits: &Limits) -> (Duration, Failure) {
 }
 
 impl Transfer {
-    fn new(place: Option<Taken>) -> Self {
+    fn new(place: Option<Place>) -> Self {
         let progress = Progress {
             since: Instant::now(),
             stage: Stage::Sending,
@@ -1496,6 +1639,8 @@ struct Reply {
     is_refusal: bool,
     /// Has the place of the request, unless there was none.
     transfer: Option<Arc<Transfer>>,
+    /// Counts the request if it ends before the answer does.
+    pending: Pending,
 }
 
 impl Body for Reply {
@@ -1559,6 +1704,7 @@ impl Reply {
         let complete = self.reading == Reading::Complete || self.body.is_end_stream();
         self.watch.answered(complete);
         if complete {
+            mem::take(&mut self.pending).answered();
             self.give_back();
         } else {
             // A connection with half a response on it is of no use.
@@ -1574,11 +1720,12 @@ impl Reply {
     }
 
     /// The answer ends too early. If Pitu cut off the request, that is why.
-    fn note_cut_off(&self) {
+    fn note_cut_off(&mut self) {
         let is_cut = |transfer: &Arc<Transfer>| transfer.cut().is_some();
         if self.transfer.as_ref().is_some_and(is_cut) {
             return;
         }
+        mem::take(&mut self.pending).let_go();
         let from = match &self.body {
             Answer::Own(body) => Some(body.origin()),
             Answer::Early(body) => Some(body.origin()),
@@ -1644,6 +1791,14 @@ fn own(headers: &mut HeaderMap) {
     }
 }
 
+/// Refuse a request of a visitor who has to wait so long.
+fn later(wait: Duration) -> Response<Answer> {
+    let mut response = refuse(StatusCode::TOO_MANY_REQUESTS);
+    let seconds = HeaderValue::from(wait.as_secs() + 1);
+    response.headers_mut().insert(header::RETRY_AFTER, seconds);
+    response
+}
+
 /// Refuse a request and close its connection. What follows on the connection
 /// may be the rest of the refused request.
 fn refuse(code: StatusCode) -> Response<Answer> {
@@ -1688,7 +1843,8 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
-    use crate::config::Server as Settings;
+    use crate::config::{Config, Server as Settings};
+    use crate::failures::Writer;
     use crate::watch::Uploads;
 
     const SECOND: Duration = Duration::from_secs(1);
@@ -1704,6 +1860,52 @@ mod tests {
         let (accepted, _) = listener.accept().await.unwrap();
         let limit = socket2::SockRef::from(&accepted).tcp_notsent_lowat();
         assert_eq!(limit.unwrap(), UNSENT);
+    }
+
+    /// A test over sockets always comes from this machine, and that way needs no HTTPS.
+    #[tokio::test]
+    async fn the_log_says_once_for_a_site_that_its_visitors_cross_the_internet_unprotected() {
+        let config = "[[sites]]\nhost = 'one'\nport = 1\n[[sites]]\nhost = 'two'\nport = 2\n";
+        let revision = Live::new(Config::parse(config).unwrap()).unwrap().current();
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let written = Arc::clone(&lines);
+        let writer = Writer::start(move |line| written.lock().unwrap().push(line.to_owned()));
+        let writer = writer.unwrap();
+        let log = Log::new(Some(writer.failures()));
+        // Each core has its own.
+        let other = log.clone();
+        let proxy = |is_exposed| Proxy {
+            names_visitor: true,
+            is_exposed,
+        };
+        for site in &revision.config().sites {
+            log.arrived(&revision, site, proxy(false));
+            for log in [&log, &other, &log, &other] {
+                log.arrived(&revision, site, proxy(true));
+            }
+        }
+        writer.finish().await;
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for (line, site) in lines.iter().zip(["one", "two"]) {
+            let start = format!("Site {site}: visitors use HTTPS, but a trusted proxy asks");
+            assert!(line.contains(&start), "{line}");
+        }
+    }
+
+    #[test]
+    fn whoever_has_to_wait_hears_for_how_long() {
+        for (wait, expected) in [
+            (0, "1"),
+            (100, "1"),
+            (999, "1"),
+            (1_000, "2"),
+            (9_900, "10"),
+        ] {
+            let response = later(Duration::from_millis(wait));
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers()[header::RETRY_AFTER], expected);
+        }
     }
 
     /// The size of the future that a function returns. Nothing runs.
@@ -2315,7 +2517,7 @@ mod tests {
             disk: Arc::new(Disk::new(1)),
             https: [].into(),
             patience: Longest::default(),
-            log: Log(None),
+            log: Log::new(None),
             core: 0,
         };
         let owner = Owner::new(&site);
@@ -2330,12 +2532,16 @@ mod tests {
         let service = service_fn(|request| {
             let gateway = Arc::clone(&gateway);
             async move {
+                let address = IpAddr::from([127, 0, 0, 1]);
+                let origin = Origin {
+                    address,
+                    visitor: gateway.load.visitors.at(address),
+                    port: 1,
+                    certificate: None,
+                    drops: None,
+                };
                 let facts = Facts {
-                    peer: Peer {
-                        address: IpAddr::from([127, 0, 0, 1]),
-                        port: 1,
-                        names: None,
-                    },
+                    origin: &origin,
                     many: true,
                     tells_room: false,
                     agreed: None,

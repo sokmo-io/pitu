@@ -64,6 +64,48 @@ fn requests_that_are_reset_at_once() {
     assert_eq!(count.get(), 200);
 }
 
+/// A proxy has requests of many visitors in one connection. What one of them drops or does
+/// not take must not end it for the others, and the caller counts that.
+#[test]
+fn one_of_many_visitors_drops_requests() {
+    let (server, _) = counted();
+    let mut server = server.change(|old| old.shared(true).limited(|_| SECOND * 5));
+    server.request(1, "GET", "/", &[]);
+    for number in 1..2_000 {
+        let stream = 2 * number + 1;
+        let mut bytes = server.head(stream, "GET", "/", &[], true);
+        bytes.extend(reset(stream));
+        server.send(&bytes);
+    }
+    assert!(!server.is_shut());
+    assert_eq!(server.connection.open(), 1);
+    // The proxy itself has to keep the rules.
+    let mut bytes = Vec::new();
+    for number in 2_000..2_100 {
+        let stream = 2 * number + 1;
+        bytes.extend(server.head(stream, "GET", "/", &[], true));
+        bytes.extend(window(stream, 0));
+    }
+    server.send(&bytes);
+    assert_eq!(ended_by(&mut server), Limit::Resets);
+}
+
+#[test]
+fn one_of_many_visitors_takes_no_answers() {
+    let server = Server::new(usual);
+    let mut server = server.change(|old| old.shared(true).limited(|_| SECOND * 5));
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(0)]));
+    for number in 0..600 {
+        server.get(2 * number + 1, "/size/1000");
+        if number % 100 == 99 {
+            assert_eq!(server.connection.open(), 100);
+            server.wait(SECOND * 5);
+            assert_eq!(server.connection.open(), 0);
+        }
+    }
+    assert!(server.ended.is_none() && !server.is_shut());
+}
+
 /// An answer that the application had to work for makes up for a request that was dropped,
 /// and a refusal does not.
 #[test]

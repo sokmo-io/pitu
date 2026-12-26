@@ -6,7 +6,7 @@ mod invariants;
 mod issue;
 
 use invariants::file::check_file;
-use invariants::{check_certificate, check_config, check_request};
+use invariants::{check_certificate, check_config, check_request, check_visitor};
 use pitu::request::MOST_HEADERS;
 
 const ROUNDS: usize = 40_000;
@@ -91,6 +91,7 @@ const HEADERS: &[(&str, &[&str])] = &[
             "close",
             "Host",
             "x-forwarded-for, te",
+            "cf-connecting-ip, x-forwarded-proto",
             "content-length",
             "cookie",
             ",,",
@@ -103,7 +104,25 @@ const HEADERS: &[(&str, &[&str])] = &[
     ("Cookie", &["a=1", "b=2"]),
     (
         "X-Forwarded-For",
-        &["203.0.113.9", "192.0.2.1, 203.0.113.9"],
+        &[
+            "203.0.113.9",
+            "192.0.2.1, 203.0.113.9",
+            "203.0.113.9, 10.0.0.2",
+            "10.0.0.9, 10.0.0.2",
+            "203.0.113.9:80,, [2001:db8:f::1]:443",
+            "[2001:db8::9]:443",
+            "::ffff:203.0.113.9",
+            "unknown",
+            "",
+        ],
+    ),
+    (
+        "CF-Connecting-IP",
+        &["203.0.113.9", "2001:db8::9", "203.0.113.9, 192.0.2.1", ""],
+    ),
+    (
+        "X-Forwarded-Proto",
+        &["https", "http", "HTTPS", "https, http"],
     ),
     ("X_Forwarded_Proto", &["http"]),
     ("X-Forwarded-Prefix", &["/admin"]),
@@ -230,6 +249,31 @@ fn no_request_for_a_file_breaks_an_invariant() {
     }
     assert!(files > ROUNDS / 20, "{files} for a file");
     assert!(others > ROUNDS / 20, "{others} for the application");
+}
+
+#[test]
+fn no_claim_about_a_visitor_breaks_an_invariant() {
+    let mut random = Random(0x5eed);
+    let (mut named, mut unnamed) = (0, 0);
+    let claims: Vec<_> = HEADERS
+        .iter()
+        .filter(|(name, _)| ["X-Forwarded-For", "CF-Connecting-IP"].contains(name))
+        .collect();
+    for round in 0..ROUNDS {
+        let mut input = request(&mut random);
+        let (name, values) = claims[random.below(claims.len())];
+        input.extend(format!("\n{name}:{}", random.pick(values)).bytes());
+        if round % 2 == 0 {
+            random.damage(&mut input);
+        }
+        match check_visitor(&input) {
+            Some(true) => named += 1,
+            Some(false) => unnamed += 1,
+            None => {}
+        }
+    }
+    assert!(named > ROUNDS / 50, "{named} named");
+    assert!(unnamed > ROUNDS / 50, "{unnamed} unnamed");
 }
 
 /// Found by fuzzing. Pitu adds headers of its own to a request that already has

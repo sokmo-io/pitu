@@ -71,7 +71,7 @@ Use the earlier `host` as the `id` if you had none: that is the name Pitu used u
 
 ## What the application gets
 
-Pitu sets these headers from the connection. What a visitor sends under the same names is removed, so your application can trust them.
+Pitu sets these headers itself. What a visitor sends under the same names is removed, so your application can trust them.
 
 | Header | Value |
 | --- | --- |
@@ -81,9 +81,9 @@ Pitu sets these headers from the connection. What a visitor sends under the same
 | `X-Forwarded-Port` | The port that the visitor used |
 | `Forwarded` | The same facts in the form of [RFC 7239](https://www.rfc-editor.org/rfc/rfc7239) |
 
-A framework usually has to be told that it may read them. In Laravel, trust the proxy at `127.0.0.1`.
+A framework usually has to be told that it may read them. [Laravel behind Pitu](laravel.md) shows how.
 
-If a CDN or another proxy stands in front of Pitu, the address is the one of that proxy. Pitu cannot read the address of the visitor from it yet ([#16](https://github.com/sokmo-io/pitu/issues/16)).
+If a CDN or another proxy stands in front of Pitu, tell Pitu [whom to believe](proxies.md). Without that, the address is the one of the proxy.
 
 ## Names that no site has
 

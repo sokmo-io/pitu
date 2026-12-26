@@ -6,6 +6,7 @@ use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::request::Parts;
 use http::{Method, Version};
 
+use crate::client::Client;
 use crate::request::{Refusal, connection_options};
 use crate::tls::Names;
 
@@ -64,26 +65,15 @@ pub struct Peer<'a> {
     pub names: Option<&'a Names>,
 }
 
-impl Peer<'_> {
-    /// The URL scheme the client used.
-    pub fn scheme(&self) -> &'static str {
-        if self.names.is_some() {
-            "https"
-        } else {
-            "http"
-        }
-    }
-}
-
 /// Prepare the headers of a validated request for the application.
 ///
-/// The client's own account of its address, scheme and host is replaced with
-/// facts from the connection. `host` is the validated authority.
+/// Every account of an address, scheme and host that came with the request is replaced with
+/// what Pitu believes, once each. `host` is the validated authority.
 ///
 /// # Errors
 ///
 /// Returns [`Refusal::TooManyHeaders`] if the map is full.
-pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer<'_>) -> Result<(), Refusal> {
+pub fn prepare(headers: &mut HeaderMap, host: &str, client: &Client) -> Result<(), Refusal> {
     // First, so that a client cannot name Pitu's own headers in Connection.
     strip_named(headers);
     // The server answers `Expect: 100-continue` itself, as soon as the application
@@ -99,13 +89,12 @@ pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer<'_>) -> Result<(
         Some(value) => value.clone(),
         None => text(host)?,
     };
-    let address = peer.address.to_canonical();
-    let plain = address.to_string();
-    let (open, close) = match address {
+    let plain = client.address.to_string();
+    let (open, close) = match client.address {
         IpAddr::V4(_) => ("", ""),
         IpAddr::V6(_) => ("[", "]"),
     };
-    let scheme = peer.scheme();
+    let scheme = client.scheme();
     let forwarded = [
         "for=\"",
         open,
@@ -125,7 +114,7 @@ pub fn prepare(headers: &mut HeaderMap, host: &str, peer: &Peer<'_>) -> Result<(
         (X_FORWARDED_FOR, text(&plain)?),
         (X_FORWARDED_HOST, host_value.clone()),
         (header::HOST, host_value),
-        (X_FORWARDED_PORT, HeaderValue::from(peer.port)),
+        (X_FORWARDED_PORT, HeaderValue::from(client.port)),
         (X_FORWARDED_PROTO, HeaderValue::from_static(scheme)),
     ];
     for (name, value) in facts.into_iter().chain(cookies) {
@@ -255,7 +244,7 @@ mod tests {
         peer: &Peer<'_>,
     ) -> Vec<(String, String)> {
         let mut headers = headers(entries);
-        prepare(&mut headers, "example.com", peer).unwrap();
+        prepare(&mut headers, "example.com", &Client::direct(peer)).unwrap();
         let mut entries: Vec<_> = headers
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
@@ -318,7 +307,7 @@ mod tests {
             request.headers = headers(entries);
             assert_eq!(is_websocket(&request), expected, "{request:?}");
             // Whatever it is, the application hears nothing of it by accident.
-            prepare(&mut request.headers, "example.com", &PEER).unwrap();
+            prepare(&mut request.headers, "example.com", &Client::direct(&PEER)).unwrap();
             assert!(!request.headers.contains_key("upgrade") && !request.headers.contains_key(key));
         }
     }
@@ -417,7 +406,7 @@ mod tests {
                 names: None,
             };
             let mut headers = HeaderMap::new();
-            prepare(&mut headers, "example.com:80", &peer).unwrap();
+            prepare(&mut headers, "example.com:80", &Client::direct(&peer)).unwrap();
             let expected = format!("{forwarded};host=\"example.com:80\";proto=http");
             assert_eq!(headers["forwarded"], expected);
             assert_eq!(headers["x-forwarded-for"], plain);
@@ -457,7 +446,7 @@ mod tests {
                 break;
             }
         }
-        let result = prepare(&mut headers, "example.com", &PEER);
+        let result = prepare(&mut headers, "example.com", &Client::direct(&PEER));
         assert_eq!(result, Err(Refusal::TooManyHeaders));
     }
 }

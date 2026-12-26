@@ -4,8 +4,11 @@
 //! covers each way a request can end, including a task that is cancelled.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+
+use crate::config::counted;
 
 /// Counts for one server. They hold for all its cores together.
 #[derive(Debug)]
@@ -14,6 +17,8 @@ pub struct Load {
     pub connections: Arc<Gauge>,
     /// Requests that are open, until the last byte of their response.
     pub requests: Arc<Gauge>,
+    /// The connections and requests of each visitor.
+    pub visitors: Visitors,
     /// Connections to applications, including those that are kept for later.
     pub upstreams: Arc<Gauge>,
     /// Files that are open for visitors.
@@ -30,6 +35,7 @@ impl Load {
         Self {
             connections: Arc::default(),
             requests: Arc::default(),
+            visitors: Visitors::default(),
             upstreams: Arc::default(),
             files: Arc::default(),
             waiting: Waiting::default(),
@@ -54,17 +60,21 @@ impl Gauge {
 
     /// Count one more, unless there are already `limit` or more.
     pub fn take(self: &Arc<Self>, limit: usize) -> Option<Taken> {
-        let mut count = self.count();
-        while count < limit {
-            let next = count + 1;
-            let (won, lost) = (Ordering::AcqRel, Ordering::Acquire);
-            match self.0.compare_exchange_weak(count, next, won, lost) {
-                Ok(_) => return Some(Taken(Arc::clone(self))),
-                Err(changed) => count = changed,
-            }
-        }
-        None
+        raise(&self.0, limit).then(|| Taken(Arc::clone(self)))
     }
+}
+
+/// Add one, unless there are already `limit` or more.
+fn raise(number: &AtomicUsize, limit: usize) -> bool {
+    let mut count = number.load(Ordering::Acquire);
+    while count < limit {
+        let (won, lost) = (Ordering::AcqRel, Ordering::Acquire);
+        match number.compare_exchange_weak(count, count + 1, won, lost) {
+            Ok(_) => return true,
+            Err(changed) => count = changed,
+        }
+    }
+    false
 }
 
 /// One of the things that a [`Gauge`] counts.
@@ -74,6 +84,107 @@ pub struct Taken(Arc<Gauge>);
 impl Drop for Taken {
     fn drop(&mut self) {
         self.0.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+type Known = Arc<Mutex<HashMap<IpAddr, Weak<Visitor>>>>;
+
+/// Whoever has a connection or a request now, by [address](counted).
+///
+/// An entry goes when nobody holds its [`Visitor`] any more. So there are never more of them
+/// than open connections and requests, whatever addresses a proxy states.
+#[derive(Debug, Default, Clone)]
+pub struct Visitors(Known);
+
+impl Visitors {
+    /// The visitor at an address.
+    pub fn at(&self, address: IpAddr) -> Arc<Visitor> {
+        let address = counted(address);
+        let mut known = known(&self.0);
+        if let Some(visitor) = known.get(&address).and_then(Weak::upgrade) {
+            return visitor;
+        }
+        let visitor = Arc::new(Visitor {
+            address,
+            connections: AtomicUsize::new(0),
+            requests: AtomicUsize::new(0),
+            known: Arc::clone(&self.0),
+        });
+        known.insert(address, Arc::downgrade(&visitor));
+        visitor
+    }
+
+    /// The number of visitors at this moment.
+    pub fn count(&self) -> usize {
+        known(&self.0).len()
+    }
+}
+
+fn known(known: &Known) -> MutexGuard<'_, HashMap<IpAddr, Weak<Visitor>>> {
+    known.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What one visitor has open.
+#[derive(Debug)]
+pub struct Visitor {
+    address: IpAddr,
+    connections: AtomicUsize,
+    requests: AtomicUsize,
+    known: Known,
+}
+
+impl Visitor {
+    /// Whether this is the visitor at an address.
+    pub fn is_at(&self, address: IpAddr) -> bool {
+        self.address == counted(address)
+    }
+
+    /// Count one more connection, unless there are already `limit` or more.
+    pub fn connect(self: &Arc<Self>, limit: usize) -> Option<Connected> {
+        raise(&self.connections, limit).then(|| Connected(Arc::clone(self)))
+    }
+
+    /// The same for a request.
+    pub fn ask(self: &Arc<Self>, limit: usize) -> Option<Asked> {
+        raise(&self.requests, limit).then(|| Asked(Arc::clone(self)))
+    }
+}
+
+impl Drop for Visitor {
+    fn drop(&mut self) {
+        let mut known = known(&self.known);
+        // Someone from the same address can have come in the meantime, with a new entry.
+        let is_gone = |entry: &Weak<Self>| entry.strong_count() == 0;
+        if known.get(&self.address).is_some_and(is_gone) {
+            known.remove(&self.address);
+        }
+    }
+}
+
+/// An open connection of a [`Visitor`].
+#[derive(Debug)]
+pub struct Connected(Arc<Visitor>);
+
+impl Connected {
+    /// Whose connection it is.
+    pub fn visitor(&self) -> &Arc<Visitor> {
+        &self.0
+    }
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// An open request of a [`Visitor`].
+#[derive(Debug)]
+pub struct Asked(Arc<Visitor>);
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        self.0.requests.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -160,6 +271,55 @@ mod tests {
         });
         assert_eq!(gauge.count(), 0);
         assert!(gauge.take(0).is_none());
+    }
+
+    #[test]
+    fn a_visitor_has_one_entry_while_anything_is_open() {
+        let visitors = Visitors::default();
+        let at = |address: &str| visitors.at(address.parse().unwrap());
+        let one = at("203.0.113.7");
+        let connection = one.connect(1).unwrap();
+        assert!(one.connect(1).is_none());
+        assert!(
+            at("::ffff:203.0.113.7").connect(1).is_none(),
+            "the same visitor"
+        );
+        assert!(at("203.0.113.8").connect(1).is_some());
+        // The numbers are apart.
+        let request = one.ask(1).unwrap();
+        assert!(one.ask(1).is_none());
+        drop(connection);
+        drop(one.connect(1).unwrap());
+        // One network of IPv6 is one visitor.
+        let network = at("2001:db8::1").ask(1).unwrap();
+        assert!(at("2001:db8::2:3").ask(1).is_none());
+        assert!(at("2001:db8:0:1::1").ask(1).is_some());
+        assert_eq!(visitors.count(), 2);
+        // A request can last longer than its connection, and still counts then.
+        drop(one);
+        assert!(at("203.0.113.7").ask(1).is_none());
+        drop((request, network));
+        assert_eq!(visitors.count(), 0);
+    }
+
+    #[test]
+    fn visitors_come_and_go_on_all_cores_without_a_trace() {
+        let visitors = Visitors::default();
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for round in 0..5_000_u32 {
+                        let visitor = visitors.at(IpAddr::V4((round % 3).into()));
+                        let held = visitor.ask(3);
+                        drop(visitor);
+                        if let Some(held) = held {
+                            assert!(held.0.requests.load(Ordering::Acquire) <= 3);
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(visitors.count(), 0);
     }
 
     #[test]
