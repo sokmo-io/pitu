@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
@@ -349,7 +349,7 @@ fn termination_lets_an_open_request_finish() {
 
 #[test]
 fn serving_needs_a_valid_file_and_a_free_address() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let taken = listener.local_addr().unwrap().to_string();
     let example = "../../examples/pitu.toml";
     let in_file = file("taken.toml");
@@ -1011,4 +1011,38 @@ fn answers_that_wait_stay_with_the_application() {
     let most = if is_own() && is_own_visitor() { 50 } else { 130 };
     assert!(each < most, "{each} KiB for each answer that waits");
     drop(open);
+}
+
+/// The system drops the first packet of a visitor when the line is full, and the visitor sends
+/// it again after a second. macOS keeps the line at 128.
+#[cfg(target_os = "linux")]
+#[test]
+fn many_visitors_can_wait_while_it_is_busy() {
+    let pitu = Pitu::start("line.toml", free_port());
+    pitu.signal("-STOP");
+    let visitors: Vec<_> = (0..500)
+        .map(|_| std::net::TcpStream::connect_timeout(&pitu.address, Duration::from_millis(500)))
+        .take_while(Result::is_ok)
+        .collect();
+    pitu.signal("-CONT");
+    assert_eq!(visitors.len(), 500);
+}
+
+#[test]
+fn a_port_in_use_is_an_error_that_names_it() {
+    for host in ["127.0.0.1", "[::1]"] {
+        let taken = TcpListener::bind(format!("{host}:0")).unwrap();
+        let address = taken.local_addr().unwrap().to_string();
+        let config = file("taken.toml");
+        write(&config, &revision(free_port()));
+        let output = Command::new(BINARY)
+            .arg("--serve")
+            .arg(&config)
+            .args(["--listen", &address])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(said.contains(&format!("{address}: ")), "{said}");
+    }
 }

@@ -20,7 +20,7 @@ use pitu::live::{Live, Reloaded};
 use pitu::open_files;
 use pitu::server::{Listeners, Server};
 use pitu::tls::Certificates;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::runtime;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::task::spawn_blocking;
@@ -208,8 +208,8 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let listeners = Listeners {
-            http: bind(http).await?,
-            https: bind(https).await?,
+            http: bind(http)?,
+            https: bind(https)?,
         };
         let open = listeners.http.iter().chain(&listeners.https);
         let open: Vec<_> = open
@@ -278,13 +278,30 @@ fn run<T>(work: impl Future<Output = T>) -> io::Result<T> {
     Ok(done)
 }
 
-async fn bind(addresses: Vec<SocketAddr>) -> Result<Vec<TcpListener>, Error> {
+/// The new connections that can wait until Pitu takes them. The system lowers this to its own
+/// limit, `net.core.somaxconn`, which is 4,096 on Linux. When no more can wait, a visitor
+/// tries again after a second. `TcpListener::bind` has room for only 128.
+const WAITING: u32 = 4096;
+
+/// Only inside a runtime, like every socket of tokio.
+fn bind(addresses: Vec<SocketAddr>) -> Result<Vec<TcpListener>, Error> {
     let mut listeners = Vec::with_capacity(addresses.len());
     for address in addresses {
-        let listener = TcpListener::bind(address).await;
+        let listener = listen(address);
         listeners.push(listener.map_err(|error| format!("{address}: {error}"))?);
     }
     Ok(listeners)
+}
+
+fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+    let socket = match address {
+        SocketAddr::V4(_) => TcpSocket::new_v4()?,
+        SocketAddr::V6(_) => TcpSocket::new_v6()?,
+    };
+    // A restart can take the port while old connections still end.
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    socket.listen(WAITING)
 }
 
 /// Load the file again on every signal. A mistake in it changes nothing.
