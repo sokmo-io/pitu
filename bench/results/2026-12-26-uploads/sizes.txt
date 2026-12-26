@@ -1,0 +1,19 @@
+== pitu-symbols h1:1up100:16:1: 4230/s, failed 0, steal 0.1%
+  sendto for each upload, by bytes: up to 2048: 1.10
+  writev for each upload, by bytes: up to 20000: 1.10, up to 40000: 3.28
+== pitu-symbols:pitu-http h1:1up100:16:1: 3586/s, failed 0, steal 0.0%
+  sendto for each upload, by bytes: up to 2048: 1.83
+  writev for each upload, by bytes: up to 20000: 0.00, up to 40000: 1.83, up to 70000: 0.92
+== nginx-memory h1:1up100:16:1: 2994/s, failed 0, steal 0.1%
+  writev for each upload, by bytes: up to more: 0.98
+  write for each upload, by bytes: up to 2048: 0.98
+== pitu-symbols h2:1up100:8:8: 3616/s, failed 0, steal 0.0%
+  sendto for each upload, by bytes: up to 64: 0.14, up to 256: 0.14, up to 2048: 0.02, up to 20000: 0.15
+  writev for each upload, by bytes: up to 20000: 0.00, up to 40000: 1.08, up to 70000: 1.08
+== pitu-symbols:pitu-http h2:1up100:8:8: 2220/s, failed 0, steal 5.3%
+  sendto for each upload, by bytes: up to 64: 2.88, up to 2048: 1.33, up to 20000: 0.20
+  writev for each upload, by bytes: up to 64: 0.00, up to 256: 0.43, up to 2048: 0.56, up to 20000: 1.51, up to 40000: 1.45, up to 70000: 1.19
+== nginx-memory h2:1up100:8:8: 4380/s, failed 0, steal 0.0%
+  writev for each upload, by bytes: up to more: 1.08
+  write for each upload, by bytes: up to 64: 0.02, up to 256: 0.13, up to 2048: 1.08
+DONE

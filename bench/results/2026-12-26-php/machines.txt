@@ -1,0 +1,9 @@
+# one machine, servers and load
+The server of ../2026-12-26-uploads, right after that run: 2 processors, 4 GB, Ubuntu 24.04, kernel 6.8. Not the server of
+the first run with PHP, so do not compare numbers between them.
+# the programs
+nginx 1.30.9 from nginx.org, Apache 2.4.58 of Ubuntu with the event MPM, PHP-FPM 8.5.14
+https-load   sha256 df0b80e2b0c8d2579ab503b7dbc13b7e4e6306c05efd354def0e2b73c7cd9125
+# files
+php          python3 run.py php.jsonl 10 3 6 nginx-php,apache-php h2:1:8:8:500, and what report.py prints
+Lines with "disturbed": true do not count. Other machines took more than 1.5% of processor 0 or 3% of processor 1.

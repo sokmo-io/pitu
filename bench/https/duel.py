@@ -39,8 +39,8 @@ def compare(cell, rounds, seconds, servers, file):
     # All of them run from the start, because they share the memory of a program.
     for index, server in enumerate(servers):
         start(index, server)
-    # Many connections need longer until all handshakes are over.
-    warm = 2 if int(cell.split(":")[2]) > 100 else 0.6
+    # Many connections need longer until all handshakes are over, and longer still with an upload each.
+    warm = 5 if int(cell.split(":")[2]) > 100 else 0.6
     for r in range(rounds):
         order = list(enumerate(servers))
         for index, server in order if r % 2 == 0 else order[::-1]:

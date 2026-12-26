@@ -1,0 +1,5 @@
+DONE
+h2:1:8:8:500   nginx-php           500/s (500–500)   250.0 us  p50    0.53  p99    0.96  p99.9    3.54 ms    10.8 MiB  failed 0  runs 10
+h2:1:8:8:500   apache-php          500/s (500–500)   590.0 us  p50    0.85  p99    1.27  p99.9    3.26 ms    17.4 MiB  failed 0  runs 10  rps 100% (100–100)  core_us 240% (125–299)  mem 161% (158–161)
+all cells      apache-php       rps 100%  core_us 240%  mem 161%
+2 runs were repeated because the host was busy

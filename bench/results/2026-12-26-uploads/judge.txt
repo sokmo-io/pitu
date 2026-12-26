@@ -1,0 +1,31 @@
+h1:1up100:16:1     pitu-main              4423/s  p99    5.9 ms   222.3 us    5.1 MiB  busy  99%, load  88%  runs 16
+h1:1up100:16:1     pitu-main:pitu-http    4744/s  p99    5.2 ms   207.0 us    4.3 MiB  busy  98%, load  92%  runs 16  rps 104.8 (103.2–109.0)  p99 87.9 (85.1–93.3)  core_us 94.8 (91.3–96.1)  mem 82.7 (80.8–86.3)  ahead
+h1:1up100:16:1     nginx                  2174/s  p99   46.1 ms   459.0 us   10.4 MiB  busy 100%, load  51%  runs 16  rps 49.6 (47.3–53.2)  p99 791.3 (758.3–804.3)  core_us 203.0 (194.0–212.8)  mem 202.0 (200.0–206.0)  behind
+h1:1up100:16:1     nginx-memory           4843/s  p99    6.3 ms   203.7 us   11.8 MiB  busy  99%, load  90%  runs 16  rps 112.2 (103.8–119.6)  p99 101.2 (95.7–114.0)  core_us 89.4 (84.0–96.3)  mem 226.0 (221.3–231.4)  ahead  THE FAIR OPPONENT
+h1:1up100:16:1     nginx-stream           3100/s  p99   10.9 ms   322.9 us   10.3 MiB  busy 100%, load  76%  runs 16  rps 70.4 (65.4–75.6)  p99 182.9 (171.7–191.4)  core_us 144.1 (135.2–153.8)  mem 202.0 (198.1–206.0)  behind
+h2:1up100:8:8      pitu-main              4454/s  p99   19.5 ms   223.5 us    9.6 MiB  busy 100%, load  85%  runs 16
+h2:1up100:8:8      pitu-main:pitu-http    3844/s  p99   31.5 ms   259.7 us    7.2 MiB  busy 100%, load  89%  runs 16  rps 85.5 (80.7–88.2)  p99 158.0 (152.4–168.6)  core_us 117.3 (113.6–123.9)  mem 74.5 (66.7–76.0)  behind
+h2:1up100:8:8      nginx                  2182/s  p99   70.7 ms   458.8 us   11.7 MiB  busy 100%, load  51%  runs 16  rps 48.8 (46.9–49.4)  p99 365.6 (345.0–382.9)  core_us 206.0 (203.9–214.6)  mem 121.9 (105.4–124.5)  behind
+h2:1up100:8:8      nginx-memory           4926/s  p99   18.9 ms   201.6 us   17.4 MiB  busy  99%, load  89%  runs 16  rps 107.3 (103.3–116.0)  p99 97.3 (93.7–100.0)  core_us 93.7 (87.6–97.4)  mem 174.7 (156.8–183.2)  ahead  THE FAIR OPPONENT
+h2:1up100:8:8      nginx-stream           4117/s  p99   21.6 ms   241.8 us   15.3 MiB  busy 100%, load  86%  runs 16  rps 92.2 (86.5–97.8)  p99 109.2 (103.7–116.4)  core_us 109.2 (102.6–117.1)  mem 158.9 (137.8–161.9)  behind
+h1:1chunk100:16:1  pitu-main              4019/s  p99    5.9 ms   242.3 us    5.5 MiB  busy  99%, load  88%  runs 16
+h1:1chunk100:16:1  pitu-main:pitu-http    4518/s  p99    5.2 ms   212.6 us    4.3 MiB  busy  98%, load  92%  runs 16  rps 112.2 (103.9–118.3)  p99 87.9 (83.7–94.6)  core_us 88.2 (81.7–94.8)  mem 78.5 (75.7–80.0)  ahead
+h1:1chunk100:16:1  nginx                  2025/s  p99   47.1 ms   492.0 us   10.3 MiB  busy 100%, load  50%  runs 16  rps 51.4 (47.7–53.2)  p99 804.4 (759.2–840.9)  core_us 196.0 (190.0–212.7)  mem 189.9 (187.3–194.3)  behind
+h1:1chunk100:16:1  nginx-memory           4396/s  p99    5.2 ms   224.7 us   12.2 MiB  busy  99%, load  88%  runs 16  rps 108.4 (101.4–116.1)  p99 88.9 (76.5–95.7)  core_us 93.4 (86.8–99.4)  mem 222.6 (219.6–227.8)  ahead  THE FAIR OPPONENT
+h1:1chunk100:16:1  nginx-stream           2797/s  p99   11.8 ms   357.3 us   10.3 MiB  busy 100%, load  76%  runs 16  rps 67.6 (65.2–72.5)  p99 195.7 (191.7–213.8)  core_us 149.6 (141.1–153.3)  mem 189.0 (187.3–194.3)  behind
+h2:1chunk100:8:8   pitu-main              3857/s  p99   22.0 ms   258.3 us   10.0 MiB  busy 100%, load  84%  runs 16
+h2:1chunk100:8:8   pitu-main:pitu-http    3370/s  p99   34.0 ms   297.0 us    7.1 MiB  busy 100%, load  89%  runs 16  rps 87.2 (85.3–90.3)  p99 160.0 (154.9–164.1)  core_us 114.4 (111.1–117.6)  mem 72.0 (63.6–75.0)  behind
+h2:1chunk100:8:8   nginx                  1966/s  p99   72.7 ms   509.2 us   11.7 MiB  busy 100%, load  51%  runs 16  rps 51.8 (48.5–53.4)  p99 333.7 (330.2–349.0)  core_us 192.9 (187.2–206.6)  mem 117.0 (106.4–123.2)  behind
+h2:1chunk100:8:8   nginx-memory           4350/s  p99   20.5 ms   229.0 us   18.6 MiB  busy 100%, load  88%  runs 16  rps 113.6 (109.8–122.4)  p99 94.1 (89.8–100.0)  core_us 88.4 (80.9–91.0)  mem 184.2 (167.3–192.7)  ahead  THE FAIR OPPONENT
+h2:1chunk100:8:8   nginx-stream           3756/s  p99   23.2 ms   266.0 us   15.3 MiB  busy 100%, load  85%  runs 16  rps 97.6 (94.3–102.9)  p99 105.5 (102.2–112.8)  core_us 101.6 (97.7–105.8)  mem 153.0 (139.1–161.1)  no clear difference
+h1:1up100:1000:1   pitu-main              3317/s  p99  344.1 ms   302.5 us   53.5 MiB  busy 100%, load  88%  runs 16
+h1:1up100:1000:1   pitu-main:pitu-http    4472/s  p99  276.5 ms   223.3 us   11.9 MiB  busy 100%, load  98%  runs 16  rps 132.7 (124.0–141.6)  p99 79.3 (73.1–84.7)  core_us 75.3 (70.6–79.7)  mem 22.2 (22.0–22.4)  ahead
+h1:1up100:1000:1   nginx                  2038/s  p99  182.3 ms   488.0 us   16.9 MiB  busy 100%, load  51%  runs 16  rps 62.4 (59.8–66.8)  p99 52.1 (47.8–54.7)  core_us 159.7 (149.0–167.1)  mem 31.7 (31.2–32.0)  behind
+h1:1up100:1000:1   nginx-memory           4086/s  p99  141.3 ms   245.2 us   51.0 MiB  busy 100%, load  89%  runs 16  rps 125.6 (119.7–138.2)  p99 40.3 (36.9–47.0)  core_us 79.6 (72.0–83.9)  mem 96.7 (88.2–104.3)  ahead  THE FAIR OPPONENT
+h1:1up100:1000:1   nginx-stream           2688/s  p99   98.3 ms   373.2 us   16.8 MiB  busy 100%, load  78%  runs 16  rps 85.6 (78.0–89.1)  p99 27.4 (25.8–32.3)  core_us 116.3 (112.3–127.3)  mem 31.5 (31.0–32.0)  behind
+h2:1up100:1000:1   pitu-main              3004/s  p99  360.4 ms   332.9 us   92.3 MiB  busy 100%, load  82%  runs 16
+h2:1up100:1000:1   pitu-main:pitu-http    3351/s  p99  335.9 ms   298.2 us   14.6 MiB  busy 100%, load  96%  runs 16  rps 111.3 (101.8–114.1)  p99 95.2 (85.7–111.8)  core_us 89.8 (87.7–98.6)  mem 15.6 (15.4–15.9)  ahead
+h2:1up100:1000:1   nginx                  1764/s  p99  207.9 ms   565.8 us   29.4 MiB  busy 100%, load  52%  runs 16  rps 58.3 (55.7–60.2)  p99 57.7 (55.7–62.0)  core_us 171.9 (166.2–179.6)  mem 31.7 (31.3–32.3)  behind
+h2:1up100:1000:1   nginx-memory           3388/s  p99  144.4 ms   295.4 us   70.2 MiB  busy 100%, load  86%  runs 16  rps 113.0 (105.9–119.2)  p99 39.7 (37.8–43.4)  core_us 88.8 (84.4–94.3)  mem 76.3 (75.5–78.5)  ahead  THE FAIR OPPONENT
+h2:1up100:1000:1   nginx-stream           2902/s  p99  165.9 ms   344.4 us   60.8 MiB  busy 100%, load  79%  runs 16  rps 96.3 (91.6–101.4)  p99 46.2 (44.3–50.5)  core_us 103.6 (99.0–109.2)  mem 65.3 (63.5–67.8)  no clear difference
+20 runs do not count, 0 requests failed
