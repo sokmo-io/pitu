@@ -46,3 +46,15 @@ This part was written after its run. The review led to `pitu-w6ab`, the program 
 Then `small.py` counted the small writes to the visitor for `pitu-w1base` and `pitu-w6ab`. It slows the server down, so its speeds are not a result.
 
 Smaller bounds were tried too, 64 KiB and room for one record. They cut records in two, were slower and stayed out. Their rounds are not here.
+
+## The final program in all six cases, planned before its run
+
+The deciding run measured `pitu-w2ab`. The program that went in is `pitu-w6ab`, so the six cases are measured once more with it. `final.sh`: 16 rounds of three seconds, every server started again before each run, the order turned around in each round. First the own engine: `pitu-w1base:pitu-http`, `pitu-w6ab:pitu-http` and `nginx-memory`. Then hyper for visitors: `pitu-w1base`, `pitu-w6ab` and `nginx-memory`.
+
+- The rules are those of the deciding run: the middle of the ratios of neighbouring runs, and better or worse only when the range does not contain 100. A run that the host disturbed is repeated and does not count.
+- It runs once. Whatever comes out replaces the numbers of the deciding run in the text, also when it is less.
+- Nothing is changed in the program after it.
+
+### What came out
+
+This part was written after the run. `final-own.txt` and `final-hyper.txt` have the rounds, and `judge.txt` compares them. The run gained less than the deciding one. With the own engine over HTTP/2 with 8 connections and 8 uploads on each, it has 105.8% of the requests (97.1–110.3) in place of 110.3%, so no gain is proven there any more. 21 runs were disturbed and do not count. No request failed.

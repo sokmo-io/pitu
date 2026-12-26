@@ -932,25 +932,27 @@ Each write to the application or the visitor costs more than the bytes in it. Tw
 - **A. More at once to the application.** While at most 16 uploads run on a core, each looks for more until it has 128 KiB. With more uploads it is as before: another look only below 32 KiB, and up to 64 KiB of what is there at once. The last part goes along as a whole, so a write can have almost one part more. How many writes this saves depends on how the upload arrives. In a test that brings 100 KB in parts of 16 KiB, one in each turn, two writes replace four. A turn that brings nothing new still ends this, so nothing waits for the visitor.
 - **B. Read first, then write.** The engine of our own for visitors over HTTP/2 worked and wrote after each TLS record of 16 KiB. In a trace of 100 KB uploads with 8 connections and 8 uploads on each, there were 2.49 `WINDOW_UPDATE` frames in 2.39 writes for each upload, so most of them left alone ([counts](../../bench/results/2026-12-26-fewer-writes/small.txt)). Now it first reads what arrived, up to 64 KiB and at most what two TLS records bring, and frames that come up together leave together where they can. In the same trace that is 1.35 frames in 1.25 writes. Another pattern of arrival gives other counts, and a turn can still have more than one write.
 
-| Upload of 100 KB, 16 rounds, requests in percent of the program before | A, hyper for visitors | A, own engine | B, own engine | Both, own engine |
+The program that went in was measured in all six cases, 16 rounds each. The plan for this run was written first, it ran once, and nothing was changed after it.
+
+| Upload of 100 KB, in percent of the program before | Requests, hyper for visitors | Requests, own engine | Memory, hyper | Memory, own engine |
 | --- | --- | --- | --- | --- |
-| HTTP/1.1, 16 connections | **105.1** (101.4–111.7) | **110.8** (104.4–124.8) | 107.6 (98.6–110.3) | **112.8** (104.5–116.2) |
-| HTTP/1.1, 16 connections, no length | 99.8 (92.2–109.8) | **106.7** (102.3–112.1) | 104.3 (98.3–107.3) | **107.8** (103.6–113.7) |
-| HTTP/2, 8 connections with 8 each | 101.6 (98.3–103.8) | 101.0 (98.2–103.9) | **107.6** (103.2–115.8) | **110.3** (108.3–115.5) |
-| HTTP/2, 8 with 8, no length | 101.4 (97.3–104.7) | 96.2 (92.9–102.2) | **107.2** (103.7–116.6) | **108.9** (102.5–116.9) |
-| HTTP/1.1, 1,000 connections | 99.2 (96.1–105.6) | 105.7 (94.6–109.7) | 97.9 (92.2–102.6) | 104.2 (96.5–108.7) |
-| HTTP/2, 1,000 connections | 101.9 (96.8–105.2) | 102.0 (93.9–105.9) | 108.4 (99.6–113.1) | 102.9 (92.6–109.2) |
+| HTTP/1.1, 16 connections | **104.6** (101.1–106.7) | **105.9** (103.5–109.3) | **114.8** (113.2–116.7) | **101.5** (100.8–103.1) |
+| HTTP/1.1, 16 connections, no length | 104.0 (98.7–107.9) | **103.2** (100.8–105.6) | **107.7** (105.8–109.1) | 101.5 (100.0–101.5) |
+| HTTP/2, 8 connections with 8 each | 102.1 (96.0–106.9) | 105.8 (97.1–110.3) | 97.1 (92.3–106.8) | **102.1** (101.0–104.8) |
+| HTTP/2, 8 with 8, no length | 99.6 (94.9–106.3) | 100.7 (97.2–112.9) | 98.4 (91.7–109.6) | **101.6** (101.1–102.2) |
+| HTTP/1.1, 1,000 connections | 97.0 (95.8–112.3) | **105.8** (102.9–109.9) | 99.6 (98.2–101.1) | 100.0 (99.3–102.8) |
+| HTTP/2, 1,000 connections | 102.9 (98.4–107.3) | **105.7** (102.2–112.4) | 99.0 (96.9–100.3) | 100.9 (100.0–104.2) |
 
-- B does nothing over HTTP/1.1, so its column shows chance there. The middle alone can be 8% off, and only a bold number has a range without 100.
-- With 1,000 connections neither change is proven to be faster. Memory is the same there: 98.6% to 101.8%, and every range contains 100.
-- With 16 connections over HTTP/1.1 and hyper, A needs 16% more memory (114.5–117.3), about 1 MiB. B needs 2% more over HTTP/2 with 8 connections.
-- Of the ranges for p99, none is worse.
+- Only a bold number has a range without 100.
+- With hyper, only uploads with a length over HTTP/1.1 from 16 connections are proven to be faster. That costs 15% more memory, about 1 MiB.
+- With the own engine, four of the six cases are proven to be faster, by 3% to 6%. **Over HTTP/2 with 8 connections, the case that B was made for, no gain is proven.**
+- With 1,000 connections, no higher memory is proven. Of the ranges for p99, none is worse.
 
-The first form of A gave the 128 KiB to 8 uploads of a core, however many ran. With 1,000 connections over HTTP/1.1 and hyper that needed 2.9% more memory (1.3–3.8), so it was not kept. That run also had one case that was worse, which did not come back in the second one.
+**This is less than the deciding run showed.** That run chose the two changes, and it compared each one alone ([numbers](../../bench/results/2026-12-26-fewer-writes/judge.txt)). There the own engine with both had 110.3% (108.3–115.5) over HTTP/2 with 8 connections, and B alone had 107.6% (103.2–115.8). The review changed the program after that: an upload that failed does not count as a running one, one that is sent again does, and the last read of a turn has a fixed room. A turn ends its reads after 64 KiB, but one read can complete two TLS records, because the start of the first can be there already. So the last read has room for two, and a turn reads less than 96 KiB. Room for less cut records in two, was slower and stayed out. Whether the smaller gain comes from these repairs or from chance is not known: a direct comparison of the two programs in 24 rounds was noisy and showed no loss, 99.0% (91.0–108.0).
 
-**The numbers of the table are from before the review.** Since then an upload that failed does not count as a running one, one that is sent again does, and the last read of a turn has a fixed room. A turn ends its reads after 64 KiB, but one read can complete two TLS records, because the start of the first can be there already. So the last read has room for two, and a turn reads less than 96 KiB. Against the program of the table, over HTTP/2 with 8 connections and 8 uploads on each, no loss was measured in a noisy run of 24 rounds: 99.0% of the requests (91.0–108.0). That does not show that both are equally fast. Room for less cut records in two, was slower and stayed out.
+The first form of A gave the 128 KiB to 8 uploads of a core, however many ran. With 1,000 connections over HTTP/1.1 and hyper that needed 2.9% more memory (1.3–3.8), so it was not kept.
 
-**nginx is still ahead over HTTP/2** when it keeps uploads in memory. With 8 connections and 8 uploads on each, our own engine reaches 87.2% of its requests (82.8–89.6) in place of 78.9%, and its p99 is 153.6% (143.2–160.4). With hyper it is 88.9% (86.4–92.8). These numbers are from before the review too. Over HTTP/1.1 with 16 connections, the own engine is level (99.5%, 94.6–106.5) and hyper is behind (95.2%, 90.9–97.4).
+**nginx is still ahead over HTTP/2 with few connections** when it keeps uploads in memory. In the same run, with 8 connections and 8 uploads on each, our own engine reaches 82.7% of its requests (77.3–87.1) in place of 77.3%, and its p99 is 161.0% (130.6–174.4). With hyper it is 92.5% (83.4–98.2). Over HTTP/1.1 with 16 connections, the own engine is level (96.6%, 94.4–101.3) and hyper is behind (95.4%, 89.8–99.9). With 1,000 connections the own engine takes more uploads than nginx, 110.6% (107.3–114.5) over HTTP/1.1 and 105.3% (102.9–111.1) over HTTP/2, but its p99 is 165% and 212%. With hyper it takes fewer, 77.7% and 89.6%.
 
 Two other ideas for the windows brought nothing that a trial of six rounds could show, and stayed out: to leave out frames that the rest of an upload does not need, and to hold all of them back until the end of a turn.
 

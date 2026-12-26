@@ -14,7 +14,11 @@ PAIRS = [("A and B, hyper for visitors", "pitu-w1ab", "pitu-w1base"),
          ("A and B, own engine", "pitu-w1ab:pitu-http", "pitu-w1base:pitu-http"),
          ("new A and B, own engine", "pitu-w2ab:pitu-http", "pitu-w1base:pitu-http"),
          ("today to the deciding run, own", "pitu-w6ab:pitu-http", "pitu-w2ab:pitu-http"),
+         ("final to before, hyper", "pitu-w6ab", "pitu-w1base"),
+         ("final to before, own engine", "pitu-w6ab:pitu-http", "pitu-w1base:pitu-http"),
          ("before to nginx-memory, hyper", "pitu-w1base", "nginx-memory"),
+         ("final to nginx-memory, hyper", "pitu-w6ab", "nginx-memory"),
+         ("final to nginx-memory, own engine", "pitu-w6ab:pitu-http", "nginx-memory"),
          ("both to nginx-memory, hyper", "pitu-w2ab", "nginx-memory"),
          ("before to nginx-memory, own engine", "pitu-w1base:pitu-http", "nginx-memory"),
          ("both to nginx-memory, own engine", "pitu-w2ab:pitu-http", "nginx-memory")]
@@ -27,7 +31,7 @@ def interval(values):
     return statistics.median(values), medians[50], medians[1949]
 
 
-for name in ("first", "answers", "hyper", "own", "control"):
+for name in ("first", "answers", "hyper", "own", "control", "final-own", "final-hyper"):
     if not os.path.exists(f"{HERE}/{name}.jsonl"):
         continue
     cells, repeated, failed = defaultdict(lambda: defaultdict(dict)), 0, 0

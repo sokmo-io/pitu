@@ -1,0 +1,25 @@
+h1:1up100:16:1     pitu-w1base              4394/s  224.8 us  p50 3.49 p99 5.98 ms     7.5 MiB  busy 98%, load 89%  failed 0  runs 16
+h1:1up100:16:1     pitu-w6ab                4482/s  218.1 us  p50 3.41 p99 5.73 ms     8.6 MiB  busy 98%, load 91%  failed 0  runs 16  rps 104.6% (101.1–106.7)  core_us 95.6% (93.7–98.4)  p50 95.1% (93.9–99.0)  p99 94.5% (89.8–118.0)  mem 114.8% (113.2–116.7)
+h1:1up100:16:1     nginx-memory             4756/s  208.4 us  p50 3.20 p99 6.98 ms    12.5 MiB  busy 99%, load 89%  failed 0  runs 16  rps 107.6% (101.5–120.9)  core_us 94.0% (84.9–98.8)  p50 91.4% (89.0–93.8)  p99 114.3% (97.8–130.1)  mem 166.7% (165.8–166.7)
+h1:1up100:16:1     1 disturbed runs do not count
+h2:1up100:8:8      pitu-w1base              3765/s  263.7 us  p50 16.38 p99 23.04 ms    12.6 MiB  busy 100%, load 82%  failed 0  runs 16
+h2:1up100:8:8      pitu-w6ab                3834/s  260.8 us  p50 16.38 p99 23.81 ms    12.4 MiB  busy 100%, load 82%  failed 0  runs 16  rps 102.1% (96.0–106.9)  core_us 98.8% (92.4–101.6)  p50 98.5% (93.7–101.6)  p99 100.0% (83.8–125.6)  mem 97.1% (92.3–106.8)
+h2:1up100:8:8      nginx-memory             4238/s  235.7 us  p50 14.91 p99 22.27 ms    18.1 MiB  busy 100%, load 87%  failed 0  runs 16  rps 113.5% (107.6–117.1)  core_us 88.6% (85.5–92.0)  p50 89.0% (86.6–91.7)  p99 94.8% (73.8–106.4)  mem 142.7% (128.2–148.0)
+h2:1up100:8:8      1 disturbed runs do not count
+h1:1chunk100:16:1  pitu-w1base              3888/s  256.1 us  p50 4.06 p99 6.08 ms     7.8 MiB  busy 99%, load 85%  failed 0  runs 16
+h1:1chunk100:16:1  pitu-w6ab                4066/s  245.3 us  p50 3.86 p99 5.92 ms     8.4 MiB  busy 99%, load 87%  failed 0  runs 16  rps 104.0% (98.7–107.9)  core_us 96.2% (92.3–101.3)  p50 97.2% (91.8–100.9)  p99 96.2% (69.6–102.2)  mem 107.7% (105.8–109.1)
+h1:1chunk100:16:1  nginx-memory             4378/s  226.4 us  p50 3.63 p99 5.76 ms    13.0 MiB  busy 99%, load 85%  failed 0  runs 16  rps 110.5% (101.4–118.0)  core_us 90.4% (83.7–96.8)  p50 89.4% (85.4–95.7)  p99 86.2% (81.4–123.9)  mem 164.2% (158.4–169.2)
+h1:1chunk100:16:1  2 disturbed runs do not count
+h2:1chunk100:8:8   pitu-w1base              3965/s  251.6 us  p50 15.94 p99 21.76 ms    11.9 MiB  busy 100%, load 83%  failed 0  runs 16
+h2:1chunk100:8:8   pitu-w6ab                3936/s  253.5 us  p50 16.13 p99 22.02 ms    11.9 MiB  busy 100%, load 83%  failed 0  runs 16  rps 99.6% (94.9–106.3)  core_us 100.3% (95.4–106.8)  p50 101.6% (97.4–105.0)  p99 97.0% (87.1–115.6)  mem 98.4% (91.7–109.6)
+h2:1chunk100:8:8   nginx-memory             4336/s  227.0 us  p50 14.78 p99 20.74 ms    19.4 MiB  busy 100%, load 86%  failed 0  runs 16  rps 108.5% (104.1–113.2)  core_us 91.9% (87.3–96.1)  p50 94.9% (88.1–96.7)  p99 100.0% (91.0–104.7)  mem 158.9% (138.3–162.4)
+h2:1chunk100:8:8   2 disturbed runs do not count
+h1:1up100:1000:1   pitu-w1base              3141/s  318.9 us  p50 313.34 p99 374.78 ms    56.0 MiB  busy 100%, load 88%  failed 0  runs 16
+h1:1up100:1000:1   pitu-w6ab                3173/s  314.7 us  p50 311.30 p99 366.59 ms    55.7 MiB  busy 100%, load 87%  failed 0  runs 16  rps 97.0% (95.8–112.3)  core_us 103.1% (89.2–104.4)  p50 100.7% (92.9–104.1)  p99 104.0% (91.2–108.9)  mem 99.6% (98.2–101.1)
+h1:1up100:1000:1   nginx-memory             3937/s  253.8 us  p50 72.19 p99 176.13 ms    52.0 MiB  busy 100%, load 89%  failed 0  runs 16  rps 127.7% (119.5–129.8)  core_us 78.1% (76.5–83.4)  p50 22.9% (21.7–25.3)  p99 50.9% (42.0–59.9)  mem 92.9% (90.8–102.7)
+h1:1up100:1000:1   2 disturbed runs do not count
+h2:1up100:1000:1   pitu-w1base              2924/s  341.8 us  p50 335.87 p99 385.02 ms    97.0 MiB  busy 100%, load 82%  failed 0  runs 16
+h2:1up100:1000:1   pitu-w6ab                3020/s  331.0 us  p50 323.58 p99 387.07 ms    95.3 MiB  busy 100%, load 82%  failed 0  runs 16  rps 102.9% (98.4–107.3)  core_us 97.2% (93.3–101.4)  p50 98.7% (95.2–105.3)  p99 101.1% (91.3–104.3)  mem 99.0% (96.9–100.3)
+h2:1up100:1000:1   nginx-memory             3311/s  301.8 us  p50 118.78 p99 146.43 ms    71.8 MiB  busy 100%, load 85%  failed 0  runs 16  rps 115.5% (111.2–118.6)  core_us 86.7% (84.2–90.1)  p50 34.6% (33.9–36.8)  p99 37.3% (31.4–38.8)  mem 74.2% (71.0–75.4)
+h2:1up100:1000:1   2 disturbed runs do not count
+DONE
