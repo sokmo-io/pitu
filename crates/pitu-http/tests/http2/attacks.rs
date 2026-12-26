@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use http::{Request, StatusCode};
 use pitu_http::http2::frame::{PREFACE, Setting, flag, kind, write};
-use pitu_http::http2::{Error, Limit, Limits, Rule};
+use pitu_http::http2::{Error, Limit, Limits, Rule, Why};
 use pitu_http::visitor::Upload;
 
 use crate::server::{Answer, Got, Io, SECOND, Server, Tap, data, raw, usual, whole};
@@ -62,6 +62,89 @@ fn requests_that_are_reset_at_once() {
     server.send(&bytes);
     assert_eq!(ended_by(&mut server), Limit::Resets);
     assert_eq!(count.get(), 200);
+}
+
+/// A proxy has requests of many visitors in one connection. What one of them drops or does
+/// not take must not end it for the others, and the caller counts that.
+#[test]
+fn one_of_many_visitors_drops_requests() {
+    let (server, _) = counted();
+    let mut server = server.change(|old| old.shared(true).limited(|_| SECOND * 5));
+    server.request(1, "GET", "/", &[]);
+    for number in 1..2_000 {
+        let stream = 2 * number + 1;
+        let mut bytes = server.head(stream, "GET", "/", &[], true);
+        bytes.extend(reset(stream));
+        server.send(&bytes);
+    }
+    assert!(!server.is_shut());
+    assert_eq!(server.connection.open(), 1);
+    // The proxy itself has to keep the rules.
+    let mut bytes = Vec::new();
+    for number in 2_000..2_100 {
+        let stream = 2 * number + 1;
+        bytes.extend(server.head(stream, "GET", "/", &[], true));
+        bytes.extend(window(stream, 0));
+    }
+    server.send(&bytes);
+    assert_eq!(ended_by(&mut server), Limit::Resets);
+}
+
+#[test]
+fn one_of_many_visitors_takes_no_answers() {
+    let server = Server::new(usual);
+    let mut server = server.change(|old| old.shared(true).limited(|_| SECOND * 5));
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(0)]));
+    for number in 0..600 {
+        server.get(2 * number + 1, "/size/1000");
+        if number % 100 == 99 {
+            assert_eq!(server.connection.open(), 100);
+            server.wait(SECOND * 5);
+            assert_eq!(server.connection.open(), 0);
+        }
+    }
+    assert!(server.ended.is_none() && !server.is_shut());
+}
+
+thread_local! {
+    /// The answers that ended because their application was quiet.
+    static QUIET: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The caller counts what the visitors drop, so it has to know what is not their doing.
+#[test]
+fn an_answer_hears_that_its_application_was_too_quiet() {
+    for (what, path, window, is_dropped, quiet) in [
+        ("the application gives nothing", "/quiet", 1_000, false, 1),
+        ("the visitor allows nothing", "/quiet", 0, false, 0),
+        ("the visitor takes nothing", "/size/10", 0, false, 0),
+        ("the visitor drops a quiet one", "/quiet", 1_000, true, 0),
+    ] {
+        QUIET.set(0);
+        let server = Server::new(|request: Request<Upload>| async move {
+            if request.uri().path() == "/quiet" {
+                return Tap::default().answer();
+            }
+            usual(request).await
+        });
+        let mut server = server.change(|old| {
+            let old = old.shared(true).limited(|_| SECOND * 5);
+            old.keeping(|_, why| QUIET.set(QUIET.get() + u32::from(why == Why::Quiet)))
+        });
+        server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(window)]));
+        server.get(1, path);
+        assert_eq!(server.connection.open(), 1, "{what}");
+        if is_dropped {
+            server.send(&reset(1));
+        } else {
+            server.wait(SECOND * 5);
+        }
+        assert_eq!(
+            (server.connection.open(), QUIET.get()),
+            (0, quiet),
+            "{what}"
+        );
+    }
 }
 
 /// An answer that the application had to work for makes up for a request that was dropped,

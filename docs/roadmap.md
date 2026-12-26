@@ -31,7 +31,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [x] Automatic certificates over port 80 ([#13](https://github.com/sokmo-io/pitu/issues/13))
 - [ ] Automatic certificates over port 443 ([#14](https://github.com/sokmo-io/pitu/issues/14))
 - [ ] Release switches ([#15](https://github.com/sokmo-io/pitu/issues/15))
-- [ ] Trusted proxies ([#16](https://github.com/sokmo-io/pitu/issues/16))
+- [x] Trusted proxies ([#16](https://github.com/sokmo-io/pitu/issues/16))
 - [ ] Path routing and WebSockets ([#17](https://github.com/sokmo-io/pitu/issues/17))
 - [ ] Access logs and metrics ([#18](https://github.com/sokmo-io/pitu/issues/18), [#19](https://github.com/sokmo-io/pitu/issues/19))
 - [ ] Access rules and rate limits ([#20](https://github.com/sokmo-io/pitu/issues/20), [#21](https://github.com/sokmo-io/pitu/issues/21))

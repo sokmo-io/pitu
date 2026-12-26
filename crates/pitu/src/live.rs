@@ -1,10 +1,11 @@
 //! The configuration in use, and how a new revision replaces it.
 
+use std::collections::HashMap;
 use std::mem;
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
@@ -24,9 +25,43 @@ pub struct Revision {
     router: Arc<Router<'static>>,
     certificates: Certificates,
     folders: Arc<Folders>,
+    told: Told,
+}
+
+/// What the log said once about each site, by its `id`.
+///
+/// A site keeps its mark over a reload, and one that is gone takes it away. A request that
+/// still has an older revision changes the same marks, and brings none back.
+#[derive(Debug, Default)]
+struct Told(HashMap<Box<str>, Arc<AtomicBool>>);
+
+impl Told {
+    fn of(config: &Config, last: &Self) -> Self {
+        let marks = config.sites.iter().map(|site| {
+            let id = site.id();
+            let mark = last.0.get(&*id).cloned().unwrap_or_default();
+            ((&*id).into(), mark)
+        });
+        Self(marks.collect())
+    }
 }
 
 impl Revision {
+    /// Say something about a site that is worth a single line. `say` returns whether it
+    /// worked, or else the next one tries again.
+    pub(crate) fn tell_once(&self, id: &str, say: impl FnOnce() -> bool) {
+        let Some(is_told) = self.told.0.get(id) else {
+            return;
+        };
+        // Most of the time, nobody has to write here.
+        if is_told.load(Ordering::Acquire) || is_told.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if !say() {
+            is_told.store(false, Ordering::Release);
+        }
+    }
+
     /// The certificates for new connections.
     pub fn certificates(&self) -> &Certificates {
         &self.certificates
@@ -88,7 +123,7 @@ pub struct Live {
     folder: Option<Folder>,
     times: Times,
     /// Changes after `current` does.
-    version: AtomicUsize,
+    version: AtomicU32,
     /// Held for all of a reload, which can hang for as long as the disk with a folder does.
     reloading: Mutex<()>,
     /// Held while a revision is put together from the last one. Only the certificates are read
@@ -141,6 +176,7 @@ impl Live {
         times.set(router.server());
         let folders = Folders::open(router.config(), &Folders::default());
         let revision = Revision {
+            told: Told::of(router.config(), &Told::default()),
             router: Arc::new(router),
             certificates,
             folders: Arc::new(folders),
@@ -149,7 +185,7 @@ impl Live {
             times,
             current: RwLock::new(Arc::new(revision)),
             folder,
-            version: AtomicUsize::new(0),
+            version: AtomicU32::new(0),
             reloading: Mutex::new(()),
             publishing: Mutex::new(()),
             views: Mutex::default(),
@@ -273,6 +309,7 @@ impl Live {
     ) {
         self.times.set(router.server());
         let revision = Arc::new(Revision {
+            told: Told::of(router.config(), &self.current().told),
             router,
             certificates,
             folders,
@@ -315,7 +352,7 @@ type Held = Arc<Arc<Revision>>;
 
 /// A version and its revision. Its core takes the lock, and a reload for a moment, so nobody
 /// waits for long.
-type Seen = Mutex<(usize, Held)>;
+type Seen = Mutex<(u32, Held)>;
 
 /// The current revision, which takes the place of an older one.
 fn refreshed(seen: &Seen, live: &Live) -> Held {
@@ -351,7 +388,7 @@ impl View {
 
     /// The version comes first. An older revision never passes for a newer one,
     /// and a reload in between only means that the next request reads again.
-    fn read(live: &Live) -> (usize, Held) {
+    fn read(live: &Live) -> (u32, Held) {
         let version = live.version.load(Ordering::Acquire);
         (version, Arc::new(live.current()))
     }
@@ -359,6 +396,12 @@ impl View {
     /// What this is a view of.
     pub fn live(&self) -> &Live {
         &self.live
+    }
+
+    /// Another number after each change of the revision, and 0 before the first one. Whoever
+    /// reads it first gets that revision or a later one.
+    pub(crate) fn version(&self) -> u32 {
+        self.live.version.load(Ordering::Acquire)
     }
 
     /// The same as [`Live::current`]. A finished reload is always seen.
@@ -438,6 +481,59 @@ mod tests {
         live.reload(&path).unwrap();
         assert!(lock(&live.views).is_empty());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_site_hears_something_once_for_as_long_as_it_exists() {
+        let file = std::env::temp_dir().join(format!("pitu-told-{}.toml", std::process::id()));
+        let text = |sites: &[&str]| {
+            let sites = sites.iter().enumerate();
+            let sites = sites.map(|(at, id)| {
+                format!(
+                    "[[sites]]\nid = '{id}'\nhost = '{id}{at}.example'\nport = {}\n",
+                    at + 1
+                )
+            });
+            sites.collect::<String>()
+        };
+        let live = Live::new(Config::parse(&text(&["shop"])).unwrap()).unwrap();
+        let reload = |sites: &[&str]| {
+            fs::write(&file, text(sites)).unwrap();
+            live.reload(&file).unwrap();
+            live.current()
+        };
+        let says = |revision: &Revision, id: &str, works: bool| {
+            let mut is_said = false;
+            revision.tell_once(id, || {
+                is_said = true;
+                works
+            });
+            is_said
+        };
+        let first = live.current();
+        assert!(says(&first, "shop", false));
+        assert!(says(&first, "shop", true), "it did not work before");
+        assert!(!says(&first, "shop", true));
+        // The same site with another name beside a new one.
+        let second = reload(&["preview", "shop"]);
+        assert!(!says(&second, "shop", true));
+        assert!(says(&second, "preview", true));
+        for number in 0..20 {
+            let id = format!("preview-{number}");
+            let next = reload(&["shop", &id]);
+            assert!(says(&next, &id, true));
+            assert_eq!(next.told.0.len(), 2);
+        }
+        // A request that began before does not bring a site back.
+        let last = reload(&["shop"]);
+        assert!(!says(&second, "preview", true));
+        assert_eq!(last.told.0.len(), 1);
+        assert!(!says(&last, "preview", true), "nobody has it now");
+        assert!(
+            says(&reload(&["preview"]), "preview", true),
+            "it is a new one"
+        );
+        fs::remove_file(file).unwrap();
     }
 
     #[test]

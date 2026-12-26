@@ -64,3 +64,4 @@ mod work;
 
 pub use connection::{Connection, Limits};
 pub use error::{Error, Limit, Rule};
+pub use work::Why;

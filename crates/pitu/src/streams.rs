@@ -245,6 +245,9 @@ struct Requests {
     stream: Duration,
     /// Requests that the client may still give up.
     credit: u32,
+    /// The price of one that it gives up. It is 0 for a proxy with requests of many visitors,
+    /// and [`Drops`](crate::drops::Drops) counts them there.
+    price: u32,
     /// Since when Pitu wants to close the connection.
     leaving: Option<Instant>,
     header: Duration,
@@ -268,7 +271,7 @@ enum End {
 }
 
 impl Requests {
-    fn new(now: Instant, server: &Server, longest: Longest) -> Self {
+    fn new(now: Instant, server: &Server, longest: Longest, is_shared: bool) -> Self {
         let idle = Duration::from_secs(server.idle_seconds.into());
         Self {
             frames: Frames::new(),
@@ -281,6 +284,7 @@ impl Requests {
             blocked: None,
             stream: idle,
             credit: MOST_CANCELLED,
+            price: u32::from(!is_shared),
             leaving: None,
             header: Duration::from_secs(server.header_seconds.into()),
             idle,
@@ -451,7 +455,7 @@ impl Requests {
             (credit, End::Answered) => (credit + 1).min(MOST_CANCELLED),
             // It costs a client nothing, so it does not make up for dropped requests.
             (credit, End::Refused | End::Quiet) => credit,
-            (credit, End::Cancelled) => credit - 1,
+            (credit, End::Cancelled) => credit - self.price,
         };
     }
 
@@ -496,10 +500,11 @@ pub struct Streams {
 
 impl Streams {
     /// Watch a connection that finished its handshake. Answers wait up to `patience` for
-    /// a client that takes too little of them.
-    pub fn new(server: &Server, patience: Longest) -> Self {
+    /// a client that takes too little of them. `is_shared` if a proxy opened it.
+    pub fn new(server: &Server, patience: Longest, is_shared: bool) -> Self {
+        let requests = Requests::new(Instant::now(), server, patience, is_shared);
         Self {
-            requests: Mutex::new(Requests::new(Instant::now(), server, patience)),
+            requests: Mutex::new(requests),
             uploads: Arc::default(),
             waker: Mutex::new(None),
         }
@@ -934,7 +939,7 @@ mod tests {
 
     #[tokio::test]
     async fn each_time_without_a_request_gets_its_limit_once() {
-        let streams = Streams::new(&Server::default(), Longest::default());
+        let streams = Streams::new(&Server::default(), Longest::default(), false);
         let is_asked = || {
             let mut is_asked = false;
             let idle_time = || {
@@ -969,7 +974,7 @@ mod tests {
                 self.0.store(true, Ordering::Relaxed);
             }
         }
-        let streams = Arc::new(Streams::new(&Server::default(), Longest::default()));
+        let streams = Arc::new(Streams::new(&Server::default(), Longest::default(), false));
         let heard = Arc::new(Heard(AtomicBool::new(false)));
         let waker = Waker::from(Arc::clone(&heard));
         let uploading = streams.upload();
@@ -1029,7 +1034,7 @@ mod tests {
     }
 
     fn started(now: Instant) -> Requests {
-        let mut requests = Requests::new(now, &Server::default(), Longest::default());
+        let mut requests = Requests::new(now, &Server::default(), Longest::default(), false);
         requests.received(now, PREFACE);
         requests
     }

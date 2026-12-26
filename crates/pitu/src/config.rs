@@ -3,6 +3,7 @@
 //! Read a complete revision with [`Config::load`] before building routes.
 
 pub use pitu_config::{
-    Acme, ApplicationClient, Config, ConfigError, Limits, LoadError, Location, Server, Site,
-    VisitorEngine, check_overlap, open_without_waiting,
+    Acme, ApplicationClient, Config, ConfigError, Limits, LoadError, Location, Network,
+    ProxyHeader, Server, Site, TrustedProxies, VisitorEngine, check_overlap, counted, is_near,
+    open_without_waiting,
 };

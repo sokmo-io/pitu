@@ -2,9 +2,10 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::net::IpAddr;
 
 use crate::authority::Authority;
-use crate::config::{Config, ConfigError, Server, Site};
+use crate::config::{Config, ConfigError, Network, Server, Site};
 
 /// A decision for a recognised HTTP authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +21,8 @@ pub enum Route<'a> {
 pub struct Router<'a> {
     config: Cow<'a, Config>,
     names: HashMap<String, Target>,
+    /// The trusted proxies of every site.
+    proxies: Vec<Network>,
 }
 
 /// What a name selects, by position in the configuration.
@@ -50,7 +53,12 @@ impl<'a> Router<'a> {
                 names.insert(host.to_ascii_lowercase(), Target::Redirect(index));
             }
         }
-        Ok(Self { config, names })
+        let proxies = config.proxies();
+        Ok(Self {
+            config,
+            names,
+            proxies,
+        })
     }
 
     /// The complete revision behind the routes.
@@ -61,6 +69,12 @@ impl<'a> Router<'a> {
     /// Settings that do not depend on the site.
     pub fn server(&self) -> &Server {
         &self.config.server
+    }
+
+    /// Whether any site trusts this address as a proxy. A connection has no site yet when
+    /// Pitu accepts it.
+    pub fn is_proxy(&self, address: IpAddr) -> bool {
+        self.proxies.iter().any(|range| range.contains(address))
     }
 
     /// Resolve the text of a Host header. Unknown and malformed names return

@@ -85,7 +85,7 @@ Reload Pitu after you replace the files. Your own files always win, and Pitu the
 
 ## Behind a CDN
 
-A CDN can talk to your server over HTTP or over HTTPS. Choose HTTPS. Over plain HTTP, Pitu would answer each request with a redirect to HTTPS, and the browser would go around in circles.
+A CDN can talk to your server over HTTP or over HTTPS. Choose HTTPS. Over plain HTTP, everybody on that way can read the pages, and without [a setting](proxies.md) Pitu would answer each request with a redirect to HTTPS, so that the browser goes around in circles.
 
 ## Next
 

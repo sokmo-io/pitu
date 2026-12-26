@@ -904,7 +904,11 @@ fn quiet_connections_give_their_buffers_back() {
     let app = App::echo("");
     let certificates = Certificates::new("rest");
     let client = certificates.issue("example.com", &["example.com"]);
-    let (pitu, address) = secured("rest", app.port, &certificates);
+    let (mut pitu, address) = secured("rest", app.port, &certificates);
+    // All of them come from one address.
+    let server = "[server]\nmax_connections_per_ip = 1000\n";
+    let message = pitu.reload(&(server.to_owned() + &revision(app.port)));
+    assert!(message.ends_with(": reloaded"), "{message}");
     let mut wires = Vec::new();
     let mut wave = || {
         for _ in 0..CONNECTIONS {

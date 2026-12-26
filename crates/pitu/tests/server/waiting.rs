@@ -89,7 +89,9 @@ fn a_full_queue_refuses_at_once_and_the_queue_is_served_later() {
     let working = App::echo("");
     let port = free_port();
     let config = beside(&working, port, "restart_wait_seconds = 60");
-    let proxy = Proxy::serve(&config, PATIENCE);
+    // All clients come from one address, and one of the requests comes on top.
+    let server = "[server]\nmax_connections_per_ip = 2000\nmax_requests_per_ip = 2000\n";
+    let proxy = Proxy::serve(&(server.to_owned() + &config), PATIENCE);
     let bystander = Bystander::asking(&proxy, "other");
     let mut clients: Vec<_> = (0..PLACES)
         .map(|_| {

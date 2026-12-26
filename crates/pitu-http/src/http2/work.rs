@@ -129,7 +129,17 @@ impl<B: Body> Head<B> {
 /// Tells the body of an answer how many bytes it should give at most.
 pub(super) type Tell<B> = fn(Pin<&mut B>, usize);
 /// Tells the body of an answer that nobody asks it for more.
-pub(super) type Read<B> = fn(Pin<&mut B>);
+pub(super) type Read<B> = fn(Pin<&mut B>, Why);
+
+/// Why nobody asks an answer for more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// Its last part came, or nothing of it can leave.
+    Read,
+    /// It gave nothing for too long, although the visitor would have taken it. Its request
+    /// ends now. A caller who counts what visitors drop does not count this one.
+    Quiet,
+}
 
 /// The body of an answer. At most one part of it is here.
 #[derive(Debug)]
@@ -179,6 +189,13 @@ impl<B> Outgoing<B> {
         self.is_read && !self.is_broken
     }
 
+    /// Tell the body that it ends because it was quiet, if it is still here.
+    pub(super) fn tell_quiet(&mut self, read: Read<B>) {
+        if let Some(body) = &mut self.body {
+            read(body.as_mut(), Why::Quiet);
+        }
+    }
+
     /// The body, if the caller wants to keep it until its last byte left.
     pub(super) fn into_body(self) -> Option<Pin<Box<B>>> {
         self.body
@@ -206,7 +223,7 @@ impl<B> Outgoing<B> {
 
     fn finish(&mut self, read: Option<Read<B>>) {
         match (read, &mut self.body) {
-            (Some(read), Some(body)) => read(body.as_mut()),
+            (Some(read), Some(body)) => read(body.as_mut(), Why::Read),
             _ => self.body = None,
         }
         self.is_read = true;

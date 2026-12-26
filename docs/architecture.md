@@ -42,11 +42,8 @@ The rest of this document describes the intended server. It uses hyper and rustl
    directly. If the site has a public folder, look for a
    [file](rfcs/0008-public-files.md) there and send it. If there is none,
    apply the site's size limits and timeouts, then forward to
-   `127.0.0.1` on the active release's port. Derive the client address and
-   scheme from the connection and replace untrusted forwarding headers.
-   Accept forwarded details only from the site's trusted proxies. For
-   Cloudflare, check the peer against the ranges in the configuration before
-   accepting `CF-Connecting-IP`.
+   `127.0.0.1` on the active release's port. [Who the visitor is](#who-the-visitor-is)
+   comes from the connection, or from a proxy that the site trusts.
 4. **Finish the request.** Stream the response, account for the status,
    bytes and elapsed time, and write an access log entry. A request keeps
    its chosen upstream even if the agent switches releases mid-response.
@@ -54,7 +51,7 @@ The rest of this document describes the intended server. It uses hyper and rustl
 ### Request checks
 
 [`proxy::decide`](../crates/pitu/src/proxy.rs) takes the parsed request and
-facts about the connection. It returns the site, a redirect, the answer to a check of an issuer or a refusal. It
+facts about the connection. It returns the visitor, and the site, a redirect, the answer to a check of an issuer or a refusal. It
 does no input or output and does not depend on the engine.
 
 | Request | Answer |
@@ -67,7 +64,7 @@ does no input or output and does not depend on the engine.
 | A `Connection` header that names `Host`, `Content-Length` or `Transfer-Encoding` | 400 |
 | A target that is not a path or a full URL | 400 |
 | `CONNECT` | 501 |
-| A scheme other than `http` or `https`, or `https` on a connection without TLS. `http` on a connection with TLS is accepted, because Pitu takes the scheme from the connection. Over HTTP/2 there is [one exception](configuration.md#the-engine-for-visitors) with hyper. | 400, 421 |
+| A scheme other than `http` or `https`, or `https` on a connection without TLS. `http` on a connection with TLS is accepted, because Pitu takes the scheme from the connection or from a trusted proxy. Over HTTP/2 there is [one exception](configuration.md#the-engine-for-visitors) with hyper. | 400, 421 |
 | A well-formed host that no site uses | 421 |
 | A host that does not belong on [this TLS connection](#names-on-a-tls-connection) | 421 |
 | More than 100 headers. The parts of a split `Cookie` header count as one. | 431 |
@@ -90,6 +87,56 @@ sent in lower case without a final dot. Names with `_`, a dot or another sign in
 place of `-` are removed too, because an application that reads headers as CGI
 variables cannot tell them apart. So are `Remote-Addr`, `Https` and `Server-Port`,
 which some application servers take for facts about the connection.
+
+### Who the visitor is
+
+[`Client::of`](../crates/pitu/src/client.rs) decides it once for each request, and
+everything else uses that one answer: the headers for the application, the redirect to
+HTTPS and the count of open requests. The [reference](configuration.md#trusted-proxies)
+has the rules.
+
+- **The connection comes first.** Only if its address is a proxy of this site, Pitu
+  looks at a header at all. Another site on the same server can trust others.
+- **After the checks, before the headers change.** The host, the names of the TLS
+  connection and the site are settled by then, so no proxy can state another site. A
+  `Connection` header can name any header to be removed. If Pitu removed those first, a
+  visitor could take away what the proxy said.
+- **One header, read in one way.** With two, whoever controls the one that the proxy does
+  not set would be believed.
+- **Counted twice.** The thread that accepts connections counts them for each address. A
+  connection has no site yet, so an address that any site trusts is not counted there.
+  Behind it, `max_requests_per_ip` counts the open requests of each visitor.
+
+[`Visitors`](../crates/pitu/src/load.rs) has one entry for each address with something
+open, and the entry goes with the last of it. So the table is never larger than the number
+of open connections and requests, whatever addresses a proxy states. A connection keeps its
+entry, so a request without a proxy adds one to a number and takes no lock.
+
+### Dropped requests
+
+Over HTTP/2, a visitor can open a request and drop it at once. That costs them almost
+nothing, and the application may work on it already. 200 of these are the most, and each
+complete answer of an application makes up for one. A file that Pitu sends itself counts
+in the same way. A request that Pitu ends because the application or the disk was too slow
+does not count.
+
+- **A visitor who connects directly** loses the connection after that.
+- **Behind a proxy that a site trusts**, one connection has requests of many visitors, so
+  its end would hit all of them. [`Drops`](../crates/pitu/src/drops.rs) counts for each
+  visitor there. Whoever dropped 200 gets 429 for new requests, and time makes up for ten
+  each second. What is open goes on, and so does everybody else.
+- **All visitors of such a connection together** may drop 50 times as much. The addresses
+  come from the proxy, so a broken one could state a new one each time. Above that, all new
+  requests on this connection get 429 until time made up for it.
+- **What the proxy itself does wrong** still ends its connection, such as frames that break
+  the rules of HTTP/2.
+
+A reload can change whether an address is such a proxy. Then an open HTTP/2 connection
+from it asks for its end with the next thing that it sends. What is open still gets its
+answer, and the next connection counts in the new way. All others stay as they are.
+
+The counts belong to one connection and go with it. An entry stays only for visitors who
+dropped something that nothing made up for yet, so the second limit bounds the memory too.
 
 ### Limits
 

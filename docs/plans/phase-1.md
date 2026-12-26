@@ -35,7 +35,7 @@ problem with busy HTTP/2 connections, which [slice 5](#slice-5-in-detail) solves
 | 6 | **ACME HTTP-01** and renewal | Done, [#13](https://github.com/sokmo-io/pitu/issues/13) | ACME HTTP-01, Short-lived certificates, HTTPS redirect, Certificate alerts | A test ACME server issues and renews six-day certificates, and a failed renewal is reported in time. |
 | 7 | **ACME TLS-ALPN-01** | [#14](https://github.com/sokmo-io/pitu/issues/14) | ACME TLS-ALPN-01 | Issuance works with port 80 closed. |
 | 8 | **Releases** over a local socket, after an RFC for the protocol | [#15](https://github.com/sokmo-io/pitu/issues/15) | Release switch and rollback, Release health check, Local admin API, Configuration on disk, Passive health checks | A switch at 500 requests per second loses none. An unhealthy candidate leaves the old release active. A restart keeps the active port. |
-| 9 | **Trusted proxies** | [#16](https://github.com/sokmo-io/pitu/issues/16) | Trusted proxies, Laravel trusted proxies | Only a configured peer can state the client address. A Laravel app reports the right address and scheme. |
+| 9 | **Trusted proxies** | Done, [#16](https://github.com/sokmo-io/pitu/issues/16) | Trusted proxies, Laravel trusted proxies | Only a configured peer can state the client address. A Laravel app reports the right address and scheme. |
 | 10 | **Paths and WebSockets** | [#17](https://github.com/sokmo-io/pitu/issues/17) | Path routing, WebSocket passthrough, Reverb | A Reverb client stays connected through a reload. No spelling of a path avoids its rule. |
 | 11 | **Access logs** | [#18](https://github.com/sokmo-io/pitu/issues/18) | Access logs, Log rotation | The panel reads the logs unchanged. A header value cannot forge a log entry. |
 | 12 | **Metrics endpoint** | [#19](https://github.com/sokmo-io/pitu/issues/19) | Prometheus metrics | Unknown hosts create no series. The endpoint is not public. |
@@ -62,8 +62,8 @@ Phase 1 then ends with the parity checks on a test server ([#25](https://github.
 | The complete decision for one request | [proxy](../../crates/pitu/src/proxy.rs) |
 | Atomic reload | [live](../../crates/pitu/src/live.rs) |
 
-The schema does not change. Until slice 9, no peer is trusted, so every
-forwarding header from a client is replaced.
+The schema does not change. Until [slice 9](#slice-9-in-detail), no
+peer was trusted, and every forwarding header from a client was replaced.
 
 ## Slice 2 in detail
 
@@ -158,9 +158,7 @@ The [architecture notes](../architecture.md#tls-and-http2) explain the design, a
   the command line, for development and tests.
 - **Not checked:** the owner of a key. It matters when the package of phase 2 creates
   the user. Slice 6 added the check of the dates.
-- **The cap for each visitor** (`max_connections_per_ip`) stays in slice 9, as RFC 0004
-  says. Until then, one visitor can use 100 requests on each connection, up to
-  `max_connections` in total.
+- **The cap for each visitor** (`max_connections_per_ip`) came with [slice 9](#slice-9-in-detail).
 - **Uploads over a long distance.** 64 KiB for each request body bounds memory, but
   also speed: a client 100 ms away can send at most about 640 KB per second for each
   request. A larger number needs a change of RFC 0004.
@@ -207,6 +205,33 @@ needs a newer Rust.
   half an hour, or at the first failure with less than a quarter of the lifetime left.
 - **Not covered:** an issuer that needs an external account binding, and two processes with
   one storage folder.
+
+## Slice 9 in detail
+
+The [architecture notes](../architecture.md#who-the-visitor-is) explain the design, and the
+[configuration reference](../configuration.md#trusted-proxies) the settings.
+
+| Part | Where |
+| --- | --- |
+| `[networks]`, `trusted_proxies` and their errors | [pitu-config](../../crates/pitu-config/src/networks.rs) |
+| Who the visitor is, with the hostile cases as tables | [client](../../crates/pitu/src/client.rs) |
+| Headers for the application | [forwarding](../../crates/pitu/src/forwarding.rs) |
+| Connections and requests of each visitor | [load](../../crates/pitu/src/load.rs) |
+| Requests that a visitor behind a proxy drops | [drops](../../crates/pitu/src/drops.rs) |
+| Tests with a proxy and a stranger over real sockets | [proxies](../../crates/pitu/tests/server/proxies.rs) |
+
+- **A second limit.** `max_connections_per_ip` cannot count a proxy, so one visitor behind
+  it could have filled every place. `max_requests_per_ip` counts open requests for each
+  visitor. RFC 0004 has a note about it.
+- **Dropped requests behind a proxy** count for each visitor and not for the connection,
+  which belongs to all of them. The [architecture notes](../architecture.md#dropped-requests)
+  have the rule.
+- **No list of any provider in the program.** The agent writes the ranges into the file.
+  Without Sokmo, a [script](../../examples/cloudflare-networks.py) compares them.
+- **For PHP-FPM** ([slice 18](https://github.com/sokmo-io/pitu/issues/39)): `REMOTE_ADDR`,
+  `HTTPS`, `REQUEST_SCHEME` and `SERVER_PORT` come from the same answer. `REMOTE_PORT` is
+  left out when a proxy stated the address, because the port would belong to the proxy.
+- **Not tried:** a site behind Cloudflare itself.
 
 ## Raw socket cases
 

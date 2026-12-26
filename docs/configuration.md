@@ -1,6 +1,6 @@
 # Configuration
 
-Pitu reads one [TOML](https://toml.io) file that describes every site on the server. This page covers what works today. [RFC 0004](rfcs/0004-site-settings.md) describes the settings that are planned, such as trusted proxies and access rules. Each one is added here when it works.
+Pitu reads one [TOML](https://toml.io) file that describes every site on the server. This page covers what works today. [RFC 0004](rfcs/0004-site-settings.md) describes the settings that are planned, such as access rules and rate limits. Each one is added here when it works.
 
 On a Sokmo server the agent will write this file. You can write it by hand to try Pitu.
 
@@ -33,6 +33,7 @@ port = 8002
 | `public` | No | | The folder with the files that Pitu sends itself. See [files](#files) |
 | `storage` | No | | The folder for `/storage/…`, where the uploads are. It needs `public` |
 | `limits` | No | | See [limits of a site](#limits-of-a-site) |
+| `trusted_proxies` | No | Nobody | Who may state the address of a visitor. See [trusted proxies](#trusted-proxies) |
 
 ### Rules
 
@@ -90,6 +91,43 @@ The table belongs to the `[[sites]]` entry above it.
 
 **An answer before the end of the request.** An application can answer while the client still sends. Pitu then passes on the rest of the body, for as long as the application takes some of it within `response_seconds`, or within `stream_idle_seconds` if that is less. After that Pitu closes the connection to the application. Pitu only sees that the application reads when the system has room for more, and that can be once for about 1 MB. So with a short limit, the application has to read at least that much in that time. Until then the request keeps its place in `max_connections`, also when the client has left. A client that sends the rest too slowly is cut off as for any other upload, and `idle_seconds` begins when the answer and the upload are both over. With `visitor_engine = "hyper"`, a request whose first bytes came together with the end of such an upload has `idle_seconds` until its next byte, and `header_seconds` from then on.
 
+## Trusted proxies
+
+If a CDN or a load balancer stands in front of Pitu, it can say who the visitor is. Pitu believes that only from addresses that you name. The [guide](guides/proxies.md) has the steps, also for Cloudflare.
+
+```toml
+[networks]
+front = ["10.0.0.5", "2001:db8:f::/48"]
+
+[[sites]]
+host = "example.com"
+port = 8001
+trusted_proxies = { from = ["front"], header = "x-forwarded-for" }
+```
+
+`[networks]` gives names to lists of addresses. A range looks like `203.0.113.0/24`, and `203.0.113.7` is one address. Two spellings that would surprise you later are errors: a range that begins in its middle, such as `203.0.113.7/24`, and IPv4 written as IPv6, such as `::ffff:203.0.113.0/120`. An empty list is an error too. A list that no site uses is fine.
+
+| Key in `trusted_proxies` | Required | Meaning |
+| --- | --- | --- |
+| `from` | Yes | Names from `[networks]`. Each range is `/8` or smaller for IPv4 and `/16` or smaller for IPv6, or it is private, such as `fc00::/7`. |
+| `header` | Yes | `"x-forwarded-for"` or `"cf-connecting-ip"`: the one header with the address of the visitor |
+
+**Without `trusted_proxies`, and for everybody who is not in it,** the visitor is whoever opened the connection. Whatever the request says about an address, a scheme or a port is removed.
+
+**`x-forwarded-for`** is a list, and Pitu reads it from its end. The first address that is no trusted proxy is the visitor. What stands left of it can come from the visitor, so it does not count. Several of these headers are one list. An address may have a port. Something that is no address ends the search, and then the last address before it is the visitor. If all of them are trusted, it is the one furthest to the left. Pitu looks at 32 addresses at most.
+
+**`cf-connecting-ip`** has to be there once, with one address and nothing else. Only Cloudflare writes it. Another proxy passes on what the visitor sent, so do not use it there.
+
+**The proxy itself is the visitor** if it states nobody in that header. Pitu says so in [the log](#when-a-request-fails).
+
+**The scheme** is the one in `X-Forwarded-Proto`, if a trusted proxy sends it once with `http` or `https`. The redirect to HTTPS follows it, and so does what the application gets. Without that header, it is the scheme of the connection to Pitu.
+
+**The port** is the one in `Host`, if it names one. Else it is 80 or 443 if a trusted proxy stated the scheme, and the port of the connection to Pitu if not. So a proxy on an unusual port has to pass the port on in `Host`.
+
+**The host** always comes from `Host`. No proxy can state another one. The rules for [names on a TLS connection](architecture.md#names-on-a-tls-connection) are about the connection from the proxy to Pitu.
+
+The application gets the result in the [same headers as always](guides/sites.md#what-the-application-gets), once each. It never sees `CF-Connecting-IP`.
+
 ## Server
 
 The `[server]` table holds what Pitu needs before it knows the site.
@@ -99,6 +137,8 @@ The `[server]` table holds what Pitu needs before it knows the site.
 http = ["[::]:80"]
 https = ["[::]:443"]
 max_connections = 10000
+max_connections_per_ip = 200
+max_requests_per_ip = 1000
 ```
 
 | Key | Default | Range | Meaning | When it is reached |
@@ -106,6 +146,8 @@ max_connections = 10000
 | `http` | `["[::]:80"]` | 1 to 16 addresses | Where Pitu listens without TLS. `[::]` also accepts IPv4. | |
 | `https` | `["[::]:443"]` | 1 to 16 addresses | Where Pitu listens with TLS | |
 | `max_connections` | 10,000 | 1 to 1,000,000 | Client connections in total, and open requests in total. A request is open until its answer and its body are both over, and a WebSocket until it ends. | 503, and the connection closes. A connection above the cap on an `https` address closes without an answer. |
+| `max_connections_per_ip` | 200 | 1 to 1,000,000 | Connections from one address. An address that any site trusts as a [proxy](#trusted-proxies) does not count. | As for `max_connections` |
+| `max_requests_per_ip` | 1,000 | 1 to 1,000,000 | Open requests of one visitor, also behind a trusted proxy. Without a proxy, they are those of one address on all of its connections. | 429 with `Retry-After`. Over HTTP/1.1 the connection closes too. |
 | `header_seconds` | 10 | 1 to 60 | Time to finish the TLS handshake, and then to send the request line and headers, each from the first byte | The connection closes |
 | `header_kib` | 32 | 8 to 256 | Size of the request line and headers together. There can be at most 100 headers. | 431 |
 | `idle_seconds` | 60 | 1 to 600 | Time a connection stays open without a request | The connection closes |
@@ -119,6 +161,8 @@ A site cannot have a port on which Pitu itself receives connections for `127.0.0
 ```text
 pitu.toml:3:8: Site 1: "example.com" cannot use port 80, because Pitu itself listens on [::]:80. Write the port of the application.
 ```
+
+**One visitor.** With IPv6, a visitor is a whole `/64`, because one customer usually has at least that many addresses. A WebSocket and an event stream are open requests until they end. People in one office, or at a provider that shares its IPv4 addresses, count as one visitor. A higher number suits a server that they use a lot. A trusted proxy that does not say who the visitor is counts as one visitor too.
 
 **Open files.** Every request can need two sockets. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections` and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If a site has `public`, it also needs two for each folder in `public` and `storage` of all sites, because a reload opens the new ones before it closes the old ones, and one for each CPU core, at least 8. With one site that has both folders, that is 12 more. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
 
@@ -206,7 +250,7 @@ Site shop has no HTTPS: /var/lib/pitu/certs/shop.key: other users can use this k
 
 **From HTTP to HTTPS.** As soon as a name has a certificate, plain HTTP for it answers 308 to the same address with `https`. A name without one still works over plain HTTP. So a new site works before its first certificate, and an expired certificate does not switch the site back to plain HTTP. The redirect goes to port 443 if Pitu listens on it, or else to the port of the first address in `https`. After a reload, the order in the new file counts.
 
-If something in front of Pitu ends TLS and asks Pitu over plain HTTP, this redirect goes around in circles. Let it use HTTPS to Pitu until [trusted proxies](https://github.com/sokmo-io/pitu/issues/16) work.
+If something in front of Pitu ends TLS and asks Pitu over plain HTTP, this redirect goes around in circles. Make it a [trusted proxy](#trusted-proxies) that sends `X-Forwarded-Proto`. If the internet lies between both, let it use HTTPS to Pitu too.
 
 **What a client gets.** TLS 1.3 if it can, or else 1.2, and HTTP/2 if it can, or else HTTP/1.1. A client that asks for a name without a certificate, or for no name, gets a TLS error and never the certificate of another site.
 
@@ -364,13 +408,14 @@ With `--listen` or `--listen-https`, Pitu uses no address from the file. The sam
 | 408 | The client sent its body too slowly |
 | 413 | The body is larger than `body_mib` |
 | 421 | No site has this name, or it does not belong on [this TLS connection](architecture.md#names-on-a-tls-connection) |
+| 429 | The visitor has `max_requests_per_ip` open requests already, or [dropped too many](architecture.md#dropped-requests) behind a trusted proxy. `Retry-After` says when to come back |
 | 431 | The headers are larger than `header_kib`, or there are more than 100 |
 | 501 | Pitu does not support the method `CONNECT` or this transfer coding |
 | 502 | The application did not accept the connection, or broke it before it answered. [The log](#when-a-request-fails) has the reason |
-| 503 | There are already `max_connections` connections or requests |
+| 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address |
 | 504 | The application did not answer within `response_seconds`, or did not get the whole body in time. [The log](#when-a-request-fails) says which |
 
-Over HTTP/1.1, the connection closes after 400, 408, 413, 421, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
+Over HTTP/1.1, the connection closes after 400, 408, 413, 421, 429, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
 
 The [request checks](architecture.md#request-checks) list every case.
 
@@ -387,7 +432,7 @@ If a request fails and it is not the fault of the visitor, `pitu --serve` writes
 2026-12-26T03:15:05Z Site shop: the application does not listen on port 8001 (502), and 1,240 more in the last minute
 ```
 
-It has the time in UTC, the `id` of the site, the reason and the status that Pitu chose. A visitor who left can still cause a line, if Pitu did not notice it yet. For each site and reason, the first three failures have a line of their own. While it goes on, one line a minute has the number of the others. After a minute without that failure, the next three have a line again. A reload that changes the port starts anew too, so a line always names the port that failed. The last three in the table below have one line at first. The last two have no number either.
+It has the time in UTC, the `id` of the site, the reason and the status that Pitu chose. A visitor who left can still cause a line, if Pitu did not notice it yet. For each site and reason, the first three failures have a line of their own. While it goes on, one line a minute has the number of the others. After a minute without that failure, the next three have a line again. A reload that changes the port starts anew too, so a line always names the port that failed. The two about a trusted proxy and the last three in the table below have one line at first. The last two have no number either.
 
 A line has nothing of the request: no address, no path, no query and no header. Requests never wait for the log to be written. If whoever reads it stands still, the failures are still counted, and the lines come when it goes on. A stop waits one second for that. Lines that cannot be written, because the disk is full, are lost. If the failure goes on, there is a new line within a minute after there is room again.
 
@@ -410,8 +455,14 @@ A line has nothing of the request: no address, no path, no query and no header. 
 | Pitu could not read a file of the public folder, so the application on port … got the request | Usually Pitu has no file handle left. Raise the number as above. If that is not it, look for errors of the disk in the log of the system. |
 | a file of the public folder changed or could not be read any more while it was sent | Something wrote into a file that visitors load. [Write a new file instead](guides/files.md#uploads). The visitor sees a download that ends too early. |
 | No room for another connection or request: max_connections is … | The visitor got a 503. A new connection over HTTPS was closed without an answer. Raise `max_connections` if the server has the memory for it. If the number of visitors is usual, look for an application that became slow, because its requests stay open for longer. |
+| No room for another connection from one address: max_connections_per_ip is … | Often a proxy or a CDN that you did not name, which has connections for many visitors. [Name it](guides/proxies.md). Or somebody opens very many connections, and then the limit does its work. |
+| No room for another request of one visitor: max_requests_per_ip is … | Somebody sends very many requests at once, or a trusted proxy does not say who the visitors are, and then there is a line about that too. Or many people share one address, such as an office. Then raise the number. |
+| a visitor behind a proxy dropped too many requests, so Pitu refuses new ones of this visitor for some seconds | Somebody opens requests and drops them at once, again and again, which is work for the application and none for them. Everybody else goes on. If you see it all the time, look for a page or a program that cancels most of what it asks for. |
+| the visitors on one connection of a proxy dropped too many requests together, so Pitu refuses new ones on this connection for a moment | Very many visitors drop requests at the same time, or the proxy itself does. This also refuses visitors who dropped nothing. Look at what the proxy gives up, such as requests that take longer than it waits. |
+| a trusted proxy did not say who the visitor is | The header in `trusted_proxies` was not there, or had no address. Compare it with what the proxy sends. The request went on, and the application got the address of the proxy. |
+| visitors use HTTPS, but a trusted proxy asks for their pages over plain HTTP across the internet | Everybody on that way can read the pages and the passwords. Let the proxy use HTTPS to this server. In Cloudflare, that is "Full (strict)". This line comes once for each site until Pitu starts again, however often it reloads, and not for a proxy on this machine or in a private network. |
 | More requests failed than the log can tell apart | Thousands of sites fail at the same time, so look for what they share, such as a database or the memory of the server. Or nobody read the log for a long time while reloads changed very many sites. Then look at the service that reads it. There is room for 10,000 pairs of a site and a reason. |
 | Pitu cannot accept new connections now, because it has no file descriptor left | The same as for the files above. Visitors who came before still get their answers. New ones wait, or their connection closes. |
 | Pitu cannot accept new connections now, because the system gives it none | The system has no memory for more connections, or its network has a problem. Its own log says more. |
 
-There is no line when the visitor is the reason, as with 400, 408, 413 and 421, or when Pitu noticed that the visitor left. An error that the application sends itself is an answer like any other, also a 502. An answer that ends because no byte moved for `stream_idle_seconds` has none either.
+Except for the two limits of one visitor above, there is no line when the visitor is the reason, as with 400, 408, 413 and 421, or when Pitu noticed that the visitor left. An error that the application sends itself is an answer like any other, also a 502. An answer that ends because no byte moved for `stream_idle_seconds` has none either.

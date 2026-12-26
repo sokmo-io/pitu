@@ -158,6 +158,8 @@ One line for each entry of [issue 83](https://github.com/sokmo-io/pitu/issues/83
 | Small headers that grow, 2026 | After unpacking: `header_kib`, where each header counts 32 bytes more than its text, **and** 300 headers, where each part of a cookie counts. Then at most 100 headers with the cookie as one. Over a limit nothing more is kept, and the visitor gets 431. |
 | Zero window, 2026 | An answer that waits for the visitor must move at least 30,000 bytes, or all that is there, in 60 seconds. If not, the stream is reset. `PING`, `SETTINGS` and a window that opens by one byte do not count. An answer that waits for its application keeps `stream_idle_seconds`. |
 
+> **Added on 26 December 2026, with trusted proxies.** On a connection from a proxy that a site trusts, resets by the visitor and answers that end late cost nothing of the credit, because the requests belong to many visitors. [Another count](../architecture.md#dropped-requests) for each visitor takes its place there, and answers 429. Requests that broke a rule still cost 2.
+
 What else a visitor can make expensive, from RFC 9113, section 10.5, and RFC 7541, section 7:
 
 | What | What holds |
@@ -224,7 +226,7 @@ From HTTP/1.1 for visitors, whose RFC is written at the same time:
 
 From the client for applications: a way to read at most as many bytes as the visitor can take now. `Exchange::limit_parts` is that way, and `Connection::telling` says the number.
 
-And for Pitu's count of open requests: `Connection::keeping` keeps the body of an answer until the socket took its last byte, or until the stream or the connection ended. The body hears earlier that nobody asks it for more, and gives the connection to the application back then.
+And for Pitu's count of open requests: `Connection::keeping` keeps the body of an answer until the socket took its last byte, or until the stream or the connection ended. The body hears earlier that nobody asks it for more, and gives the connection to the application back then. It also hears when its stream ends because it gave nothing for too long, since that is no request that the visitor dropped.
 
 ### Shared with HTTP/3
 

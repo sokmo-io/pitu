@@ -55,8 +55,12 @@ The `[server]` table has the limits that count before Pitu knows the site:
 | Setting | Default | Raise it when |
 | --- | --- | --- |
 | `max_connections` | 10,000 | The log says that there is no room, and the server has memory left |
+| `max_connections_per_ip` | 200 | Very many people share one address, such as a large office. If it is a CDN or a load balancer, [name it](proxies.md) in place of that. |
+| `max_requests_per_ip` | 1,000 | The same, or a page keeps very many streams open. Behind a [trusted proxy](proxies.md) it counts for each visitor. |
 | `header_kib` | 32 | Visitors get 431 because of long cookies. Look at the cookies first. |
 | `idle_seconds` | 60 | Rarely. A browser opens a new connection when it needs one. |
+
+A visitor above `max_requests_per_ip` gets 429, and everybody else goes on.
 
 Each connection needs up to two open files. Pitu raises its own limit as far as the system allows, and refuses to start with a `max_connections` that does not fit. The message names the number that does. In a service, set `LimitNOFILE`.
 

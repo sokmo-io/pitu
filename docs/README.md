@@ -18,6 +18,8 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [Files from the public folder](guides/files.md) | Let Pitu send styles, pictures and uploads, and what a deploy has to do |
 | [Reload the settings](guides/reload.md) | Check, reload and undo a change without closing a connection |
 | [Uploads and time limits](guides/limits.md) | Allow larger uploads, give a slow page more time, and size the server |
+| [Behind Cloudflare or another proxy](guides/proxies.md) | Let the application see the visitor and not the proxy, and let nobody forge that |
+| [Laravel behind Pitu](guides/laravel.md) | One line, so that Laravel knows the visitor and the scheme |
 | [WebSockets and live streams](guides/websockets.md) | What works without a setting, and how long a quiet connection stays open |
 | [When a site does not answer](guides/troubleshooting.md) | From the status in the browser to the reason and the repair |
 

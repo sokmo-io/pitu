@@ -81,7 +81,7 @@ pub fn write_config(path: &Path, config: &str) {
 }
 
 /// The server under test uses more than one core, whatever this machine has.
-const CORES: usize = 2;
+pub const CORES: usize = 2;
 
 /// Long enough for a busy machine. Only a failing test waits for it.
 pub const PATIENCE: Duration = Duration::from_secs(20);
@@ -557,6 +557,7 @@ impl Proxy {
                 ("connections on cores", on_cores, 0),
                 ("waiting", load.waiting.count(), 0),
                 ("files", load.files.count(), 0),
+                ("visitors", load.visitors.count(), 0),
                 (
                     "connections to applications",
                     load.upstreams.count(),

@@ -16,6 +16,7 @@ Without a service, the messages are in the terminal where Pitu runs.
 | [502](#502-the-application-is-not-there) | The application is not there, or it broke off |
 | [504](#504-the-application-is-too-slow) | The application took too long |
 | [503](#503-no-room) | There are too many connections at once |
+| [429](#429-too-much-from-one-visitor) | One visitor has too many requests open |
 | [421](#421-no-site-has-this-name) | No site has this name |
 | [413](#413-the-upload-is-too-large) | The upload is too large |
 | [431](#431-the-headers-are-too-large) | The headers are too large, mostly because of cookies |
@@ -47,6 +48,16 @@ The application took the request and did not answer within `response_seconds`, w
 
 The number of connections or requests reached `max_connections`. If you have as many visitors as always, look for an application that became slow: its requests stay open for longer and fill the places. Raise the number only if the server has memory left.
 
+If the log says `max_connections_per_ip`, all of these connections come from one address. Mostly that is a CDN or a load balancer. [Tell Pitu about it](proxies.md), and it does not count any more.
+
+## 429: too much from one visitor
+
+One visitor has `max_requests_per_ip` requests open, which is 1,000 by default. If the visitors come through a proxy, look for the line that it did not say who they are: then all of them count as one. [Behind Cloudflare or another proxy](proxies.md#check-it) helps.
+
+Behind a named proxy there is a second reason: the visitor opened very many requests and dropped them. The log has a line about that too, and it ends by itself after some seconds.
+
+A 429 without a line in the log of Pitu comes from the application.
+
 ## 421: no site has this name
 
 Compare the address in the browser with `host`, `aliases` and `redirect_from`. Reload Pitu after you add a name. [Names that no site has](sites.md#names-that-no-site-has) says why Pitu shows no other site.
@@ -61,9 +72,9 @@ One browser gets this and others do not? Then it is the cookies of that browser.
 
 ## Too many redirects
 
-Pitu sends plain HTTP to HTTPS as soon as a name has a certificate. If a CDN in front of it always asks over plain HTTP, that never ends. Set the CDN to use HTTPS to your server.
+Pitu sends plain HTTP to HTTPS as soon as a name has a certificate. If a CDN in front of it always asks over plain HTTP, that never ends. Set the CDN to use HTTPS to your server. For a load balancer in your own network, [name it](proxies.md), and let it send `X-Forwarded-Proto`.
 
-If there is no CDN, the application sends the redirect. It has to be told that it may trust `X-Forwarded-Proto` from `127.0.0.1`.
+If there is no CDN, the application sends the redirect. It has to be told that it may trust `X-Forwarded-Proto` from `127.0.0.1`. [Laravel behind Pitu](laravel.md) shows how.
 
 ## No connection at all
 
