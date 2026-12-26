@@ -42,6 +42,11 @@ def start(server, sites):
         # A port for each application, or Apache shares one pool for all.
         save("extra-httpd.conf", "".join(
             host.replace("example.com", name).replace(":8001", f":{8002 + index}") for index, name in enumerate(names)))
+    elif server.startswith("caddy"):
+        text = configuration("Caddyfile-https")
+        host = text[text.index("https://example.com"):]
+        save("extra-caddy", "".join(
+            host.replace("example.com", name).replace(":8001", f":{8002 + index}") for index, name in enumerate(names)))
     command = run.command(server)
     if server.startswith("pitu"):
         with open(f"{STATE}/pitu-8443.toml", "a") as file:

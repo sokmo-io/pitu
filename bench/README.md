@@ -128,10 +128,30 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 - `connect.py`, `memory.py` and `waves.py` hold connections open. If the server closes one of them, the load tool ends with an error and the script stops, because the numbers would be those of fewer connections.
 - A run is repeated if the host gave more than 1.5% of the server's processor, or more than 3% of the load tool's, to other machines.
 - [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf), [`Caddyfile-https`](servers/Caddyfile-https) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
+- `memory.py` with `sites:<n>` gives each of the four servers that many sites, each with a certificate and an application of its own.
 
 The [comparison of the two clients](../docs/research/engine-prototypes.md#pitu-http-against-hyper) used `duel.py`, `check.py`, `memory.py` and `reload.py`. [`full.sh`](results/2026-12-24-pitu-http-default-2/full.sh) has the commands of the last run. The [comparison of the two engines for visitors](../docs/research/engine-prototypes.md#the-engine-for-visitors-against-hyper) has its own [`full.sh`](results/2026-12-24-visitor-engine/full.sh), and [`judge.py`](results/2026-12-24-visitor-engine/judge.py) beside it reads the limits.
 
 The nginx of the benchmark keeps its temporary files in `nginx-files` beside the scripts, so an nginx that is installed on the machine keeps its own folders.
+
+### Uploads
+
+By default nginx reads a whole upload before it asks the application, and writes one that does not fit in its buffer of two memory pages to a file. Pitu passes an upload on as it arrives. So one row for nginx is not enough, and there are three:
+
+| Server | Setting | An upload |
+| --- | --- | --- |
+| `nginx` | None, the default | Goes to a file first. This is what most people have |
+| `nginx-memory` | `client_body_buffer_size 128k` | Up to 128 KB waits in memory until it is complete |
+| `nginx-stream` | `proxy_request_buffering off` | Goes to the application as it arrives, which is the same work as Pitu's |
+
+**The fair comparison is with the faster of `nginx-memory` and `nginx-stream`**, whichever that is in a case. Neither writes to a disk, and Pitu does not either. The default stays in the table under its own name, because it is what a site gets that changes nothing. A lead over the default alone is not a lead over nginx. Measure all of them in one session:
+
+```sh
+python3 duel.py uploads.jsonl 10 3 pitu-main,nginx,nginx-memory,nginx-stream h1:1up100:16:1,h2:1up100:8:8,h1:1chunk100:16:1,h2:1chunk100:8:8,h1:1up100:1000:1
+```
+
+- To see whether nginx uses a file, set its `error_log` to `warn`. It then writes a line for each one, so only do that outside a measurement. The benchmark ran with `warn` until 26 December 2026, and so the nginx of the earlier upload results also wrote those lines.
+- The application does not copy its answers since the same day. Compare results only with those of the same session.
 
 ### PHP behind nginx and Apache
 

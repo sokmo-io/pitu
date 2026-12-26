@@ -12,6 +12,9 @@
 	}
 }
 
+# More sites, from memory.py.
+import /run/pitu-bench/extra-caddy*
+
 https://example.com:8443 {
 	bind 127.0.0.1
 	tls /run/pitu-bench/certs/example.com.crt /run/pitu-bench/certs/example.com.key {
