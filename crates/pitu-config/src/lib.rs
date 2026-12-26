@@ -47,7 +47,7 @@ pub struct Config {
     pub sites: Vec<Site>,
 }
 
-/// A Laravel site served by one application on IPv4 loopback.
+/// A Laravel site served by one application on IPv4 loopback, or by PHP-FPM.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
@@ -62,9 +62,17 @@ pub struct Site {
     /// DNS names that redirect to the primary name.
     #[serde(default)]
     pub redirect_from: Vec<String>,
-    /// TCP port on 127.0.0.1. The agent cannot select a remote address.
-    #[serde(deserialize_with = "port")]
-    pub port: u16,
+    /// TCP port on 127.0.0.1. The agent cannot select a remote address. A site has either
+    /// this or [`php`](Self::php).
+    #[serde(
+        default,
+        deserialize_with = "port",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub port: Option<u16>,
+    /// PHP-FPM runs the `index.php` of [`public`](Self::public).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub php: Option<Php>,
     /// The folder whose files Pitu serves itself. Without it, the application gets every
     /// request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -79,6 +87,15 @@ pub struct Site {
     /// Whoever may state the address of a visitor. Without it, nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_proxies: Option<TrustedProxies>,
+}
+
+/// Where PHP-FPM listens for a site.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Php {
+    /// The whole path of its Unix socket. There is no TCP, because whoever reaches PHP-FPM
+    /// can run code as the site.
+    pub socket: PathBuf,
 }
 
 impl Site {
@@ -97,6 +114,33 @@ impl Site {
         }
         let host = self.host.bytes().map(|byte| byte.to_ascii_lowercase());
         host.eq(id.bytes())
+    }
+
+    /// Why no request could reach an application, if that is so.
+    fn upstream_problem(&self) -> Option<(Field, &'static str)> {
+        match (self.port, &self.php) {
+            (None, None) => Some((
+                Field::Whole,
+                "add the port of the application, or php with the socket of PHP-FPM.",
+            )),
+            (Some(_), Some(_)) => Some((
+                Field::Php,
+                "use either port or php. PHP-FPM takes the place of an application.",
+            )),
+            (Some(0), None) => Some((Field::Port, "choose a port between 1 and 65535.")),
+            (None, Some(php)) if !whole_path(&php.socket) => Some((
+                Field::Socket,
+                "socket must be the whole path of a Unix socket, from / on and without \"..\".",
+            )),
+            (None, Some(php)) if php.socket.as_os_str().len() > MAX_SOCKET => Some((
+                Field::Socket,
+                "the path of the socket is too long for the system. Use at most 107 characters.",
+            )),
+            (None, Some(_)) if self.public.is_none() => {
+                Some((Field::Php, "php needs public, the folder with index.php."))
+            }
+            _ => None,
+        }
     }
 
     /// Names that route directly to the application.
@@ -236,10 +280,11 @@ impl Config {
     /// until no connection is left for the other sites.
     fn check_ports(&self, open: &[SocketAddr]) -> Result<(), Invalid> {
         for (index, site) in self.sites.iter().enumerate() {
-            let application = SocketAddr::from((Ipv4Addr::LOCALHOST, site.port));
+            let Some(port) = site.port else { continue };
+            let application = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
             let mut open = open.iter();
             if let Some(address) = open.find(|address| takes_in(**address, application)) {
-                let (number, host, port) = (index + 1, &site.host, site.port);
+                let (number, host) = (index + 1, &site.host);
                 return Err(Invalid {
                     key: Key::Site(index, Field::Port),
                     message: format!(
@@ -273,18 +318,14 @@ impl Config {
                 key: Key::Site(index, field),
                 message: format!("Site {number}: {problem}"),
             };
-            if site.port == 0 {
-                let problem = "choose a port between 1 and 65535.".into();
-                return Err(invalid(Field::Port, problem));
+            if let Some((field, problem)) = site.upstream_problem() {
+                return Err(invalid(field, problem.into()));
             }
             if let Some((key, problem)) = out_of_range(&site.limits.numbers()) {
                 return Err(invalid(Field::Limit(key), problem));
             }
             for (key, folder) in [("public", &site.public), ("storage", &site.storage)] {
-                if folder
-                    .as_deref()
-                    .is_some_and(|folder| !valid_folder(folder))
-                {
+                if folder.as_deref().is_some_and(|folder| !whole_path(folder)) {
                     let problem = format!(
                         "{key} must be the whole path of a folder, from / on and without \"..\"."
                     );
@@ -411,6 +452,10 @@ enum Field {
     Alias(usize),
     RedirectFrom(usize),
     Port,
+    Php,
+    Socket,
+    /// Something is missing, so there is no value to show.
+    Whole,
     Folder(&'static str),
     Limit(&'static str),
     TrustedProxies,
@@ -437,6 +482,7 @@ impl Key {
             Self::Acme(key) => document.get("acme")?.get_ref().get(key)?,
             Self::Networks(ref name) => document.get("networks")?.get_ref().get(name.as_str())?,
             Self::Sites => document.get("sites")?,
+            Self::Site(index, Field::Whole) => document.get("sites")?.get_ref().get(index)?,
             Self::Site(index, field) => {
                 let site = site(index)?;
                 match field {
@@ -445,6 +491,9 @@ impl Key {
                     Field::Alias(name) => site.get("aliases")?.get_ref().get(name)?,
                     Field::RedirectFrom(name) => site.get("redirect_from")?.get_ref().get(name)?,
                     Field::Port => site.get("port")?,
+                    Field::Php => site.get("php")?,
+                    Field::Socket => site.get("php")?.get_ref().get("socket")?,
+                    Field::Whole => return None,
                     Field::Folder(key) => site.get(key)?,
                     Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
                     Field::TrustedProxies => site.get("trusted_proxies")?,
@@ -472,8 +521,11 @@ fn valid_id(id: &str) -> bool {
             .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.'))
 }
 
-/// Whether this names one folder, and not all files of the server.
-fn valid_folder(path: &Path) -> bool {
+/// Linux has 108 bytes for the path of a socket, with a zero at the end.
+const MAX_SOCKET: usize = 107;
+
+/// Whether this names one file or folder, and not all files of the server.
+fn whole_path(path: &Path) -> bool {
     let mut parts = path.components();
     parts.next() == Some(Component::RootDir)
         && parts.clone().next().is_some()
@@ -528,11 +580,14 @@ mod tests {
     #[test]
     fn agent_can_round_trip_the_example() {
         let config = Config::parse(include_str!("../../../examples/pitu.toml")).unwrap();
-        assert_eq!(config.sites.len(), 2);
+        assert_eq!(config.sites.len(), 3);
         assert_eq!(config.sites[1].aliases, Vec::<String>::new());
         assert_eq!(config.sites[1].redirect_from, Vec::<String>::new());
         assert_eq!(config.sites[0].id(), "example.com");
         assert_eq!(config.sites[1].id(), "shop");
+        assert_eq!(config.sites[2].id(), "blog");
+        assert_eq!(config.sites[2].port, None);
+        assert!(config.sites[2].php.is_some());
         assert_eq!(
             Config::parse(&toml::to_string(&config).unwrap()).unwrap(),
             config
@@ -709,6 +764,54 @@ mod tests {
                 column: 11
             })
         );
+    }
+
+    #[test]
+    fn a_site_has_a_port_or_php() {
+        let base = "[[sites]]\nhost = 'example.com'\npublic = '/srv/shop/public'\n";
+        let php = "php = { socket = '/run/shop-web.sock' }\n";
+        let config = Config::parse(&format!("{base}{php}")).unwrap();
+        let site = &config.sites[0];
+        assert_eq!(site.port, None);
+        let socket = site.php.as_ref().map(|php| &*php.socket);
+        assert_eq!(socket, Some(Path::new("/run/shop-web.sock")));
+        let text = toml::to_string(&config).unwrap();
+        assert!(!text.contains("port"), "{text}");
+        assert_eq!(Config::parse(&text).unwrap(), config);
+        // A table of its own is the same.
+        let table = format!("{base}[sites.php]\nsocket = '/run/shop-web.sock'\n");
+        assert_eq!(Config::parse(&table).unwrap(), config);
+        // PHP-FPM listens on no port, so it cannot be one of Pitu.
+        let open = "0.0.0.0:80".parse().unwrap();
+        assert!(config.check_open(&[open]).is_ok());
+
+        let port = Config::parse("[[sites]]\nhost = 'example.com'\nport = 8001").unwrap();
+        assert!(!toml::to_string(&port).unwrap().contains("php"));
+
+        let long = |length: usize| format!("php = {{ socket = '/{}' }}", "a".repeat(length - 1));
+        assert!(Config::parse(&format!("{base}{}", long(107))).is_ok());
+        for (extra, line, column, message) in [
+            ("", 1, 1, "add the port"),
+            ("port = 0", 4, 8, "between 1 and 65535"),
+            (&format!("port = 8001\n{php}"), 5, 7, "either port or php"),
+            ("php = '/run/shop.sock'", 4, 7, "Php"),
+            ("php = {}", 4, 7, "socket"),
+            ("php = { socket = '/a', port = 1 }", 4, 24, "port"),
+            ("php = { socket = '' }", 4, 18, "whole path"),
+            ("php = { socket = '127.0.0.1:9000' }", 4, 18, "whole path"),
+            ("php = { socket = 'unix:/run/a' }", 4, 18, "whole path"),
+            ("php = { socket = '/run/../a' }", 4, 18, "whole path"),
+            (&long(108), 4, 18, "too long"),
+        ] {
+            let error = Config::parse(&format!("{base}{extra}")).unwrap_err();
+            assert!(error.message().contains(message), "{extra}: {error}");
+            let location = Some(Location { line, column });
+            assert_eq!(error.location(), location, "{extra}: {error}");
+        }
+        let input = format!("[[sites]]\nhost = 'example.com'\n{php}");
+        let error = Config::parse(&input).unwrap_err();
+        assert!(error.message().contains("php needs public"), "{error}");
+        assert_eq!(error.location(), Some(Location { line: 3, column: 7 }));
     }
 
     #[test]

@@ -26,7 +26,7 @@ fn live(port: u16) -> Live {
 
 fn port(router: &Router<'_>, host: &str) -> u16 {
     match router.resolve(host) {
-        Some(Route::Proxy(site)) => site.port,
+        Some(Route::Proxy(site)) => site.port.unwrap(),
         other => panic!("{host} resolved to {other:?}"),
     }
 }

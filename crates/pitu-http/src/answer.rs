@@ -100,7 +100,8 @@ impl Reader {
         if bytes[..known] != START[..known] {
             return Err(Refusal::StatusLine);
         }
-        let end = self.0.end(bytes, settings.head_bytes, settings.headers)?;
+        let most_lines = settings.headers.saturating_add(1);
+        let end = self.0.end(bytes, settings.head_bytes, most_lines)?;
         let Some(end) = end else {
             return Ok(None);
         };

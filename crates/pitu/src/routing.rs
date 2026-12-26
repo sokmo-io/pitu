@@ -119,7 +119,7 @@ mod tests {
         let Some(Route::Proxy(site)) = router.resolve("shop.example.com") else {
             panic!("expected the shop site");
         };
-        assert_eq!(upstream(site).to_string(), "127.0.0.1:8002");
+        assert_eq!(upstream(site).unwrap().to_string(), "127.0.0.1:8002");
     }
 
     #[test]

@@ -23,7 +23,7 @@ host = "shop.example.com"
 port = 8002
 ```
 
-The application must listen on `127.0.0.1` of the same machine. Pitu has no setting for another address.
+The application must listen on `127.0.0.1` of the same machine. Pitu has no setting for another address. A site of PHP-FPM has a socket [in place of the port](php.md).
 
 [Reload Pitu](reload.md) after each change. Requests that are open go on.
 

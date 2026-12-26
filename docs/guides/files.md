@@ -68,7 +68,7 @@ For every other file Pitu sends no rule. A browser may then keep it for a while 
 
 ## When a folder is not used
 
-A problem with a folder never stops a reload. The site keeps the last folder that worked, or the application gets the requests. The log says why, and `pitu --check` does too:
+A problem with a folder never stops a reload. The site keeps the last folder that worked, or the application gets the requests. A [PHP site](php.md#after-each-deploy) also needs its `index.php`. The log says why, and `pitu --check` does too:
 
 ```sh
 journalctl -u pitu -n 20
@@ -112,4 +112,5 @@ A single file that Pitu may not read goes to the application too, and [the log s
 ## Next
 
 - [Every rule about files](../configuration.md#files) is in the reference.
+- [PHP sites](php.md) use the same folder.
 - [RFC 0008](../rfcs/0008-public-files.md) has the reasons.

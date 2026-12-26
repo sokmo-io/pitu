@@ -96,6 +96,32 @@ fn the_check_names_a_folder_that_pitu_cannot_use() {
 }
 
 #[test]
+fn the_check_names_the_first_folder_that_makes_a_socket_unsafe() {
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-socket");
+    let public = format!("{folder}/public");
+    std::fs::create_dir_all(&public).unwrap();
+    std::fs::write(format!("{public}/index.php"), "").unwrap();
+    let file = format!("{folder}/pitu.toml");
+    let site = format!(
+        "[[sites]]\nhost = 'example.com'\npublic = '{public}'\n\
+         php = {{ socket = '/tmp/pitu/none/shop.sock' }}\n"
+    );
+    std::fs::write(&file, site).unwrap();
+    let output = run(&["--check", &file]);
+    assert!(output.status.success());
+    // It is a link on macOS.
+    let place = std::fs::canonicalize("/tmp").unwrap();
+    let expected = format!(
+        "Site example.com: the socket \"/tmp/pitu/none/shop.sock\" is not used: others than the \
+         owner may write in {place:?}. Each folder and link on the way to a socket has to belong \
+         to root or to the user of Pitu, and nobody else may write there. The site answers with \
+         502 until a reload finds this solved.\n"
+    );
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(said.contains(&expected), "{said}");
+}
+
+#[test]
 fn the_check_looks_at_the_authority_of_a_test_issuer() {
     let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-authority");
     let _ = std::fs::create_dir(folder);

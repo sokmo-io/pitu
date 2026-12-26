@@ -29,8 +29,9 @@ port = 8002
 | `host` | Yes | | The main name of the site |
 | `aliases` | No | `[]` | More names that show the same site, without a redirect |
 | `redirect_from` | No | `[]` | Names that redirect to `host` with 308 and keep the path and query, such as the `www` name or an old domain |
-| `port` | Yes | | The port of the application on `127.0.0.1`, from 1 to 65535 |
-| `public` | No | | The folder with the files that Pitu sends itself. See [files](#files) |
+| `port` | Yes, or `php` | | The port of the application on `127.0.0.1`, from 1 to 65535 |
+| `php` | Yes, or `port` | | The socket of PHP-FPM, which answers in place of an application. See [PHP](#php) |
+| `public` | With `php` | | The folder with the files that Pitu sends itself. See [files](#files) |
 | `storage` | No | | The folder for `/storage/…`, where the uploads are. It needs `public` |
 | `limits` | No | | See [limits of a site](#limits-of-a-site) |
 | `trusted_proxies` | No | Nobody | Who may state the address of a visitor. See [trusted proxies](#trusted-proxies) |
@@ -65,6 +66,58 @@ With `public`, Pitu sends the files in this folder itself. [The guide](guides/fi
 - A file that needs more than one part counts for `max_connections` in the same way as a connection to an application.
 - If the disk says nothing for five seconds, the application gets the request.
 
+## PHP
+
+```toml
+[[sites]]
+host = "shop.example.com"
+public = "/srv/shop/current/public"
+php = { socket = "/run/shop.sock" }
+```
+
+With `php`, PHP-FPM answers every request that is no [file](#files). [The guide](guides/php.md) shows how to turn it on.
+
+- `socket` is the whole path of a Unix socket, at most 107 bytes long. There is no TCP.
+- Each folder and link on the way to the socket has to belong to root or to the user of Pitu, and nobody else may write in these folders. On Ubuntu and Debian, `/run/php` is not such a folder. [The guide](guides/php.md#the-socket-is-not-used) says why and what to do.
+- Pitu looks at the way and follows its links at the start and at a reload, also when the socket is a link itself. The socket may be missing then, and the folders may not. Anything else in its place is refused. The real path can also have at most 107 bytes.
+- If a reload cannot use the socket, the site keeps the last folder and socket. If others can write on the way to that one now, the site answers with 502.
+- Only `index.php` of the public folder runs, whatever the address is. It has to be a file and not a link. Pitu finds its real path at the start and at a reload. If a reload cannot use the folder, the site keeps the last one together with its socket, or answers with 502 if `index.php` is gone there too.
+- Pitu connects for each request. While there is no socket, nobody listens or the queue of PHP-FPM is full, a request waits for up to `restart_wait_seconds`, for all its attempts together. After the first byte of a request has left, Pitu never sends it again.
+- If a reload gives the socket to another site, a request that has not left yet goes to the new socket of its own site, or gets a 502 if there is none.
+- A body of up to 64 KiB is collected first, and never reaches PHP in part. A larger one goes to PHP while it arrives, and needs a `Content-Length`.
+- Pitu reads up to 512 KiB of an answer ahead of a slow visitor. All bodies and answers read ahead have about 32 MiB together. The first part of a body is taken above that too, so that a form that arrives in one piece is never refused. That is at most 64 KiB for each open request, or `header_kib` if that is more, and `max_connections` limits those.
+- An answer is complete with the `Content-Length` that the script announced, or without one when PHP-FPM reports its end. If the connection closes before that, the visitor's connection or stream is cut too. A visitor with HTTP/1.0 cannot tell that from a good end if there is no length.
+- A script that works on after its answer has up to `stream_idle_seconds` for that, and 30 seconds when Pitu stops. It no longer counts for the limits of the visitor. After `fastcgi_finish_request()` it has no limit from Pitu. If the visitor leaves before the end of the answer, Pitu closes the connection, and PHP stops the script when it writes next.
+- `application_client` changes nothing here, and a WebSocket needs a server of its own.
+
+### What PHP gets
+
+| Name in `$_SERVER` | Value |
+| --- | --- |
+| `SCRIPT_FILENAME` | The real path of `index.php` |
+| `DOCUMENT_ROOT` | The real path of the public folder |
+| `SCRIPT_NAME`, `DOCUMENT_URI` | `/index.php` |
+| `REQUEST_URI` | The path and query as the visitor sent them |
+| `QUERY_STRING` | The query without `?`, or nothing |
+| `REQUEST_METHOD` | Such as `GET` |
+| `REQUEST_SCHEME` | `https` or `http`, as the visitor used it |
+| `HTTPS` | `on`, only if the visitor used HTTPS |
+| `SERVER_PROTOCOL` | `HTTP/1.0`, `HTTP/1.1` or `HTTP/2.0` |
+| `SERVER_NAME` | The name that the visitor asked for, without the port |
+| `SERVER_ADDR` | The address of this server on which the connection arrived |
+| `SERVER_PORT` | The port that the visitor used |
+| `REMOTE_ADDR` | The address of the visitor |
+| `REMOTE_PORT` | The port of the visitor. It is missing when a proxy states the address, because nobody knows it then |
+| `SERVER_SOFTWARE` | `Pitu` |
+| `GATEWAY_INTERFACE` | `CGI/1.1` |
+| `CONTENT_LENGTH` | The length of the body, if there is one |
+| `CONTENT_TYPE` | The header `Content-Type`, if there is one |
+| `HTTP_…` | Every other header, such as `HTTP_USER_AGENT`. [Those that Pitu sets](guides/sites.md#what-the-application-gets) are among them |
+
+If a [trusted proxy](#trusted-proxies) states who the visitor is, these names and the headers of Pitu follow it, and in all other cases only the connection counts.
+
+`PATH_INFO` is never there. The header `Proxy` is left out, because some programs take `HTTP_PROXY` for their own setting, and so is every header with `_` in its name. Repeated headers are joined with `, `, and `Cookie` with `; `. A header that has no room in one record of FastCGI, which is about 64 KiB, gets a 431.
+
 ## Limits of a site
 
 ```toml
@@ -81,7 +134,7 @@ The table belongs to the `[[sites]]` entry above it.
 | `connect_seconds` | 5 | 1 to 60 | Connecting to the application | 502 |
 | `response_seconds` | 300 | 1 to 3,600 | Waiting for the response headers after the whole request was sent | 504 |
 | `stream_idle_seconds` | 3600 | 1 to 86,400 | Time in which no byte moves while a body or an event stream is open | The connection closes. Before a response has started: 504, or 408 when the client is the one that stopped. |
-| `restart_wait_seconds` | 10 | 0 to 60 | Waiting for an application that restarts | 502 |
+| `restart_wait_seconds` | 10 | 0 to 60 | Waiting for an application that restarts, or for room in the queue of PHP-FPM | 502, or 503 if the queue is still full |
 
 **Waiting for a restart.** When nothing listens on the port of the application, Pitu tries again every 250 ms. Requests that started to wait together are spread over that time, so the application does not get them all at once. No part of the request was sent, so this is safe for every method. A request that may have reached the application is never sent again. At most 1,000 requests of a site wait at once, and more get 502 immediately. `0` turns waiting off.
 
@@ -360,6 +413,7 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 - Connections stay open, and a request that has started keeps its application.
 - A request that waits for a restart keeps waiting for the port it started with. If another site gets that port, the request gets 502.
 - A site that keeps its `id` and its `port` keeps its connections to the application.
+- A request to PHP-FPM goes to the release where it began, also if its body is still arriving. Only when it cannot connect there, it takes the new socket and the new folder, always both together.
 - New limits apply from the next request on a connection. A request that has begun to arrive keeps its `header_seconds`, also behind one that is still open. Only if its first bytes came together with the request before it, its time starts after that answer, with the new limit. The new `idle_seconds` counts at the latest after the answer to the next one. `header_kib` applies to new connections, and to open ones over HTTP/1.1 at the latest after 250 ms without a request.
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
 - A new or changed site gets its certificate after the reload, without another signal.
@@ -406,16 +460,17 @@ With `--listen` or `--listen-https`, Pitu uses no address from the file. The sam
 | 308 | The request used a name in `redirect_from`, or plain HTTP for a name that [has a certificate](#https) |
 | 400 | The request is malformed, or could be read in two ways |
 | 408 | The client sent its body too slowly |
+| 411 | A body of more than 64 KiB for [PHP](#php) did not say its length |
 | 413 | The body is larger than `body_mib` |
 | 421 | No site has this name, or it does not belong on [this TLS connection](architecture.md#names-on-a-tls-connection) |
 | 429 | The visitor has `max_requests_per_ip` open requests already, or [dropped too many](architecture.md#dropped-requests) behind a trusted proxy. `Retry-After` says when to come back |
-| 431 | The headers are larger than `header_kib`, or there are more than 100 |
+| 431 | The headers are larger than `header_kib`, or there are more than 100, or one is too large for [PHP](#php) |
 | 501 | Pitu does not support the method `CONNECT` or this transfer coding |
 | 502 | The application did not accept the connection, or broke it before it answered. [The log](#when-a-request-fails) has the reason |
-| 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address |
+| 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address, or [PHP](#php) has no room for one more |
 | 504 | The application did not answer within `response_seconds`, or did not get the whole body in time. [The log](#when-a-request-fails) says which |
 
-Over HTTP/1.1, the connection closes after 400, 408, 413, 421, 429, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
+Over HTTP/1.1, the connection closes after 400, 408, 411, 413, 421, 429, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
 
 The [request checks](architecture.md#request-checks) list every case.
 
@@ -434,7 +489,9 @@ If a request fails and it is not the fault of the visitor, `pitu --serve` writes
 
 It has the time in UTC, the `id` of the site, the reason and the status that Pitu chose. A visitor who left can still cause a line, if Pitu did not notice it yet. For each site and reason, the first three failures have a line of their own. While it goes on, one line a minute has the number of the others. After a minute without that failure, the next three have a line again. A reload that changes the port starts anew too, so a line always names the port that failed. The two about a trusted proxy and the last three in the table below have one line at first. The last two have no number either.
 
-A line has nothing of the request: no address, no path, no query and no header. Requests never wait for the log to be written. If whoever reads it stands still, the failures are still counted, and the lines come when it goes on. A stop waits one second for that. Lines that cannot be written, because the disk is full, are lost. If the failure goes on, there is a new line within a minute after there is room again.
+A line of Pitu has nothing of the request: no address, no path, no query and no header. What a [PHP](#php) script writes for the log gets lines of its own, which begin with `PHP wrote:`. They can have anything in them that the script puts there. Pitu passes on at most 8 KiB for each request, and drops these lines first when nobody reads the log. Requests never wait for the log to be written. If whoever reads it stands still, the failures are still counted, and the lines come when it goes on. A stop waits one second for that. Lines that cannot be written, because the disk is full, are lost. If the failure goes on, there is a new line within a minute after there is room again.
+
+With PHP-FPM, the same lines say `PHP-FPM` in place of `the application on port …`.
 
 | The log says | What to do |
 | --- | --- |
@@ -442,6 +499,7 @@ A line has nothing of the request: no address, no path, no query and no header. 
 | the application on port … did not take the connection in time | It runs, and is too busy to take connections, or it hangs. Look at its processor time and its number of workers, and restart it if it hangs. The time is `connect_seconds`. |
 | the application on port … cannot be reached | The system refuses the connection. Look at the rules of the firewall for 127.0.0.1. |
 | its port … belongs to another site now | A reload gave the port away while requests still waited for it. It ends by itself. |
+| its socket belongs to another site now | The same for a site that has no PHP any more. |
 | the system has no free port left to connect to the application on port … | Very many short connections. An application that keeps its connections open needs fewer of them. |
 | the system has no file left to connect to the application on port … | Raise the number of files that Pitu may open (`LimitNOFILE` in systemd, `ulimit -n` in a shell), or that the whole system may open. |
 | the application on port … closed the connection before it answered, or spoke before the request | It crashed or was stopped during the request. Its own log has the error. Memory that ran out is a common reason. If it runs and its log has nothing, something else can listen on that port that speaks first, such as a mail server or a database. |
@@ -454,6 +512,11 @@ A line has nothing of the request: no address, no path, no query and no header. 
 | the disk did not find a file of the public folder in time, so the application on port … got the request | The disk is very slow or hangs. Look at its load, and at the network if the folder is on another server. |
 | Pitu could not read a file of the public folder, so the application on port … got the request | Usually Pitu has no file handle left. Raise the number as above. If that is not it, look for errors of the disk in the log of the system. |
 | a file of the public folder changed or could not be read any more while it was sent | Something wrote into a file that visitors load. [Write a new file instead](guides/files.md#uploads). The visitor sees a download that ends too early. |
+| PHP-FPM does not listen on its socket | Is PHP-FPM running? If it is, compare `socket` with `listen` in the file of its pool. |
+| Pitu has no right to open the socket of PHP-FPM | Look at `listen.owner`, `listen.group` and `listen.mode` in the file of the pool. |
+| every process of PHP-FPM is busy, and its queue is full | Look for slow pages first. If they are as fast as usual, raise `pm.max_children` if the server has the memory for it. |
+| the socket or the public folder with its index.php cannot be used, see the last reload | The line of the last reload or start says why. |
+| slow visitors of PHP sites hold as much memory as they may, and there is no room for another body | Very many visitors read or send slowly at the same time. It ends by itself. If it does not, look for one address with many connections. |
 | No room for another connection or request: max_connections is … | The visitor got a 503. A new connection over HTTPS was closed without an answer. Raise `max_connections` if the server has the memory for it. If the number of visitors is usual, look for an application that became slow, because its requests stay open for longer. |
 | No room for another connection from one address: max_connections_per_ip is … | Often a proxy or a CDN that you did not name, which has connections for many visitors. [Name it](guides/proxies.md). Or somebody opens very many connections, and then the limit does its work. |
 | No room for another request of one visitor: max_requests_per_ip is … | Somebody sends very many requests at once, or a trusted proxy does not say who the visitors are, and then there is a line about that too. Or many people share one address, such as an office. Then raise the number. |

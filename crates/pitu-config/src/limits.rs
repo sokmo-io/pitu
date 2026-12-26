@@ -315,9 +315,9 @@ fn optional_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<
 }
 
 /// Read a port. One that does not fit becomes 0, which is refused.
-pub(crate) fn port<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+pub(crate) fn port<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u16>, D::Error> {
     let value = i64::deserialize(deserializer)?;
-    Ok(u16::try_from(value).unwrap_or(0))
+    Ok(Some(u16::try_from(value).unwrap_or(0)))
 }
 
 #[cfg(test)]

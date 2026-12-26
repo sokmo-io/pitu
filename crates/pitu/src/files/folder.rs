@@ -14,12 +14,13 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rustix::fs::{AtFlags, Mode, OFlags, openat, statat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
 use rustix::io::Errno;
 use rustix::process::geteuid;
 
@@ -31,8 +32,13 @@ use crate::config::{Config, Site};
 const ROOT: u32 = 0;
 /// So many links Linux follows in one path.
 const MOST_LINKS: usize = 40;
+/// How often to look for all folders while a deploy moves them.
+const TRIES: usize = 3;
 /// These lie in the folder of an application, next to its public one.
 const OF_APPLICATIONS: [&str; 2] = ["artisan", ".env"];
+
+/// The program of a site that PHP-FPM runs.
+const PROGRAM: &str = "index.php";
 
 /// To look inside a folder, nobody has to be allowed to list it.
 #[cfg(target_os = "linux")]
@@ -52,6 +58,8 @@ pub struct Folder {
     handle: File,
     /// The device and the number of the folder on it.
     id: (u64, u64),
+    /// Its path without any link.
+    real: PathBuf,
 }
 
 impl Folder {
@@ -77,7 +85,28 @@ impl Folder {
         Ok(Self {
             handle,
             id: (facts.dev(), facts.ino()),
+            real: way.real,
         })
+    }
+
+    /// Its path when it was opened, without any link. So it names one release.
+    pub fn real(&self) -> &Path {
+        &self.real
+    }
+
+    /// Whether PHP has something to run here.
+    fn check_program(&self) -> Result<(), Fault> {
+        match statat(&self.handle, PROGRAM, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(facts) if FileType::from_raw_mode(facts.st_mode) == FileType::RegularFile => Ok(()),
+            Ok(_) | Err(Errno::NOENT) => Err(Fault::NoProgram),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Whether PHP still finds the program at the path that it gets.
+    fn has_program_at_path(&self) -> bool {
+        let is_same = |facts: fs::Metadata| (facts.dev(), facts.ino()) == self.id;
+        fs::symlink_metadata(&self.real).is_ok_and(is_same) && self.check_program().is_ok()
     }
 
     /// Open a file in this folder. There is none if one of the names is missing, is a link or
@@ -143,6 +172,52 @@ pub(crate) fn facts(metadata: &fs::Metadata) -> Facts {
     }
 }
 
+/// Follow every link on the way to `path`, and return where it leads. `look` gets each place on
+/// the way, and whether that is the last name of it. Without facts from `look`, it ends there.
+fn follow(
+    path: &Path,
+    mut look: impl FnMut(&Path, bool) -> Result<Option<fs::Metadata>, Fault>,
+) -> Result<PathBuf, Fault> {
+    let mut real = PathBuf::from("/");
+    let mut links = 0;
+    let names = |path: &Path| -> VecDeque<_> {
+        let names = path.components().filter_map(|part| match part {
+            Component::Normal(name) => Some(name.to_owned()),
+            Component::ParentDir => Some("..".into()),
+            _ => None,
+        });
+        names.collect()
+    };
+    let mut left = names(path);
+    while let Some(name) = left.pop_front() {
+        if name == ".." {
+            real.pop();
+            continue;
+        }
+        real.push(&name);
+        let Some(facts) = look(&real, left.is_empty())? else {
+            break;
+        };
+        if !facts.is_symlink() {
+            continue;
+        }
+        links += 1;
+        if links > MOST_LINKS {
+            return Err(Fault::Unreadable(Errno::LOOP.into()));
+        }
+        let target = fs::read_link(&real)?;
+        if target.is_absolute() {
+            real = PathBuf::from("/");
+        } else {
+            real.pop();
+        }
+        let mut next = names(&target);
+        next.append(&mut left);
+        left = next;
+    }
+    Ok(real)
+}
+
 /// The way to a folder, after every link on it was followed.
 #[derive(Debug, PartialEq, Eq)]
 struct Way {
@@ -154,46 +229,15 @@ struct Way {
 
 impl Way {
     fn to(path: &Path, own: u32) -> Result<Self, Fault> {
-        let mut real = PathBuf::from("/");
         let mut owner = None;
-        let mut links = 0;
-        let names = |path: &Path| -> VecDeque<_> {
-            let names = path.components().filter_map(|part| match part {
-                Component::Normal(name) => Some(name.to_owned()),
-                Component::ParentDir => Some("..".into()),
-                _ => None,
-            });
-            names.collect()
-        };
-        let mut left = names(path);
-        while let Some(name) = left.pop_front() {
-            if name == ".." {
-                real.pop();
-                continue;
-            }
-            real.push(&name);
-            let metadata = fs::symlink_metadata(&real)?;
-            let of = metadata.uid();
+        let real = follow(path, |place, _| {
+            let facts = fs::symlink_metadata(place)?;
+            let of = facts.uid();
             if owner.is_none() && of != ROOT && of != own {
-                owner = Some((real.clone(), of));
+                owner = Some((place.to_owned(), of));
             }
-            if !metadata.is_symlink() {
-                continue;
-            }
-            links += 1;
-            if links > MOST_LINKS {
-                return Err(Fault::Unreadable(Errno::LOOP.into()));
-            }
-            let target = fs::read_link(&real)?;
-            if target.is_absolute() {
-                real = PathBuf::from("/");
-            } else {
-                real.pop();
-            }
-            let mut next = names(&target);
-            next.append(&mut left);
-            left = next;
-        }
+            Ok(Some(facts))
+        })?;
         Ok(Self { real, owner })
     }
 
@@ -219,7 +263,7 @@ impl Way {
     }
 }
 
-/// Why a folder cannot be used.
+/// Why a folder or a socket cannot be used.
 #[derive(Debug)]
 enum Fault {
     Unreadable(io::Error),
@@ -233,7 +277,25 @@ enum Fault {
     },
     /// It has this file in it, so it is a whole application.
     Application(&'static str),
+    /// PHP-FPM serves the site, and there is no `index.php`, or it is a link.
+    NoProgram,
+    /// This user has a place on the way to a socket, and could lead it to another site.
+    Owned(PathBuf, u32),
+    /// Not only its owner may write in this folder on the way to a socket.
+    Writable(PathBuf),
+    /// There is no such folder on the way to a socket.
+    Missing(PathBuf),
+    /// Where a socket really is, and the system cannot take that.
+    TooLong(PathBuf),
+    /// Something else is where the socket has to be.
+    NotSocket(PathBuf),
+    /// The way to a socket changed while Pitu opened the folder of its program.
+    Moved,
 }
+
+/// What has to be true for each place on the way to a socket.
+const RULE: &str = "Each folder and link on the way to a socket has to belong to root or to the \
+                    user of Pitu, and nobody else may write there";
 
 impl From<io::Error> for Fault {
     fn from(error: io::Error) -> Self {
@@ -247,14 +309,26 @@ impl From<Errno> for Fault {
     }
 }
 
-/// A folder of a site that Pitu does not use as the configuration says.
+/// What a site does without the folder that the configuration names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Instead {
+    LastFolder,
+    /// PHP-FPM runs the last program, at the socket that belongs to it.
+    LastProgram,
+    /// There is no program that PHP-FPM could run.
+    OnlyFiles,
+    Nothing,
+    Application,
+}
+
+/// A folder or a socket of a site that Pitu does not use as the configuration says.
 #[derive(Debug)]
 pub struct Problem {
     site: String,
-    key: &'static str,
+    what: &'static str,
     path: PathBuf,
     fault: Fault,
-    keeps_last: bool,
+    instead: Instead,
 }
 
 /// A path as one line, whatever is in it. The user of a site can choose where a link points.
@@ -265,10 +339,10 @@ fn quoted(path: &Path) -> String {
 impl Display for Problem {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let Self {
-            site, key, path, ..
+            site, what, path, ..
         } = self;
         let path = quoted(path);
-        write!(f, "Site {site}: the {key} folder {path} is not used: ")?;
+        write!(f, "Site {site}: the {what} {path} is not used: ")?;
         match &self.fault {
             Fault::Unreadable(error) => match error.kind() {
                 ErrorKind::NotFound => f.write_str("it does not exist")?,
@@ -294,12 +368,111 @@ impl Display for Problem {
                 f,
                 "it has {name} in it, so it is the whole application. Name its public folder"
             )?,
+            Fault::NoProgram => write!(f, "it has no {PROGRAM}, or that is a link")?,
+            Fault::Owned(place, owner) => {
+                write!(f, "{} belongs to user {owner}. {RULE}", quoted(place))?;
+            }
+            Fault::Writable(place) => {
+                let place = quoted(place);
+                write!(f, "others than the owner may write in {place}. {RULE}")?;
+            }
+            Fault::Missing(place) => write!(f, "{} does not exist", quoted(place))?,
+            Fault::TooLong(place) => {
+                let place = quoted(place);
+                write!(f, "its real path {place} is too long for the system")?;
+            }
+            Fault::NotSocket(place) => write!(f, "{} is not a socket", quoted(place))?,
+            Fault::Moved => f.write_str("the way to it changed while Pitu looked. Reload again")?,
         }
-        f.write_str(if self.keeps_last {
-            ". The site keeps the last folder that worked."
-        } else {
-            ". The application gets these requests."
+        f.write_str(match self.instead {
+            Instead::LastFolder => ". The site keeps the last folder that worked.",
+            Instead::LastProgram => ". The site keeps the last folder and socket that worked.",
+            Instead::OnlyFiles => {
+                ". The site keeps the files of the last folder that worked, and answers the \
+                 rest with 502 until a reload finds this solved."
+            }
+            Instead::Nothing => ". The site answers with 502 until a reload finds this solved.",
+            Instead::Application => ". The application gets these requests.",
         })
+    }
+}
+
+/// Where a socket is, after every link was followed. PHP-FPM can be away, and then only the
+/// socket itself may be missing.
+///
+/// The socket decides as whom PHP runs. So every folder and link on the way has to belong to the
+/// administrator or to `own`, the user of Pitu, and nobody else may write there. Then nobody else
+/// can change this way later, and Pitu does not have to look again at each connection.
+///
+/// The folders down to `above` are taken as they are.
+fn place_of(socket: &Path, own: u32, above: Option<&Path>) -> Result<PathBuf, Fault> {
+    let check = |place: &Path, facts: &fs::Metadata| {
+        let is_link = facts.is_symlink();
+        let is_above = above.is_some_and(|above| above.starts_with(place));
+        // Whoever has the socket cannot put another one there.
+        if is_above || !(is_link || facts.is_dir()) {
+            return Ok(());
+        }
+        let owner = facts.uid();
+        if owner != ROOT && owner != own {
+            return Err(Fault::Owned(place.to_owned(), owner));
+        }
+        // The mode of a link means nothing. A right from an access list shows as one of the group.
+        if !is_link && facts.mode() & 0o022 != 0 {
+            return Err(Fault::Writable(place.to_owned()));
+        }
+        Ok(())
+    };
+    let root = Path::new("/");
+    check(root, &fs::symlink_metadata(root)?)?;
+    let place = follow(socket, |place, is_last| {
+        let facts = match fs::symlink_metadata(place) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                // Whoever makes a missing folder decides whose it is, so that has to be there.
+                return if is_last {
+                    Ok(None)
+                } else {
+                    Err(Fault::Missing(place.to_owned()))
+                };
+            }
+            facts => facts?,
+        };
+        check(place, &facts)?;
+        Ok(Some(facts))
+    })?;
+    // The limit of the configuration is only for the path as it is written.
+    if SocketAddr::from_pathname(&place).is_err() {
+        return Err(Fault::TooLong(place));
+    }
+    let is_other = |facts: fs::Metadata| !facts.file_type().is_socket();
+    if fs::symlink_metadata(&place).is_ok_and(is_other) {
+        return Err(Fault::NotSocket(place));
+    }
+    Ok(place)
+}
+
+/// The `id` of each site that a configuration gives a socket, by the place of that.
+#[derive(Debug, Default)]
+struct Owners(HashMap<PathBuf, Vec<String>>);
+
+impl Owners {
+    /// `places` has where the socket of each site is.
+    fn new(config: &Config, places: &[Option<Result<PathBuf, Fault>>]) -> Self {
+        let mut owners = Self::default();
+        for (site, place) in config.sites.iter().zip(places) {
+            if let (Some(php), Some(place)) = (&site.php, place) {
+                // It belongs to this site, whether that can use it or not.
+                let place = place.as_ref().unwrap_or(&php.socket).clone();
+                let owners = owners.0.entry(place).or_default();
+                owners.push(site.id().into_owned());
+            }
+        }
+        owners
+    }
+
+    fn is_given_away(&self, socket: &Path, site: &Site) -> bool {
+        let owners = self.0.get(socket);
+        owners.is_some_and(|owners| owners.iter().all(|id| !site.has_id(id)))
     }
 }
 
@@ -308,9 +481,17 @@ impl Display for Problem {
 pub struct OfSite {
     public: Arc<Folder>,
     storage: Option<Arc<Folder>>,
+    /// The socket of the PHP-FPM that runs the program in `public`, if there is one.
+    socket: Option<PathBuf>,
 }
 
 impl OfSite {
+    /// The folder with the program and the socket of its PHP-FPM. They come from the same
+    /// configuration, also when a later one has a problem.
+    pub fn program(&self) -> Option<(&Arc<Folder>, &Path)> {
+        Some((&self.public, self.socket.as_deref()?))
+    }
+
     /// The folder in which a file has to be.
     pub fn holding(&self, wanted: &Wanted) -> Option<&Arc<Folder>> {
         if wanted.in_storage {
@@ -321,61 +502,149 @@ impl OfSite {
     }
 }
 
+/// Open one folder. The same one is open only once, however many revisions have it. One with
+/// another path is not the same: PHP gets the path.
+fn folder(path: &Path, has_php: bool, last: Option<&Arc<Folder>>) -> Result<Arc<Folder>, Fault> {
+    let folder = Folder::open(path)?;
+    if has_php {
+        folder.check_program()?;
+    }
+    let same = last.filter(|last| last.id == folder.id && last.real == folder.real);
+    Ok(same.map_or_else(|| Arc::new(folder), Arc::clone))
+}
+
 /// The open folders of all sites of one configuration.
 #[derive(Debug, Default)]
 pub struct Folders {
     /// By the `id` of the site.
     sites: HashMap<String, OfSite>,
+    owners: Owners,
+    /// See [`Folders::trusting`].
+    above: Option<PathBuf>,
     problems: Vec<Problem>,
 }
 
 impl Folders {
-    /// Open the folders of a configuration. A site whose folder cannot be used keeps the one
-    /// in `last`, if there is one, and the other sites do not notice.
+    /// Without folders, for a first [`open`](Self::open) that takes the folders down to `above`
+    /// as they are on the way to a socket. A test has its sockets where everybody may write.
+    /// This is not a setting.
+    pub(crate) fn trusting(above: PathBuf) -> Self {
+        Self {
+            above: Some(above),
+            ..Self::default()
+        }
+    }
+
+    /// Open the folders of a configuration. A site whose folder or socket cannot be used keeps
+    /// what it has in `last`, if there is something, and the other sites do not notice.
     pub fn open(config: &Config, last: &Self) -> Self {
-        let mut folders = Self::default();
-        for site in &config.sites {
-            let Some(path) = &site.public else { continue };
-            let before = last.of(site);
-            let id = site.id();
-            let public = before.map(|before| &before.public);
-            let Some(public) = folders.one(&id, "public", path, public) else {
-                continue;
-            };
-            let storage = site.storage.as_ref().and_then(|path| {
-                let storage = before.and_then(|before| before.storage.as_ref());
-                folders.one(&id, "storage", path, storage)
-            });
-            let of_site = OfSite { public, storage };
-            folders.sites.insert(id.into_owned(), of_site);
+        Self::open_while(config, last, || {})
+    }
+
+    /// `between` runs after Pitu looked for the sockets and before it opens the folders, where
+    /// a test can move a link.
+    fn open_while(config: &Config, last: &Self, mut between: impl FnMut()) -> Self {
+        let mut folders = Self::try_open(config, last, &mut between);
+        for _ in 1..TRIES {
+            let has_moved = |problem: &Problem| matches!(problem.fault, Fault::Moved);
+            if !folders.problems.iter().any(has_moved) {
+                break;
+            }
+            // First, because there are only as many open files as two revisions need.
+            drop(folders);
+            folders = Self::try_open(config, last, &mut between);
         }
         folders
     }
 
-    fn one(
-        &mut self,
-        id: &str,
-        key: &'static str,
-        path: &Path,
-        last: Option<&Arc<Folder>>,
-    ) -> Option<Arc<Folder>> {
-        match Folder::open(path) {
-            // The same one is open only once, however many revisions have it.
-            Ok(folder) => match last.filter(|last| last.id == folder.id) {
-                Some(last) => Some(Arc::clone(last)),
-                None => Some(Arc::new(folder)),
-            },
-            Err(fault) => {
-                self.problems.push(Problem {
-                    site: id.to_owned(),
-                    key,
+    fn try_open(config: &Config, last: &Self, between: &mut impl FnMut()) -> Self {
+        let mut folders = Self {
+            above: last.above.clone(),
+            ..Self::default()
+        };
+        let own = geteuid().as_raw();
+        let place_of = |socket: &Path| place_of(socket, own, last.above.as_deref());
+        let place = |site: &Site| site.php.as_ref().map(|php| place_of(&php.socket));
+        let places: Vec<_> = config.sites.iter().map(place).collect();
+        let owners = Owners::new(config, &places);
+        between();
+        for (site, found) in config.sites.iter().zip(places) {
+            let Some(path) = &site.public else { continue };
+            let before = last.of(site);
+            let id = site.id();
+            let has_php = site.php.is_some();
+            let mut problem = |what, path: &Path, fault, instead| {
+                folders.problems.push(Problem {
+                    site: id.to_string(),
+                    what,
                     path: path.to_owned(),
                     fault,
-                    keeps_last: last.is_some(),
+                    instead,
                 });
-                last.cloned()
-            }
+            };
+            let public = before.map(|before| &before.public);
+            let folder_now = folder(path, has_php, public);
+            // A deploy in between would give the new program the socket of the last release.
+            let socket = match (found.transpose(), place(site)) {
+                (Ok(Some(first)), Some(Ok(again))) if first != again => Err(Fault::Moved),
+                (Ok(Some(_)), Some(Err(fault))) => Err(fault),
+                (found, _) => found,
+            };
+            let (public, socket) = match (folder_now, socket) {
+                (Ok(folder), Ok(socket)) => (folder, socket),
+                // The new socket can lead to another user or another version of PHP, so the old
+                // program does not go there. The new one does not go to the old socket either.
+                (folder, socket) => {
+                    let last = before.and_then(|before| before.socket.clone());
+                    let last = last.filter(|last| {
+                        has_php
+                            && public.is_some_and(|public| public.has_program_at_path())
+                            && !owners.is_given_away(last, site)
+                            && place_of(last).is_ok_and(|place| place == *last)
+                    });
+                    let instead = match (public, has_php) {
+                        (Some(_), false) => Instead::LastFolder,
+                        (Some(_), true) if last.is_some() => Instead::LastProgram,
+                        (Some(_), true) => Instead::OnlyFiles,
+                        (None, true) => Instead::Nothing,
+                        (None, false) => Instead::Application,
+                    };
+                    if let Err(fault) = folder {
+                        problem("public folder", path, fault, instead);
+                    }
+                    if let (Err(fault), Some(php)) = (socket, &site.php) {
+                        problem("socket", &php.socket, fault, instead);
+                    }
+                    let Some(public) = public else { continue };
+                    (Arc::clone(public), last)
+                }
+            };
+            let storage = site.storage.as_ref().and_then(|path| {
+                let last = before.and_then(|before| before.storage.as_ref());
+                folder(path, false, last).map_or_else(
+                    |fault| {
+                        let instead = last.map_or(Instead::Application, |_| Instead::LastFolder);
+                        problem("storage folder", path, fault, instead);
+                        last.cloned()
+                    },
+                    Some,
+                )
+            });
+            let of_site = OfSite {
+                public,
+                storage,
+                socket,
+            };
+            folders.sites.insert(id.into_owned(), of_site);
         }
+        folders.owners = owners;
+        folders
+    }
+
+    /// Whether this configuration gives a socket that `site` had to other sites only. One that
+    /// nobody has is fine, because its PHP-FPM can still finish requests.
+    pub fn is_given_away(&self, socket: &Path, site: &Site) -> bool {
+        self.owners.is_given_away(socket, site)
     }
 
     /// Those of one site, if it has a public one that works.
@@ -393,7 +662,7 @@ impl Folders {
 mod tests {
     use std::fmt::Write as _;
     use std::io::Read;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{PermissionsExt, chown, lchown, symlink};
     use std::os::unix::net::UnixListener;
 
     use super::*;
@@ -421,6 +690,11 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+    }
+
+    /// A socket stays when nobody listens any more.
+    fn leave_socket(path: &Path) {
+        drop(UnixListener::bind(path).unwrap());
     }
 
     impl Drop for Place {
@@ -634,7 +908,7 @@ mod tests {
     fn the_guide_has_the_line_about_another_owner() {
         let problem = Problem {
             site: "shop".into(),
-            key: "public",
+            what: "public folder",
             path: "/home/deploy/shop/current/public".into(),
             fault: Fault::OtherOwner {
                 real: "/home/deploy/shop/releases/7/public".into(),
@@ -642,9 +916,18 @@ mod tests {
                 place: "/home/deploy".into(),
                 owner: 1001,
             },
-            keeps_last: false,
+            instead: Instead::Application,
         };
         let guide = include_str!("../../../../docs/guides/files.md");
+        assert!(guide.contains(&format!("\n{problem}\n")), "{problem}");
+        let problem = Problem {
+            site: "shop".into(),
+            what: "socket",
+            path: "/run/php/shop.sock".into(),
+            fault: Fault::Owned("/run/php".into(), 33),
+            instead: Instead::Nothing,
+        };
+        let guide = include_str!("../../../../docs/guides/php.md");
         assert!(guide.contains(&format!("\n{problem}\n")), "{problem}");
     }
 
@@ -663,10 +946,10 @@ mod tests {
         let first = way.owner.as_ref().unwrap().0.display().to_string();
         let problem = Problem {
             site: "shop".into(),
-            key: "public",
+            what: "public folder",
             path: "/srv/shop/public".into(),
             fault,
-            keeps_last: false,
+            instead: Instead::Application,
         };
         assert_eq!(
             problem.to_string(),
@@ -737,5 +1020,383 @@ mod tests {
         assert!(of_site.storage.is_none());
         let plain = config(&place, &[]);
         assert!(Folders::open(&plain, &first).of(&plain.sites[0]).is_none());
+    }
+
+    #[test]
+    fn a_socket_has_one_place_until_the_next_reload() {
+        let place = Place::new("sock");
+        let at = |name: &str| place.0.join(name);
+        place.folder("r/1");
+        place.folder("r/2");
+        leave_socket(&at("r/1/a"));
+        place.write("r/1/file", "");
+        let link = |target: &str, name: &str| symlink(target, at(name)).unwrap();
+        link("r/1", "now");
+        link("r/3", "gone");
+        link("now/a", "l1");
+        link("../r/2/b", "r/l2");
+        link("r/l2", "l3");
+        link("ring", "ring");
+        let own = geteuid().as_raw();
+        let place_of = |socket: &Path| place_of(socket, own, Some(&place.0));
+        for (socket, expected) in [
+            ("r/1/a", "r/1/a"),
+            ("now/a", "r/1/a"),
+            // PHP-FPM is away.
+            ("now/b", "r/1/b"),
+            // The socket itself is a link, and the last one leads to nothing.
+            ("l1", "r/1/a"),
+            ("l3", "r/2/b"),
+        ] {
+            assert_eq!(place_of(&at(socket)).unwrap(), at(expected), "{socket}");
+        }
+        for (socket, missing) in [("now/run/b", "r/1/run"), ("gone/a", "r/3")] {
+            let fault = place_of(&at(socket)).unwrap_err();
+            assert!(matches!(fault, Fault::Missing(place) if place == at(missing)));
+        }
+        assert!(matches!(place_of(&at("ring")), Err(Fault::Unreadable(_))));
+        for other in ["r/1/file", "r/1"] {
+            let fault = place_of(&at(other)).unwrap_err();
+            assert!(matches!(fault, Fault::NotSocket(place) if place == at(other)));
+        }
+        // The system does not take the real path.
+        let long = "long".repeat(25);
+        place.folder(&long);
+        link(&long, "short");
+        let fault = place_of(&at("short/a")).unwrap_err();
+        assert!(matches!(fault, Fault::TooLong(place) if place == at(&long).join("a")));
+    }
+
+    /// Whoever could change the way to a socket could let PHP run as the user of another site.
+    #[test]
+    fn only_root_and_pitu_decide_where_a_socket_is() {
+        let place = Place::new("rule");
+        let at = |name: &str| place.0.join(name);
+        let mode = |name: &str, mode| {
+            fs::set_permissions(at(name), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for name in ["good", "good/deep", "loose", "loose/deep", "group"] {
+            place.folder(name);
+            mode(name, 0o755);
+        }
+        for (target, name) in [
+            ("../loose/deep/a", "good/link"),
+            ("../loose/back", "good/around"),
+            ("../good/a", "loose/back"),
+            ("loose/deep", "folder"),
+            ("good/deep/a", "good-link"),
+        ] {
+            symlink(target, at(name)).unwrap();
+        }
+        mode("group", 0o775);
+        // As /tmp has it.
+        mode("loose", 0o1777);
+        // The socket belongs to its site, and everybody may open this one.
+        leave_socket(&at("good/a"));
+        mode("good/a", 0o777);
+        let own = geteuid().as_raw();
+        for (socket, first) in [
+            ("good/a", None),
+            ("good/missing", None),
+            ("good/deep/a", None),
+            ("good-link", None),
+            ("loose/a", Some("loose")),
+            ("loose/missing", Some("loose")),
+            ("group/a", Some("group")),
+            // The folder around the socket is good, and the one above it is not.
+            ("loose/deep/a", Some("loose")),
+            // Each link counts, also one that comes back to a good folder.
+            ("good/link", Some("loose")),
+            ("good/around", Some("loose")),
+            ("folder/a", Some("loose")),
+        ] {
+            let found = place_of(&at(socket), own, Some(&place.0));
+            match first {
+                None => assert!(found.is_ok(), "{socket}: {found:?}"),
+                Some(first) => {
+                    let fault = found.unwrap_err();
+                    let is_first = matches!(&fault, Fault::Writable(place) if *place == at(first));
+                    assert!(is_first, "{socket}: {fault:?}");
+                }
+            }
+        }
+
+        // The administrator can give a folder and a link away. For anybody else, another user
+        // takes the part of Pitu.
+        let (own, first) = if own == ROOT {
+            chown(at("good/deep"), Some(4_321), None).unwrap();
+            lchown(at("good-link"), Some(4_321), None).unwrap();
+            (own, "good/deep")
+        } else {
+            (own + 1, "good")
+        };
+        for (socket, first) in [("good/deep/a", first), ("good-link", "good-link")] {
+            let fault = place_of(&at(socket), own, Some(&place.0)).unwrap_err();
+            let is_first = matches!(&fault, Fault::Owned(place, _) if *place == at(first));
+            assert!(is_first, "{socket}: {fault:?}");
+        }
+        // Without an exception for a test, it begins at the top.
+        for (socket, is_good) in [("/none", true), ("/usr/none", true), ("/tmp/none", false)] {
+            assert_eq!(
+                place_of(Path::new(socket), own, None).is_ok(),
+                is_good,
+                "{socket}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_site_keeps_its_socket_only_while_that_is_safe() {
+        let place = Place::new("keep");
+        for name in ["one", "good", "loose"] {
+            place.folder(name);
+        }
+        place.write("one/index.php", "");
+        let mode = |name: &str, mode| {
+            let mode = fs::Permissions::from_mode(mode);
+            fs::set_permissions(place.0.join(name), mode).unwrap();
+        };
+        mode("good", 0o755);
+        mode("loose", 0o777);
+        let config = |socket: &str| {
+            let (folder, socket) = (place.0.join("one"), place.0.join(socket));
+            let text = format!(
+                "[[sites]]\nhost = 'shop'\npublic = {folder:?}\nphp = {{ socket = {socket:?} }}\n"
+            );
+            Config::parse(&text).unwrap()
+        };
+        let socket = |folders: &Folders| {
+            let site = &config("good/a").sites[0];
+            let program = folders.of(site).and_then(OfSite::program);
+            program.map(|(_, socket)| socket.to_owned())
+        };
+        let trusting = Folders::trusting(place.0.clone());
+        let first = Folders::open(&config("good/a"), &trusting);
+        assert_eq!(socket(&first), Some(place.0.join("good/a")));
+        let words = |folders: &Folders| folders.problems()[0].to_string();
+        let kept = Folders::open(&config("loose/a"), &first);
+        assert_eq!(socket(&kept), Some(place.0.join("good/a")));
+        assert!(words(&kept).ends_with("keeps the last folder and socket that worked."));
+        // It had nothing before.
+        let none = Folders::open(&config("loose/a"), &trusting);
+        assert_eq!(socket(&none), None);
+        assert!(words(&none).ends_with("answers with 502 until a reload finds this solved."));
+        // The last one is not safe any more either.
+        mode("good", 0o775);
+        for next in ["loose/a", "good/a"] {
+            assert_eq!(socket(&Folders::open(&config(next), &kept)), None, "{next}");
+        }
+        mode("good", 0o755);
+        assert!(socket(&Folders::open(&config("good/a"), &kept)).is_some());
+    }
+
+    /// Both lie below the same link, and Pitu looks for one after the other.
+    #[test]
+    fn a_deploy_during_a_reload_never_mixes_two_releases() {
+        let place = Place::new("during");
+        for release in ["1", "2"] {
+            place.write(&format!("{release}/index.php"), "");
+            leave_socket(&place.0.join(release).join("s"));
+        }
+        let current = place.0.join("current");
+        let point_to = |release: &str| {
+            let _ = fs::remove_file(&current);
+            symlink(release, &current).unwrap();
+        };
+        let text = format!(
+            "[[sites]]\nhost = 'shop'\npublic = {current:?}\nphp = {{ socket = {:?} }}\n",
+            current.join("s")
+        );
+        let config = Config::parse(&text).unwrap();
+        let check = |folders: &Folders, release: &str| {
+            let (folder, socket) = folders.of(&config.sites[0]).unwrap().program().unwrap();
+            assert_eq!(folder.real(), place.0.join(release));
+            assert_eq!(socket, place.0.join(release).join("s"));
+        };
+        point_to("1");
+        let first = Folders::open(&config, &Folders::trusting(place.0.clone()));
+        check(&first, "1");
+
+        let next = Folders::open_while(&config, &first, || point_to("2"));
+        check(&next, "2");
+        assert!(next.problems().is_empty(), "{:?}", next.problems());
+
+        // Without an end, the last pair stays.
+        let mut releases = ["1", "2"].into_iter().cycle();
+        let mut count = 0;
+        let kept = Folders::open_while(&config, &first, || {
+            count += 1;
+            point_to(releases.next().unwrap());
+        });
+        assert_eq!(count, TRIES);
+        check(&kept, "1");
+        let [problem] = kept.problems() else {
+            panic!("{:?}", kept.problems());
+        };
+        let words = "is not used: the way to it changed while Pitu looked. Reload again. The \
+                     site keeps the last folder and socket that worked.";
+        assert!(problem.to_string().ends_with(words), "{problem}");
+    }
+
+    /// There are only as many open files as two revisions need.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn another_try_first_closes_the_folders_of_the_last_one() {
+        let place = Place::new("tries");
+        for release in ["1", "2"] {
+            place.write(&format!("{release}/index.php"), "");
+            leave_socket(&place.0.join(release).join("s"));
+        }
+        let mut text = String::new();
+        for name in ["a", "b", "c"] {
+            let public = place.folder(name);
+            write!(
+                text,
+                "[[sites]]\nhost = '{name}'\npublic = {public:?}\nport = 1\n"
+            )
+            .unwrap();
+        }
+        let current = place.0.join("current");
+        write!(
+            text,
+            "[[sites]]\nhost = 'shop'\npublic = {current:?}\nphp = {{ socket = {:?} }}\n",
+            current.join("s")
+        )
+        .unwrap();
+        let config = Config::parse(&text).unwrap();
+        let open = || {
+            let files = fs::read_dir("/proc/self/fd").unwrap();
+            let links = files.filter_map(|file| fs::read_link(file.ok()?.path()).ok());
+            links.filter(|link| link.starts_with(&place.0)).count()
+        };
+        let mut releases = ["1", "2"].into_iter().cycle();
+        let mut counts = Vec::new();
+        symlink("2", &current).unwrap();
+        Folders::open_while(&config, &Folders::trusting(place.0.clone()), || {
+            counts.push(open());
+            fs::remove_file(&current).unwrap();
+            symlink(releases.next().unwrap(), &current).unwrap();
+        });
+        assert_eq!(counts, [0; TRIES]);
+    }
+
+    #[test]
+    fn a_kept_socket_ends_when_another_site_gets_it() {
+        let place = Place::new("given");
+        place.write("one/index.php", "");
+        place.folder("empty");
+        symlink("one", place.0.join("link")).unwrap();
+        let [one, other] = ["one/sock", "other"].map(|name| place.0.join(name));
+        let site = |host: &str, folder: &str, socket: &Path| {
+            let folder = place.0.join(folder);
+            format!(
+                "[[sites]]\nhost = '{host}'\npublic = {folder:?}\nphp = {{ socket = {socket:?} }}\n"
+            )
+        };
+        let open = |text: String, last: &Folders| {
+            let config = Config::parse(&text).unwrap();
+            let folders = Folders::open(&config, last);
+            (config.sites, folders)
+        };
+        let trusting = Folders::trusting(place.0.clone());
+        let (_, first) = open(site("shop", "one", &one), &trusting);
+        // The same place has two names.
+        let same = place.0.join("link/sock");
+        for (next, is_given_away) in [
+            (site("blog", "one", &other), false),
+            (site("blog", "one", &same), true),
+            // The folder of the new owner has no program either.
+            (site("blog", "empty", &same), true),
+        ] {
+            let (sites, folders) = open(site("shop", "empty", &other) + &next, &first);
+            let kept = folders.of(&sites[0]).unwrap().program();
+            assert_eq!(kept.is_none(), is_given_away, "{next}");
+            assert_eq!(folders.is_given_away(&one, &sites[0]), is_given_away);
+        }
+        // Two sites can have one PHP-FPM.
+        let both = site("Shop", "one", &one) + &site("blog", "one", &same);
+        let (sites, folders) = open(both, &first);
+        for site in &sites {
+            assert!(!folders.is_given_away(&one, site));
+        }
+    }
+
+    #[test]
+    fn a_program_and_its_socket_stay_together() {
+        let place = Place::new("pairs");
+        place.write("one/index.php", "");
+        place.write("two/index.php", "");
+        place.folder("empty");
+        let config = |folder: &str, socket: Option<&str>| {
+            let way = socket.map_or("port = 1".to_owned(), |socket| {
+                format!("php = {{ socket = '{socket}' }}")
+            });
+            let folder = place.0.join(folder);
+            let text = format!("[[sites]]\nhost = 'shop'\n{way}\npublic = {folder:?}\n");
+            Config::parse(&text).unwrap()
+        };
+        let mut last = Folders::default();
+        // Each configuration, and the pair and the last words of the problem after it.
+        for (folder, socket, pair, words) in [
+            (
+                "empty",
+                Some("/a"),
+                None,
+                "answers with 502 until a reload finds this solved.",
+            ),
+            ("one", None, None, ""),
+            // The application had no program for PHP.
+            (
+                "empty",
+                Some("/a"),
+                None,
+                "502 until a reload finds this solved.",
+            ),
+            ("one", Some("/a"), Some(("one", "/a")), ""),
+            ("one", Some("/b"), Some(("one", "/b")), ""),
+            (
+                "empty",
+                Some("/c"),
+                Some(("one", "/b")),
+                "last folder and socket that worked.",
+            ),
+            (
+                "none",
+                Some("/d"),
+                Some(("one", "/b")),
+                "last folder and socket that worked.",
+            ),
+            ("none", None, None, "keeps the last folder that worked."),
+            (
+                "none",
+                Some("/d"),
+                None,
+                "502 until a reload finds this solved.",
+            ),
+            ("two", Some("/d"), Some(("two", "/d")), ""),
+        ] {
+            let config = config(folder, socket);
+            let next = Folders::open(&config, &last);
+            let found = next.of(&config.sites[0]).and_then(OfSite::program);
+            let found = found.map(|(folder, socket)| (folder.real().to_owned(), socket));
+            let pair = pair.map(|(folder, socket)| (place.0.join(folder), Path::new(socket)));
+            assert_eq!(found, pair, "{folder} {socket:?}");
+            let problem = next.problems().first().map(ToString::to_string);
+            assert!(
+                problem.unwrap_or_default().ends_with(words),
+                "{folder} {socket:?}"
+            );
+            assert_eq!(next.problems().is_empty(), words.is_empty());
+            last = next;
+        }
+        // The path has to lead to the program, not only the open folder.
+        let empty = config("empty", Some("/d"));
+        fs::rename(place.0.join("two"), place.0.join("moved")).unwrap();
+        let next = Folders::open(&empty, &last);
+        assert!(next.of(&empty.sites[0]).unwrap().program().is_none());
+        let moved = config("moved", Some("/d"));
+        let next = Folders::open(&moved, &last);
+        let (folder, _) = next.of(&moved.sites[0]).unwrap().program().unwrap();
+        assert_eq!(folder.real(), place.0.join("moved"));
     }
 }

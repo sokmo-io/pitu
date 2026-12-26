@@ -105,7 +105,8 @@ impl Reader {
             }
         }
         self.start(bytes)?;
-        let end = match self.lines.end(bytes, limits.head_bytes, limits.headers) {
+        let most_lines = limits.headers.saturating_add(1);
+        let end = match self.lines.end(bytes, limits.head_bytes, most_lines) {
             Err(Refusal::HeadTooLarge) if self.lines.count == 0 => {
                 return Err(Refusal::TargetTooLong);
             }

@@ -9,6 +9,7 @@
 
 mod exchange;
 mod files;
+mod php;
 mod reported;
 mod secured;
 mod tunnel;
@@ -47,7 +48,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, tim
 
 use crate::client::Proxy;
 use crate::config::{ApplicationClient, Limits, Site, VisitorEngine};
-use crate::cores::Cores;
+use crate::cores::{Cores, Later};
 use crate::dates;
 use crate::disk::Disk;
 use crate::drops::{Drops, Pending};
@@ -56,7 +57,7 @@ use crate::failures::{Failures, Reason};
 use crate::forwarding::{Peer, is_websocket, strip_hop_by_hop};
 use crate::limits::{self, MAX_WAITING, Pace};
 use crate::live::{Live, Revision, View};
-use crate::load::{Asked, Connected, Load, Taken, Visitor};
+use crate::load::{self, Asked, Connected, Load, Taken, Visitor};
 use crate::parts::Waiting;
 use crate::pool::Pool;
 use crate::proxy::{self, Action, Https, upstream};
@@ -66,6 +67,7 @@ use crate::tls::Certificate;
 use crate::watch::{Alarm, ClientSocket, Moment, Observe, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
 use files::Sending;
+use php::{Caller, Ends, FromPhp, Whole};
 use reported::{Current, Reported};
 use tunnel::Tunnel;
 use visitor::Arriving;
@@ -198,7 +200,7 @@ impl Server {
         let https: Arc<[_]> = ports[plain..].into();
         let pools: Arc<[_]> = load.cores.iter().map(|_| Pool::default()).collect();
         let room = Arc::new(Room::new(load.cores.len()));
-        let mut cores = Cores::start(&load.cores, drain, |core| {
+        let mut cores = Cores::start(&load.cores, drain, |core, later| {
             let gateway = Arc::new(Gateway {
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
@@ -208,6 +210,7 @@ impl Server {
                 https: Arc::clone(&https),
                 patience,
                 log: log.clone(),
+                later: later.clone(),
                 core,
             });
             move |client, stopping| Arc::clone(&gateway).connection(client, stopping)
@@ -263,6 +266,7 @@ impl Server {
             cores.assign(Client {
                 stream,
                 address: client.ip(),
+                from_port: client.port(),
                 port: ports[index],
                 secure,
                 place,
@@ -308,12 +312,20 @@ impl Log {
     fn failed(&self, owner: &Owner, reason: Reason) {
         self.note(Some(&owner.site), reason, owner.port.into());
     }
+
+    /// PHP wrote this for the log of a site.
+    fn wrote(&self, owner: &Owner, text: &[u8]) {
+        if let Some(failures) = self.failures.as_ref().filter(|_| !text.is_empty()) {
+            failures.quote(&owner.site, &String::from_utf8_lossy(text));
+        }
+    }
 }
 
 /// A connection that counts towards the cap.
 struct Client {
     stream: net::TcpStream,
     address: IpAddr,
+    from_port: u16,
     port: u16,
     secure: bool,
     place: Entrance,
@@ -355,6 +367,7 @@ struct Origin {
     address: IpAddr,
     visitor: Arc<Visitor>,
     port: u16,
+    ends: Ends,
     /// The certificate that Pitu showed to the client.
     certificate: Option<Arc<Certificate>>,
     /// The dropped requests, if a proxy has those of many visitors in this connection.
@@ -383,6 +396,15 @@ struct Facts<'a> {
     agreed: Option<&'a Agreed>,
     /// Keeps the connection in use for as long as the upload goes on.
     uploading: Option<Uploading>,
+}
+
+/// A request that passed every check of its connection and its headers.
+struct Received<'a> {
+    site: &'a Site,
+    /// Only for a site with PHP. On the heap, or every request would keep room for it.
+    caller: Option<Box<Caller>>,
+    /// Counts the request if the visitor drops it.
+    pending: Pending,
 }
 
 /// Set the limit for each connection that this listener accepts from now on.
@@ -439,6 +461,7 @@ fn amount(number: u32) -> usize {
 /// a connection from before still leads to the application of this one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 struct Owner {
+    /// 0 if PHP-FPM serves the site.
     port: u16,
     /// The `id` of the site.
     site: Box<str>,
@@ -447,7 +470,7 @@ struct Owner {
 impl Owner {
     fn new(site: &Site) -> Self {
         Self {
-            port: site.port,
+            port: site.port.unwrap_or_default(),
             site: site.id().into(),
         }
     }
@@ -477,34 +500,52 @@ struct Gateway {
     /// How long bytes wait for a visitor who takes too few of them.
     patience: Longest,
     log: Log,
+    /// For work that goes on without a visitor.
+    later: Later,
     core: usize,
 }
 
 impl Gateway {
     /// Serve one client. An error here belongs to a client that is gone.
-    async fn connection(self: Arc<Self>, client: Client, stopping: watch::Receiver<bool>) {
+    fn connection(
+        self: Arc<Self>,
+        client: Client,
+        stopping: watch::Receiver<bool>,
+    ) -> impl Future<Output = ()> {
+        // Before the future, or that would keep room for some of it twice.
         let Client {
             stream,
             address,
+            from_port,
             port,
             secure,
             place,
         } = client;
-        let Ok(stream) = TcpStream::from_std(stream) else {
-            return;
-        };
-        let _ = stream.set_nodelay(true);
+        let server = stream.local_addr();
+        let server = server.map_or(address, |server| server.ip());
+        let stream = TcpStream::from_std(stream);
         let mut origin = Origin {
             address,
             visitor: Arc::clone(place.own.visitor()),
             port,
+            ends: Ends {
+                client: from_port,
+                server,
+            },
             certificate: None,
             drops: None,
         };
-        if secure {
-            self.secured(stream, &mut origin, stopping).await;
-        } else {
-            self.http1(stream, &origin, stopping).await;
+        async move {
+            if let Ok(stream) = stream {
+                let _ = stream.set_nodelay(true);
+                if secure {
+                    self.secured(stream, &mut origin, stopping).await;
+                } else {
+                    self.http1(stream, &origin, stopping).await;
+                }
+            }
+            // It counts until now.
+            drop(place);
         }
     }
 
@@ -672,7 +713,11 @@ impl Gateway {
             let receiver = self.receiver(&revision, &mut parts, origin, &mut place);
             let mut response = match receiver {
                 ControlFlow::Break(response) => response,
-                ControlFlow::Continue((site, counted)) => 'answered: {
+                ControlFlow::Continue(Received {
+                    site,
+                    caller,
+                    pending: counted,
+                }) => 'answered: {
                     pending = counted;
                     let more = for_websocket || !is_empty(&body);
                     let file = self.file(&revision, site, &parts, more, many).await;
@@ -685,7 +730,11 @@ impl Gateway {
                     let shared = Arc::new(Transfer::new(place.take()));
                     transfer = Some(Arc::clone(&shared));
                     let request = upload(request, site, &watch, shared, uploading);
-                    let forwarded = if own {
+                    let forwarded = if let Some(caller) = caller {
+                        let place = (&**revision, site);
+                        // On the heap, for the same reason as the caller.
+                        Box::pin(self.php(request, caller, place, many, &watch)).await
+                    } else if own {
                         let settings = settings(many, tells_room);
                         self.exchange(request, site, many, settings, agreed, &watch)
                             .await
@@ -709,10 +758,7 @@ impl Gateway {
                             if !matches!(failure, Failure::Client(Cut::Unreadable)) {
                                 pending.let_go();
                             }
-                            if let Failure::Application(reason) = failure {
-                                self.log.failed(&Owner::new(site), reason);
-                            }
-                            failure.response()
+                            self.failed(site, failure)
                         }
                     }
                 }
@@ -735,6 +781,14 @@ impl Gateway {
         }
     }
 
+    /// Say why a request failed, in the log and to the visitor.
+    fn failed(&self, site: &Site, failure: Failure) -> Response<Answer> {
+        if let Failure::Application(reason) = failure {
+            self.log.failed(&Owner::new(site), reason);
+        }
+        failure.response()
+    }
+
     /// Where to count dropped requests, if a proxy opened the connection.
     fn drops(&self, origin: &Origin) -> Option<Arc<Drops>> {
         let is_shared = self.view.current().is_proxy(origin.address);
@@ -749,12 +803,13 @@ impl Gateway {
         parts: &mut Parts,
         origin: &Origin,
         place: &mut Option<Place>,
-    ) -> ControlFlow<Response<Answer>, (&'a Site, Pending)> {
+    ) -> ControlFlow<Response<Answer>, Received<'a>> {
         let server = revision.server();
         let Some(taken) = place else {
             self.log.note(None, Reason::Full, server.connections());
             return ControlFlow::Break(refuse(StatusCode::SERVICE_UNAVAILABLE));
         };
+        let version = parts.version;
         let certificates = revision.certificates();
         let https = Https {
             port: redirect_port(&server.https, &self.https),
@@ -778,11 +833,22 @@ impl Gateway {
         }
         ControlFlow::Break(match action {
             Ok(Action::Proxy(site)) => {
-                let Some(drops) = &origin.drops else {
-                    return ControlFlow::Continue((site, Pending::default()));
-                };
-                match drops.begin(client.address, Instant::now()) {
-                    Ok(pending) => return ControlFlow::Continue((site, pending)),
+                let drops = origin.drops.as_ref();
+                let pending = drops.map(|drops| drops.begin(client.address, Instant::now()));
+                match pending.transpose() {
+                    Ok(pending) => {
+                        let ends = origin.ends;
+                        let caller = site.php.as_ref().map(|_| Caller {
+                            version,
+                            client,
+                            ends,
+                        });
+                        return ControlFlow::Continue(Received {
+                            site,
+                            caller: caller.map(Box::new),
+                            pending: pending.unwrap_or_default(),
+                        });
+                    }
                     Err((wait, reason)) => {
                         self.log.note(Some(&site.id()), reason, 0);
                         *place = None;
@@ -889,8 +955,23 @@ impl Gateway {
     /// listens on its port or the server has no free port left for this end. The
     /// request was not sent yet, so waiting is safe for every method.
     async fn open(&self, site: &Site) -> Result<(TcpStream, Taken), Failure> {
-        let limit = seconds(site.limits.restart_wait_seconds);
-        let mut wait = None;
+        let why = |error: &io::Error| (Reason::of_dial(error), limits::passes(error.kind()));
+        // Another site can have the port since a reload.
+        let gone = || self.is_given_away(site).then_some(Reason::PortMoved);
+        let mut wait = Wait::default();
+        self.reach(site, &mut wait, || dial(site), why, gone).await
+    }
+
+    /// Connect with `dial`, again and again for as long as `why` says that its error passes.
+    /// `gone` says after each try why nothing may reach the site this way any more.
+    async fn reach<T, D: Future<Output = io::Result<T>>>(
+        &self,
+        site: &Site,
+        wait: &mut Wait,
+        dial: impl Fn() -> D,
+        why: impl Fn(&io::Error) -> (Reason, bool),
+        gone: impl Fn() -> Option<Reason>,
+    ) -> Result<(T, Taken), Failure> {
         let lacks_files = AtomicBool::new(false);
         let failed = |reason| Failure::Application(reason);
         loop {
@@ -900,24 +981,31 @@ impl Gateway {
             // Unused connections must not push the open files over the limit.
             let is_full = self.is_full();
             let time = seconds(site.limits.connect_seconds);
+            // Another attempt may not go on for longer than the request may wait.
+            let time = wait.left(site).map_or(time, |left| left.min(time));
             // On the heap, so that other requests do not keep room for it.
             let make_room = || Box::pin(self.make_room());
-            let dial = || async {
+            let open = || async {
                 lacks_files.store(false, Ordering::Relaxed);
-                let dialed = dial(site).await;
+                let dialed = dial().await;
                 let lacks = dialed.as_ref().is_err_and(limits::lacks_files);
                 lacks_files.store(lacks, Ordering::Relaxed);
                 dialed
             };
-            let dialed = room::with_room(time, is_full, dial, make_room).await;
-            // Only now, or the port could change hands between this look and the dial.
-            if self.is_given_away(site) {
-                return Err(failed(Reason::PortMoved));
+            let dialed = room::with_room(time, is_full, open, make_room).await;
+            // Only now, or this could change between the look and the dial.
+            if let Some(reason) = gone() {
+                return Err(failed(reason));
             }
             let reason = match dialed {
-                Ok(Ok(stream)) => return Ok((stream, place)),
-                Ok(Err(error)) if limits::passes(error.kind()) => Reason::of_dial(&error),
-                Ok(Err(error)) => return Err(failed(Reason::of_dial(&error))),
+                Ok(Ok(stream)) => {
+                    wait.place = None;
+                    return Ok((stream, place));
+                }
+                Ok(Err(error)) => match why(&error) {
+                    (reason, true) => reason,
+                    (reason, false) => return Err(failed(reason)),
+                },
                 // The time passed with one try after the other.
                 Err(_) if lacks_files.load(Ordering::Relaxed) => {
                     return Err(failed(Reason::NoFile));
@@ -925,15 +1013,9 @@ impl Gateway {
                 Err(_) => return Err(failed(Reason::NotAccepted)),
             };
             drop(place);
-            let now = Instant::now();
-            let (since, place) = if let Some(waiting) = &wait {
-                waiting
-            } else {
-                let place = self.load.waiting.enter(&site.id(), MAX_WAITING);
-                wait.insert((now, place.ok_or(failed(reason))?))
-            };
-            let pause = limits::retry_pause(now - *since, limit, place.number());
-            sleep(pause.ok_or(failed(reason))?).await;
+            if !wait.pause(site, &self.load.waiting).await {
+                return Err(failed(reason));
+            }
         }
     }
 
@@ -1090,7 +1172,8 @@ fn is_empty(body: &impl Body) -> bool {
 
 /// Connect to the application once.
 async fn dial(site: &Site) -> io::Result<TcpStream> {
-    let stream = TcpStream::connect(upstream(site)).await?;
+    let address = upstream(site).ok_or(ErrorKind::AddrNotAvailable)?;
+    let stream = TcpStream::connect(address).await?;
     // When nothing listens, the system can pick the same port for this end and
     // connect the socket to itself. That would also block the application.
     if stream.local_addr()? == stream.peer_addr()? {
@@ -1107,6 +1190,8 @@ enum Failure {
     Application(Reason),
     /// The body from the client was cut off.
     Client(Cut),
+    /// PHP cannot take the request as it is.
+    Refused(StatusCode),
 }
 
 impl Failure {
@@ -1116,6 +1201,7 @@ impl Failure {
             Self::Client(Cut::TooLarge) => refuse(StatusCode::PAYLOAD_TOO_LARGE),
             Self::Client(Cut::TooSlow) => refuse(StatusCode::REQUEST_TIMEOUT),
             Self::Client(Cut::Unreadable) => refuse(StatusCode::BAD_REQUEST),
+            Self::Refused(code) => refuse(code),
         }
     }
 }
@@ -1128,6 +1214,42 @@ fn of_hyper(error: &hyper::Error) -> Reason {
         Reason::NotSent
     } else {
         Reason::Closed
+    }
+}
+
+/// How long a request waits for its application already. All its attempts share one time,
+/// also when a connection opened in between.
+#[derive(Debug, Default)]
+struct Wait {
+    since: Option<Instant>,
+    place: Option<load::Place>,
+}
+
+impl Wait {
+    /// Pause before the next attempt. Returns whether there may be one: not when the time is
+    /// over, or when too many requests of the site wait.
+    async fn pause(&mut self, site: &Site, waiting: &load::Waiting) -> bool {
+        let now = Instant::now();
+        let since = *self.since.get_or_insert(now);
+        if self.place.is_none() {
+            self.place = waiting.enter(&site.id(), MAX_WAITING);
+        }
+        let Some(place) = &self.place else {
+            return false;
+        };
+        let limit = seconds(site.limits.restart_wait_seconds);
+        let Some(pause) = limits::retry_pause(now - since, limit, place.number()) else {
+            return false;
+        };
+        sleep(pause).await;
+        self.left(site).is_some_and(|left| !left.is_zero())
+    }
+
+    /// What is left of the time, once it has begun.
+    fn left(&self, site: &Site) -> Option<Duration> {
+        let limit = seconds(site.limits.restart_wait_seconds);
+        self.since
+            .map(|since| limit.saturating_sub(since.elapsed()))
     }
 }
 
@@ -1223,6 +1345,14 @@ impl Transfer {
             done: Notify::new(),
             cut: OnceLock::new(),
             _place: place,
+        }
+    }
+
+    /// The same way without the place, for work that goes on when the visitor has everything.
+    fn without_place(&self) -> Self {
+        Self {
+            progress: Mutex::new(*self.progress()),
+            ..Self::new(None)
         }
     }
 
@@ -1577,6 +1707,10 @@ enum Answer {
     /// A file that is too large for one part. On the heap, or every answer would have room
     /// for it.
     File(Box<Sending>),
+    /// From PHP.
+    Php(Box<FromPhp>),
+    /// The same, when all of it came with the head.
+    Whole(Whole),
 }
 
 impl Body for Answer {
@@ -1593,6 +1727,8 @@ impl Body for Answer {
             Self::Own(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
             Self::Early(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
             Self::File(body) => Pin::new(body).poll_frame(cx),
+            Self::Php(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
+            Self::Whole(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
         }
     }
 
@@ -1603,6 +1739,8 @@ impl Body for Answer {
             Self::Own(body) => body.is_end_stream(),
             Self::Early(body) => body.is_end_stream(),
             Self::File(body) => body.is_end_stream(),
+            Self::Php(body) => body.is_end_stream(),
+            Self::Whole(body) => body.is_end_stream(),
         }
     }
 
@@ -1613,6 +1751,8 @@ impl Body for Answer {
             Self::Own(body) => body.size_hint(),
             Self::Early(body) => body.size_hint(),
             Self::File(body) => body.size_hint(),
+            Self::Php(body) => body.size_hint(),
+            Self::Whole(body) => body.size_hint(),
         }
     }
 }
@@ -1772,8 +1912,9 @@ impl Reply {
         let from = match &self.body {
             Answer::Own(body) => Some(body.origin()),
             Answer::Early(body) => Some(body.origin()),
+            Answer::Php(body) => Some(body.origin()),
             Answer::File(body) => return body.note_cut_off(),
-            Answer::Text(_) | Answer::Incoming(_) => {
+            Answer::Text(_) | Answer::Incoming(_) | Answer::Whole(_) => {
                 let lease = self.lease.as_ref();
                 lease.map(|lease| (&*lease.gateway, &lease.route.owner))
             }
@@ -1801,6 +1942,8 @@ impl Reply {
         match &mut self.get_mut().body {
             Answer::Own(body) => body.limit_parts(bytes),
             Answer::File(body) => body.limit_parts(bytes),
+            Answer::Php(body) => body.limit_parts(bytes),
+            Answer::Whole(body) => body.limit_parts(bytes),
             Answer::Text(_) | Answer::Incoming(_) | Answer::Early(_) => {}
         }
     }
@@ -1882,6 +2025,8 @@ fn fit(response: &mut Response<Answer>, is_head: bool, many: bool) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
     use http_body_util::BodyExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -2005,7 +2150,7 @@ mod tests {
     }
 
     /// A client that sends `size` bytes every `pause`, on schedule.
-    struct Trickle {
+    pub(super) struct Trickle {
         size: usize,
         pause: Duration,
         next: Pin<Box<tokio::time::Sleep>>,
@@ -2015,7 +2160,7 @@ mod tests {
     }
 
     impl Trickle {
-        fn new(size: usize, pause: Duration, parts: usize) -> Self {
+        pub(super) fn new(size: usize, pause: Duration, parts: usize) -> Self {
             Self {
                 size,
                 pause,
@@ -2055,7 +2200,7 @@ mod tests {
         }
     }
 
-    fn upload(body: Trickle, limit: u64) -> Upload<Trickle> {
+    pub(super) fn upload(body: Trickle, limit: u64) -> Upload<Trickle> {
         Upload {
             body,
             left: limit,
@@ -2453,6 +2598,57 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn all_attempts_of_one_request_share_the_time_to_wait() {
+        let text = "[[sites]]\nhost = 'shop'\nport = 1\nlimits = { restart_wait_seconds = 10 }";
+        let config = Config::parse(text).unwrap();
+        let waiting = load::Waiting::default();
+        let mut wait = Wait::default();
+        let start = Instant::now();
+        let mut attempts = 0;
+        while attempts < 60 && wait.pause(&config.sites[0], &waiting).await {
+            attempts += 1;
+            assert_eq!(waiting.count(), 1);
+            assert!(start.elapsed() < SECOND * 10, "an attempt after the time");
+            // PHP-FPM takes a connection now and then, and closes it before the first byte.
+            if attempts % 10 == 0 {
+                wait.place = None;
+                assert_eq!(waiting.count(), 0);
+            }
+        }
+        assert!((30..60).contains(&attempts), "{attempts}");
+        assert_eq!(start.elapsed().as_secs(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_attempt_has_only_the_time_that_is_left() {
+        let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // The first attempt has all of its own time, also for a site that never waits.
+        for (wait, refusals, expected) in [(10, 0, 60), (0, 0, 60), (10, 3, 10), (100, 3, 60)] {
+            let (gateway, mut site, _) = gateway("", &app);
+            site.limits.restart_wait_seconds = wait;
+            site.limits.connect_seconds = 60;
+            let attempts = AtomicUsize::new(0);
+            let dial = || async {
+                if attempts.fetch_add(1, Ordering::Relaxed) < refusals {
+                    return Err::<(), _>(ErrorKind::ConnectionRefused.into());
+                }
+                // It takes the connection, and nobody accepts it.
+                std::future::pending().await
+            };
+            let why = |error: &io::Error| (Reason::of_dial(error), limits::passes(error.kind()));
+            let start = Instant::now();
+            let mut waits = Wait::default();
+            let failure = gateway.reach(&site, &mut waits, dial, why, || None).await;
+            assert!(matches!(
+                failure.unwrap_err(),
+                Failure::Application(Reason::NotAccepted)
+            ));
+            assert_eq!(attempts.load(Ordering::Relaxed), refusals + 1);
+            assert_eq!(start.elapsed().as_secs(), expected, "{wait} {refusals}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_time_to_answer_counts_from_the_end_of_the_request() {
         let limits = Limits {
             response_seconds: 5,
@@ -2561,6 +2757,7 @@ mod tests {
             https: [].into(),
             patience: Longest::default(),
             log: Log::new(None),
+            later: Later::default(),
             core: 0,
         };
         let owner = Owner::new(&site);
@@ -2580,6 +2777,10 @@ mod tests {
                     address,
                     visitor: gateway.load.visitors.at(address),
                     port: 1,
+                    ends: Ends {
+                        client: 1,
+                        server: address,
+                    },
                     certificate: None,
                     drops: None,
                 };
@@ -2647,7 +2848,7 @@ mod tests {
             let mut connecting = pin!(gateway.connect(&site, false));
             assert!(is_pending(connecting.as_mut()));
             let file = std::env::temp_dir().join(format!("pitu-lower-{}", std::process::id()));
-            let port = site.port;
+            let port = site.port.unwrap();
             let text = format!(
                 "[server]\nmax_connections = {most}\n[[sites]]\nhost = 'shop'\nport = {port}\n"
             );
