@@ -725,13 +725,11 @@ fn an_answer_that_came_with_its_head_counts_while_it_waits() {
     let ahead = || proxy.load.for_php.count();
     let all = 6 * SIZE - 60_000..=6 * SIZE;
     eventually("all of them wait", || all.contains(&(count() + ahead())));
-    // They take no room from a form, but nothing more is read ahead because of them. A socket
-    // of macOS holds only 8 KiB, so little can come with a head there, and the rest is read
-    // ahead.
-    if cfg!(target_os = "linux") {
-        assert!(ahead() <= 10_000);
-    }
-    assert!(count() > 0);
+    // Most of it came with the heads. Nothing promises that for one answer: PHP can still be
+    // writing when Pitu reads the head, and the rest is read ahead. A socket of macOS holds
+    // only 8 KiB, so little can come with a head there.
+    let with_heads = if cfg!(target_os = "linux") { SIZE } else { 1 };
+    assert!(count() >= with_heads, "{} of {}", count(), ahead());
     for &stream in &whole {
         http2.send(WINDOW, 0, stream, 100_000_u32.to_be_bytes());
     }
