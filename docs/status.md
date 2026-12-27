@@ -7,14 +7,14 @@ What Pitu does today, what it has to do before Sokmo recommends it, and how that
 **Early development, not for production.** This works today:
 
 - A server for HTTP/1.1 and HTTP/2 that sends each request to the right site and streams in both directions.
-- HTTPS with automatic certificates over ACME HTTP-01, or with your own from disk. Both are replaced without closing connections.
+- HTTPS with automatic certificates over ACME HTTP-01, or with your own from disk. Both are replaced while connections stay open.
 - Request checks that refuse malformed or ambiguous requests, tested with hostile input and fuzzing in CI.
 - A configuration check that names the line and column, and a reload that keeps connections open.
 - Quiet connections that give their memory back.
 - Limits on size, time and connections, and requests that wait while an application restarts.
 - Trusted proxies for each site, such as a CDN, and limits for one visitor.
 - Files from the public folder and uploads, sent without the application. Not yet: files that are compressed already, and build files of earlier releases.
-- PHP sites through PHP-FPM, [built in](guides/php.md). A slow upload holds no process, however large it is. When every process is busy, visitors take turns and `/up` goes first.
+- PHP sites through PHP-FPM, [built in](guides/php.md). A slow upload holds no process, however large it is. With `processes`, visitors take turns when every process is busy, and `/up` goes first.
 
 Release switches, the rest of PHP-FPM and certificates over port 443 come next. HTTP/3 follows in phase 2 ([#24](https://github.com/sokmo-io/pitu/issues/24)). The [roadmap](roadmap.md) links each step to its issue. Sokmo will offer Pitu beside Caddy and nginx once it meets the targets below.
 

@@ -57,11 +57,11 @@ PHP gets the usual names in `$_SERVER`. [All of them](../configuration.md#what-p
 sudo systemctl reload pitu
 ```
 
-Pitu gives PHP the real path of the release, such as `/srv/shop/releases/7/public/index.php`. So the cache of PHP cannot mix up two releases, and PHP-FPM needs no reload for a new one. A request that began before the reload ends with the old release, so keep that for as long as your longest request.
+Pitu gives PHP the real path of the release, such as `/srv/shop/releases/7/public/index.php`. So the cache of PHP cannot mix up two releases, and PHP-FPM needs no reload for a new one. A request that PHP already works on ends with the old release, so keep that for as long as your longest request.
 
 Links to the socket work in the same way, also when the socket itself is a link: Pitu follows them only at a reload, and does not notice one that you move without it. So with a pool for each release, the old program never meets the new pool. A socket below `current` is possible only if all folders on the way belong to root or to the user of Pitu.
 
-If the new release has no `index.php`, the log says so, and the site stays with the last release and its socket. That works only while the last release is still there. So delete old releases after the reload, and not before it.
+If the new release has no `index.php`, the log says so, and the site stays with the last release and its socket. That works only while the last release is still there. So delete an old release only when the log says `reloaded`, has no line about this site, and the last requests of the old release are over.
 
 ## Uploads
 
@@ -84,7 +84,7 @@ PHP has limits of its own. For larger uploads, raise `upload_max_filesize` and `
 A process of PHP-FPM serves one request at a time. **With `processes`, Pitu sends PHP only as many requests as it can work on, and the others wait in order:**
 
 - **Visitors take turns.** Somebody who opens one page passes somebody who opened a hundred. A visitor is one address, or one network with IPv6, as for the [other limits](limits.md). Behind Cloudflare or another proxy, tell [Pitu whom to believe](proxies.md), or all visitors are one.
-- **One request for `/up` goes in front**, so a check of the site gets the next free process. This is only for `GET` and `HEAD` of exactly `/up`, and one at a time.
+- **One request for `/up` goes in front**, in addition to `processes`, so a check of the site does not wait for the visitors. This is only for `GET` and `HEAD` of exactly `/up`, and one at a time.
 - Up to 64 requests wait for each process, for at most 10 seconds. After that, a visitor sees a 503 that says when to come back. If the queue is full, the visitor with the most requests in it loses the newest one, which PHP never saw.
 - Whoever leaves the queue is gone from it, and PHP does no work for them.
 

@@ -37,7 +37,7 @@ Without the service it is `pkill -HUP pitu`. Pitu opens the folder at the reload
 
 ## Which requests get a file
 
-A request gets a file if it is a `GET` or `HEAD` and the file is there. The application gets every other request, exactly as it came, and every WebSocket.
+A request gets a file if it is a `GET` or `HEAD` and the file is there. The application gets every other request, and every WebSocket. A `GET` with a body goes to the application too.
 
 | Request | Who answers |
 | --- | --- |
@@ -55,6 +55,8 @@ A request gets a file if it is a `GET` or `HEAD` and the file is there. The appl
 Files in `build/assets` with a hash in their name, as Vite writes them, stay in the browser for a year. **This folder is only for files whose name changes with their content.** Pitu cannot know whether `logo-DarkMode.svg` ends with a hash or with a word. Put such a picture into another folder, such as `public/images`.
 
 For every other file Pitu sends no rule. A browser may then keep it for a while without asking, often longer if the file has not changed for a long time. After that it asks, and gets a short 304 if nothing changed. If a new version has to be seen at once, give the file a new name, or a new address such as `/logo.svg?v=2`.
+
+A download that broke off can go on where it stopped. Browsers and tools such as `curl --continue-at -` ask for the rest by themselves, and Pitu sends only that part.
 
 ## Uploads
 

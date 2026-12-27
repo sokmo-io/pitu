@@ -149,7 +149,7 @@ This page follows the documentation of Cloudflare. Pitu was tested with a Larave
 
 `max_connections_per_ip` does not count your proxy, because it has connections for many visitors. In its place, `max_requests_per_ip` counts the open requests of each visitor, also behind the proxy. So one visitor cannot take every place. [Limits of the whole server](limits.md#limits-of-the-whole-server) has both.
 
-Over HTTP/2, a proxy can send requests of many visitors through one connection. If one of them opens requests and drops them again and again, only that visitor gets 429 for a while. The connection stays, and so do the requests of all others. [How Pitu counts](../architecture.md#dropped-requests) has the numbers. If you name a proxy or remove one and reload, its open HTTP/2 connections finish their requests, and the proxy opens new ones.
+Over HTTP/2, a proxy can send requests of many visitors through one connection. If one of them opens requests and drops them again and again, that visitor gets 429 for a while. The connection stays, and so do the requests of all others. Only if many visitors do it at the same time, new requests of others on this connection can get 429 for a moment too. [How Pitu counts](../architecture.md#dropped-requests) has the numbers. If you name a proxy or remove one and reload, its open HTTP/2 connections finish their requests, and the proxy opens new ones.
 
 If a proxy that you did **not** name has many visitors, all of them share one limit. The log then says that there is no room for another connection from one address.
 
