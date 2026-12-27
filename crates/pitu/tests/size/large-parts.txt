@@ -1,7 +1,7 @@
 1100 bench/src/bin/bench.rs
 120 crates/pitu/src/certificates.rs > Folder::site
 120 crates/pitu/src/failures.rs > Reason::describe
-1500 crates/pitu/src/server.rs
+1300 crates/pitu/src/server.rs
 110 crates/pitu/src/server.rs > Gateway::answer
 110 crates/pitu/src/server.rs > Server::serve
 110 crates/pitu/src/server/exchange.rs > Gateway::exchange

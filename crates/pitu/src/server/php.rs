@@ -1068,7 +1068,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::time::sleep;
 
-    use super::super::tests::{Trickle, upload};
+    use super::super::upload::tests::{Trickle, upload};
     use super::*;
     use crate::config::Server;
 
