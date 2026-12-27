@@ -17,7 +17,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [HTTPS certificates](guides/https.md) | Get certificates by themselves, use your own, and what to do when one does not come |
 | [Files from the public folder](guides/files.md) | Let Pitu send styles, pictures and uploads, and what a deploy has to do |
 | [PHP sites](guides/php.md) | Let Pitu talk to PHP-FPM, and what an upload that breaks off looks like |
-| [Reload the settings](guides/reload.md) | Check, reload and undo a change without closing a connection |
+| [Reload the settings](guides/reload.md) | Check, reload and undo a change while connections stay open |
 | [Uploads and time limits](guides/limits.md) | Allow larger uploads, give a slow page more time, and size the server |
 | [Behind Cloudflare or another proxy](guides/proxies.md) | Let the application see the visitor and not the proxy, and let nobody forge that |
 | [Laravel behind Pitu](guides/laravel.md) | One line, so that Laravel knows the visitor and the scheme |

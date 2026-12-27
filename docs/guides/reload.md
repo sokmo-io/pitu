@@ -10,7 +10,7 @@ Check the new version first. This changes nothing on the running server:
 pitu --check /etc/pitu/pitu.toml
 ```
 
-If it says that the configuration is valid, load it. With the service from [Run Pitu on a server](server.md):
+Run it as the user of Pitu, and read its warnings too. If it says that the configuration is valid, load it. With the service from [Run Pitu on a server](server.md):
 
 ```sh
 sudo systemctl reload pitu
@@ -22,7 +22,7 @@ Without a service, send the signal yourself:
 pkill -HUP pitu
 ```
 
-Then look at what Pitu says:
+Then look at what Pitu says. `systemctl` only sends the signal, so whether Pitu took the new version stands in the log:
 
 ```sh
 journalctl -u pitu -n 20
@@ -37,6 +37,8 @@ Pitu checks the whole file before it changes anything. If one line is wrong, it 
 ```
 
 With the service, `systemctl reload` fails too, and the line is in the log. Repair the file and reload again.
+
+Some things show only when Pitu loads the file, such as an address that cannot change without a restart. Then `systemctl reload` succeeds, and the log says why the previous version stays.
 
 ## What happens to visitors
 
@@ -54,7 +56,7 @@ sequenceDiagram
     Pitu->>App: With the new settings
 ```
 
-- Open connections stay open, and a request that has started ends as it began.
+- Open connections stay open, and a request that has started ends as it began. Only when you name a [trusted proxy](proxies.md) or remove one, its HTTP/2 connections finish their requests and open again.
 - New limits, names and ports count from the next request.
 - New certificates count for new connections.
 - [Files from the public folder](files.md) come from the release that `current` points at now. So a deploy ends with a reload.
@@ -71,7 +73,7 @@ Pitu gives open requests up to 30 seconds to finish, and an open WebSocket alway
 
 ## Restart an application
 
-You do not have to tell Pitu when an application restarts. While nothing listens on its port, requests wait for up to 10 seconds and then go on. Visitors see a slower page and no error. `restart_wait_seconds` changes the time, and `0` turns waiting off.
+You do not have to tell Pitu when an application restarts. While nothing listens on its port, up to 1,000 requests of a site wait for up to 10 seconds and then go on. Visitors see a slower page. A request that waited too long, or came when 1,000 waited already, gets 502. `restart_wait_seconds` changes the time, and `0` turns waiting off.
 
 ## Write the file with a program
 

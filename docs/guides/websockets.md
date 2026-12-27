@@ -1,6 +1,6 @@
 # WebSockets and live streams
 
-WebSockets and event streams work without a setting. Pitu passes each message on as it comes, in both directions.
+WebSockets and event streams work without a setting. Pitu passes each message on as it comes, in both directions. Only the way back to the older client, [`application_client = "hyper"`](../configuration.md#the-client-for-applications), has no WebSockets.
 
 ## WebSockets
 

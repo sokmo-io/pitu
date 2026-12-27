@@ -63,7 +63,7 @@ To watch it with a program, read `status.json` in `/var/lib/pitu/acme`. A site w
 | 404 or another page | Another server answers for this name. Look at the DNS records for IPv4 and for IPv6: an old IPv6 record is easy to miss. |
 | Too many certificates | You reached a limit of the issuer. Use test certificates while you try things, and wait for the time in the message. |
 
-After a repair, reload Pitu. It then tries failed sites again at once, if the last attempt is at least 15 minutes old.
+After a repair, reload Pitu. It then tries failed sites again at once, if the last attempt is at least 15 minutes old and the issuer named no later time.
 
 ## Use your own certificate
 

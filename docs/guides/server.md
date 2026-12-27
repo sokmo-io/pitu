@@ -90,7 +90,18 @@ What the less common lines do:
 | `TimeoutStopSec` | Longer than the 30 seconds that open requests get when Pitu stops |
 | `ProtectSystem` and the lines below | Pitu can write only into its own folder, and sees no home folders. For [files](files.md) below `/home`, write `ProtectHome=read-only` |
 
-## 5. Start it
+## 5. Open the firewall
+
+Do this before Pitu starts, because Let's Encrypt checks each name through port 80 at once. With `ufw`:
+
+```sh
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+```
+
+Many providers have a firewall of their own in front of the server. Open both ports there too.
+
+## 6. Start it
 
 ```sh
 sudo systemctl daemon-reload
@@ -103,17 +114,6 @@ If it does not start, the reason is in its log:
 ```sh
 journalctl -u pitu -n 30
 ```
-
-## 6. Open the firewall
-
-With `ufw`:
-
-```sh
-sudo ufw allow 80/tcp
-sudo ufw allow 443/tcp
-```
-
-Many providers have a firewall of their own in front of the server. Open both ports there too.
 
 ## 7. Look at your site
 

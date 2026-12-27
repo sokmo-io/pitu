@@ -22,14 +22,18 @@ Pitu is developed for [Sokmo](https://github.com/sokmo-io/sokmo), a server panel
 
 - HTTP/1.1 and HTTP/2, with streaming requests and responses
 - Automatic TLS certificates through ACME (HTTP-01), or certificates from disk
-- Configuration reloads without closing connections
+- [Files from the public folder](docs/guides/files.md), sent without the application
+- [PHP sites](docs/guides/php.md) through PHP-FPM, with a queue when every process is busy
+- [WebSockets and event streams](docs/guides/websockets.md)
+- Configuration reloads that keep connections open
 - Size limits and timeouts for each site
 - Connection retries while an application restarts, for up to 10 seconds by default
 
 ## Limitations
 
-- HTTP/3, access logs and metrics are not supported yet, and PHP-FPM only as a [first step](docs/guides/php.md).
-- Applications must run on the same server and accept HTTP/1.1 on `127.0.0.1`.
+- HTTP/3, access logs, metrics and compression are not supported yet.
+- PHP-FPM is a first step, for applications with one `index.php` such as Laravel and Symfony.
+- Applications must run on the same server. They accept HTTP/1.1 on `127.0.0.1`, or are PHP sites with a PHP-FPM socket.
 
 See [Status and targets](docs/status.md) for details.
 

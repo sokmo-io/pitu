@@ -14,10 +14,10 @@ Without a service, the messages are in the terminal where Pitu runs.
 | What you see | What it means |
 | --- | --- |
 | [502](#502-the-application-is-not-there) | The application is not there, or it broke off |
-| [504](#504-the-application-is-too-slow) | The application took too long |
-| [503](#503-no-room) | There are too many connections at once |
+| [504](#504-the-application-is-too-slow) | The application stopped reading, or took too long to answer |
+| [503](#503-no-room) | There is no room: too many connections, every PHP process busy, or no place for an upload |
 | [429](#429-too-much-from-one-visitor) | One visitor has too many requests open |
-| [421](#421-no-site-has-this-name) | No site has this name |
+| [421](#421-no-site-has-this-name) | No site has this name, or the address does not belong to this connection |
 | [413](#413-the-upload-is-too-large) | The upload is too large |
 | [431](#431-the-headers-are-too-large) | The headers are too large, mostly because of cookies |
 | [Too many redirects](#too-many-redirects) | Something in front of Pitu asks over plain HTTP |
@@ -42,11 +42,15 @@ The application has to listen on `127.0.0.1` or on every address. In a container
 
 ## 504: the application is too slow
 
-The application took the request and did not answer within `response_seconds`, which is 300 seconds by default. Look for a slow database query or a call to another service that hangs. [Give a slow page more time](limits.md#give-a-slow-page-more-time) if the work really takes that long.
+The application did not answer within `response_seconds`, which is 300 seconds by default. Look for a slow database query or a call to another service that hangs. [Give a slow page more time](limits.md#give-a-slow-page-more-time) if the work really takes that long.
+
+The same status comes when the application stops reading an upload for `stream_idle_seconds`. The log says which of the two it was.
 
 ## 503: no room
 
-The number of connections or requests reached `max_connections`. If you have as many visitors as always, look for an application that became slow: its requests stay open for longer and fill the places. Raise the number only if the server has memory left.
+The log says what is full. On a PHP site it can be [the queue for PHP-FPM](php.md#when-every-process-is-busy), or the disk for [large uploads](php.md#uploads).
+
+Otherwise the number of connections or requests reached `max_connections`. A new HTTPS connection above it closes without an answer. If you have as many visitors as always, look for an application that became slow: its requests stay open for longer and fill the places. Raise the number only if the server has memory left.
 
 If the log says `max_connections_per_ip`, all of these connections come from one address. Mostly that is a CDN or a load balancer. [Tell Pitu about it](proxies.md), and it does not count any more.
 
@@ -54,13 +58,13 @@ If the log says `max_connections_per_ip`, all of these connections come from one
 
 One visitor has `max_requests_per_ip` requests open, which is 1,000 by default. If the visitors come through a proxy, look for the line that it did not say who they are: then all of them count as one. [Behind Cloudflare or another proxy](proxies.md#check-it) helps.
 
-Behind a named proxy there is a second reason: the visitor opened very many requests and dropped them. The log has a line about that too, and it ends by itself after some seconds.
+Behind a named proxy there is a second reason: visitors opened very many requests and dropped them. Mostly only the visitor who did that is refused. If many do it together, others on the same connection of the proxy are refused for a moment too. It ends by itself after some seconds.
 
-A 429 without a line in the log of Pitu comes from the application.
+The log has a line about each reason, and counts repeated ones once a minute. If there is none, the 429 comes from the application.
 
 ## 421: no site has this name
 
-Compare the address in the browser with `host`, `aliases` and `redirect_from`. Reload Pitu after you add a name. [Names that no site has](sites.md#names-that-no-site-has) says why Pitu shows no other site.
+Compare the address in the browser with `host`, `aliases` and `redirect_from`. Reload Pitu after you add a name. The same status comes when a request over HTTPS asks for another site than its connection was opened for. [Names that no site has](sites.md#names-that-no-site-has) says why Pitu shows no other site.
 
 ## 413: the upload is too large
 
