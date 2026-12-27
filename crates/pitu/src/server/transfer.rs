@@ -1,0 +1,353 @@
+//! How long an exchange with an application may take, which side is late, and how a request without an answer failed.
+
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
+
+use http::header::{self, HeaderValue};
+use http::{Response, StatusCode};
+use pitu_http::Stage;
+use tokio::sync::Notify;
+use tokio::time::{Instant, sleep, sleep_until};
+
+use super::{Answer, CLIENT_CHECK, amount, refuse, seconds, status};
+use crate::config::{Limits, Site};
+use crate::failures::Reason;
+use crate::limits::{self, MAX_WAITING};
+use crate::load::{self, Asked, Load, Taken, Visitor};
+use crate::turns;
+use crate::watch::{Moment, Watch};
+
+/// Why a request got no response from the application.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Failure {
+    /// The visitor did nothing wrong.
+    Application(Reason),
+    /// The queue for this many processes of PHP had no turn. It is not always the number of the
+    /// site, as with two names for one socket or after a reload.
+    AllBusy(u32),
+    /// The body from the client was cut off.
+    Client(Cut),
+    /// PHP cannot take the request as it is.
+    Refused(StatusCode),
+}
+
+impl Failure {
+    pub(super) fn response(self) -> Response<Answer> {
+        match self {
+            Self::Application(reason) => status(reason.status().unwrap_or(StatusCode::BAD_GATEWAY)),
+            Self::AllBusy(_) => {
+                let mut response = status(StatusCode::SERVICE_UNAVAILABLE);
+                let seconds = HeaderValue::from(turns::LONGEST_WAIT.as_secs());
+                response.headers_mut().insert(header::RETRY_AFTER, seconds);
+                response
+            }
+            Self::Client(Cut::TooLarge) => refuse(StatusCode::PAYLOAD_TOO_LARGE),
+            Self::Client(Cut::TooSlow) => refuse(StatusCode::REQUEST_TIMEOUT),
+            Self::Client(Cut::Unreadable) => refuse(StatusCode::BAD_REQUEST),
+            Self::Refused(code) => refuse(code),
+        }
+    }
+}
+
+/// Why hyper got no answer from an application.
+pub(super) fn of_hyper(error: &hyper::Error) -> Reason {
+    if error.is_parse() {
+        Reason::InvalidAnswer
+    } else if error.is_user() {
+        Reason::NotSent
+    } else {
+        Reason::Closed
+    }
+}
+
+/// How long a request waits for its application already. All its attempts share one time,
+/// also when a connection opened in between.
+#[derive(Debug, Default)]
+pub(super) struct Wait {
+    since: Option<Instant>,
+    pub(super) place: Option<load::Place>,
+}
+
+impl Wait {
+    /// Pause before the next attempt. Returns whether there may be one: not when the time is
+    /// over, or when too many requests of the site wait.
+    pub(super) async fn pause(&mut self, site: &Site, waiting: &load::Waiting) -> bool {
+        let now = Instant::now();
+        let since = *self.since.get_or_insert(now);
+        if self.place.is_none() {
+            self.place = waiting.enter(&site.id(), MAX_WAITING);
+        }
+        let Some(place) = &self.place else {
+            return false;
+        };
+        let limit = seconds(site.limits.restart_wait_seconds);
+        let Some(pause) = limits::retry_pause(now - since, limit, place.number()) else {
+            return false;
+        };
+        sleep(pause).await;
+        self.left(site).is_some_and(|left| !left.is_zero())
+    }
+
+    /// This much of the time was for something else.
+    pub(super) fn put_off(&mut self, time: Duration) {
+        if let Some(since) = &mut self.since {
+            *since += time;
+        }
+    }
+
+    /// What is left of the time, once it has begun.
+    pub(super) fn left(&self, site: &Site) -> Option<Duration> {
+        let limit = seconds(site.limits.restart_wait_seconds);
+        self.since
+            .map(|since| limit.saturating_sub(since.elapsed()))
+    }
+}
+
+/// Why Pitu stopped to forward a request body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Cut {
+    /// More bytes than the site allows.
+    TooLarge,
+    /// Slower than [`limits::LOWEST_RATE`].
+    TooSlow,
+    /// The client left or broke the framing.
+    Unreadable,
+}
+
+/// The way of one request to the application, as far as time matters.
+#[derive(Debug)]
+pub(crate) struct Transfer {
+    progress: Mutex<Progress>,
+    /// Tells who waits that the request is over, or that the application took some of it.
+    pub(super) done: Notify,
+    pub(super) cut: OnceLock<Cut>,
+    /// Its place among the open requests. The upload and the answer share this
+    /// transfer, so the place is free when both are over.
+    place: Option<Place>,
+}
+
+/// The place of a request in all counts.
+#[derive(Debug)]
+pub(super) struct Place {
+    _all: Taken,
+    /// `None` until Pitu knows who the visitor is.
+    visitor: Option<Asked>,
+}
+
+impl Place {
+    pub(super) fn new(all: Taken) -> Self {
+        Self {
+            _all: all,
+            visitor: None,
+        }
+    }
+
+    /// Count the request for its visitor too. `peer` opened the connection, and is somebody
+    /// else only behind a proxy. Returns whether there was room.
+    pub(super) fn count(
+        &mut self,
+        load: &Load,
+        peer: &Arc<Visitor>,
+        address: IpAddr,
+        limit: u32,
+    ) -> bool {
+        let limit = amount(limit);
+        self.visitor = if peer.is_at(address) {
+            peer.ask(limit)
+        } else {
+            load.visitors.at(address).ask(limit)
+        };
+        self.visitor.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Progress {
+    pub(super) since: Instant,
+    pub(super) stage: Stage,
+    /// Since when Pitu waits for the client.
+    pub(super) waiting: Option<Moment>,
+    /// hyper goes on to collect parts while the application takes nothing.
+    pub(super) collects: bool,
+}
+
+/// How long this side may take, and whose fault it is after that. An open body has
+/// a limit on the time without a byte, and the answer has one after the last byte.
+pub(super) fn overdue(stage: Stage, limits: &Limits) -> (Duration, Failure) {
+    let (limit, failure) = match stage {
+        Stage::Sending => (
+            limits.stream_idle_seconds,
+            Failure::Application(Reason::NotRead),
+        ),
+        Stage::Receiving => (limits.stream_idle_seconds, Failure::Client(Cut::TooSlow)),
+        Stage::Sent => (
+            limits.response_seconds,
+            Failure::Application(Reason::NoAnswer),
+        ),
+    };
+    (seconds(limit), failure)
+}
+
+impl Transfer {
+    pub(super) fn new(place: Option<Place>) -> Self {
+        let progress = Progress {
+            since: Instant::now(),
+            stage: Stage::Sending,
+            waiting: None,
+            collects: false,
+        };
+        Self {
+            progress: Mutex::new(progress),
+            done: Notify::new(),
+            cut: OnceLock::new(),
+            place,
+        }
+    }
+
+    /// Who sent the request.
+    pub(super) fn visitor(&self) -> Option<Arc<Visitor>> {
+        let asked = self.place.as_ref()?.visitor.as_ref()?;
+        Some(Arc::clone(asked.visitor()))
+    }
+
+    /// The same way without the place, for work that goes on when the visitor has everything.
+    pub(super) fn without_place(&self) -> Self {
+        Self {
+            progress: Mutex::new(*self.progress()),
+            ..Self::new(None)
+        }
+    }
+
+    pub(super) fn progress(&self) -> MutexGuard<'_, Progress> {
+        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A part of the request is on its way. If the application takes nothing, that is no
+    /// progress, or else a client could put off the end with one byte after the other.
+    pub(super) fn moved(&self) {
+        let mut progress = self.progress();
+        if !progress.collects {
+            progress.since = Instant::now();
+        }
+        progress.stage = Stage::Sending;
+        progress.waiting = None;
+    }
+
+    /// The application would take more, and the client has not sent it. Returns since
+    /// when.
+    pub(super) fn starved(&self, now: impl FnOnce() -> Moment) -> Moment {
+        let mut progress = self.progress();
+        progress.stage = Stage::Receiving;
+        *progress.waiting.get_or_insert_with(now)
+    }
+
+    /// The application does not take what is there, so nobody waits for the client.
+    pub(super) fn held(&self) {
+        let mut progress = self.progress();
+        // hyper can still hold the end of a request that is complete.
+        if progress.stage != Stage::Sent {
+            progress.stage = Stage::Sending;
+            progress.waiting = None;
+        }
+    }
+
+    /// The application did not take what was there, and now it took some of it.
+    pub(super) fn took(&self) {
+        let mut progress = self.progress();
+        progress.since = Instant::now();
+        progress.collects = false;
+        drop(progress);
+        self.done.notify_one();
+    }
+
+    /// The request is complete, or was cut off.
+    pub(super) fn finish(&self) {
+        let mut progress = self.progress();
+        // hyper can have the last bytes long before the application takes them.
+        if !progress.collects {
+            progress.since = Instant::now();
+        }
+        progress.stage = Stage::Sent;
+        progress.waiting = None;
+        drop(progress);
+        self.done.notify_one();
+    }
+
+    pub(super) fn cut(&self) -> Option<Cut> {
+        self.cut.get().copied()
+    }
+
+    /// When the application has to take some more of a request that it answered at
+    /// `answered`, if it is its turn. A slow client has a limit of its own, see [`Pace`].
+    pub(super) fn rest_ends(&self, answered: Instant, rest: Duration) -> Option<Instant> {
+        let Progress { since, stage, .. } = *self.progress();
+        (stage != Stage::Receiving).then(|| since.max(answered) + rest)
+    }
+
+    /// Wait until an application that has answered took nothing for `rest`.
+    pub(super) async fn stalled(&self, rest: Duration) {
+        let answered = Instant::now();
+        loop {
+            let now = Instant::now();
+            let deadline = match self.rest_ends(answered, rest) {
+                Some(deadline) if now >= deadline => return,
+                Some(deadline) => deadline,
+                // Nobody says when the turn of the application comes.
+                None => now + CLIENT_CHECK,
+            };
+            sleep_until(deadline).await;
+        }
+    }
+
+    /// The connection to the application broke, for this `reason` unless Pitu cut off the
+    /// body of the visitor.
+    pub(super) fn broken(&self, reason: Reason) -> Failure {
+        self.cut()
+            .map_or(Failure::Application(reason), Failure::Client)
+    }
+
+    /// Whether the client could have made the request go on until `now`: the application
+    /// would take more of it, and the client was allowed to send that.
+    pub(crate) fn waits_for_client(&self, now: Moment) -> bool {
+        let Progress {
+            waiting, collects, ..
+        } = *self.progress();
+        !collects && waiting.is_some_and(|since| !now.was_held_since(since))
+    }
+
+    /// Whose fault a `failure` is when no byte moved for too long. It is not the fault of
+    /// a client that was not allowed to send.
+    pub(super) fn blame(&self, failure: Failure, watch: &Watch) -> Failure {
+        let waiting = self.progress().waiting;
+        if waiting.is_some_and(|since| watch.upload_time().was_held_since(since)) {
+            return Failure::Application(Reason::NotRead);
+        }
+        failure
+    }
+
+    /// Wait until one side takes too long.
+    pub(super) async fn overdue(&self, limits: &Limits, watch: &Watch) -> Failure {
+        loop {
+            let Progress {
+                since,
+                mut stage,
+                collects,
+                ..
+            } = *self.progress();
+            // The time to answer begins when the application took the end.
+            if stage == Stage::Sent && collects {
+                stage = Stage::Sending;
+            }
+            let (limit, failure) = overdue(stage, limits);
+            let deadline = since + limit;
+            if Instant::now() >= deadline {
+                return self.blame(failure, watch);
+            }
+            tokio::select! {
+                () = sleep_until(deadline) => {}
+                () = self.done.notified() => {}
+            }
+        }
+    }
+}
