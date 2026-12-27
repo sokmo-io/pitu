@@ -52,6 +52,7 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 - **Derive, do not copy.** What follows from other state is calculated, and what one answer needs twice is read once.
 - **An error is never a good answer.** What cannot be read is unknown. One failure does not stop unrelated work.
 - **No layer without a need.** No wrapper, option or abstraction for a later day.
+- **Few ways through one part.** When a function has many branches, its decisions move into small functions with a name. A plain table of cases may be long.
 - **Look first.** Use the part that is there, and name and place a new one like its neighbours.
 
 **How code is changed**
@@ -61,6 +62,7 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 - Before you add to a part that is already large, split it first, in a change of its own. Split by responsibility, never to get under a number.
 - Moving code changes no behaviour. The old tests pass unchanged, and what people see or measure is compared before and after.
 - Run every check of CI before a push and look at its exit code. A warning is a failure.
+- An exception from a check says why, beside it, and is as narrow as it can be. A rule that is off for everything says why too.
 - A second reader reviews the change before the merge. Each finding is checked in the code before it is repaired or refused.
 - The documentation and the changelog change together with the code.
 
@@ -88,6 +90,8 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 
 ### In this repository
 
+- A file has at most 1,000 lines and a function 100, without the tests beside it. What was larger before stands in
+  `crates/pitu/tests/size/large-parts.txt`, which only gets shorter: `PITU_SIZE=write cargo test -p pitu --test size`.
 - A table of rules or of test cases may be long.
 - A move in the path of a request is measured before and after, not only tested.
 
