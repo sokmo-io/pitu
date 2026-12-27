@@ -217,11 +217,14 @@ fn a_full_queue_refuses_the_newest_of_whoever_has_the_most() {
             "POST /{number} HTTP/1.1\r\n{head}\r\n\r\n{}",
             "x".repeat(1000)
         ));
-        all_wait(&proxy, number + 2);
+        // They count for the memory while they wait. No fixed pause for each of them, or the
+        // first one has waited too long on a slow machine.
+        eventually("it is here", || {
+            proxy.load.for_php.count() == (number + 1) * 1000
+        });
         many.push(wire);
     }
-    // They count for the memory while they wait.
-    assert_eq!(proxy.load.for_php.count(), FOR_EACH * 1000);
+    all_wait(&proxy, FOR_EACH + 1);
     let mut other = send(&proxy, "203.0.113.8", "/other");
     let head = many.pop().unwrap().head().unwrap();
     assert_eq!(
