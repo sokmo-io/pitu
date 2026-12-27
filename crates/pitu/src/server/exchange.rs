@@ -576,7 +576,7 @@ mod tests {
 
     use tokio::net::TcpListener;
 
-    use super::super::tests::gateway;
+    use super::super::gateway::tests::gateway;
     use super::*;
 
     #[tokio::test]

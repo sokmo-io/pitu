@@ -351,3 +351,121 @@ impl Transfer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Config, Server as Settings};
+    use crate::watch::Uploads;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    #[tokio::test(start_paused = true)]
+    async fn all_attempts_of_one_request_share_the_time_to_wait() {
+        let text = "[[sites]]\nhost = 'shop'\nport = 1\nlimits = { restart_wait_seconds = 10 }";
+        let config = Config::parse(text).unwrap();
+        let waiting = crate::load::Waiting::default();
+        let mut wait = Wait::default();
+        let start = Instant::now();
+        let mut attempts = 0;
+        while attempts < 60 && wait.pause(&config.sites[0], &waiting).await {
+            attempts += 1;
+            assert_eq!(waiting.count(), 1);
+            assert!(start.elapsed() < SECOND * 10, "an attempt after the time");
+            // PHP-FPM takes a connection now and then, and closes it before the first byte.
+            if attempts % 10 == 0 {
+                wait.place = None;
+                assert_eq!(waiting.count(), 0);
+            }
+        }
+        assert!((30..60).contains(&attempts), "{attempts}");
+        assert_eq!(start.elapsed().as_secs(), 10);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_time_to_answer_counts_from_the_end_of_the_request() {
+        let limits = Limits {
+            response_seconds: 5,
+            stream_idle_seconds: 60,
+            ..Limits::default()
+        };
+        let transfer = Arc::new(Transfer::new(None));
+        let watch = Watch::new(&Settings::default());
+        let overdue = async {
+            let start = Instant::now();
+            let failure = transfer.overdue(&limits, &watch).await;
+            (start.elapsed().as_secs(), failure)
+        };
+        let sending = async {
+            for _ in 0..3 {
+                sleep(SECOND * 50).await;
+                transfer.moved();
+            }
+            transfer.finish();
+        };
+        let ((elapsed, failure), ()) = tokio::join!(overdue, sending);
+        assert_eq!(elapsed, 155);
+        assert!(matches!(failure, Failure::Application(Reason::NoAnswer)));
+
+        // hyper has the end of the request, and the application does not take it.
+        let start = Instant::now();
+        let transfer = Transfer::new(None);
+        transfer.progress().collects = true;
+        let ending = async {
+            sleep(SECOND * 30).await;
+            transfer.finish();
+        };
+        let (failure, ()) = tokio::join!(transfer.overdue(&limits, &watch), ending);
+        assert_eq!(start.elapsed().as_secs(), 60);
+        assert!(matches!(failure, Failure::Application(Reason::NotRead)));
+
+        // An application that reads nothing, and then a client that sends
+        // nothing.
+        for starved in [false, true] {
+            let start = Instant::now();
+            let transfer = Transfer::new(None);
+            if starved {
+                transfer.starved(|| watch.upload_time());
+            }
+            let failure = transfer.overdue(&limits, &watch).await;
+            assert_eq!(start.elapsed().as_secs(), 60);
+            let blamed = matches!(failure, Failure::Client(Cut::TooSlow));
+            assert_eq!(blamed, starved);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_client_that_may_send_what_is_wanted_is_waited_for() {
+        let uploads = Arc::new(Uploads::default());
+        let watch = Watch::of_request(&Settings::default(), Arc::clone(&uploads));
+        let time = || watch.upload_time();
+        let transfer = Transfer::new(None);
+        assert!(!transfer.waits_for_client(time()), "nobody asked for more");
+        transfer.starved(time);
+        sleep(SECOND * 5).await;
+        assert!(transfer.waits_for_client(time()));
+        // The own client has parts that the application does not take.
+        transfer.held();
+        assert!(!transfer.waits_for_client(time()), "it takes nothing");
+        // hyper asks for more all the same.
+        transfer.progress().collects = true;
+        transfer.starved(time);
+        assert!(!transfer.waits_for_client(time()), "hyper only collects");
+        transfer.took();
+        assert!(transfer.waits_for_client(time()));
+        // The window of the connection is used up, and opens shortly before the end.
+        uploads.set_held(true);
+        sleep(SECOND * 5).await;
+        assert!(!transfer.waits_for_client(time()), "it may not send");
+        uploads.set_held(false);
+        sleep(SECOND / 10).await;
+        assert!(!transfer.waits_for_client(time()), "it could not send");
+        // Another part arrived, and from then on it may send.
+        transfer.moved();
+        transfer.starved(time);
+        sleep(SECOND).await;
+        assert!(transfer.waits_for_client(time()));
+        transfer.finish();
+        assert!(!transfer.waits_for_client(time()), "all of it arrived");
+    }
+}

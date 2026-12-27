@@ -355,3 +355,23 @@ pub(super) fn fit(response: &mut Response<Answer>, is_head: bool, many: bool) {
         known.or_insert_with(|| length.into());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whoever_has_to_wait_hears_for_how_long() {
+        for (wait, expected) in [
+            (0, "1"),
+            (100, "1"),
+            (999, "1"),
+            (1_000, "2"),
+            (9_900, "10"),
+        ] {
+            let response = later(Duration::from_millis(wait));
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(response.headers()[header::RETRY_AFTER], expected);
+        }
+    }
+}
