@@ -39,6 +39,15 @@ crates/pitu/tests/acme/pebble.sh   # certificates from a real test issuer, needs
 - Do not claim that another server lacks a feature without a source and a date.
 - Comments explain why, not what.
 
+## Code
+
+- One responsibility for each module, type and function, so each has one reason to change. Before you add to a part that is already large, split it first, in a change of its own.
+- Split by what a part is responsible for, never to get under a number. A table of rules or of test cases may be long.
+- A rule stands in one place, and the others ask it. Code that only looks alike may stay apart.
+- Use enums and types instead of texts or several flags, so that a wrong state cannot be written.
+- No layer, trait or option without a need today.
+- Moving code changes no behaviour. The old tests pass unchanged, and a move in the path of a request is measured before and after.
+
 ## Changes
 
 - Every change belongs to an issue. A change to the schema, the release protocol or the scope starts with an RFC.
