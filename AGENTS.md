@@ -64,6 +64,28 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 - A second reader reviews the change before the merge. Each finding is checked in the code before it is repaired or refused.
 - The documentation and the changelog change together with the code.
 
+**What is tested**
+
+- Tests check what the program does for the person or program that uses it, not how it is built inside.
+- Input from outside is tested with wrong, very large and hostile values. It never causes a crash or a wait without end.
+- A test does not depend on the clock, on the order of tests or on another service. One that fails now and then is a bug with its own issue.
+- No test is removed, skipped or loosened to get a change through. When behaviour goes away, its test goes with it, and the pull request says so.
+
+**What stays safe**
+
+- No password, key, token, customer data, private project or real server address in code, tests, pictures, issues or logs. Examples use `example.com` and the addresses reserved for documentation.
+- Every action checks on the server who may do it. Hiding a button is not a check.
+- Input never becomes part of a command, a query, a path or a page without the safe way that the framework or the language offers.
+- A change gives no program more rights than it needs. A weakness is reported privately, never in an issue.
+- A step that can stop in the middle can run again without harm. What cannot be undone is asked first and says what will be lost.
+- A new dependency needs a reason in the pull request, a licence that fits MIT, and care from its owners. A few lines of our own are often better.
+
+**What people see**
+
+- Every screen has the same look and uses the shared components. It works on a phone and a desktop, with the keyboard, in light and dark, and with long names and long lists.
+- A message says what happened, then one thing to do.
+- Text is plain, exact and true today. A number names its measure and can be checked.
+
 ### In this repository
 
 - A table of rules or of test cases may be long.
