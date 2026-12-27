@@ -14,6 +14,7 @@ mod php;
 mod reply;
 mod reported;
 mod secured;
+mod transfer;
 mod tunnel;
 mod visitor;
 
@@ -26,7 +27,7 @@ use std::net::{self, IpAddr, Shutdown, SocketAddr};
 use std::ops::ControlFlow;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -43,9 +44,9 @@ use pitu_http::Stage;
 use pitu_http::answer::{ends_with_head, one_length};
 use pitu_http::patience::Longest;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, timeout};
 
 use crate::client::Proxy;
 use crate::config::{ApplicationClient, Limits, Site, VisitorEngine};
@@ -56,20 +57,21 @@ use crate::drops::{Drops, Pending};
 use crate::early::Early;
 use crate::failures::{Failures, Reason};
 use crate::forwarding::{Peer, is_websocket, strip_hop_by_hop};
-use crate::limits::{self, MAX_WAITING, Pace};
+use crate::limits::{self, Pace};
 use crate::live::{Live, Revision, View};
-use crate::load::{self, Asked, Connected, Load, Taken, Visitor};
+use crate::load::{Connected, Load, Taken, Visitor};
 use crate::pool::Pool;
 use crate::proxy::{self, Action, Https, upstream};
 use crate::room::{self, Room};
 use crate::streams::{self, Uploading};
 use crate::tls::Certificate;
-use crate::turns;
 use crate::uploads::{self, Store};
-use crate::watch::{Alarm, ClientSocket, Moment, Observe, Watch, Watched};
+use crate::watch::{Alarm, ClientSocket, Observe, Watch, Watched};
 use php::{Caller, Ends};
 use reply::{Answer, Farewell, Reading, Reply, fit, later, own, poll_data, refuse, status};
 use reported::{Current, Reported};
+pub(crate) use transfer::Transfer;
+use transfer::{Cut, Failure, Place, Wait, of_hyper, overdue};
 use tunnel::Tunnel;
 use visitor::Arriving;
 
@@ -1200,334 +1202,6 @@ async fn dial(site: &Site) -> io::Result<TcpStream> {
     Ok(stream)
 }
 
-/// Why a request got no response from the application.
-#[derive(Debug, Clone, Copy)]
-enum Failure {
-    /// The visitor did nothing wrong.
-    Application(Reason),
-    /// The queue for this many processes of PHP had no turn. It is not always the number of the
-    /// site, as with two names for one socket or after a reload.
-    AllBusy(u32),
-    /// The body from the client was cut off.
-    Client(Cut),
-    /// PHP cannot take the request as it is.
-    Refused(StatusCode),
-}
-
-impl Failure {
-    fn response(self) -> Response<Answer> {
-        match self {
-            Self::Application(reason) => status(reason.status().unwrap_or(StatusCode::BAD_GATEWAY)),
-            Self::AllBusy(_) => {
-                let mut response = status(StatusCode::SERVICE_UNAVAILABLE);
-                let seconds = HeaderValue::from(turns::LONGEST_WAIT.as_secs());
-                response.headers_mut().insert(header::RETRY_AFTER, seconds);
-                response
-            }
-            Self::Client(Cut::TooLarge) => refuse(StatusCode::PAYLOAD_TOO_LARGE),
-            Self::Client(Cut::TooSlow) => refuse(StatusCode::REQUEST_TIMEOUT),
-            Self::Client(Cut::Unreadable) => refuse(StatusCode::BAD_REQUEST),
-            Self::Refused(code) => refuse(code),
-        }
-    }
-}
-
-/// Why hyper got no answer from an application.
-fn of_hyper(error: &hyper::Error) -> Reason {
-    if error.is_parse() {
-        Reason::InvalidAnswer
-    } else if error.is_user() {
-        Reason::NotSent
-    } else {
-        Reason::Closed
-    }
-}
-
-/// How long a request waits for its application already. All its attempts share one time,
-/// also when a connection opened in between.
-#[derive(Debug, Default)]
-struct Wait {
-    since: Option<Instant>,
-    place: Option<load::Place>,
-}
-
-impl Wait {
-    /// Pause before the next attempt. Returns whether there may be one: not when the time is
-    /// over, or when too many requests of the site wait.
-    async fn pause(&mut self, site: &Site, waiting: &load::Waiting) -> bool {
-        let now = Instant::now();
-        let since = *self.since.get_or_insert(now);
-        if self.place.is_none() {
-            self.place = waiting.enter(&site.id(), MAX_WAITING);
-        }
-        let Some(place) = &self.place else {
-            return false;
-        };
-        let limit = seconds(site.limits.restart_wait_seconds);
-        let Some(pause) = limits::retry_pause(now - since, limit, place.number()) else {
-            return false;
-        };
-        sleep(pause).await;
-        self.left(site).is_some_and(|left| !left.is_zero())
-    }
-
-    /// This much of the time was for something else.
-    fn put_off(&mut self, time: Duration) {
-        if let Some(since) = &mut self.since {
-            *since += time;
-        }
-    }
-
-    /// What is left of the time, once it has begun.
-    fn left(&self, site: &Site) -> Option<Duration> {
-        let limit = seconds(site.limits.restart_wait_seconds);
-        self.since
-            .map(|since| limit.saturating_sub(since.elapsed()))
-    }
-}
-
-/// Why Pitu stopped to forward a request body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cut {
-    /// More bytes than the site allows.
-    TooLarge,
-    /// Slower than [`limits::LOWEST_RATE`].
-    TooSlow,
-    /// The client left or broke the framing.
-    Unreadable,
-}
-
-/// The way of one request to the application, as far as time matters.
-#[derive(Debug)]
-pub(crate) struct Transfer {
-    progress: Mutex<Progress>,
-    /// Tells who waits that the request is over, or that the application took some of it.
-    done: Notify,
-    cut: OnceLock<Cut>,
-    /// Its place among the open requests. The upload and the answer share this
-    /// transfer, so the place is free when both are over.
-    place: Option<Place>,
-}
-
-/// The place of a request in all counts.
-#[derive(Debug)]
-struct Place {
-    _all: Taken,
-    /// `None` until Pitu knows who the visitor is.
-    visitor: Option<Asked>,
-}
-
-impl Place {
-    fn new(all: Taken) -> Self {
-        Self {
-            _all: all,
-            visitor: None,
-        }
-    }
-
-    /// Count the request for its visitor too. `peer` opened the connection, and is somebody
-    /// else only behind a proxy. Returns whether there was room.
-    fn count(&mut self, load: &Load, peer: &Arc<Visitor>, address: IpAddr, limit: u32) -> bool {
-        let limit = amount(limit);
-        self.visitor = if peer.is_at(address) {
-            peer.ask(limit)
-        } else {
-            load.visitors.at(address).ask(limit)
-        };
-        self.visitor.is_some()
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Progress {
-    since: Instant,
-    stage: Stage,
-    /// Since when Pitu waits for the client.
-    waiting: Option<Moment>,
-    /// hyper goes on to collect parts while the application takes nothing.
-    collects: bool,
-}
-
-/// How long this side may take, and whose fault it is after that. An open body has
-/// a limit on the time without a byte, and the answer has one after the last byte.
-fn overdue(stage: Stage, limits: &Limits) -> (Duration, Failure) {
-    let (limit, failure) = match stage {
-        Stage::Sending => (
-            limits.stream_idle_seconds,
-            Failure::Application(Reason::NotRead),
-        ),
-        Stage::Receiving => (limits.stream_idle_seconds, Failure::Client(Cut::TooSlow)),
-        Stage::Sent => (
-            limits.response_seconds,
-            Failure::Application(Reason::NoAnswer),
-        ),
-    };
-    (seconds(limit), failure)
-}
-
-impl Transfer {
-    fn new(place: Option<Place>) -> Self {
-        let progress = Progress {
-            since: Instant::now(),
-            stage: Stage::Sending,
-            waiting: None,
-            collects: false,
-        };
-        Self {
-            progress: Mutex::new(progress),
-            done: Notify::new(),
-            cut: OnceLock::new(),
-            place,
-        }
-    }
-
-    /// Who sent the request.
-    fn visitor(&self) -> Option<Arc<Visitor>> {
-        let asked = self.place.as_ref()?.visitor.as_ref()?;
-        Some(Arc::clone(asked.visitor()))
-    }
-
-    /// The same way without the place, for work that goes on when the visitor has everything.
-    fn without_place(&self) -> Self {
-        Self {
-            progress: Mutex::new(*self.progress()),
-            ..Self::new(None)
-        }
-    }
-
-    fn progress(&self) -> MutexGuard<'_, Progress> {
-        self.progress.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// A part of the request is on its way. If the application takes nothing, that is no
-    /// progress, or else a client could put off the end with one byte after the other.
-    fn moved(&self) {
-        let mut progress = self.progress();
-        if !progress.collects {
-            progress.since = Instant::now();
-        }
-        progress.stage = Stage::Sending;
-        progress.waiting = None;
-    }
-
-    /// The application would take more, and the client has not sent it. Returns since
-    /// when.
-    fn starved(&self, now: impl FnOnce() -> Moment) -> Moment {
-        let mut progress = self.progress();
-        progress.stage = Stage::Receiving;
-        *progress.waiting.get_or_insert_with(now)
-    }
-
-    /// The application does not take what is there, so nobody waits for the client.
-    fn held(&self) {
-        let mut progress = self.progress();
-        // hyper can still hold the end of a request that is complete.
-        if progress.stage != Stage::Sent {
-            progress.stage = Stage::Sending;
-            progress.waiting = None;
-        }
-    }
-
-    /// The application did not take what was there, and now it took some of it.
-    fn took(&self) {
-        let mut progress = self.progress();
-        progress.since = Instant::now();
-        progress.collects = false;
-        drop(progress);
-        self.done.notify_one();
-    }
-
-    /// The request is complete, or was cut off.
-    fn finish(&self) {
-        let mut progress = self.progress();
-        // hyper can have the last bytes long before the application takes them.
-        if !progress.collects {
-            progress.since = Instant::now();
-        }
-        progress.stage = Stage::Sent;
-        progress.waiting = None;
-        drop(progress);
-        self.done.notify_one();
-    }
-
-    fn cut(&self) -> Option<Cut> {
-        self.cut.get().copied()
-    }
-
-    /// When the application has to take some more of a request that it answered at
-    /// `answered`, if it is its turn. A slow client has a limit of its own, see [`Pace`].
-    fn rest_ends(&self, answered: Instant, rest: Duration) -> Option<Instant> {
-        let Progress { since, stage, .. } = *self.progress();
-        (stage != Stage::Receiving).then(|| since.max(answered) + rest)
-    }
-
-    /// Wait until an application that has answered took nothing for `rest`.
-    async fn stalled(&self, rest: Duration) {
-        let answered = Instant::now();
-        loop {
-            let now = Instant::now();
-            let deadline = match self.rest_ends(answered, rest) {
-                Some(deadline) if now >= deadline => return,
-                Some(deadline) => deadline,
-                // Nobody says when the turn of the application comes.
-                None => now + CLIENT_CHECK,
-            };
-            sleep_until(deadline).await;
-        }
-    }
-
-    /// The connection to the application broke, for this `reason` unless Pitu cut off the
-    /// body of the visitor.
-    fn broken(&self, reason: Reason) -> Failure {
-        self.cut()
-            .map_or(Failure::Application(reason), Failure::Client)
-    }
-
-    /// Whether the client could have made the request go on until `now`: the application
-    /// would take more of it, and the client was allowed to send that.
-    pub(crate) fn waits_for_client(&self, now: Moment) -> bool {
-        let Progress {
-            waiting, collects, ..
-        } = *self.progress();
-        !collects && waiting.is_some_and(|since| !now.was_held_since(since))
-    }
-
-    /// Whose fault a `failure` is when no byte moved for too long. It is not the fault of
-    /// a client that was not allowed to send.
-    fn blame(&self, failure: Failure, watch: &Watch) -> Failure {
-        let waiting = self.progress().waiting;
-        if waiting.is_some_and(|since| watch.upload_time().was_held_since(since)) {
-            return Failure::Application(Reason::NotRead);
-        }
-        failure
-    }
-
-    /// Wait until one side takes too long.
-    async fn overdue(&self, limits: &Limits, watch: &Watch) -> Failure {
-        loop {
-            let Progress {
-                since,
-                mut stage,
-                collects,
-                ..
-            } = *self.progress();
-            // The time to answer begins when the application took the end.
-            if stage == Stage::Sent && collects {
-                stage = Stage::Sending;
-            }
-            let (limit, failure) = overdue(stage, limits);
-            let deadline = since + limit;
-            if Instant::now() >= deadline {
-                return self.blame(failure, watch);
-            }
-            tokio::select! {
-                () = sleep_until(deadline) => {}
-                () = self.done.notified() => {}
-            }
-        }
-    }
-}
-
 /// A request body that is measured on its way to the application.
 struct Upload<B> {
     body: B,
@@ -2311,7 +1985,7 @@ mod tests {
     async fn all_attempts_of_one_request_share_the_time_to_wait() {
         let text = "[[sites]]\nhost = 'shop'\nport = 1\nlimits = { restart_wait_seconds = 10 }";
         let config = Config::parse(text).unwrap();
-        let waiting = load::Waiting::default();
+        let waiting = crate::load::Waiting::default();
         let mut wait = Wait::default();
         let start = Instant::now();
         let mut attempts = 0;
