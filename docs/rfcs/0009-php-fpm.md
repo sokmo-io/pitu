@@ -15,7 +15,7 @@ public = "/srv/shop/current/public"
 php = { socket = "/run/shop.sock" }
 ```
 
-`php` takes the place of `port`, and needs `public`. `socket` is the whole path of a Unix socket. There is no TCP, because FastCGI has no login. It is a table, so that a later step can add the number of processes.
+`php` takes the place of `port`, and needs `public`. `socket` is the whole path of a Unix socket. There is no TCP, because FastCGI has no login. It is a table, because the [number of processes](#the-queue) belongs to it.
 
 **Only `index.php` of the public folder runs, and that name is no setting.** `/other.php` and `/index.php/x` go to `index.php` too, with the address in `REQUEST_URI`. Pitu never sends `PATH_INFO`, so PHP has nothing to guess from. An application with many PHP files, such as WordPress, needs a second kind of site, which is a later step.
 
@@ -75,6 +75,8 @@ The first attempt goes to the release where the request began, also when a reloa
 
 ## Uploads
 
+**Pitu looks for the program first.** A site without one gets its 502 before anybody sends a file for nothing.
+
 **PHP hears of a request when all of its body is there** and the visitor has ended the request. Over HTTP/2 these are two steps, and one byte more would make the request [malformed](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1.1). Up to 64 KiB wait in memory, and a larger body goes into a file on the disk. So a slow upload holds no process, a broken one never starts the script, and Pitu knows the length of each body before PHP asks for it. A body without a `Content-Length` needs no 411.
 
 | Question | Answer |
@@ -97,9 +99,74 @@ The first attempt goes to the release where the request began, also when a reloa
 
 **A reload** changes nothing for a body that is on its way: it keeps the `body_mib` and the release with which it began. Then the rules of [Sent once](#sent-once) hold. **A stop** gives it the 30 seconds that every open request has. After that the visitor's connection closes, and PHP hears nothing of it.
 
-**One case is left in which PHP sees a part:** the disk cannot read back what it took, or not in time, while PHP already reads. Pitu then closes the connection without the empty record that ends a body. The visitor gets a 503, or an answer that breaks off if PHP had begun one. PHP does not tell the two apart, so a script that must be sure compares the length with `CONTENT_LENGTH`.
+**Two cases are left in which PHP sees a part.** The disk cannot read back what it took, or not in time, while PHP already reads. Or PHP takes the body so slowly that the visitor hears a 504 or leaves before the end. From then on Pitu sends nothing more, and it ends the request without the empty record that ends a body. That is also so if PHP answered before it had the whole form and the visitor leaves while Pitu still has a part of the answer. If all of the answer is with the connection of the visitor, Pitu cannot see that, and sends the rest. The visitor gets a 503 or a 504, or an answer that breaks off if PHP had begun one. PHP does not tell the two apart, so a script that must be sure compares the length with `CONTENT_LENGTH`.
+
+## The queue
+
+```toml
+php = { socket = "/run/shop.sock", processes = 8 }
+```
+
+**`processes` is `pm.max_children` of the pool,** from 1 to 1,000. With it, Pitu sends PHP-FPM only as many requests as there are processes, and the others wait in Pitu, in order. Without it, Pitu has no queue: every request goes to PHP-FPM as soon as its body is there, and waits in the queue of the system. All that this page says before this section holds for both, also the [early 502](#uploads). Pitu cannot read the number from PHP-FPM, so there is no default. `pitu --check` refuses a number outside the range, and two sites with the same path and different numbers.
+
+**Two paths can lead to one socket,** through a link. Pitu sees that only when it looks at the disk. If the numbers differ then, or one site has none, `--check`, the start and each reload say so. The smallest number counts for all of these sites, because the processes are the same ones.
+
+There is no other setting. The numbers below follow from `processes`, or are the same for everybody.
+
+| Question | Answer |
+| --- | --- |
+| What does the number count for? | For the socket, and not for the site, because the processes belong to the pool. Two sites with one socket share it. |
+| When does a request join? | When all of its body is there. A slow upload has no place in the queue. |
+| Who is next? | **Visitors take turns.** Each has a line of its own, and Pitu takes the first request of one line after the other. A visitor with one request passes one with a hundred. A visitor is the same as for `max_requests_per_ip`: the true address behind a proxy that the site trusts, and with IPv6 the whole /64 network. |
+| How many wait? | 64 for each process. The time in a full queue is then 64 times the time of a page, however large the pool is. |
+| And when it is full? | The visitor with the longest line loses the newest request of it, if the new one belongs to somebody with a shorter line. PHP never saw that request. So one address cannot fill the queue for the others. |
+| Where is the body of a request that waits? | In memory or on the disk, and it counts for the [limits](#uploads) there until PHP has it. The queue adds no room of its own. |
+| How long? | 10 seconds. After that most visitors are gone. |
+| What does a visitor see who waited for nothing? | A 503 with `Retry-After: 10`. The log says `all 8 PHP processes are busy`, once in a burst and then a count for each minute. |
+| A visitor who leaves the queue? | The request is dropped, and PHP never hears of it. |
+| A reload? | Everybody keeps their place if the socket stays, and a new number counts as soon as the new configuration does. If the site has another socket now, a request that waits stays with the release where it began. It moves to the queue of the new socket when the old one belongs to another site or is gone, and its 10 seconds go on. If nobody else has the old socket and its last processes are still busy, Pitu learns that it is gone only at the next turn, so somebody can wait there until the 10 seconds are over. |
+| A reload that sets `processes` for the first time? | Uploads that began before it go to PHP without a turn, and so do not count. That is over when the last of them is. |
+| A release that cannot be used? | The site keeps the last program, its socket and the number for that socket. |
+| A socket that comes back, as after a step back to the last release? | It has the same queue for as long as one request still uses it. |
+| Too much for a long time? | The oldest request still goes first in each line. With the newest first, more of the answered ones would be fast, and those who waited longest would get the 503. |
+| A stop? | The queue goes on within the 30 seconds that every open request has. Nobody waits for a script whose visitor left. Its place is free when its core is done, so another core can send a request a little early. That one waits in the queue of the system. |
+| PHP-FPM is away, as in a restart? | That is no full pool. Such a request gives its place back while it waits for `restart_wait_seconds`, as without a queue, and joins again when it can connect. |
+
+### What Pitu can see
+
+**A place is taken from the connection until PHP-FPM closes it.** That covers a script that works on after an announced `Content-Length`, and one that nobody wants any more. When a visitor leaves, or the time for the answer is over, PHP does not notice before it writes. So Pitu keeps such a connection until the first byte or the end, for at most `response_seconds` more, and then closes it. It only listens there: no more of the request leaves, or PHP could still do what the visitor heard had failed. Without that, somebody who presses reload again and again would fill the pool, and Pitu would call it empty.
+
+**These connections have open files of their own.** Pitu sets aside one for each process of each socket, and one for the request in front, beside the three for each connection of a visitor. It keeps no more than that. Two different paths to one socket are counted as two sockets here, because the limit is checked before the paths are followed. After a reload there can be more, from an old socket or a larger number. Then Pitu closes the ones that are too many, and their places are free although PHP may still be at work. Only a script that works on after its whole answer is never cut off for that.
+
+**If the disk fails while PHP reads a form,** Pitu closes the connection at once and gives the place to the next request. PHP can still be busy with the part that it has, so that request may wait in the queue of the system.
+
+**A visitor whose dropped requests hold half of the processes gets no further one,** and with one to three processes that begins at the first. PHP works on for these requests, so somebody could open and drop slow pages one after the other and keep everybody else away, without one request in the queue. The next request of that visitor waits until PHP ends enough of them, also while a process is free. The others pass. This is no limit for requests that are at PHP already: whoever has all processes and drops all of these requests at once holds them until PHP ends them, as with pages that they wait for.
+
+**It cannot see work after `fastcgi_finish_request()`.** Laravel calls that for every answer, and `defer()` and the end of each middleware run after it. PHP-FPM reports the end of the request then and closes the connection, and nothing tells Pitu that the process is still busy. So Pitu can send a few requests too many, never more than `processes`. They wait in the queue of the system as they would without `processes`. Nobody gets an error from that. Only their order is fixed, and `/up` can stand behind them.
+
+### `/up` first
+
+Laravel answers `/up` for whoever checks the site. **One such request at a time goes to PHP-FPM although all processes are taken.** Pitu has nobody else waiting there, so it gets the next process that is free. No process is held back for it: with four processes that would cost a quarter of the site, and with one process the whole.
+
+This place is no way to get in front:
+
+- Only `GET` and `HEAD` for exactly `/up`, without a query and without a body.
+- One at a time for each pool. A second one stands in the queue like any other request.
+- So a flood of them takes at most one process more than its turn, and the others are in line behind it.
+
+### A wrong number
+
+Pitu cannot check `processes`, and somebody will change the pool and forget the file. That must break nothing:
+
+- **Too large:** the requests above `pm.max_children` wait in the queue of the system, as without `processes`. Only their order is lost.
+- **Too small:** some processes have nothing to do. Requests wait longer than they must, and the 503 of a full queue comes earlier.
+
+### What stays unfair
+
+- One visitor who waits for slow pages can hold all processes until they end. The turns begin when the next one is free.
+- Visitors behind a proxy that the site does not name are one visitor for Pitu. They share one line, and what they dropped counts together.
 
 ## Next
 
-- **`processes`**, the size of the pool: a short queue in order, `/up` first, and a 503 with `Retry-After` that names the reason in the log.
+- **How long requests waited** for a process, in the numbers of a site.
 - **A second kind of site** for applications with many PHP files.

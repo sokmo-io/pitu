@@ -65,6 +65,7 @@ use crate::proxy::{self, Action, Https, upstream};
 use crate::room::{self, Room};
 use crate::streams::{self, Uploading};
 use crate::tls::Certificate;
+use crate::turns;
 use crate::uploads::{self, Store};
 use crate::watch::{Alarm, ClientSocket, Moment, Observe, Watch, Watched};
 use exchange::{EarlyAnswer, Own};
@@ -797,8 +798,12 @@ impl Gateway {
 
     /// Say why a request failed, in the log and to the visitor.
     fn failed(&self, site: &Site, failure: Failure) -> Response<Answer> {
-        if let Failure::Application(reason) = failure {
-            self.log.failed(&Owner::new(site), reason);
+        match failure {
+            Failure::Application(reason) => self.log.failed(&Owner::new(site), reason),
+            Failure::AllBusy(processes) => {
+                self.log.note(Some(&site.id()), Reason::AllBusy, processes);
+            }
+            Failure::Client(_) | Failure::Refused(_) => {}
         }
         failure.response()
     }
@@ -1202,6 +1207,9 @@ async fn dial(site: &Site) -> io::Result<TcpStream> {
 enum Failure {
     /// The visitor did nothing wrong.
     Application(Reason),
+    /// The queue for this many processes of PHP had no turn. It is not always the number of the
+    /// site, as with two names for one socket or after a reload.
+    AllBusy(u32),
     /// The body from the client was cut off.
     Client(Cut),
     /// PHP cannot take the request as it is.
@@ -1212,6 +1220,12 @@ impl Failure {
     fn response(self) -> Response<Answer> {
         match self {
             Self::Application(reason) => status(reason.status().unwrap_or(StatusCode::BAD_GATEWAY)),
+            Self::AllBusy(_) => {
+                let mut response = status(StatusCode::SERVICE_UNAVAILABLE);
+                let seconds = HeaderValue::from(turns::LONGEST_WAIT.as_secs());
+                response.headers_mut().insert(header::RETRY_AFTER, seconds);
+                response
+            }
             Self::Client(Cut::TooLarge) => refuse(StatusCode::PAYLOAD_TOO_LARGE),
             Self::Client(Cut::TooSlow) => refuse(StatusCode::REQUEST_TIMEOUT),
             Self::Client(Cut::Unreadable) => refuse(StatusCode::BAD_REQUEST),
@@ -1257,6 +1271,13 @@ impl Wait {
         };
         sleep(pause).await;
         self.left(site).is_some_and(|left| !left.is_zero())
+    }
+
+    /// This much of the time was for something else.
+    fn put_off(&mut self, time: Duration) {
+        if let Some(since) = &mut self.since {
+            *since += time;
+        }
     }
 
     /// What is left of the time, once it has begun.

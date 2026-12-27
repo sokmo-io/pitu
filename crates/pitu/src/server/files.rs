@@ -220,7 +220,7 @@ impl Gateway {
     /// The files that are open for visitors and the connections to applications share the
     /// room that the configuration leaves.
     pub(super) fn is_full(&self) -> bool {
-        let open = self.load.upstreams.count() + self.load.files.count();
+        let open = self.load.applications() + self.load.files.count();
         open > amount(self.view.current().server().connections())
     }
 }

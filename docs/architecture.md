@@ -660,6 +660,9 @@ weight as busy ones.
   Pitu and the site may have that right. Pitu uses a socket only if nobody but root and
   Pitu can change the way to it. It always runs `index.php` of the public
   folder, and no header can change a setting of PHP ([RFC 0009](rfcs/0009-php-fpm.md)).
+- **The queue of PHP.** [`turns`](../crates/pitu/src/turns.rs) decides who is next when all
+  processes are busy, without a socket. One visitor cannot fill the queue, and gets no further
+  process while requests that they [dropped](rfcs/0009-php-fpm.md#the-queue) hold half of them.
 - **Uploads on the disk.** Large bodies for PHP are in files without a name, in a
   folder that only Pitu can open. No name has anything of a visitor in it. All of
   them together leave about 1 GiB of the disk [free](rfcs/0009-php-fpm.md#uploads).

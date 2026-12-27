@@ -1432,6 +1432,27 @@ fn what_php_writes_as_an_error_goes_to_the_log_and_not_to_the_visitor() {
     assert!(log.concat().len() < 9_000, "{}", log.concat().len());
 }
 
+/// It is often the only line that says why.
+#[test]
+fn what_php_wrote_before_it_was_too_late_goes_to_the_log() {
+    for processes in ["", ", processes = 1"] {
+        let place = Place::new();
+        let fpm = Fpm::start(1, |asked| {
+            asked.body();
+            asked.complain("PHP message: the database is away\n");
+            asked.wait_for_close();
+        });
+        let config = place.config(&fpm.socket).replacen("' }", &format!("'{processes} }}"), 1);
+        let config = config.replace("limits = {", "limits = { response_seconds = 1");
+        let proxy = Proxy::serve(&config, PATIENCE);
+        assert_eq!(proxy.connect().ask(get("/")).0, 504);
+        eventually("the log has it", || {
+            let line = "Site example.com: PHP wrote: the database is away";
+            proxy.log().iter().any(|found| found == line)
+        });
+    }
+}
+
 /// Whoever waited for the end of the script would wait for its work after the answer too.
 #[test]
 fn an_answer_is_complete_with_the_length_that_it_announced() {

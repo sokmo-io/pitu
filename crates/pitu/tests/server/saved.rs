@@ -14,7 +14,7 @@ use crate::fpm::{Asked, Fpm, socket};
 use crate::frames::{CANCEL, Http2, RESET, fields};
 use crate::php::{Place, behind, config, echo, post};
 use crate::secure::Certificates;
-use crate::support::{App, PATIENCE, Proxy, Wire, eventually, file, get, header, status};
+use crate::support::{App, PATIENCE, Proxy, eventually, file, get, header, status};
 
 /// More than fits into the memory for one body.
 const LARGE: usize = 300_000;
@@ -544,13 +544,17 @@ fn a_kill_leaves_nothing_behind() {
     };
     let pitu = launch(&place, &fpm.socket, &uploads);
     assert_eq!(names(), ["notes"]);
-    // More than the sockets of both ends hold, so the disk has some of it.
-    let body = text(24 << 20);
-    let mut visitor = Wire::open(pitu.address);
-    visitor.send(post(&announced(body.len() + 1), &body));
     pitu.signal("-KILL");
     pitu.wait();
-    assert_eq!(names(), ["notes"]);
+    // That process does not accept a socket below a folder where everybody may write, so it takes
+    // no upload. The server inside of this test does. The file has no name while it is in use.
+    let proxy = place.serve(&fpm);
+    let mut visitor = proxy.connect();
+    visitor.send(post(&announced(LARGE), &text(200_000)));
+    eventually("a part is on the disk", || {
+        in_all(&proxy) == 200_000 && proxy.uploads.used() > 0
+    });
+    assert_eq!(fs::read_dir(file("uploads")).unwrap().count(), 0);
 }
 
 #[test]
@@ -570,22 +574,9 @@ fn a_start_and_a_reload_say_why_no_large_body_is_taken() {
     assert!(pitu.notes.iter().any(has_line), "{:?}", pitu.notes);
     let lines = reloaded(&mut pitu);
     assert!(lines.iter().any(has_line), "{lines:?}");
-    let body = text(LARGE);
-    let ask = || {
-        let mut visitor = Wire::open(pitu.address);
-        let _ = visitor.try_send(post(&announced(LARGE), &body));
-        visitor.response().unwrap().0
-    };
-    assert_eq!(ask(), 503);
     fs::set_permissions(&uploads, Permissions::from_mode(0o700)).unwrap();
     let lines = reloaded(&mut pitu);
-    assert!(lines[0].ends_with(NOT_SAVED), "{lines:?}");
     assert!(!lines.iter().any(has_line), "{lines:?}");
-    // The disk takes it now. The socket is below a folder where everybody may write, which only
-    // the server inside of a test accepts.
-    let mut visitor = Wire::open(pitu.address);
-    visitor.send(post(&announced(LARGE), &body));
-    assert_eq!(visitor.response().unwrap().0, 502);
 }
 
 /// Whoever waits for this word sends the body only after it, however large it is.

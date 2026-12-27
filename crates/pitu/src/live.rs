@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use tokio::sync::Notify;
+use tokio::sync::futures::Notified;
 
 use crate::acme::Challenges;
 use crate::certificates::{Folder, Problem};
@@ -133,6 +134,8 @@ pub struct Live {
     views: Mutex<Vec<Weak<Seen>>>,
     /// Tells the part that gets certificates about a new configuration.
     reloaded: Notify,
+    /// Tells every request in a queue about a new revision.
+    published: Notify,
     challenges: Challenges,
     open_files: u64,
     cores: usize,
@@ -190,6 +193,7 @@ impl Live {
             publishing: Mutex::new(()),
             views: Mutex::default(),
             reloaded: Notify::new(),
+            published: Notify::new(),
             challenges: Challenges::default(),
             open_files: u64::MAX,
             cores: 1,
@@ -325,6 +329,7 @@ impl Live {
         folders: Arc<Folders>,
     ) {
         self.times.set(router.server());
+        let used = Arc::clone(&folders);
         let revision = Arc::new(Revision {
             told: Told::of(router.config(), &self.current().told),
             router,
@@ -333,6 +338,9 @@ impl Live {
         });
         *self.current.write().unwrap_or_else(PoisonError::into_inner) = revision;
         self.version.fetch_add(1, Ordering::Release);
+        used.use_numbers();
+        drop(used);
+        self.published.notify_waiters();
         // A core without a request would keep the old folders open.
         lock(&self.views).retain(|seen| {
             let seen = seen.upgrade();
@@ -346,6 +354,11 @@ impl Live {
         self.folder
             .as_ref()
             .is_none_or(|folder| folder.provides(id))
+    }
+
+    /// Wait for the next revision after this call.
+    pub(crate) fn published(&self) -> Notified<'_> {
+        self.published.notified()
     }
 
     /// Wait for the next configuration.
@@ -476,6 +489,50 @@ mod tests {
         reload.join().unwrap();
         assert_eq!(port(), 2);
         fs::remove_file(path).unwrap();
+    }
+
+    /// Something can hold up a reload after it looked at the folders.
+    #[tokio::test]
+    async fn a_new_number_of_processes_counts_when_the_reload_does() {
+        let name = format!("pitu-live-number-{}", std::process::id());
+        let place = std::env::temp_dir().canonicalize().unwrap().join(name);
+        fs::create_dir_all(&place).unwrap();
+        fs::write(place.join("index.php"), "").unwrap();
+        let text = |processes| {
+            let socket = place.join("s");
+            format!(
+                "[[sites]]\nhost = 'example.com'\npublic = {place:?}\n\
+                 php = {{ socket = {socket:?}, processes = {processes} }}\n"
+            )
+        };
+        let live = Live::new(Config::parse(&text(1)).unwrap()).unwrap();
+        let live = live.trusting(place.clone());
+        let current = live.current();
+        let of_site = current.folders().of(&current.config().sites[0]).unwrap();
+        let turns = Arc::clone(of_site.turns().unwrap());
+        let (who, wait) = ([192, 0, 2, 1].into(), Duration::from_secs(20));
+        let first = turns.wait(who, false, wait).await;
+        let other = Arc::clone(&turns);
+        let second = tokio::spawn(async move { other.wait(who, false, wait).await });
+        while turns.count() != (1, 1) {
+            tokio::task::yield_now().await;
+        }
+        let path = file("number", &text(2));
+        let open = |config: &Config, last: &Folders| {
+            let next = Folders::open(config, last);
+            assert_eq!(
+                turns.count(),
+                (1, 1),
+                "the last configuration is still in use"
+            );
+            next
+        };
+        live.reload_with(&path, open).unwrap();
+        assert_eq!(turns.count(), (2, 0));
+        assert!(second.await.unwrap().is_some());
+        drop(first);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir_all(place).unwrap();
     }
 
     #[test]

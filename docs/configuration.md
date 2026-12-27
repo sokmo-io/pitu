@@ -30,7 +30,7 @@ port = 8002
 | `aliases` | No | `[]` | More names that show the same site, without a redirect |
 | `redirect_from` | No | `[]` | Names that redirect to `host` with 308 and keep the path and query, such as the `www` name or an old domain |
 | `port` | Yes, or `php` | | The port of the application on `127.0.0.1`, from 1 to 65535 |
-| `php` | Yes, or `port` | | The socket of PHP-FPM, which answers in place of an application. See [PHP](#php) |
+| `php` | Yes, or `port` | | The socket of PHP-FPM, which answers in place of an application, and the number of its `processes`. See [PHP](#php) |
 | `public` | With `php` | | The folder with the files that Pitu sends itself. See [files](#files) |
 | `storage` | No | | The folder for `/storage/…`, where the uploads are. It needs `public` |
 | `limits` | No | | See [limits of a site](#limits-of-a-site) |
@@ -72,7 +72,7 @@ With `public`, Pitu sends the files in this folder itself. [The guide](guides/fi
 [[sites]]
 host = "shop.example.com"
 public = "/srv/shop/current/public"
-php = { socket = "/run/shop.sock" }
+php = { socket = "/run/shop.sock", processes = 8 }
 ```
 
 With `php`, PHP-FPM answers every request that is no [file](#files). [The guide](guides/php.md) shows how to turn it on.
@@ -82,12 +82,13 @@ With `php`, PHP-FPM answers every request that is no [file](#files). [The guide]
 - Pitu looks at the way and follows its links at the start and at a reload, also when the socket is a link itself. The socket may be missing then, and the folders may not. Anything else in its place is refused. The real path can also have at most 107 bytes.
 - If a reload cannot use the socket, the site keeps the last folder and socket. If others can write on the way to that one now, the site answers with 502.
 - Only `index.php` of the public folder runs, whatever the address is. It has to be a file and not a link. Pitu finds its real path at the start and at a reload. If a reload cannot use the folder, the site keeps the last one together with its socket, or answers with 502 if `index.php` is gone there too.
+- `processes` is `pm.max_children` of the pool, from 1 to 1000. With it, only so many requests are at PHP-FPM, and the others wait in Pitu in order. Up to 64 wait for each process, for at most 10 seconds, and visitors take turns. One request at a time for `/up` goes in front. Without `processes`, all requests go to PHP-FPM at once. Sites with the same socket need the same number, because they share the processes. If two different paths lead to one socket and the numbers differ, Pitu says so and uses the smallest. [The guide](guides/php.md#when-every-process-is-busy) says more.
 - Pitu connects for each request. While there is no socket, nobody listens or the queue of PHP-FPM is full, a request waits for up to `restart_wait_seconds`, for all its attempts together. After the first byte of a request has left, Pitu never sends it again.
 - If a reload gives the socket to another site, a request that has not left yet goes to the new socket of its own site, or gets a 502 if there is none.
 - PHP hears of a request when all of its body is there, with or without a `Content-Length`. Up to 64 KiB wait in memory, and a larger body in a file in `/var/lib/pitu/uploads`. All these files take at most half of the free space, those of one visitor a quarter, and about 1 GiB stays free. [The guide](guides/php.md#uploads) says more.
 - Pitu reads up to 512 KiB of an answer ahead of a slow visitor. All bodies and answers read ahead have about 32 MiB together. The first part of a body is taken above that too, so that a form that arrives in one piece is never refused. That is at most 64 KiB for each open request, or `header_kib` if that is more, and `max_connections` limits those.
 - An answer is complete with the `Content-Length` that the script announced, or without one when PHP-FPM reports its end. If the connection closes before that, the visitor's connection or stream is cut too. A visitor with HTTP/1.0 cannot tell that from a good end if there is no length.
-- A script that works on after its answer has up to `stream_idle_seconds` for that, and 30 seconds when Pitu stops. It no longer counts for the limits of the visitor. After `fastcgi_finish_request()` it has no limit from Pitu. If the visitor leaves before the end of the answer, Pitu closes the connection, and PHP stops the script when it writes next.
+- A script that works on after its answer has up to `stream_idle_seconds` for that, and 30 seconds when Pitu stops. It no longer counts for the limits of the visitor. After `fastcgi_finish_request()` it has no limit from Pitu. If the visitor leaves before the end of the answer, Pitu closes the connection, and PHP stops the script when it writes next. With `processes`, Pitu closes it only when PHP writes, or after `response_seconds`, because the process is busy until then. It sends nothing more of the request in that time. After a reload with fewer processes, Pitu closes the connections that are too many.
 - `application_client` changes nothing here, and a WebSocket needs a server of its own.
 
 ### What PHP gets
@@ -217,7 +218,7 @@ pitu.toml:3:8: Site 1: "example.com" cannot use port 80, because Pitu itself lis
 
 **One visitor.** With IPv6, a visitor is a whole `/64`, because one customer usually has at least that many addresses. A WebSocket and an event stream are open requests until they end. People in one office, or at a provider that shares its IPv4 addresses, count as one visitor. A higher number suits a server that they use a lot. A trusted proxy that does not say who the visitor is counts as one visitor too.
 
-**Open files.** Every request can need two sockets, and a large upload to a PHP site a file too. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections`, or three times if a site has `php`, and 64 more, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If a site has `public`, it also needs two for each folder in `public` and `storage` of all sites, because a reload opens the new ones before it closes the old ones, and one for each CPU core, at least 8. With one site that has both folders, that is 12 more. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
+**Open files.** Every request can need two sockets, and a large upload to a PHP site a file too. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections`, or three times if a site has `php`, and 64 more, one for each of the `processes` of each PHP socket and one more for that socket, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If a site has `public`, it also needs two for each folder in `public` and `storage` of all sites, because a reload opens the new ones before it closes the old ones, and one for each CPU core, at least 8. With one site that has both folders, that is 12 more. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
 
 ```text
 pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the system allows 4096. Raise that limit (LimitNOFILE in systemd, ulimit -n in a shell) or set at most 2016 connections.
@@ -467,7 +468,7 @@ With `--listen` or `--listen-https`, Pitu uses no address from the file. The sam
 | 431 | The headers are larger than `header_kib`, or there are more than 100, or one is too large for [PHP](#php) |
 | 501 | Pitu does not support the method `CONNECT` or this transfer coding |
 | 502 | The application did not accept the connection, or broke it before it answered. [The log](#when-a-request-fails) has the reason |
-| 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address, or there is no room for the body of a request for [PHP](#php) |
+| 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address, or there is no room for the body of a request for [PHP](#php), or all its processes are busy. Only the last one has `Retry-After: 10` |
 | 504 | The application did not answer within `response_seconds`, or did not get the whole body in time. [The log](#when-a-request-fails) says which |
 
 Over HTTP/1.1, the connection closes after 400, 408, 413, 421, 429, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
@@ -515,6 +516,8 @@ With PHP-FPM, the same lines say `PHP-FPM` in place of `the application on port 
 | PHP-FPM does not listen on its socket | Is PHP-FPM running? If it is, compare `socket` with `listen` in the file of its pool. |
 | Pitu has no right to open the socket of PHP-FPM | Look at `listen.owner`, `listen.group` and `listen.mode` in the file of the pool. |
 | every process of PHP-FPM is busy, and its queue is full | Look for slow pages first. If they are as fast as usual, raise `pm.max_children` if the server has the memory for it. |
+| all 8 PHP processes are busy | The same. Requests waited for 10 seconds, or the queue of Pitu was full. If you change `pm.max_children`, change `processes` too. There is one line and then a count for each minute. |
+| processes is not the same as for site …, and … is the same socket | Two paths lead to one socket. Give both sites the same number, the `pm.max_children` of its pool. Until then the smallest one counts for both. |
 | the socket or the public folder with its index.php cannot be used, see the last reload | The line of the last reload or start says why. |
 | slow visitors of PHP sites hold as much memory as they may, and there is no room for another body | Very many visitors read or send slowly at the same time. It ends by itself. If it does not, look for one address with many connections. |
 | the disk has no room for a large body … | Make room on the disk with the folder for uploads, or name a folder on another one with `--uploads`. If the disk has much room, very many uploads arrive at the same time, and it ends by itself. |

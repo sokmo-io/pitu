@@ -556,12 +556,20 @@ impl Proxy {
         let start = Instant::now();
         loop {
             let on_cores: usize = load.cores.iter().map(|core| core.count()).sum();
+            let revision = self.live.current();
+            let sites = revision.config().sites.iter();
+            let turns = sites.filter_map(|site| revision.folders().of(site)?.turns());
+            let at_php = turns
+                .map(|turns| turns.count())
+                .map(|(run, wait)| run + wait)
+                .sum();
             // What is counted, how many there are, and how many may stay.
             let counters = [
                 ("connections", load.connections.count(), 0),
                 ("requests", load.requests.count(), 0),
                 ("connections on cores", on_cores, 0),
                 ("waiting", load.waiting.count(), 0),
+                ("at PHP or in its queue", at_php, 0),
                 ("files", load.files.count(), 0),
                 ("visitors", load.visitors.count(), 0),
                 ("bytes on the disk", self.uploads.used(), 0),

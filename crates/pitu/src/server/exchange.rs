@@ -234,7 +234,7 @@ impl Gateway {
         let most = amount(self.view.current().server().connections());
         // Other cores have so many that all together are too many. They close some
         // at their next check.
-        if self.load.upstreams.count() > most {
+        if self.load.applications() > most {
             return;
         }
         let share = (most / self.load.cores.len()).max(FEW);
@@ -287,7 +287,7 @@ impl Gateway {
                     wanted.contains(owner)
                 });
                 let most = amount(server.connections());
-                while self.load.upstreams.count() > most && unused.evict() {}
+                while self.load.applications() > most && unused.evict() {}
                 unused.len()
             });
             if left.unwrap_or(0) == 0 {
