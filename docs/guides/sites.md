@@ -11,7 +11,7 @@ flowchart LR
 
 ## Add a site
 
-Each site is one `[[sites]]` table in `pitu.toml`. It needs a name and the port of the application:
+Each site is one `[[sites]]` table in `pitu.toml`. It needs a name and the port of the application. A [PHP site](php.md) has the socket of PHP-FPM in place of the port:
 
 ```toml
 [[sites]]
@@ -23,7 +23,7 @@ host = "shop.example.com"
 port = 8002
 ```
 
-The application must listen on `127.0.0.1` of the same machine. Pitu has no setting for another address. A site of PHP-FPM has a socket [in place of the port](php.md).
+The application must listen on `127.0.0.1` of the same machine. Pitu has no setting for another address.
 
 [Reload Pitu](reload.md) after each change. Requests that are open go on.
 

@@ -65,7 +65,7 @@ Pitu chooses the site by the host name, so send one with each request:
 | `curl -i -H 'Host: www.example.com' http://127.0.0.1:8080/` | 308 to `http://example.com/` |
 | `curl -i -H 'Host: other.test' http://127.0.0.1:8080/` | 421, because no site has this name |
 
-Stop the application and run the first command again. Pitu waits up to 10 seconds for it to come back, so a restart loses no request. If it does not come back, the answer is 502.
+Stop the application and run the first command again. Pitu waits up to 10 seconds for it to come back, so visitors do not notice a short restart. If it does not come back, the answer is 502.
 
 Start the application again before you go on. The next steps need it. For Python, that is the last command of [step 2](#2-start-an-application).
 

@@ -4,7 +4,7 @@ Pitu reads one [TOML](https://toml.io) file that describes every site on the ser
 
 On a Sokmo server the agent will write this file. You can write it by hand to try Pitu.
 
-Only the `host` and `port` of a site are required. Every other setting has a safe default. The [example file](../examples/pitu.toml) shows all of them.
+A site needs a `host`, and either the `port` of its application or [`php`](#php) and `public`. Every other setting has a safe default. The [example file](../examples/pitu.toml) shows all of them.
 
 ## Sites
 
@@ -57,7 +57,7 @@ storage = "/srv/shop/shared/storage/app/public"
 With `public`, Pitu sends the files in this folder itself. [The guide](guides/files.md) shows how to turn it on and what a deploy has to do.
 
 - Both are whole paths without `..`. `/storage/…` comes from `storage`, and never from `public/storage`. Without `storage`, the application gets these requests.
-- Only `GET` and `HEAD` without a body can get a file, and never a WebSocket. A file wins against the application. If there is none, the application gets the request as it came, with every header.
+- Only `GET` and `HEAD` without a body can get a file, and never a WebSocket. A file wins against the application. If there is none, the application gets the request like any other.
 - The name needs an ending, such as `.css`. Below `/storage/` and `/.well-known/` it does not. So a file such as `public/LICENSE` is left to the application.
 - Pitu never sends a PHP file, a name that begins with a dot, or anything behind a link inside the folder. It lists no folder and looks for no `index.html`. An address that can be read in two ways, such as one with `%2f`, is no file.
 - `ETag`, `Last-Modified`, the four conditions and one range for each request work as in RFC 9110. A file below `/build/assets/` with a hash in its name gets `Cache-Control: public, max-age=31536000, immutable`. Every file has `X-Content-Type-Options: nosniff`.
@@ -82,7 +82,7 @@ With `php`, PHP-FPM answers every request that is no [file](#files). [The guide]
 - Pitu looks at the way and follows its links at the start and at a reload, also when the socket is a link itself. The socket may be missing then, and the folders may not. Anything else in its place is refused. The real path can also have at most 107 bytes.
 - If a reload cannot use the socket, the site keeps the last folder and socket. If others can write on the way to that one now, the site answers with 502.
 - Only `index.php` of the public folder runs, whatever the address is. It has to be a file and not a link. Pitu finds its real path at the start and at a reload. If a reload cannot use the folder, the site keeps the last one together with its socket, or answers with 502 if `index.php` is gone there too.
-- `processes` is `pm.max_children` of the pool, from 1 to 1000. With it, only so many requests are at PHP-FPM, and the others wait in Pitu in order. Up to 64 wait for each process, for at most 10 seconds, and visitors take turns. One request at a time for `/up` goes in front. Without `processes`, all requests go to PHP-FPM at once. Sites with the same socket need the same number, because they share the processes. If two different paths lead to one socket and the numbers differ, Pitu says so and uses the smallest. [The guide](guides/php.md#when-every-process-is-busy) says more.
+- `processes` is `pm.max_children` of the pool, from 1 to 1000. With it, only so many requests are at PHP-FPM, and the others wait in Pitu in order. Up to 64 wait for each process, for at most 10 seconds, and visitors take turns. One request at a time for `/up` goes in front, in addition to that number. Without `processes`, all requests go to PHP-FPM at once. Sites with the same socket need the same number, because they share the processes. If two different paths lead to one socket and the numbers differ, Pitu says so and uses the smallest. [The guide](guides/php.md#when-every-process-is-busy) says more.
 - Pitu connects for each request. While there is no socket, nobody listens or the queue of PHP-FPM is full, a request waits for up to `restart_wait_seconds`, for all its attempts together. After the first byte of a request has left, Pitu never sends it again.
 - If a reload gives the socket to another site, a request that has not left yet goes to the new socket of its own site, or gets a 502 if there is none.
 - PHP hears of a request when all of its body is there, with or without a `Content-Length`. Up to 64 KiB wait in memory, and a larger body in a file in `/var/lib/pitu/uploads`. All these files take at most half of the free space, those of one visitor a quarter, and about 1 GiB stays free. [The guide](guides/php.md#uploads) says more.
@@ -139,7 +139,7 @@ The table belongs to the `[[sites]]` entry above it.
 
 **Waiting for a restart.** When nothing listens on the port of the application, Pitu tries again every 250 ms. Requests that started to wait together are spread over that time, so the application does not get them all at once. No part of the request was sent, so this is safe for every method. A request that may have reached the application is never sent again. At most 1,000 requests of a site wait at once, and more get 502 immediately. `0` turns waiting off.
 
-**Slow uploads.** A request body must arrive at 500 bytes per second or more. A client that falls behind, or stops, has 20 seconds before it gets 408. Time in which the application is slow to read does not count. Over HTTP/2, neither does time in which Pitu holds as much of all uploads on the connection as it can, because then the client may not send. If that lasts for `stream_idle_seconds`, the client gets 504 and not 408. This is not a setting.
+**Slow uploads.** A request body must arrive at 500 bytes per second or more. A client that stops gets 408 after 20 seconds. One that is too slow has 20 seconds to spare, and each byte that arrives earns some of that back: at 250 bytes per second the 408 comes after about 40 seconds. Time in which the application is slow to read does not count. Over HTTP/2, neither does time in which Pitu holds as much of all uploads on the connection as it can, because then the client may not send. If that lasts for `stream_idle_seconds`, the client gets 504 and not 408. This is not a setting.
 
 **Slow visitors.** While bytes of an answer wait for the visitor, at least 30,000 of them must leave in time. A browser over HTTP/2 says how much it still takes, and when it takes no more, the time is 60 seconds. When the connection itself takes no more, it is 180 seconds, because on a slow line what is already on its way has to arrive first. After that, Pitu gives the answer up: over HTTP/2 this answer alone, and the connection if the visitor holds up all of its answers or does not read at all. While the whole connection is held up, the time of a single answer runs at a tenth of its speed. So an answer that the visitor does not take ends after 10 minutes at the latest, also beside a slow download that goes on. With `visitor_engine = "pitu-http"`, the time of an answer that the visitor would take, and that only waits for its turn, stands still. Hyper does not tell Pitu which answers those are, so with `visitor_engine = "hyper"` they have 10 minutes for their 30,000 bytes too. With 100 pictures at once, that needs a line with at least 5 KB per second. Only time in which something waits for the visitor counts, so a quiet event stream and an application that is slow to answer have all of `stream_idle_seconds`. A WebSocket has that too, whoever is quiet. So a download that somebody pauses ends after one to four minutes if nothing else is on the connection, and the browser has to ask for the rest. This is not a setting. Pitu learns from the system how much has left. On Linux the system keeps about 128 KiB for each connection that it has not sent yet, so it reports that in small steps. But what is already on its way through the network counts only when the visitor's system confirms it. If a fast line suddenly drops to about 4 KB per second, with much on its way, that can take longer than the 180 seconds. Then the download ends although the visitor still reads.
 
@@ -228,11 +228,11 @@ A request that waits for its application keeps the folders of its time open unti
 
 `pitu --check` does not look at this, because it may run on another machine or as another user.
 
-**CPU cores.** Pitu uses every core that the system gives it, and all limits hold for the whole server. There is no key for this. To use fewer cores, set `CPUAffinity` or `CPUQuota` in systemd. [How cores share the work](architecture.md#cores) is in the architecture notes.
+**CPU cores.** Pitu uses every core that the system gives it, but at most one for each 64 files that it may open. All limits hold for the whole server. There is no key for this. To use fewer cores, set `CPUAffinity` or `CPUQuota` in systemd. [How cores share the work](architecture.md#cores) is in the architecture notes.
 
 ### The client for applications
 
-Pitu sends the requests to your applications with its [own code](rfcs/0003-pitu-http.md), `"pitu-http"`. `application_client` is **temporary**: it is the way back to the library hyper, which did this before. If something goes wrong with an application, write `application_client = "hyper"` in the `[server]` table and reload. Then please [tell us](https://github.com/sokmo-io/pitu/issues). hyper stays for two releases, and the setting goes away with it. [Measured](research/engine-prototypes.md#the-second-deciding-run), `"pitu-http"` answers more requests or as many, and needs less memory. It is the default since it was [within all limits](rfcs/0003-pitu-http.md#result-for-part-1).
+Pitu sends the requests to your applications with its [own code](rfcs/0003-pitu-http.md), `"pitu-http"`. `application_client` is **temporary**: it is the way back to the library hyper, which did this before. If something goes wrong with an application, write `application_client = "hyper"` in the `[server]` table and reload. WebSockets do not work with it. Then please [tell us](https://github.com/sokmo-io/pitu/issues). hyper stays for two releases, and the setting goes away with it. [Measured](research/engine-prototypes.md#the-second-deciding-run), `"pitu-http"` answers more requests or as many, and needs less memory. It is the default since it was [within all limits](rfcs/0003-pitu-http.md#result-for-part-1).
 
 Your sites should work the same with both. These are the differences on purpose:
 
@@ -250,7 +250,7 @@ When Pitu stops, an open WebSocket closes only at the end of the time that open 
 
 ### The engine for visitors
 
-`visitor_engine` is **temporary and for tests**. `"pitu-http"` reads the requests of visitors and writes the answers with Pitu's own code in place of hyper, over [HTTP/1.1](rfcs/0007-http1-for-visitors.md) with and without TLS and over [HTTP/2](rfcs/0005-http2-for-visitors.md). Do not use it on a server that matters: this code faces the internet, it is new, and nobody outside the project has reviewed it yet. [Measured](rfcs/0003-pitu-http.md#result-for-part-2) over HTTPS with HTTP/1.1, it needs 40% less memory with 1,000 busy connections. Most answers are about as fast as with hyper, and uploads with many connections are faster. HTTP/2 is not measured on a server yet.
+`visitor_engine` is **temporary and for tests**. `"pitu-http"` reads the requests of visitors and writes the answers with Pitu's own code in place of hyper, over [HTTP/1.1](rfcs/0007-http1-for-visitors.md) with and without TLS and over [HTTP/2](rfcs/0005-http2-for-visitors.md). Do not use it on a server that matters: this code faces the internet, it is new, and nobody outside the project has reviewed it yet. [Measured](rfcs/0003-pitu-http.md#result-for-part-2) over HTTPS with HTTP/1.1, it needs 40% less memory with 1,000 busy connections. Most answers are about as fast as with hyper, and uploads with many connections are faster. HTTP/2 was measured on a server [with uploads](../bench/results/2026-12-26-fewer-writes) so far.
 
 To go back, remove the line or write `"hyper"`, and reload. An open connection keeps the engine that it started with.
 
@@ -302,7 +302,7 @@ A problem with one site never stops the others. Pitu says what is wrong, and nev
 Site shop has no HTTPS: /var/lib/pitu/certs/shop.key: other users can use this key (mode 0644). Set the mode to 0600, and replace the key if someone else may have read it
 ```
 
-**From HTTP to HTTPS.** As soon as a name has a certificate, plain HTTP for it answers 308 to the same address with `https`. A name without one still works over plain HTTP. So a new site works before its first certificate, and an expired certificate does not switch the site back to plain HTTP. The redirect goes to port 443 if Pitu listens on it, or else to the port of the first address in `https`. After a reload, the order in the new file counts.
+**From HTTP to HTTPS.** As soon as a name has a certificate, plain HTTP for it answers 308 to the same address with `https`. A name in `redirect_from` leads straight to the `https` address of `host` when that one has a certificate. A name without one still works over plain HTTP. So a new site works before its first certificate, and an expired certificate does not switch the site back to plain HTTP. The redirect goes to port 443 if Pitu listens on it, or else to the port of the first address in `https`. Behind a trusted proxy it names no port. After a reload, the order in the new file counts.
 
 If something in front of Pitu ends TLS and asks Pitu over plain HTTP, this redirect goes around in circles. Make it a [trusted proxy](#trusted-proxies) that sends `X-Forwarded-Proto`. If the internet lies between both, let it use HTTPS to Pitu too.
 
@@ -340,7 +340,7 @@ To try it, use `https://acme-staging-v02.api.letsencrypt.org/directory`. Its lim
 - In the window that the issuer suggests ([RFC 9773](https://www.rfc-editor.org/rfc/rfc9773)), but never with less than a sixth of the lifetime left.
 - Without a suggestion, with a third of the lifetime left, or a little earlier so that sites do not renew together. For six days that is two days before the end, and for 90 days it is 30.
 
-**When something fails.** Pitu tries again after 10 minutes, then waits twice as long each time, up to 6 hours, plus a random part of up to a quarter. If the issuer names a time, Pitu waits for that. The old certificate stays in use. An order that was open when Pitu stopped goes on after a restart, without the names that the issuer had refused by then. A reload tries failed sites again at once, if the last attempt is at least 15 minutes old.
+**When something fails.** Pitu tries again after 10 minutes, then waits twice as long each time, up to 6 hours, plus a random part of up to a quarter. If the issuer names a time, Pitu waits for that. The old certificate stays in use. An order that was open when Pitu stopped goes on after a restart, without the names that the issuer had refused by then. A reload tries failed sites again at once, if the last attempt is at least 15 minutes old and the issuer named no later time.
 
 If the issuer refuses only some names, the others get a certificate. Pitu asks for the missing ones again after a day, or with the renewal if that comes first. If a missing name still has an earlier certificate that ends within three days, Pitu asks more than once a day: after a quarter of the time that is left, plus a random part of up to a quarter of that, but at most once an hour. If the issuer names a time for a refused name, Pitu still orders the others in the same attempt. The next attempt for any name of the site waits until then, and if the issuer named several times, until the last of them.
 
@@ -411,7 +411,7 @@ The check also looks at the [certificates](#https). It prints every problem with
 
 Send `SIGHUP` to load the file again. Pitu checks the whole file first, then changes all sites in one step.
 
-- Connections stay open, and a request that has started keeps its application.
+- Connections stay open, and a request that has started keeps its application. One exception: when an address becomes a trusted proxy or stops being one, its HTTP/2 connections finish their requests and close.
 - A request that waits for a restart keeps waiting for the port it started with. If another site gets that port, the request gets 502.
 - A site that keeps its `id` and its `port` keeps its connections to the application.
 - A request to PHP-FPM goes to the release where it began, also if its body is still arriving. Only when it cannot connect there, it takes the new socket and the new folder, always both together.
