@@ -53,4 +53,5 @@ host = "blog.example.com"
 public = "/srv/blog/current/public"
 # PHP-FPM answers in place of an application on a port. Only Pitu and the user of the site
 # may open this socket, and every folder on the way to it belongs to root.
-php = { socket = "/run/blog.sock" }
+# `processes` is pm.max_children of the pool. The requests above it wait in Pitu, in order.
+php = { socket = "/run/blog.sock", processes = 8 }

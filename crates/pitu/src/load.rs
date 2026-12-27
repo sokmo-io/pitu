@@ -21,6 +21,8 @@ pub struct Load {
     pub visitors: Visitors,
     /// Connections to applications, including those that are kept for later.
     pub upstreams: Arc<Gauge>,
+    /// Those of them that stay only because a process of PHP is busy. No visitor waits for them.
+    pub kept: Arc<Gauge>,
     /// Files that are open for visitors.
     pub files: Arc<Gauge>,
     /// The bytes that wait in memory so that no process of PHP has to wait.
@@ -42,12 +44,19 @@ impl Load {
             requests: Arc::default(),
             visitors: Visitors::default(),
             upstreams: Arc::default(),
+            kept: Arc::default(),
             files: Arc::default(),
             for_php: Arc::default(),
             passing: Arc::default(),
             waiting: Waiting::default(),
             cores: (0..cores).map(|_| Arc::default()).collect(),
         }
+    }
+
+    /// The connections to applications that share the room of `max_connections`. Those that are
+    /// kept for PHP have room of their own, and must not push out the unused ones of others.
+    pub fn applications(&self) -> usize {
+        self.upstreams.count().saturating_sub(self.kept.count())
     }
 }
 
@@ -220,6 +229,11 @@ impl Visitor {
     /// Whether this is the visitor at an address.
     pub fn is_at(&self, address: IpAddr) -> bool {
         self.address == counted(address)
+    }
+
+    /// The address that counts. With IPv6 it stands for a whole network.
+    pub fn address(&self) -> IpAddr {
+        self.address
     }
 
     /// Count one more connection, unless there are already `limit` or more.

@@ -3,6 +3,7 @@
 //! Each number has one entry in a `numbers` table with its range. Validation,
 //! the error and its location all use that entry.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::ops::RangeInclusive;
 
@@ -246,7 +247,8 @@ impl Limits {
 impl Config {
     /// Make sure that `open_files` is enough for every client connection, one
     /// connection to an application for each, a file with the body of each request if a site
-    /// has PHP, and a server on `cores` cores.
+    /// has PHP, the connections [kept for PHP](Self::kept_for_php), and a server on `cores`
+    /// cores.
     ///
     /// Returns the lower number of connections if the default did not fit. A
     /// number that the file states is never changed.
@@ -275,6 +277,7 @@ impl Config {
             .saturating_mul(CORE_FILES)
             .saturating_add(OTHER_FILES)
             .saturating_add(of_folders)
+            .saturating_add(self.kept_for_php().into())
             .saturating_add(u64::try_from(listeners).unwrap_or(u64::MAX));
         let wanted = self.server.connections();
         // The body for PHP stays in its file until PHP has all of it.
@@ -296,6 +299,19 @@ impl Config {
         );
         Err(ConfigError::new(message, None))
     }
+
+    /// How many connections to PHP-FPM may stay open without a visitor, beside those that
+    /// [`fit_open_files`](Self::fit_open_files) counts for each client. PHP works on after a
+    /// visitor left, so it is one for each process of each pool with a number of them, and one
+    /// for the request that may go in front.
+    pub fn kept_for_php(&self) -> u32 {
+        let pools = self.sites.iter().filter_map(|site| site.php.as_ref());
+        let pools: BTreeMap<_, _> = pools.map(|php| (&php.socket, php.processes)).collect();
+        let processes = pools.into_values().flatten();
+        processes.fold(0, |all, processes| {
+            all.saturating_add(processes).saturating_add(1)
+        })
+    }
 }
 
 /// The first number outside its range, and what to tell the operator.
@@ -314,7 +330,9 @@ fn number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     Ok(u32::try_from(value).unwrap_or(u32::MAX))
 }
 
-fn optional_number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
+pub(crate) fn optional_number<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u32>, D::Error> {
     number(deserializer).map(Some)
 }
 
@@ -560,6 +578,16 @@ mod tests {
         let php = "[[sites]]\nhost = 'shop.example.com'\npublic = '/a'\n\
                    php = { socket = '/run/a.sock' }\n";
         let stated_php = format!("[server]\nmax_connections = 1000\n{php}{SITE}");
+        let numbered =
+            |processes: u32| php.replace("a.sock'", &format!("a.sock', processes = {processes}"));
+        let second = numbered(8).replace("shop.", "blog.");
+        let third = numbered(6)
+            .replace("shop.", "new.")
+            .replace("a.sock", "b.sock");
+        let without = php.replace("shop.", "old.").replace("a.sock", "c.sock");
+        let pools = [numbered(8), second, third, without].concat();
+        let stated_pools = format!("[server]\nmax_connections = 1000\n{pools}");
+        let largest = numbered(1_000);
         for (input, files, cores, expected) in [
             (&*folders, 20_076, 1, Ok(None)),
             (&folders, 20_075, 1, Ok(Some(9_999))),
@@ -586,6 +614,14 @@ mod tests {
             (php, 256, 1, Ok(Some(60))),
             (&stated_php, 3_074, 1, Ok(None)),
             (&stated_php, 3_073, 1, Err("needs 3074 open files")),
+            // PHP can be busy with these for nobody. Two sites share the first pool.
+            (&pools, 30_096, 1, Ok(None)),
+            (&pools, 30_095, 1, Ok(Some(9_999))),
+            (&pools, 256, 1, Ok(Some(53))),
+            (&stated_pools, 3_096, 1, Ok(None)),
+            (&stated_pools, 3_095, 1, Err("needs 3096 open files")),
+            (&largest, 1_077, 1, Err("at most 0")),
+            (&largest, 1_078, 1, Ok(Some(1))),
         ] {
             let mut config = Config::parse(input).unwrap();
             let before = config.server.connections();

@@ -43,7 +43,7 @@ impl Pitu {
     }
 
     /// The shell lowers the hard limit too, so Pitu cannot raise it again.
-    fn with_few_files(config: &Path) -> Command {
+    pub fn with_few_files(config: &Path) -> Command {
         let mut command = Command::new("sh");
         command
             .args([

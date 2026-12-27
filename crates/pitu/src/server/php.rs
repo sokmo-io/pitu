@@ -9,10 +9,10 @@
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io::{self, ErrorKind};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker, ready};
@@ -28,13 +28,14 @@ use pitu_http::fastcgi::{Params, TooLong};
 use pitu_http::{Error, Settings, Stage};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixStream;
+use tokio::runtime::Handle;
 use tokio::time::Instant;
 
 use super::collecting::{Collected, Rest, for_disk};
 use super::exchange::{Socket, advance, why};
 use super::{
-    Answer, Arriving, BoxError, Failure, Gateway, Owner, Transfer, Upload, Wait, overdue, rest,
-    seconds, settings,
+    Answer, Arriving, BoxError, Failure, Gateway, Owner, Transfer, Upload, Wait, amount, overdue,
+    rest, seconds, settings,
 };
 use crate::client::Client;
 use crate::config::{Limits, Site};
@@ -44,7 +45,8 @@ use crate::files::folder::Folder;
 use crate::forwarding::strip_hop_by_hop;
 use crate::limits::lacks_files;
 use crate::live::Revision;
-use crate::load::Held;
+use crate::load::{Held, Taken};
+use crate::turns::{LONGEST_WAIT, Turn, Turns};
 use crate::watch::{Alarm, Watch};
 
 /// So much of an answer waits for one visitor.
@@ -57,6 +59,8 @@ const FOR_ANSWERS: usize = TOGETHER / 4 * 3;
 const PART: usize = 64 * 1024;
 /// The only program that runs, from the public folder of the site.
 const PROGRAM: &str = "/index.php";
+/// One request for this goes in front of all others.
+const HEALTH: &str = "/up";
 
 type Exchange = pitu_http::fastcgi::Exchange<Socket<UnixStream>, Rest>;
 
@@ -99,16 +103,61 @@ pub(super) fn counted(bytes: Bytes, held: Held) -> Bytes {
 struct Program {
     folder: Arc<Folder>,
     socket: PathBuf,
+    /// The queue at the socket, if there is one.
+    turns: Option<Arc<Turns>>,
 }
 
 impl Program {
     fn of(revision: &Revision, site: &Site) -> Option<Self> {
-        let (folder, socket) = revision.folders().of(site)?.program()?;
+        let of_site = revision.folders().of(site)?;
+        let (folder, socket) = of_site.program()?;
         Some(Self {
             folder: Arc::clone(folder),
             socket: socket.to_owned(),
+            turns: of_site.turns().cloned(),
         })
     }
+
+    /// Whether a request may go there with this turn.
+    fn accepts(&self, turn: Option<&Turn>) -> bool {
+        is_right(self.turns.as_ref(), turn)
+    }
+}
+
+/// Whether this is what a request needs at a PHP-FPM with this queue, or without one. A turn of
+/// another queue would take a place there for nothing.
+fn is_right(turns: Option<&Arc<Turns>>, turn: Option<&Turn>) -> bool {
+    match (turns, turn) {
+        (Some(turns), Some(turn)) => turn.is_of(turns),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// What the attempts of one request found out.
+#[derive(Default)]
+struct Tried {
+    /// One failed, so the next one takes the settings of the moment.
+    has_failed: AtomicBool,
+    /// The last one failed for a reason that passes.
+    passes: AtomicBool,
+    /// A reload gave the site another queue in the meantime.
+    is_elsewhere: AtomicBool,
+}
+
+/// How long a request waits in queues. All of them share one time.
+struct Queueing {
+    who: IpAddr,
+    in_front: bool,
+    waited: Duration,
+}
+
+/// Whether a request asks if the site is well, as Laravel answers it. It must not be possible to
+/// hide anything else in one.
+fn is_health(parts: &Parts, length: u64) -> bool {
+    let target = parts.uri.path_and_query();
+    let is_plain = matches!(parts.method, Method::GET | Method::HEAD) && length == 0;
+    is_plain && target.is_some_and(|target| target.as_str() == HEALTH)
 }
 
 /// A request without its body, and what else PHP hears of it.
@@ -151,6 +200,10 @@ impl Gateway {
         let settings = settings(many, false);
         let (parts, body) = request.into_parts();
         let transfer = Arc::clone(&body.transfer);
+        let own = Program::of(revision, site);
+        // Nobody should send a large file only to hear that there is no program.
+        let found = self.program(site, own.as_ref(), &AtomicBool::new(false));
+        found.map_err(Failure::Application)?;
         let body = self.collect(body, site, watch).await?;
         let owner = Owner::new(site);
         let asking = Asking {
@@ -160,8 +213,8 @@ impl Gateway {
             settings,
         };
         let of_request = (&*transfer, &owner, watch);
-        let asked = self.ask(&asking, body, (revision, site), of_request);
-        let (mut exchange, mut response) = asked.await?;
+        let asked = self.ask(&asking, body, (own, site), of_request);
+        let (mut exchange, turn, mut response) = asked.await?;
         strip_hop_by_hop(response.headers_mut());
         *response.version_mut() = Version::HTTP_11;
         if let Some(phrase) = response.extensions_mut().remove::<Phrase>() {
@@ -198,38 +251,119 @@ impl Gateway {
         let working = exchange.is_end_stream().then(|| self.later.begin());
         let reading = Reading {
             exchange,
+            turn,
             first,
             working,
             waiting,
             transfer,
             gateway: Arc::clone(self),
             owner,
+            response: seconds(site.limits.response_seconds),
         };
         let idle = seconds(site.limits.stream_idle_seconds);
         tokio::spawn(reading.run(rest(&site.limits), idle));
         Ok(response.map(|()| Answer::Php(Box::new(answer))))
     }
 
+    /// Wait until it is the turn of a request at the queue of `program`, if that has one. There
+    /// is no turn either if a reload gives the socket to another site meanwhile.
+    async fn turn(
+        &self,
+        site: &Site,
+        program: &Program,
+        queueing: &mut Queueing,
+        wait: &mut Wait,
+    ) -> Result<Option<Turn>, Failure> {
+        let Some(turns) = &program.turns else {
+            return Ok(None);
+        };
+        let left = LONGEST_WAIT.saturating_sub(queueing.waited);
+        let start = Instant::now();
+        let mut waits = pin!(turns.wait(queueing.who, queueing.in_front, left));
+        // Most requests have a turn at once, and do not have to hear of a reload.
+        let at_once = poll_fn(|cx| {
+            Poll::Ready(match waits.as_mut().poll(cx) {
+                Poll::Ready(turn) => Some(turn),
+                Poll::Pending => None,
+            })
+        });
+        let mut told = at_once.await;
+        while told.is_none() {
+            // Before the look, or a reload in between would wake nobody.
+            let published = self.view.live().published();
+            if self.is_lost(site, &program.socket) {
+                break;
+            }
+            told = tokio::select! {
+                biased;
+                turn = &mut waits => Some(turn),
+                () = published => None,
+            };
+        }
+        let waited = start.elapsed();
+        queueing.waited += waited;
+        // Nobody tried to connect meanwhile.
+        wait.put_off(waited);
+        match told {
+            Some(None) => {
+                let processes = u32::try_from(turns.processes());
+                Err(Failure::AllBusy(processes.unwrap_or(u32::MAX)))
+            }
+            Some(turn) => Ok(turn),
+            None => Ok(None),
+        }
+    }
+
     /// Send a request, again and again for as long as nothing of it has left, and wait for the
     /// head of its answer.
     async fn ask(
-        &self,
+        self: &Arc<Self>,
         asking: &Asking,
         mut body: Collected,
-        (revision, site): (&Revision, &Site),
+        (own, site): (Option<Program>, &Site),
         (transfer, owner, watch): (&Transfer, &Owner, &Watch),
-    ) -> Result<(Box<Exchange>, Response<()>), Failure> {
-        let own = Program::of(revision, site);
+    ) -> Result<(Box<Exchange>, Option<Turn>, Response<()>), Failure> {
         // Before Pitu connects, because no process has to see that this is too large.
         let first = own.as_ref().map(|own| asking.params(&own.folder));
         let mut first = first.transpose()?;
         let is_head = asking.parts.method == Method::HEAD;
-        let has_failed = AtomicBool::new(false);
+        let tried = Tried::default();
         let mut wait = Wait::default();
+        let who = transfer.visitor().map(|visitor| visitor.address());
+        let mut queueing = Queueing {
+            who: who.unwrap_or(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+            in_front: is_health(&asking.parts, asking.length),
+            waited: Duration::ZERO,
+        };
+        let mut turn = None;
         loop {
-            let program = || self.program(site, own.as_ref(), &has_failed);
-            let opened = self.open_php(site, &mut wait, program, &has_failed);
-            let (socket, folder) = opened.await?;
+            let program = || self.program(site, own.as_ref(), &tried.has_failed);
+            let next = program().map_err(Failure::Application)?;
+            if !next.accepts(turn.as_ref()) {
+                // Whoever waits holds no place somewhere else.
+                drop(turn.take());
+                turn = self.turn(site, &next, &mut queueing, &mut wait).await?;
+                if !next.accepts(turn.as_ref()) {
+                    // Only a reload does this, so each round needs another one.
+                    continue;
+                }
+            }
+            let opened = self.open_php(site, &mut wait, program, &tried, turn.as_ref());
+            let (socket, folder) = match opened.await {
+                Ok(opened) => opened,
+                Err(_) if tried.is_elsewhere.swap(false, Ordering::Relaxed) => continue,
+                Err(failure) => {
+                    // Others can try meanwhile, and this one joins them again.
+                    turn = None;
+                    if tried.passes.swap(false, Ordering::Relaxed)
+                        && wait.pause(site, &self.load.waiting).await
+                    {
+                        continue;
+                    }
+                    return Err(failure);
+                }
+            };
+            wait.place = None;
             transfer.moved();
             let params = match (first.take(), &own) {
                 (Some(params), Some(own)) if Arc::ptr_eq(&own.folder, &folder) => params,
@@ -243,12 +377,24 @@ impl Gateway {
             let settings = asking.settings;
             let exchange = Exchange::new(socket, params, is_head, ready, rest, length, settings);
             // On the heap, because the task that reads ahead takes it.
-            let mut exchange = Box::new(exchange.map_err(|error| transfer.broken(why(&error)))?);
-            let head = head(&mut *exchange, transfer, &site.limits, watch).await;
-            let is_last = !matches!(head, Ok(Ok(_))) || exchange.is_over();
+            let exchange = Box::new(exchange.map_err(|error| transfer.broken(why(&error)))?);
+            let mut at_php = AtPhp {
+                exchange: Some(exchange),
+                turn: turn.take(),
+                transfer,
+                gateway: self,
+                owner,
+                limit: seconds(site.limits.response_seconds),
+            };
+            let head = at_php.head(&site.limits, watch).await?;
+            let Some(mut exchange) = at_php.exchange.take() else {
+                return Err(Failure::Application(Reason::NotSent));
+            };
+            let own_turn = at_php.turn.take();
+            let is_last = head.is_err() || exchange.is_over();
             self.log.wrote(owner, &exchange.take_said(is_last));
-            let failure = match head? {
-                Ok(head) => return Ok((exchange, head)),
+            let failure = match head {
+                Ok(head) => return Ok((exchange, own_turn, head)),
                 // Pitu reads the body from the disk.
                 Err(Error::Upload(_)) => Failure::Application(Reason::NotSaved),
                 Err(error) => transfer.broken(why(&error)),
@@ -264,7 +410,9 @@ impl Gateway {
                 rest,
                 length,
             };
-            has_failed.store(true, Ordering::Relaxed);
+            // The connection is closed, so the place is free.
+            drop(own_turn);
+            tried.has_failed.store(true, Ordering::Relaxed);
             if !wait.pause(site, &self.load.waiting).await {
                 return Err(failure);
             }
@@ -302,17 +450,23 @@ impl Gateway {
         revision.folders().is_given_away(socket, site)
     }
 
-    /// Connect to PHP-FPM. While it starts again or its queue is full, this waits.
+    /// Connect to PHP-FPM once, if `turn` is one of its queue. `tried` says whether another
+    /// attempt can help, because it starts again or its queue is full.
     async fn open_php(
         &self,
         site: &Site,
         wait: &mut Wait,
         program: impl Fn() -> Result<Program, Reason>,
-        has_failed: &AtomicBool,
+        tried: &Tried,
+        turn: Option<&Turn>,
     ) -> Result<(Socket<UnixStream>, Arc<Folder>), Failure> {
         let connect = || async {
             // `gone` has the reason.
             let program = program().map_err(|_| ErrorKind::NotFound)?;
+            if !program.accepts(turn) {
+                tried.is_elsewhere.store(true, Ordering::Relaxed);
+                return Err(ErrorKind::NotFound.into());
+            }
             let stream = UnixStream::connect(&program.socket).await?;
             // Only now, or this could change between the look and the connection.
             if self.is_lost(site, &program.socket) {
@@ -322,16 +476,120 @@ impl Gateway {
         };
         let dial = || async {
             let dialed = connect().await;
-            if dialed.is_err() {
-                has_failed.store(true, Ordering::Relaxed);
+            if dialed.is_err() && !tried.is_elsewhere.load(Ordering::Relaxed) {
+                tried.has_failed.store(true, Ordering::Relaxed);
             }
             dialed
         };
         // Nothing of this comes back before the next reload.
         let gone = || program().err();
-        let ((stream, folder), place) = self.reach(site, wait, dial, why_not, gone).await?;
+        let why = |error: &io::Error| {
+            let (reason, passes) = why_not(error);
+            tried.passes.store(passes, Ordering::Relaxed);
+            // Whoever pauses gives its turn back first, and this does not have it.
+            (reason, false)
+        };
+        let ((stream, folder), place) = self.reach(site, wait, dial, why, gone).await?;
         Ok((Socket::new(stream, place), folder))
     }
+
+    /// Wait for `end` with a connection to PHP that no visitor waits for. There is no place for
+    /// it if so many are kept already that another one could take the files of other sites. A
+    /// reload can lower that number, and then some of them have to go.
+    async fn keep_for_php(&self, end: impl Future<Output = ()>) -> Option<Taken> {
+        let mut end = pin!(end);
+        loop {
+            // Before the look, or a reload in between would wake nobody.
+            let published = self.view.live().published();
+            let most = amount(self.view.current().config().kept_for_php());
+            let place = self.load.kept.take(most)?;
+            tokio::select! {
+                biased;
+                () = &mut end => return Some(place),
+                () = published => {}
+            }
+        }
+    }
+}
+
+/// A request at PHP-FPM whose answer has not begun.
+///
+/// PHP does not notice that a visitor left before it writes, and works on. So if this is
+/// dropped, the connection stays until then, and with it the place among the processes. Nothing
+/// more of the request leaves: the visitor may have heard that it failed.
+struct AtPhp<'a> {
+    exchange: Option<Box<Exchange>>,
+    turn: Option<Turn>,
+    transfer: &'a Transfer,
+    gateway: &'a Arc<Gateway>,
+    owner: &'a Owner,
+    /// How long PHP may work on then.
+    limit: Duration,
+}
+
+impl AtPhp<'_> {
+    async fn head(
+        &mut self,
+        limits: &Limits,
+        watch: &Watch,
+    ) -> Result<Result<Response<()>, Error>, Failure> {
+        match &mut self.exchange {
+            Some(exchange) => head(&mut **exchange, self.transfer, limits, watch).await,
+            None => Err(Failure::Application(Reason::NotSent)),
+        }
+    }
+}
+
+impl Drop for AtPhp<'_> {
+    fn drop(&mut self) {
+        let Some(mut exchange) = self.exchange.take() else {
+            return;
+        };
+        // Without a byte of the request, no script begins.
+        let has_place = self.turn.is_some() && exchange.sent_bytes() > 0;
+        // There is no runtime any more when the server ends.
+        let runtime = Handle::try_current().ok().filter(|_| has_place);
+        // It can say why there is no answer.
+        let said = exchange.take_said(runtime.is_none());
+        self.gateway.log.wrote(self.owner, &said);
+        let Some(runtime) = runtime else { return };
+        let Some(mut turn) = self.turn.take() else {
+            return;
+        };
+        turn.drop_request();
+        exchange.give_up();
+        let (transfer, limit) = (self.transfer.without_place(), self.limit);
+        let (gateway, owner) = (Arc::clone(self.gateway), self.owner.clone());
+        runtime.spawn(async move {
+            let end = until_php_writes(&mut exchange, &transfer, limit, |exchange, cx| {
+                exchange.poll_head(cx).map(drop)
+            });
+            let place = gateway.keep_for_php(end).await;
+            gateway.log.wrote(&owner, &exchange.take_said(true));
+            // In this order, or the next request comes before the process is free.
+            drop(exchange);
+            drop((place, turn));
+        });
+    }
+}
+
+/// Wait for the next sign of a script whose visitor left, or for the end of the time.
+async fn until_php_writes(
+    exchange: &mut Exchange,
+    transfer: &Transfer,
+    limit: Duration,
+    mut poll: impl FnMut(&mut Exchange, &mut Context<'_>) -> Poll<()>,
+) {
+    let deadline = Instant::now() + limit;
+    let mut alarm = Alarm::default();
+    poll_fn(|cx| {
+        let sign = advance(exchange, transfer, cx, &mut poll);
+        if sign.is_ready() {
+            return sign;
+        }
+        alarm.poll(cx, deadline)
+    })
+    .await;
 }
 
 /// Send a request and wait for the head of its answer, as long as the limits allow.
@@ -449,6 +707,8 @@ struct State {
     is_unsaved: bool,
     /// Nobody wants the rest.
     is_gone: bool,
+    /// There was some of it left then.
+    is_dropped: bool,
     visitor: Option<Waker>,
     reading: Option<Waker>,
 }
@@ -456,6 +716,14 @@ struct State {
 impl Waiting {
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the visitor left before the end of an answer that is here. If not, the task
+    /// hears of it.
+    fn is_dropped(&self, cx: &Context<'_>) -> bool {
+        let mut state = self.state();
+        state.reading = Some(cx.waker().clone());
+        state.is_dropped
     }
 
     fn change(&self, change: impl FnOnce(&mut State)) {
@@ -612,6 +880,7 @@ impl Drop for FromPhp {
         let mut state = self.waiting.state();
         state.is_gone = true;
         let parts = std::mem::take(&mut state.parts);
+        state.is_dropped = !parts.is_empty();
         let reading = state.reading.take();
         drop(state);
         drop(parts);
@@ -624,6 +893,8 @@ impl Drop for FromPhp {
 /// Takes an answer as fast as PHP writes it, so that a slow visitor holds no process.
 struct Reading {
     exchange: Box<Exchange>,
+    /// Its place among the processes. The connection closes first.
+    turn: Option<Turn>,
     /// Counts what came with the head.
     first: Option<Held>,
     /// Counts the work after an answer without a body.
@@ -632,6 +903,8 @@ struct Reading {
     transfer: Arc<Transfer>,
     gateway: Arc<Gateway>,
     owner: Owner,
+    /// How long PHP may work on for a visitor who left.
+    response: Duration,
 }
 
 impl Reading {
@@ -646,11 +919,24 @@ impl Reading {
                 .working
                 .take()
                 .unwrap_or_else(|| self.gateway.later.begin());
+            // It always has a place, because a script that answered must not be stopped.
+            let _kept = self.turn.as_ref().map(|_| self.gateway.load.kept.hold(1));
             self.exchange.limit_parts(PART);
-            let mut has_place = true;
+            let (mut has_place, mut is_given_up) = (true, false);
             let answered = Instant::now();
             let mut alarm = Alarm::default();
             poll_fn(|cx| {
+                // Whoever drops the answer drops the rest of the form too. The last of it can
+                // wait for the socket when all of it is here.
+                let is_sending =
+                    self.exchange.is_uploading() || self.exchange.stage() == Stage::Sending;
+                if is_sending && self.waiting.is_dropped(cx) {
+                    self.exchange.give_up();
+                    is_given_up = true;
+                    if let Some(turn) = &mut self.turn {
+                        turn.drop_request();
+                    }
+                }
                 let end = advance(&mut *self.exchange, &self.transfer, cx, Exchange::poll_end);
                 self.report(false);
                 if let Poll::Ready(end) = end {
@@ -666,7 +952,8 @@ impl Reading {
                     has_place = false;
                 }
                 let is_sent = self.exchange.stage() == Stage::Sent;
-                let rest = if is_sent { idle } else { rest };
+                // A script with a part of the form has no work that is worth the long time.
+                let rest = if is_sent && !is_given_up { idle } else { rest };
                 // While the visitor is slow, the alarm of the upload wakes this task.
                 let Some(deadline) = self.transfer.rest_ends(answered, rest) else {
                     return Poll::Pending;
@@ -674,6 +961,24 @@ impl Reading {
                 alarm.poll(cx, deadline)
             })
             .await;
+        }
+        let has_left = !is_whole && self.waiting.state().is_gone;
+        if let Some(turn) = self.turn.as_mut().filter(|_| has_left) {
+            turn.drop_request();
+            self.exchange.give_up();
+            self.exchange.limit_parts(PART);
+            // Only the place among the processes stays, and none of the visitor.
+            self.transfer = Arc::new(self.transfer.without_place());
+            let (exchange, transfer) = (&mut self.exchange, &self.transfer);
+            let end = until_php_writes(exchange, transfer, self.response, |exchange, cx| {
+                exchange.poll_data(cx).map(drop)
+            });
+            let place = self.gateway.keep_for_php(end).await;
+            self.report(true);
+            // In this order, as above.
+            drop(self.exchange);
+            drop(place);
+            return;
         }
         self.report(true);
     }
@@ -768,6 +1073,24 @@ mod tests {
     use crate::config::Server;
 
     const SECOND: Duration = Duration::from_secs(1);
+
+    /// A reload can come between the turn and the connection.
+    #[tokio::test]
+    async fn a_turn_is_good_only_at_its_own_queue() {
+        let queues = [1, 1].map(|processes| Arc::new(Turns::new(processes)));
+        let who = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        let turn = queues[0].wait(who, false, SECOND).await;
+        assert!(turn.is_some());
+        for (turns, turn, expected) in [
+            (Some(&queues[0]), &turn, true),
+            (Some(&queues[1]), &turn, false),
+            (None, &turn, false),
+            (Some(&queues[0]), &None, false),
+            (None, &None, true),
+        ] {
+            assert_eq!(is_right(turns, turn.as_ref()), expected, "{turns:?}");
+        }
+    }
 
     /// PHP can take all that is there at once, and then it is the turn of the disk. The visitor
     /// sent everything long ago.

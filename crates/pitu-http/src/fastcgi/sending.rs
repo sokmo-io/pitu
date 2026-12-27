@@ -95,13 +95,19 @@ impl<B> Sending<B> {
 
     /// Send nothing more.
     pub fn stop(&mut self) {
+        self.give_up();
+        self.closed = true;
+    }
+
+    /// Send nothing more, and close the sending side with the next step.
+    pub fn give_up(&mut self) {
         self.framing = Vec::new();
         self.written = 0;
         self.content = Bytes::new();
         self.tail = b"";
         self.ready = Bytes::new();
         self.body = None;
-        self.closed = true;
+        self.left = 0;
     }
 
     /// The body as it came, with what arrived of it, if no byte of the request left.

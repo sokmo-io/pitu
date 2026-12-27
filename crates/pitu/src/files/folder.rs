@@ -17,7 +17,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
@@ -26,7 +26,8 @@ use rustix::process::geteuid;
 
 use super::answer::Facts;
 use super::path::Wanted;
-use crate::config::{Config, Site};
+use crate::config::{Config, Php, Site};
+use crate::turns::Turns;
 
 /// The administrator of the system.
 const ROOT: u32 = 0;
@@ -291,6 +292,8 @@ enum Fault {
     NotSocket(PathBuf),
     /// The way to a socket changed while Pitu opened the folder of its program.
     Moved,
+    /// This site comes before, and has another number of processes for the same socket.
+    OtherNumber(String),
 }
 
 /// What has to be true for each place on the way to a socket.
@@ -319,6 +322,8 @@ enum Instead {
     OnlyFiles,
     Nothing,
     Application,
+    /// So many processes count for all sites at the socket.
+    Processes(u32),
 }
 
 /// A folder or a socket of a site that Pitu does not use as the configuration says.
@@ -342,7 +347,15 @@ impl Display for Problem {
             site, what, path, ..
         } = self;
         let path = quoted(path);
-        write!(f, "Site {site}: the {what} {path} is not used: ")?;
+        if let Fault::OtherNumber(first) = &self.fault {
+            write!(
+                f,
+                "Site {site}: processes is not the same as for site {first}, and {path} is the \
+                 same socket"
+            )?;
+        } else {
+            write!(f, "Site {site}: the {what} {path} is not used: ")?;
+        }
         match &self.fault {
             Fault::Unreadable(error) => match error.kind() {
                 ErrorKind::NotFound => f.write_str("it does not exist")?,
@@ -383,6 +396,7 @@ impl Display for Problem {
             }
             Fault::NotSocket(place) => write!(f, "{} is not a socket", quoted(place))?,
             Fault::Moved => f.write_str("the way to it changed while Pitu looked. Reload again")?,
+            Fault::OtherNumber(_) => {}
         }
         f.write_str(match self.instead {
             Instead::LastFolder => ". The site keeps the last folder that worked.",
@@ -393,6 +407,9 @@ impl Display for Problem {
             }
             Instead::Nothing => ". The site answers with 502 until a reload finds this solved.",
             Instead::Application => ". The application gets these requests.",
+            Instead::Processes(all) => {
+                return write!(f, ". Both have {all} until a reload finds this solved.");
+            }
         })
     }
 }
@@ -476,6 +493,63 @@ impl Owners {
     }
 }
 
+/// What the sites say about the processes at one socket.
+#[derive(Debug)]
+struct Pool {
+    /// The first of these sites, and what it says.
+    first: (String, Option<u32>),
+    smallest: Option<u32>,
+}
+
+/// What a configuration says about the processes at each socket, by the place of that.
+#[derive(Debug, Default)]
+struct Pools(HashMap<PathBuf, Pool>);
+
+impl Pools {
+    /// `places` has where the socket of each site is.
+    fn new(config: &Config, places: &[Option<Result<PathBuf, Fault>>]) -> Self {
+        let mut pools = Self::default();
+        for (site, php, place) in with_socket(config, places) {
+            let pool = pools.0.entry(place.clone()).or_insert_with(|| Pool {
+                first: (site.id().into_owned(), php.processes),
+                smallest: None,
+            });
+            pool.smallest = [pool.smallest, php.processes].into_iter().flatten().min();
+        }
+        pools
+    }
+
+    /// The sites that disagree with the first one at their socket. The configuration compares
+    /// only the paths as they are written, and a link is another path.
+    fn problems(&self, config: &Config, places: &[Option<Result<PathBuf, Fault>>]) -> Vec<Problem> {
+        let sites = with_socket(config, places).filter_map(|(site, php, place)| {
+            let pool = self.0.get(place)?;
+            let (first, processes) = &pool.first;
+            (php.processes != *processes).then_some(())?;
+            Some(Problem {
+                site: site.id().into_owned(),
+                what: "socket",
+                path: php.socket.clone(),
+                fault: Fault::OtherNumber(first.clone()),
+                instead: Instead::Processes(pool.smallest?),
+            })
+        });
+        sites.collect()
+    }
+}
+
+/// Each site with a socket that can be used, and where that is.
+fn with_socket<'a>(
+    config: &'a Config,
+    places: &'a [Option<Result<PathBuf, Fault>>],
+) -> impl Iterator<Item = (&'a Site, &'a Php, &'a PathBuf)> {
+    let sites = config.sites.iter().zip(places);
+    sites.filter_map(|(site, place)| {
+        let place = place.as_ref()?.as_ref().ok()?;
+        Some((site, site.php.as_ref()?, place))
+    })
+}
+
 /// The open folders of one site.
 #[derive(Debug, Clone)]
 pub struct OfSite {
@@ -483,6 +557,8 @@ pub struct OfSite {
     storage: Option<Arc<Folder>>,
     /// The socket of the PHP-FPM that runs the program in `public`, if there is one.
     socket: Option<PathBuf>,
+    /// The queue at that socket, if the configuration knows how many processes there are.
+    turns: Option<Arc<Turns>>,
 }
 
 impl OfSite {
@@ -490,6 +566,11 @@ impl OfSite {
     /// configuration, also when a later one has a problem.
     pub fn program(&self) -> Option<(&Arc<Folder>, &Path)> {
         Some((&self.public, self.socket.as_deref()?))
+    }
+
+    /// Where a request waits for a process of that PHP-FPM.
+    pub fn turns(&self) -> Option<&Arc<Turns>> {
+        self.turns.as_ref()
     }
 
     /// The folder in which a file has to be.
@@ -519,6 +600,11 @@ pub struct Folders {
     /// By the `id` of the site.
     sites: HashMap<String, OfSite>,
     owners: Owners,
+    /// The queue at each socket, and the number of its processes.
+    queues: HashMap<PathBuf, (Arc<Turns>, usize)>,
+    /// Every queue that somebody can still have, also from older configurations. A socket that
+    /// comes back has the same one, because its processes can still be busy.
+    known: HashMap<PathBuf, Weak<Turns>>,
     /// See [`Folders::trusting`].
     above: Option<PathBuf>,
     problems: Vec<Problem>,
@@ -557,6 +643,29 @@ impl Folders {
         folders
     }
 
+    /// The queue at a socket that a site uses, if somebody said how many processes it has.
+    fn queue(&mut self, socket: &Path, pools: &Pools, last: &Self) -> Option<Arc<Turns>> {
+        let processes = match pools.0.get(socket) {
+            Some(pool) => usize::try_from(pool.smallest?).unwrap_or(usize::MAX),
+            // The site keeps the last one, and the new number is not for that.
+            None => last.queues.get(socket)?.1,
+        };
+        let (turns, _) = self.queues.entry(socket.to_owned()).or_insert_with(|| {
+            let known = last.known.get(socket).and_then(Weak::upgrade);
+            let turns = known.unwrap_or_else(|| Arc::new(Turns::new(processes)));
+            (turns, processes)
+        });
+        Some(Arc::clone(turns))
+    }
+
+    /// Give each queue its number. Only for when this configuration is in use, because a queue
+    /// belongs to the last one too.
+    pub(crate) fn use_numbers(&self) {
+        for (turns, processes) in self.queues.values() {
+            turns.resize(*processes);
+        }
+    }
+
     fn try_open(config: &Config, last: &Self, between: &mut impl FnMut()) -> Self {
         let mut folders = Self {
             above: last.above.clone(),
@@ -567,6 +676,8 @@ impl Folders {
         let place = |site: &Site| site.php.as_ref().map(|php| place_of(&php.socket));
         let places: Vec<_> = config.sites.iter().map(place).collect();
         let owners = Owners::new(config, &places);
+        let pools = Pools::new(config, &places);
+        folders.problems = pools.problems(config, &places);
         between();
         for (site, found) in config.sites.iter().zip(places) {
             let Some(path) = &site.public else { continue };
@@ -633,11 +744,24 @@ impl Folders {
             let of_site = OfSite {
                 public,
                 storage,
+                turns: socket
+                    .as_ref()
+                    .and_then(|socket| folders.queue(socket, &pools, last)),
                 socket,
             };
             folders.sites.insert(id.into_owned(), of_site);
         }
         folders.owners = owners;
+        let known = last
+            .known
+            .iter()
+            .filter(|(_, turns)| turns.strong_count() > 0);
+        folders.known = known
+            .map(|(socket, turns)| (socket.clone(), Weak::clone(turns)))
+            .collect();
+        for (socket, (turns, _)) in &folders.queues {
+            folders.known.insert(socket.clone(), Arc::downgrade(turns));
+        }
         folders
     }
 
@@ -1188,6 +1312,54 @@ mod tests {
         }
         mode("good", 0o755);
         assert!(socket(&Folders::open(&config("good/a"), &kept)).is_some());
+    }
+
+    /// The configuration compares only what is written in it.
+    #[test]
+    fn two_names_of_one_socket_have_one_queue_and_the_smaller_number() {
+        let place = Place::new("names");
+        place.write("one/index.php", "");
+        leave_socket(&place.0.join("s"));
+        symlink("s", place.0.join("link")).unwrap();
+        let trusting = Folders::trusting(place.0.clone());
+        for (first, second, expected) in [
+            (Some(2), Some(2), None),
+            (None, None, None),
+            (Some(1), None, Some(1)),
+            (None, Some(1), Some(1)),
+            (Some(1), Some(3), Some(1)),
+            (Some(3), Some(1), Some(1)),
+        ] {
+            let site = |host: &str, socket: &str, processes: Option<u32>| {
+                let (public, socket) = (place.0.join("one"), place.0.join(socket));
+                let more = processes.map_or(String::new(), |all| format!(", processes = {all}"));
+                format!(
+                    "[[sites]]\nhost = '{host}'\npublic = {public:?}\n\
+                     php = {{ socket = {socket:?}{more} }}\n"
+                )
+            };
+            let text = site("a", "s", first) + &site("b", "link", second);
+            let config = Config::parse(&text).unwrap();
+            let folders = Folders::open(&config, &trusting);
+            let turns = [0, 1].map(|at| folders.of(&config.sites[at]).unwrap().turns());
+            let found: Vec<_> = folders.problems().iter().map(ToString::to_string).collect();
+            let Some(expected) = expected else {
+                assert!(found.is_empty(), "{found:?}");
+                assert_eq!(turns.map(|turns| turns.is_some()), [first.is_some(); 2]);
+                continue;
+            };
+            let [Some(one), Some(other)] = turns else {
+                panic!("{first:?} and {second:?}: {turns:?}");
+            };
+            assert!(Arc::ptr_eq(one, other));
+            assert_eq!(one.processes(), expected);
+            let line = format!(
+                "Site b: processes is not the same as for site a, and {:?} is the same socket. \
+                 Both have {expected} until a reload finds this solved.",
+                place.0.join("link").to_str().unwrap()
+            );
+            assert_eq!(found, [line]);
+        }
     }
 
     /// Both lie below the same link, and Pitu looks for one after the other.

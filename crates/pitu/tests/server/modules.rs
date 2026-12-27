@@ -13,6 +13,7 @@ mod limits;
 mod patience;
 mod php;
 mod proxies;
+mod queue;
 mod quiet;
 mod raw;
 mod reasons;

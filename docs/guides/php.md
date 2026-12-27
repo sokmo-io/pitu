@@ -9,7 +9,7 @@ flowchart LR
     pitu -->|no| fpm["PHP-FPM runs<br/>public/index.php"]
 ```
 
-**This is a first step, and not for production.** Pitu does not know yet how many processes there are, so it cannot put requests in order when all of them are busy.
+**This is new, and not for production yet.**
 
 ## Turn it on
 
@@ -20,8 +20,10 @@ Write `php` in place of `port`, with the socket of the PHP-FPM pool, and the pub
 host = "shop.example.com"
 public = "/srv/shop/current/public"
 storage = "/srv/shop/shared/storage/app/public"
-php = { socket = "/run/shop.sock" }
+php = { socket = "/run/shop.sock", processes = 8 }
 ```
+
+`processes` is [`pm.max_children`](#when-every-process-is-busy) of the pool.
 
 The socket is `listen` in the file of the pool. Pitu needs the right to open it, and nobody else should have it, because **whoever can open the socket can run code as the site**:
 
@@ -33,6 +35,8 @@ listen = /run/shop.sock
 listen.owner = shop
 listen.group = pitu
 listen.mode = 0660
+pm = dynamic
+pm.max_children = 8
 ```
 
 **Do not use `/run/php` on Ubuntu and Debian.** It belongs to `www-data` there, and Pitu [refuses such a place](#the-socket-is-not-used). `/run` itself belongs to root.
@@ -75,6 +79,41 @@ The files have no name while they are in use, so the folder looks empty, and not
 
 PHP has limits of its own. For larger uploads, raise `upload_max_filesize` and `post_max_size` too, next to [`body_mib`](limits.md).
 
+## When every process is busy
+
+A process of PHP-FPM serves one request at a time. **With `processes`, Pitu sends PHP only as many requests as it can work on, and the others wait in order:**
+
+- **Visitors take turns.** Somebody who opens one page passes somebody who opened a hundred. A visitor is one address, or one network with IPv6, as for the [other limits](limits.md). Behind Cloudflare or another proxy, tell [Pitu whom to believe](proxies.md), or all visitors are one.
+- **One request for `/up` goes in front**, so a check of the site gets the next free process. This is only for `GET` and `HEAD` of exactly `/up`, and one at a time.
+- Up to 64 requests wait for each process, for at most 10 seconds. After that, a visitor sees a 503 that says when to come back. If the queue is full, the visitor with the most requests in it loses the newest one, which PHP never saw.
+- Whoever leaves the queue is gone from it, and PHP does no work for them.
+
+A request joins the queue when all of it is there. Until then a slow upload stands in nobody's way.
+
+### Find the number
+
+It is `pm.max_children` in the file of the pool. With `pm = dynamic` and `ondemand` this is the most there can be, and that is the number that counts. PHP-FPM shows what it uses:
+
+```sh
+sudo php-fpm8.4 -tt 2>&1 | grep -E 'NOTICE: \[|max_children'
+```
+
+**Change `processes` whenever you change the pool**, then reload PHP-FPM and Pitu. Pitu cannot see the number itself. A wrong one breaks no request, but the order or the speed suffers:
+
+| `processes` is | What happens |
+| --- | --- |
+| larger than `pm.max_children` | The requests above it wait in the queue of the system, first come, first served. `/up` can stand behind them. |
+| smaller than `pm.max_children` | Some processes have nothing to do. Requests wait although there is room, and a busy site says sooner that it is busy. |
+| missing | Every request goes to PHP-FPM at once, and nobody takes turns. |
+
+Two sites with one pool share its processes, so both need the same number. If they name the socket by two paths and the numbers differ, Pitu says so and uses the smaller one for both.
+
+### What Pitu cannot see
+
+Laravel sends its answer and then tells PHP-FPM that the request is over. The process can still be at work, for example with `defer()`. Pitu hears nothing of that, and sends the next request. It waits in the queue of the system then, and gets no error. Give long work to a [queue worker](https://laravel.com/docs/queues), and the processes stay free for pages.
+
+One visitor can still hold all processes with slow pages. Pages that they left before the end are limited: once these hold half of the processes, the next page of that visitor waits until PHP is done with enough of them.
+
 ## Event streams and slow pages
 
 Whatever PHP writes goes to the visitor at once, so event streams work without a setting. PHP itself can hold text back: call `flush()`, and look at `output_buffering`. An open stream holds a process for as long as it lasts. For many of them, use a server for WebSockets such as [Reverb](websockets.md).
@@ -85,7 +124,7 @@ An answer is complete when the visitor has as much as its `Content-Length` says,
 
 Such work has up to `stream_idle_seconds` after the answer, an hour if you change nothing. When Pitu stops, it has the same 30 seconds as an open request. After that Pitu closes the connection, and PHP stops the script when it writes next. A script that calls `fastcgi_finish_request()` first does not need Pitu any more, so neither limit counts for it.
 
-When a visitor leaves, Pitu closes the connection to PHP at once. PHP notices that only when it writes, so a script that works without a word goes on until its next output or its end. `request_terminate_timeout` in the file of the pool limits that.
+When a visitor leaves, PHP notices that only when it writes, so a script that works without a word goes on until its next output or its end. Pitu counts its process as busy for as long, but at most for `response_seconds`. Without `processes`, Pitu closes the connection at once. `request_terminate_timeout` in the file of the pool limits that.
 
 ## When it does not work
 
@@ -94,7 +133,8 @@ When a visitor leaves, Pitu closes the connection to PHP at once. PHP notices th
 | PHP-FPM does not listen on its socket | Is PHP-FPM running? Compare `socket` with `listen` in the file of the pool. |
 | Pitu has no right to open the socket of PHP-FPM | Look at `listen.owner`, `listen.group` and `listen.mode` in the file of the pool. |
 | the socket or the public folder with its index.php cannot be used | The line of the last reload says why. `index.php` has to be a file, and not a link, and `socket` has to lead to a socket. |
-| every process of PHP-FPM is busy, and its queue is full | The pages are too slow, or `pm.max_children` is too small. |
+| all 8 PHP processes are busy | The pages are too slow, or `pm.max_children` is too small. If you raise it, [raise `processes` too](#find-the-number). |
+| every process of PHP-FPM is busy, and its queue is full | The same, for a site without `processes`. |
 | the disk has no room for a large body … | Make room on the disk with `/var/lib/pitu/uploads`, or [use another one](#uploads). |
 | Pitu could not keep a large body on the disk … | The line of the last start or reload says what is wrong with the folder. If there is none, the disk fails or hangs. |
 | PHP wrote: … | An error or a warning of the script. |

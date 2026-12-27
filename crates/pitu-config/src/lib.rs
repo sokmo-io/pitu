@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use toml::de::DeTable;
 
-use limits::{conflict, out_of_range, port, takes_in};
+use limits::{conflict, optional_number, out_of_range, port, takes_in};
 
 pub use acme::Acme;
 pub use error::{ConfigError, LoadError, Location};
@@ -96,7 +96,18 @@ pub struct Php {
     /// The whole path of its Unix socket. There is no TCP, because whoever reaches PHP-FPM
     /// can run code as the site.
     pub socket: PathBuf,
+    /// How many processes the pool has at most. With it, the requests above that number wait in
+    /// Pitu, in order. Without it, all of them go to PHP-FPM at once.
+    #[serde(
+        default,
+        deserialize_with = "optional_number",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub processes: Option<u32>,
 }
+
+/// The most [`processes`](Php::processes) of one pool.
+const MOST_PROCESSES: u32 = 1_000;
 
 impl Site {
     /// The `id`, or the host in lower case when the file sets none.
@@ -138,6 +149,16 @@ impl Site {
             )),
             (None, Some(_)) if self.public.is_none() => {
                 Some((Field::Php, "php needs public, the folder with index.php."))
+            }
+            (None, Some(php))
+                if php
+                    .processes
+                    .is_some_and(|number| !(1..=MOST_PROCESSES).contains(&number)) =>
+            {
+                Some((
+                    Field::Processes,
+                    "processes must be from 1 to 1000. Write pm.max_children of the pool.",
+                ))
             }
             _ => None,
         }
@@ -297,6 +318,29 @@ impl Config {
         Ok(())
     }
 
+    /// The processes belong to the pool, so all sites with its socket have the same.
+    fn check_pools(&self) -> Result<(), Invalid> {
+        let mut pools = HashMap::new();
+        for (index, site) in self.sites.iter().enumerate() {
+            let Some(php) = &site.php else { continue };
+            let &mut (first, processes) = pools
+                .entry(&php.socket)
+                .or_insert((index + 1, php.processes));
+            if processes != php.processes {
+                let field = php.processes.map_or(Field::Php, |_| Field::Processes);
+                return Err(Invalid {
+                    key: Key::Site(index, field),
+                    message: format!(
+                        "Site {}: processes must be the same as for site {first}, because both \
+                         have the same socket.",
+                        index + 1
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn check(&self) -> Result<(), Invalid> {
         self.server.check()?;
         if let Some(acme) = &self.acme {
@@ -310,6 +354,7 @@ impl Config {
             });
         }
 
+        self.check_pools()?;
         let mut names = HashMap::new();
         let mut ids = HashMap::new();
         for (index, site) in self.sites.iter().enumerate() {
@@ -454,6 +499,7 @@ enum Field {
     Port,
     Php,
     Socket,
+    Processes,
     /// Something is missing, so there is no value to show.
     Whole,
     Folder(&'static str),
@@ -493,6 +539,7 @@ impl Key {
                     Field::Port => site.get("port")?,
                     Field::Php => site.get("php")?,
                     Field::Socket => site.get("php")?.get_ref().get("socket")?,
+                    Field::Processes => site.get("php")?.get_ref().get("processes")?,
                     Field::Whole => return None,
                     Field::Folder(key) => site.get(key)?,
                     Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
@@ -802,6 +849,36 @@ mod tests {
             ("php = { socket = 'unix:/run/a' }", 4, 18, "whole path"),
             ("php = { socket = '/run/../a' }", 4, 18, "whole path"),
             (&long(108), 4, 18, "too long"),
+            (
+                "php = { socket = '/a', processes = 0 }",
+                4,
+                36,
+                "from 1 to 1000",
+            ),
+            (
+                "php = { socket = '/a', processes = -1 }",
+                4,
+                36,
+                "from 1 to 1000",
+            ),
+            (
+                "php = { socket = '/a', processes = 1001 }",
+                4,
+                36,
+                "from 1 to 1000",
+            ),
+            (
+                "php = { socket = '/a', processes = 99999999999 }",
+                4,
+                36,
+                "from 1 to 1000",
+            ),
+            (
+                "php = { socket = '/a', processes = '8' }",
+                4,
+                36,
+                "expected i64",
+            ),
         ] {
             let error = Config::parse(&format!("{base}{extra}")).unwrap_err();
             assert!(error.message().contains(message), "{extra}: {error}");
@@ -812,6 +889,41 @@ mod tests {
         let error = Config::parse(&input).unwrap_err();
         assert!(error.message().contains("php needs public"), "{error}");
         assert_eq!(error.location(), Some(Location { line: 3, column: 7 }));
+    }
+
+    #[test]
+    fn a_pool_has_one_number_of_processes_whoever_uses_it() {
+        let site = |name: &str, socket: &str, more: &str| {
+            format!(
+                "[[sites]]\nhost = '{name}.example.com'\npublic = '/a'\n\
+                 php = {{ socket = '{socket}'{more} }}\n"
+            )
+        };
+        let (one, eight) = (", processes = 1", ", processes = 8");
+        for (first, second, column) in [
+            (("/a", eight), ("/a", eight), None),
+            (("/a", ""), ("/a", ""), None),
+            (("/a", one), ("/b", eight), None),
+            (("/a", one), ("/a", eight), Some(36)),
+            (("/a", ""), ("/a", eight), Some(36)),
+            (("/a", eight), ("/a", ""), Some(7)),
+        ] {
+            let text = site("a", first.0, first.1) + &site("b", second.0, second.1);
+            let config = Config::parse(&text);
+            let Some(column) = column else {
+                let config = config.unwrap();
+                let again = toml::to_string(&config).unwrap();
+                assert_eq!(again.contains("processes"), !first.1.is_empty());
+                assert_eq!(Config::parse(&again).unwrap(), config);
+                continue;
+            };
+            let error = config.unwrap_err();
+            assert!(
+                error.message().contains("the same as for site 1"),
+                "{error}"
+            );
+            assert_eq!(error.location(), Some(Location { line: 8, column }));
+        }
     }
 
     #[test]

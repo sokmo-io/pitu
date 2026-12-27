@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
@@ -281,6 +281,74 @@ fn a_request_comes_back_only_if_no_byte_of_it_left() {
             assert_eq!(ready, "abc");
             assert_eq!(body.unwrap().0.len(), 1, "the body was touched");
         }
+    }
+}
+
+/// What a socket with room for so many bytes heard, and whether its sending side is closed.
+#[derive(Clone, Default)]
+struct Full(Arc<Mutex<(usize, Vec<u8>, bool)>>);
+
+impl tokio::io::AsyncRead for Full {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Pending
+    }
+}
+
+impl tokio::io::AsyncWrite for Full {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let mut state = self.0.lock().unwrap();
+        let taken = state.0.min(bytes.len());
+        if taken == 0 {
+            return Poll::Pending;
+        }
+        state.0 -= taken;
+        state.1.extend_from_slice(&bytes[..taken]);
+        Poll::Ready(Ok(taken))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.0.lock().unwrap().2 = true;
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// PHP must not get the rest of a request after somebody heard that it failed.
+#[test]
+fn nothing_leaves_after_a_request_was_given_up_but_the_end_of_the_connection() {
+    let all = PARAMS + record(5, b"abc").len() + record(5, b"defgh").len() + 8;
+    for room in [0, 1, PARAMS, PARAMS + 9, PARAMS + 11, all - 1, all] {
+        let mut params = Params::new();
+        params.add(b"REQUEST_METHOD", b"POST").unwrap();
+        let socket = Full::default();
+        socket.0.lock().unwrap().0 = room;
+        let (io, ready) = (socket.clone(), Bytes::from_static(b"abc"));
+        let body = Some(Parts::new([Ok(b"defgh")]));
+        let settings = Settings::default();
+        let exchange = Exchange::new(io, params, false, ready, body, 8, settings);
+        let mut exchange = exchange.unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(exchange.poll_head(&mut cx).is_pending());
+        assert_eq!(socket.0.lock().unwrap().2, room == all);
+        exchange.give_up();
+        socket.0.lock().unwrap().0 = usize::MAX;
+        for _ in 0..3 {
+            assert!(exchange.poll_head(&mut cx).is_pending());
+        }
+        let state = socket.0.lock().unwrap();
+        assert_eq!((state.1.len(), state.2), (room, true));
+        assert!(!exchange.is_uploading());
     }
 }
 

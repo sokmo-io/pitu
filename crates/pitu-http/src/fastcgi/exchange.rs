@@ -184,6 +184,13 @@ where
         poll_fn(|cx| self.poll_data(cx)).await
     }
 
+    /// Send nothing more of the request, whatever is left of it. For when nobody waits for the
+    /// answer any more, and only the end of the script matters. PHP sees that the request broke
+    /// off.
+    pub fn give_up(&mut self) {
+        self.sending.give_up();
+    }
+
     /// Read at most this many bytes at once from now on.
     pub fn limit_parts(&mut self, bytes: usize) {
         self.settings.part_bytes = bytes;

@@ -83,6 +83,8 @@ pub enum Reason {
     FileCut,
     /// Every process of PHP-FPM is busy, and so many wait already that its queue is full.
     Busy,
+    /// Every process of PHP-FPM is busy, and there was no turn for the request in time.
+    AllBusy,
     /// Pitu has no right to open the socket of PHP-FPM.
     SocketRefused,
     /// No reload found the public folder with the `index.php` of the site.
@@ -120,7 +122,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Self; 33] = [
+    pub const ALL: [Self; 34] = [
         Self::NotListening,
         Self::NotAccepted,
         Self::Unreachable,
@@ -138,6 +140,7 @@ impl Reason {
         Self::FileUnread,
         Self::FileCut,
         Self::Busy,
+        Self::AllBusy,
         Self::SocketRefused,
         Self::NoProgram,
         Self::NoRoom,
@@ -185,7 +188,11 @@ impl Reason {
 
     /// How many of a burst have a line of their own.
     fn lines(self) -> usize {
-        if self.is_of_tries() || matches!(self, Self::Others | Self::NoVisitor | Self::Exposed) {
+        let is_state = matches!(
+            self,
+            Self::AllBusy | Self::Others | Self::NoVisitor | Self::Exposed
+        );
+        if is_state || self.is_of_tries() {
             1
         } else {
             FEW
@@ -207,6 +214,7 @@ impl Reason {
             | Self::SocketRefused
             | Self::NoProgram => Some(StatusCode::BAD_GATEWAY),
             Self::Busy
+            | Self::AllBusy
             | Self::NoRoom
             | Self::DiskFull
             | Self::DiskOfVisitor
@@ -232,7 +240,8 @@ impl Reason {
         }
     }
 
-    /// `number` is the port of the application, 0 for PHP-FPM, or the limit that was reached.
+    /// `number` is the port of the application, 0 for PHP-FPM, the number of its processes, or the
+    /// limit that was reached.
     #[expect(clippy::too_many_lines, reason = "one line of the log for each")]
     fn describe(self, number: u32, f: &mut Formatter<'_>) -> fmt::Result {
         let app = App(number);
@@ -279,6 +288,18 @@ impl Reason {
                  sent",
             ),
             Self::Busy => f.write_str("every process of PHP-FPM is busy, and its queue is full"),
+            Self::AllBusy => {
+                let (processes, are) = if number == 1 {
+                    ("process", "is")
+                } else {
+                    ("processes", "are")
+                };
+                write!(
+                    f,
+                    "all {number} PHP {processes} {are} busy. A request had no room in the queue \
+                     or waited 10 seconds"
+                )
+            }
             Self::SocketRefused => f.write_str("Pitu has no right to open the socket of PHP-FPM"),
             Self::NoProgram => f.write_str(
                 "the socket or the public folder with its index.php cannot be used, see the last \
