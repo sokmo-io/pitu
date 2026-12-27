@@ -383,7 +383,7 @@ mod tests {
     use tokio::net::TcpListener;
     use tokio::time::sleep;
 
-    use super::super::tests::gateway;
+    use super::super::gateway::tests::gateway;
     use super::super::transfer::Cut;
     use super::super::upload::tests::{Trickle, upload};
     use super::*;

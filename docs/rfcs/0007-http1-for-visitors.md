@@ -66,7 +66,7 @@ What both need from here, and where it is:
 | A goodbye that wakes a quiet connection | `visitor::Goodbye`. HTTP/1.1 closes, the others send GOAWAY |
 | The application does not learn whether the connection stays open | It is not in the request or the call. A `Connection` header of the answer is only read for `close` |
 
-Two things changed **in Pitu** with step 3. Each request comes with its facts, `Facts` in [`server.rs`](../../crates/pitu/src/server.rs): the address of the visitor, the names of the certificate, and whether the connection can have other requests open at the same time. That was "the version is HTTP/2" before, which would have been wrong for HTTP/3.
+Two things changed **in Pitu** with step 3. Each request comes with its facts, `Facts` in [`gateway.rs`](../../crates/pitu/src/server/gateway.rs): the address of the visitor, the names of the certificate, and whether the connection can have other requests open at the same time. That was "the version is HTTP/2" before, which would have been wrong for HTTP/3.
 
 **Open for all three:** how the application's side of a tunnel gets the two directions. For HTTP/1.1 the connection itself becomes the tunnel, so [`into_tunnel`](../../crates/pitu-http/src/visitor.rs) returns it. For the others it is one stream of many. The proposal is that the answer brings a function that the engine calls with the two directions when the head has left. It is decided with the first of the two that needs it.
 
