@@ -87,6 +87,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- When an option has the wrong kind of value, the [configuration check](docs/configuration.md#checking-a-file) names the option and says what to write. For whole numbers it gives the range ([#263](https://github.com/sokmo-io/pitu/issues/263)).
 - Pitu keeps the pause it chose for a certificate when the clock goes back. If the disk fills up during an order, Pitu tries to save it again about once a minute.
 - Pitu starts even when it cannot write its messages. A bad configuration still gives exit code 1.
 - When many visitors come at once, up to 4,096 of them can wait until Pitu takes their connection, or as many as the system allows. Before, there was room for 128, and in a measurement the others waited a second or longer.

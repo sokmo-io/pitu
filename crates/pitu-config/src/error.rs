@@ -6,6 +6,10 @@ use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use toml::de::DeTable;
+
+use crate::limits::number_range;
+
 /// A position in a configuration file, counted from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Location {
@@ -41,7 +45,9 @@ impl ConfigError {
 
     pub(crate) fn from_toml(input: &str, error: &toml::de::Error) -> Self {
         let location = error.span().and_then(|span| Location::of(input, &span));
-        Self::new(error.message().replace('\n', ", "), location)
+        let message =
+            value_kind(input, error).unwrap_or_else(|| error.message().replace('\n', ", "));
+        Self::new(message, location)
     }
 
     /// The problem on one line, without its location.
@@ -53,6 +59,94 @@ impl ConfigError {
     pub fn location(&self) -> Option<Location> {
         self.location
     }
+}
+
+fn value_kind(input: &str, error: &toml::de::Error) -> Option<String> {
+    let span = error.span()?;
+    let message = error.message();
+    let wrong_kind = matches!(
+        message,
+        "wanted string or table" | "expected empty array" | "expected empty table"
+    ) || message.starts_with("invalid type:")
+        || message.starts_with("invalid value: integer ")
+        || message.starts_with("invalid length ")
+        || message.starts_with("wanted exactly 1 element")
+        || message.starts_with("expected table, found ")
+        // TOML presents a date as a field with this name. A real key can have it too.
+        || (message.starts_with("unknown field `$__toml_private_datetime`")
+            && input.get(span.clone())?.parse::<toml::value::Datetime>().is_ok());
+    if !wrong_kind {
+        return None;
+    }
+    // The error gives the value's span but not the key. Use the same parser for
+    // dotted keys, inline tables and lists that cover more than one line.
+    let document = DeTable::parse(input).ok()?;
+    in_table("", document.get_ref(), span.start)
+}
+
+fn in_table(section: &str, table: &DeTable<'_>, offset: usize) -> Option<String> {
+    table.iter().find_map(|(key, value)| {
+        let key = key.get_ref().as_ref();
+        let child = |name| in_table(name, value.get_ref().as_table()?, offset);
+        let nested = match (section, key) {
+            ("", "server") => child("[server]"),
+            ("", "acme") => child("[acme]"),
+            ("", "networks") => child("[networks]"),
+            ("", "sites") => value.get_ref().as_array().and_then(|sites| {
+                sites
+                    .iter()
+                    .find_map(|site| in_table("[[sites]]", site.get_ref().as_table()?, offset))
+            }),
+            ("[[sites]]", "limits") => child("[sites.limits]"),
+            ("[[sites]]", "php" | "trusted_proxies") => child(key),
+            _ => None,
+        };
+        if nested.is_some() {
+            return nested;
+        }
+        // For a dotted key like visitor_engine.hyper, the implicit table's
+        // span covers only visitor_engine. The error points at hyper's value.
+        let covers = value.span().contains(&offset)
+            || value
+                .get_ref()
+                .as_table()
+                .is_some_and(|table| table.values().any(|child| child.span().contains(&offset)));
+        if !covers {
+            return None;
+        }
+        instruction(section, key)
+    })
+}
+
+fn instruction(section: &str, key: &str) -> Option<String> {
+    if section == "[networks]" {
+        return Some(format!(
+            "{section}: write {key:?} as a list of addresses or ranges in quotes."
+        ));
+    }
+    let kind = match key {
+        "sites" => return Some("write each site in its own [[sites]] table.".into()),
+        "server" | "acme" | "networks" => {
+            return Some(format!("put these settings under [{key}]."));
+        }
+        "limits" => "a table, for example limits = { body_mib = 64 }",
+        "php" => r#"a table, for example php = { socket = "/run/shop.sock" }"#,
+        "trusted_proxies" => "a table with from and header",
+        "id" | "host" | "email" | "profile" | "directory" => "text in quotes",
+        "public" | "storage" | "socket" | "directory_ca" => "a path in quotes",
+        "aliases" | "redirect_from" | "from" => "a list of names in quotes",
+        "http" | "https" => "a list of 1 to 16 addresses in quotes, each with a port",
+        "visitor_engine" | "application_client" => r#""hyper" or "pitu-http""#,
+        "header" => r#""x-forwarded-for" or "cf-connecting-ip""#,
+        _ => {
+            let range = number_range(key)?;
+            let (low, high) = (range.start(), range.end());
+            return Some(format!(
+                "{section}: write {key} as a whole number from {low} to {high}, without quotes."
+            ));
+        }
+    };
+    Some(format!("{section}: write {key} as {kind}."))
 }
 
 impl fmt::Display for ConfigError {

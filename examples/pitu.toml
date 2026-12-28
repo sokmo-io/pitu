@@ -3,6 +3,7 @@
 [server]
 http = ["[::]:80"]
 https = ["[::]:443"]
+# Write whole numbers without quotes.
 max_connections = 10000
 max_connections_per_ip = 200
 max_requests_per_ip = 1000
