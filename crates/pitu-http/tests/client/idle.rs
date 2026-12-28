@@ -93,6 +93,45 @@ fn a_connection_that_closed_or_spoke_is_passed_over() {
 }
 
 #[test]
+fn one_request_does_not_clear_a_full_pool_after_a_restart() {
+    let now = Instant::now();
+    for most in [8, 1_000] {
+        let mut idle = Idle::new(most);
+        for _ in 0..most {
+            idle.put(1, now, wire(0, [Step::Close]));
+        }
+        assert!(idle.take(&1).is_none());
+        assert_eq!(idle.len(), most - 4);
+        // The new connection also has to expire if no further request comes.
+        idle.put(1, now, wire(1, []));
+        idle.tidy(now, |_| true);
+        assert_eq!(idle.len(), 1);
+        idle.tidy(now + Duration::from_secs(1), |_| true);
+        assert!(idle.is_empty());
+        assert!(!idle.evict());
+    }
+}
+
+#[test]
+fn connections_left_for_later_still_count_towards_the_limit() {
+    let now = Instant::now();
+    let mut idle = Idle::new(8);
+    idle.put(1, now, wire(1, []));
+    for _ in 0..7 {
+        idle.put(1, now, wire(2, [Step::Say(vec![1])]));
+    }
+    assert!(idle.take(&1).is_none());
+    assert_eq!(idle.len(), 4);
+    idle.limit(4);
+    idle.put(2, now + Duration::from_secs(1), wire(3, []));
+    assert_eq!(idle.len(), 4);
+    // The oldest was evicted. Only the new connection is usable.
+    assert!(idle.take(&1).is_none());
+    assert_eq!(name(idle.take(&2)), Some(3));
+    assert!(idle.is_empty());
+}
+
+#[test]
 fn a_connection_that_waits_has_no_buffer() {
     let socket = size_of::<TcpStream>();
     assert_eq!(size_of::<Connection<TcpStream>>(), socket);

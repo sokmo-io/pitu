@@ -253,6 +253,39 @@ async fn an_unused_connection_that_closed_costs_no_request() {
 }
 
 #[tokio::test]
+async fn a_restart_with_a_full_pool_loses_no_request() {
+    local(async {
+        let client = Client::start().await;
+        let port = client.app.port.get();
+        let most = 8;
+        client.idle.borrow_mut().limit(most);
+        for _ in 0..most {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            let request = b"GET /leave HTTP/1.1\r\nhost: example.com\r\n\r\n";
+            stream.write_all(request).await.unwrap();
+            // Wait for EOF so the test does not depend on when the close arrives.
+            let mut heard = Vec::new();
+            timeout(PATIENCE, stream.read_to_end(&mut heard))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(heard, answer("/leave"));
+            client
+                .idle
+                .borrow_mut()
+                .put(port, Instant::now(), Connection::new(stream));
+        }
+        assert_eq!(client.waiting(), most);
+        assert_eq!(client.ask("/first", b"uuu").await.unwrap(), "/first");
+        assert!(client.waiting() > 1);
+        assert_eq!(client.ask("/next", b"uuu").await.unwrap(), "/next");
+        assert_eq!(client.app.connections.get(), most + 1);
+        assert_eq!(client.app.requests.borrow().len(), most + 2);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_broken_answer_is_an_error_and_the_request_is_not_repeated() {
     local(async {
         let client = Client::start().await;

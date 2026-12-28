@@ -8,6 +8,10 @@ use tokio::time::Instant;
 
 use crate::Connection;
 
+/// An application that restarts closes all its connections at once. One request does not clear
+/// them all, because the other sites on this core would wait. `tidy` takes the rest.
+const CHECKS_PER_TAKE: usize = 4;
+
 /// Connections without a request, by what a request needs, such as its site and the
 /// port of the application.
 ///
@@ -50,12 +54,15 @@ impl<K: Clone + Eq + Hash, S: AsyncRead + Unpin> Idle<K, S> {
         }
     }
 
-    /// The connection used last, because it is the least likely to be closed.
-    /// Those that the application closed, or spoke on, are closed on the way.
+    /// The connection used last, because it is the least likely to be closed. Those
+    /// that the application closed, or spoke on, are closed on the way, a few at a time.
     pub fn take(&mut self, kind: &K) -> Option<Connection<S>> {
         let unused = self.kinds.get_mut(kind)?;
         let mut found = None;
-        while let Some((_, mut connection)) = unused.pop_back() {
+        for _ in 0..CHECKS_PER_TAKE {
+            let Some((_, mut connection)) = unused.pop_back() else {
+                break;
+            };
             self.count -= 1;
             if connection.is_quiet() {
                 found = Some(connection);
