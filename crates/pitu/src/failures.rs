@@ -755,6 +755,11 @@ impl Failures {
     }
 }
 
+/// Give a server message the same UTC time as a request failure.
+pub fn timed(message: impl Display) -> String {
+    format!("{} {message}", dates::utc(clock()))
+}
+
 /// Seconds since 1970.
 fn clock() -> u64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);

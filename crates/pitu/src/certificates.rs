@@ -632,6 +632,13 @@ pub struct Problem {
     fault: Fault,
 }
 
+impl Problem {
+    /// Whether checking the certificates as the service user may help.
+    pub fn permission_denied(&self) -> bool {
+        self.fault == Fault::Unreadable(io::ErrorKind::PermissionDenied)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Subject {
     AllSites,

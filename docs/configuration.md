@@ -41,7 +41,7 @@ port = 8002
 | `host` | Yes | | The main name of the site |
 | `aliases` | No | `[]` | More names that show the same site, without a redirect |
 | `redirect_from` | No | `[]` | Names that redirect to `host` with 308 and keep the path and query, such as the `www` name or an old domain |
-| `port` | Yes, or `php` | | The port of the application on `127.0.0.1`, from 1 to 65535 |
+| `port` | Yes, or `php` | | The port of the application on `127.0.0.1`, from 1 to 65535. Write it without quotes, for example `port = 8001`. |
 | `php` | Yes, or `port` | | The socket of PHP-FPM, which answers in place of an application, and the number of its `processes`. See [PHP](#php) |
 | `public` | With `php` | | The folder with the files that Pitu sends itself. See [files](#files) |
 | `storage` | No | | The folder for `/storage/…`, where the uploads are. It needs `public` |
@@ -408,6 +408,8 @@ A site with your own files is not in this list. If an issuer refuses a name at a
 pitu --check pitu.toml
 ```
 
+With the [service](guides/server.md), run `sudo -u pitu pitu --check /etc/pitu/pitu.toml` so the check can read the same certificates as the server.
+
 The file can also be a pipe such as `/dev/stdin`, but only for the check. A server reads the file again with each reload, so it needs a plain file. In both cases it has at most 16 MiB.
 
 Pitu reports the first problem with its line and column:
@@ -427,6 +429,8 @@ The check also looks at the [certificates](#https). It prints every problem with
 ## Reloading
 
 Send `SIGHUP` to load the file again. Pitu checks the whole file first, then changes all sites in one step.
+
+At startup and after a successful reload, the log gives the time in UTC and the number of sites. Each `[[sites]]` table counts once, however many names it has.
 
 Pitu checks the file about once a minute. If it sees the same edit a minute later, it logs the edit time in UTC and the command to reload. Saving the same text again or changing permissions does not restart the wait or repeat the warning. Check the file before running the command. Pitu never reloads it on its own.
 
@@ -465,6 +469,10 @@ Write a new version to another file and rename it into place, so Pitu never read
 | `--uploads <folder>` | Keeps large bodies for [PHP](#php) in this folder instead of `/var/lib/pitu/uploads`, until all of a body is there. Only with `--serve`. Pitu makes the folder if it is missing, and uses it only if it belongs to the user of Pitu and nobody else can open it. |
 | `--listen <address>` | Serves plain HTTP on this address |
 | `--listen-https <address>` | Serves HTTPS on this address |
+
+Give each option at most once, after the file. If a file or folder name starts with a dash, put `./` before it.
+
+Use an IP address and a port, for example `--listen 127.0.0.1:8080` or `--listen-https 127.0.0.1:8443`. If another program uses the port, choose a free one. For ports below 1024, the [service](guides/server.md) gives Pitu the right to listen.
 
 With `--listen` or `--listen-https`, Pitu uses no address from the file. The same [rules](#server) hold for the addresses in use, at the start and with each reload. `--check` looks at those in the file. With only `--listen` there is no HTTPS, and Pitu reads and requests no certificates.
 

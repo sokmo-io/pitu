@@ -70,16 +70,14 @@ impl Pitu {
             notes: Vec::new(),
         };
         loop {
-            let message = pitu.message();
+            let message = pitu.timed_message();
             assert_ne!(message, "", "it stopped after {:?}", pitu.notes);
             if message.contains("not for production") {
                 break;
             }
             pitu.notes.push(message);
         }
-        let listening = pitu.message();
-        let address = listening.strip_prefix("Listening on http://").unwrap();
-        pitu.address = address.parse().unwrap();
+        pitu.address = pitu.listening("http");
         pitu
     }
 
@@ -87,6 +85,25 @@ impl Pitu {
         let mut line = String::new();
         self.messages.read_line(&mut line).unwrap();
         line.trim_end().to_owned()
+    }
+
+    fn timed_message(&mut self) -> String {
+        let line = self.message();
+        let (time, message) = line.split_once(' ').expect(&line);
+        assert_eq!(time.len(), 20, "{line}");
+        assert!(time.ends_with('Z') && time.contains('T'), "{line}");
+        message.into()
+    }
+
+    fn listening(&mut self, scheme: &str) -> SocketAddr {
+        let line = self.timed_message();
+        let (listening, sites) = line.split_once(", ").unwrap();
+        let (count, unit) = sites.split_once(' ').unwrap();
+        let count = count.parse::<usize>().unwrap();
+        assert!(count > 0);
+        assert_eq!(unit, if count == 1 { "site" } else { "sites" });
+        let prefix = format!("Listening on {scheme}://");
+        listening.strip_prefix(&prefix).unwrap().parse().unwrap()
     }
 
     pub fn signal(&self, name: &str) {
@@ -101,7 +118,7 @@ impl Pitu {
         write(&self.config, content);
         self.signal("-HUP");
         loop {
-            let message = self.message();
+            let message = self.timed_message();
             if !message.starts_with("max_connections lowered") {
                 return message;
             }
@@ -130,9 +147,7 @@ fn secured(name: &str, port: u16, certificates: &Certificates) -> (Pitu, SocketA
     command.arg("--certificates").arg(certificates.path());
     command.args(["--listen-https", "127.0.0.1:0", "--listen", "127.0.0.1:0"]);
     let mut pitu = Pitu::launch(&mut command, config);
-    let listening = pitu.message();
-    let address = listening.strip_prefix("Listening on https://").unwrap();
-    let address = address.parse().unwrap();
+    let address = pitu.listening("https");
     (pitu, address)
 }
 
@@ -216,7 +231,7 @@ fn an_open_response_survives_a_reload() {
 
 #[track_caller]
 fn assert_reloaded(message: &str) {
-    assert!(message.ends_with(": reloaded"), "{message}");
+    assert!(message.ends_with(": reloaded, 1 site"), "{message}");
 }
 
 #[test]
@@ -226,9 +241,12 @@ fn a_mistake_in_the_file_changes_nothing() {
     let mut client = Wire::open(pitu.address);
     let error = pitu.reload("[[sites]]\nhost = 'example.com'\nport = 0\n");
     assert!(error.contains("mistake.toml:3:8: Site 1"), "{error}");
-    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    assert_eq!(pitu.timed_message(), "Keeping the previous configuration");
     assert_eq!(client.ask(get("/")).0, 200);
     assert_reloaded(&pitu.reload(&revision(app.port)));
+    let two = revision(app.port) + &revision(app.port).replace("example.com", "shop.example.com");
+    let message = pitu.reload(&two);
+    assert!(message.ends_with(": reloaded, 2 sites"), "{message}");
 }
 
 #[test]
@@ -261,7 +279,7 @@ fn a_reload_names_a_folder_that_pitu_cannot_use_and_goes_on() {
             app.port
         );
         assert_eq!(pitu.reload(&with("none")), line);
-        assert_reloaded(&pitu.message());
+        assert_reloaded(&pitu.timed_message());
         assert_eq!(client.ask(get("/a.txt")), (200, "file".into()));
         // Without the setting, nothing is kept.
         assert_reloaded(&pitu.reload(&revision(app.port)));
@@ -288,9 +306,9 @@ fn a_pipe_as_the_file_does_not_hold_pitu_up() {
         assert!(time < Duration::from_secs(5), "it still runs after SIGTERM");
         thread::sleep(Duration::from_millis(20));
     }
-    let message = pitu.message();
+    let message = pitu.timed_message();
     assert!(message.ends_with("pipe.toml: this is not a file"), "{message}");
-    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    assert_eq!(pitu.timed_message(), "Keeping the previous configuration");
 }
 
 #[test]
@@ -311,7 +329,7 @@ fn a_redirect_follows_the_order_of_the_addresses_after_a_reload() {
     command.arg("--certificates").arg(certificates.path());
     let mut pitu = Pitu::launch(&mut command, config);
     for _ in 0..2 {
-        assert!(pitu.message().starts_with("Listening on https://"));
+        pitu.listening("https");
     }
     let address = pitu.address;
     let location = || {
@@ -358,12 +376,12 @@ fn serving_needs_a_valid_file_and_a_free_address() {
     write_config(&in_file, &revision);
     let in_file = in_file.to_str().unwrap();
     for (arguments, code, message) in [
-        (vec!["--serve"], 2, "Invalid arguments"),
-        (vec!["--serve", example, "--listen"], 2, "Invalid arguments"),
+        (vec!["--serve"], 2, "--serve pitu.toml"),
+        (vec!["--serve", example, "--listen"], 2, "--listen 127.0.0.1:8080"),
         (
             vec!["--serve", example, "--listen", "80"],
             2,
-            "Invalid arguments",
+            "--listen 127.0.0.1:8080",
         ),
         (
             vec!["--serve", "none.toml", "--listen", &taken],
@@ -458,7 +476,7 @@ fn a_reload_cannot_let_a_site_point_at_pitu() {
     let mut pitu = Pitu::launch(&mut command, config);
     let error = pitu.reload(&revision(port));
     assert!(error.contains("cannot use port"), "{error}");
-    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    assert_eq!(pitu.timed_message(), "Keeping the previous configuration");
     let mut client = Wire::open(pitu.address);
     assert_eq!(client.ask(get("/")).0, 200);
     assert_reloaded(&pitu.reload(&revision(app.port)));
@@ -472,7 +490,7 @@ fn a_reload_knows_the_port_that_the_system_chose() {
     assert!(error.contains("cannot use port"), "{error}");
     assert!(error.contains(&pitu.address.to_string()), "{error}");
     assert!(error.contains(":8: Site 1"), "{error}");
-    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    assert_eq!(pitu.timed_message(), "Keeping the previous configuration");
     assert_eq!(Wire::open(pitu.address).ask(get("/")).0, 200);
 }
 
@@ -547,7 +565,7 @@ fn the_file_can_name_several_addresses() {
         format!("http://[::]:{second}"),
         format!("https://[::]:{third}"),
     ] {
-        assert_eq!(pitu.message(), format!("Listening on {address}"));
+        assert_eq!(pitu.timed_message(), format!("Listening on {address}, 2 sites"));
     }
     let secured = ([127, 0, 0, 1], third).into();
     let mut wire = connect(&client.config(), secured, "example.com").unwrap();
@@ -574,7 +592,7 @@ fn the_file_can_name_several_addresses() {
     let moved = format!("[server]\nhttp = ['127.0.0.1:{first}']\nhttps = ['[::]:{third}']\n");
     let error = pitu.reload(&(moved + &revision(1)));
     assert!(error.contains("Restart Pitu"), "{error}");
-    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    assert_eq!(pitu.timed_message(), "Keeping the previous configuration");
     let mut client = Wire::open(pitu.address);
     assert_eq!(client.ask(plain).0, 200);
 }
@@ -839,7 +857,7 @@ fn connections_that_do_not_fit_the_open_files_are_refused() {
     );
     let error = pitu.reload(&stated(97));
     assert!(error.contains("at most 96"), "{error}");
-    assert_eq!(pitu.message(), "Keeping the previous configuration");
+    assert_eq!(pitu.timed_message(), "Keeping the previous configuration");
     assert_reloaded(&pitu.reload(&stated(96)));
     assert_reloaded(&pitu.reload(&revision(app.port)));
     assert_eq!(pitu.notes.len(), 2);
@@ -883,7 +901,7 @@ fn a_signal_replaces_the_certificate_without_closing_connections() {
     let message = pitu.reload(&revision(app.port));
     assert!(message.contains("keeps its last certificate"), "{message}");
     assert!(message.contains("mode 0640"), "{message}");
-    assert_reloaded(&pitu.message());
+    assert_reloaded(&pitu.timed_message());
     check();
     assert!(connect(&new).is_ok());
 }
@@ -909,7 +927,7 @@ fn quiet_connections_give_their_buffers_back() {
     // All of them come from one address.
     let server = "[server]\nmax_connections_per_ip = 1000\n";
     let message = pitu.reload(&(server.to_owned() + &revision(app.port)));
-    assert!(message.ends_with(": reloaded"), "{message}");
+    assert!(message.ends_with(": reloaded, 1 site"), "{message}");
     let mut wires = Vec::new();
     let mut wave = || {
         for _ in 0..CONNECTIONS {
@@ -1044,5 +1062,6 @@ fn a_port_in_use_is_an_error_that_names_it() {
         write(&config, &revision(free_port()));
         let error = refused(&["--serve", config.to_str().unwrap(), "--listen", &address]);
         assert!(error.contains(&format!("{address}: ")), "{error}");
+        assert!(error.contains("choose another port"), "{error}");
     }
 }

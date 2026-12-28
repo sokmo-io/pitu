@@ -55,8 +55,8 @@ The second line is fine for now. [Step 6](#6-try-https) adds a certificate.
 
 ```console
 $ target/debug/pitu --serve pitu.toml --listen 127.0.0.1:8080
-Experimental server, not for production.
-Listening on http://127.0.0.1:8080
+2026-12-20T09:00:00Z Experimental server, not for production.
+2026-12-20T09:00:00Z Listening on http://127.0.0.1:8080, 1 site
 ```
 
 Pitu chooses the site by the host name, so send one with each request:
@@ -83,8 +83,8 @@ pkill -HUP pitu
 Open connections stay. If the file has a mistake, Pitu says where it is and keeps the previous version:
 
 ```text
-pitu.toml:6:8: Site 1: choose a port between 1 and 65535.
-Keeping the previous configuration
+2026-12-20T09:05:00Z pitu.toml:6:8: Site 1: choose a port between 1 and 65535.
+2026-12-20T09:05:00Z Keeping the previous configuration
 ```
 
 Press <kbd>Ctrl</kbd>+<kbd>C</kbd> to stop. Open requests get 30 seconds to finish.
@@ -105,9 +105,9 @@ Start Pitu with both kinds of address:
 
 ```console
 $ target/debug/pitu --serve pitu.toml --certificates certs --listen 127.0.0.1:8080 --listen-https 127.0.0.1:8443
-Experimental server, not for production.
-Listening on http://127.0.0.1:8080
-Listening on https://127.0.0.1:8443
+2026-12-20T09:10:00Z Experimental server, not for production.
+2026-12-20T09:10:00Z Listening on http://127.0.0.1:8080, 1 site
+2026-12-20T09:10:00Z Listening on https://127.0.0.1:8443, 1 site
 ```
 
 `curl` needs to know where the name is, and that it can trust your certificate:

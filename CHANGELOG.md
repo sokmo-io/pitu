@@ -59,6 +59,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Pitu suggests what to do about a wrong argument, a port it cannot open, a port in quotes or a certificate folder it cannot read. The log gives the time and number of sites at startup and after a reload ([#200](https://github.com/sokmo-io/pitu/issues/200)).
 - In the crate `pitu-config`, `port` of a site can be missing, because a site has either `port` or `php`. `Php` has the socket and, if the file says so, the `processes`. `Config::kept_for_php` says how many connections to PHP-FPM may stay open without a visitor.
 - An answer that waits for its visitor must move at least 30,000 bytes in time, over HTTP/1.1 and HTTP/2 and with both engines for visitors. That is 60 seconds when the browser takes no more, and 180 seconds when the connection does not. Before, one byte within `stream_idle_seconds` was enough, except over HTTP/2 with `visitor_engine = "pitu-http"`. A paused download ends after one to four minutes if nothing else is on the connection, and the browser has to ask for the rest. Quiet event streams, WebSockets and slow applications keep [all of their time](docs/configuration.md#limits-of-a-site).
 - An answer over HTTP/2 that its visitor does not take gives its place back after 10 minutes at the latest, also while the visitor slowly takes another one on the same connection. Before, it could wait for as long as the other one lasted. With `visitor_engine = "pitu-http"`, an answer that only waits for its turn has no such limit.
