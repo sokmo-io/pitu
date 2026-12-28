@@ -31,6 +31,7 @@ Serve only `public`, and not the folder of the project. [Step 6](#6-try-https) p
 In another terminal, save this as `pitu.toml`:
 
 ```toml
+#:schema https://pitu.sokmo.io/schema/0.0.2/pitu.json
 [[sites]]
 host = "example.com"
 aliases = ["example.org"]
@@ -38,7 +39,9 @@ redirect_from = ["www.example.com"]
 port = 8001
 ```
 
-Check it before you use it:
+The first line lets an editor with [schema support](configuration.md#help-in-the-editor) suggest keys under `[[sites]]`. Try putting quotes around `8001`. The editor should mark the mistake because a port must be a number. Remove the quotes before you continue.
+
+Check the file before you use it.
 
 ```console
 $ target/debug/pitu --check pitu.toml
@@ -80,7 +83,7 @@ pkill -HUP pitu
 Open connections stay. If the file has a mistake, Pitu says where it is and keeps the previous version:
 
 ```text
-pitu.toml:5:8: Site 1: choose a port between 1 and 65535.
+pitu.toml:6:8: Site 1: choose a port between 1 and 65535.
 Keeping the previous configuration
 ```
 

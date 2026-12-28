@@ -1,0 +1,124 @@
+//! Generate the editor's schema only when testing the configuration reader.
+
+#[path = "../documentation/examples.rs"]
+mod examples;
+
+mod names;
+mod types;
+mod validate;
+
+use types::generate;
+use validate::accepts;
+
+use crate::Config;
+use std::fs;
+use std::path::Path;
+use toml::Value;
+
+const FILE: &str = concat!(
+    "../../docs/schema/",
+    env!("CARGO_PKG_VERSION"),
+    "/pitu.json"
+);
+
+#[test]
+fn release_schema() {
+    let path = Path::new(FILE);
+    let expected = format!("{}\n", json(&generate(), 0));
+    if std::env::var("PITU_SCHEMA").as_deref() == Ok("write") {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, &expected).unwrap();
+    }
+    assert!(
+        fs::read_to_string(path)
+            .as_deref()
+            .is_ok_and(|text| text == expected),
+        "{FILE} differs from pitu-config. Run PITU_SCHEMA=write cargo test -p pitu-config --lib schema::release_schema"
+    );
+}
+
+#[test]
+fn every_example_fits_the_schema_before_defaults_are_filled_in() {
+    let schema = generate();
+    let check = |place: &str, input: &str, invalid: bool| {
+        if !invalid {
+            let document: Value = toml::from_str(input).unwrap();
+            assert!(accepts(&schema, &document), "{place}: {input}");
+        }
+    };
+    examples::all(check);
+    check(
+        "examples/pitu.toml",
+        include_str!("../../../../examples/pitu.toml"),
+        false,
+    );
+}
+
+#[test]
+fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
+    let schema = generate();
+    for (settings, valid) in [
+        ("port = 8001", true),
+        ("port = \"8001\"", false),
+        ("port = 0", false),
+        ("port = 65536", false),
+        ("ports = 8001", false),
+        ("port = 8001\nunknown = 1", false),
+        ("port = 8001\naliases = [1]", false),
+        ("port = 8001\n[server]\nvisitor_engine = 'other'", false),
+        ("port = 8001\n[networks]\nfront = []", false),
+        ("port = 8001\nlimits = { body_mib = 0 }", false),
+        ("port = 8001\nlimits = { boddy_mib = 1 }", false),
+        ("port = 8001\nstorage = '/srv/files'", false),
+        ("php = { socket = '/run/example.sock' }", false),
+        (
+            "public = '/srv/public'\nphp = { socket = '/run/example.sock' }",
+            true,
+        ),
+        (
+            "public = '/srv/public'\nphp = { socket = '/run/example.sock' }\nport = 8001",
+            false,
+        ),
+        ("public = '/srv/public'\nphp = { processes = 8 }", false),
+        ("", false),
+    ] {
+        let input = format!("[[sites]]\nhost = 'example.com'\n{settings}");
+        assert_eq!(Config::parse(&input).is_ok(), valid, "{input}");
+        assert_eq!(
+            accepts(&schema, &toml::from_str(&input).unwrap()),
+            valid,
+            "{input}"
+        );
+    }
+}
+
+// Only the schema has to be written as JSON. Its keys and descriptions are
+// plain text from the declarations. The command tests read the result as JSON.
+fn json(value: &Value, depth: usize) -> String {
+    match value {
+        Value::Table(table) => {
+            let indent = "  ".repeat(depth);
+            let fields: Vec<_> = table
+                .iter()
+                .map(|(key, value)| {
+                    format!("{indent}  {}: {}", quoted(key), json(value, depth + 1))
+                })
+                .collect();
+            format!("{{\n{}\n{indent}}}", fields.join(",\n"))
+        }
+        Value::Array(array) => {
+            let items: Vec<_> = array.iter().map(|item| json(item, depth)).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::String(text) => quoted(text),
+        Value::Integer(n) => n.to_string(),
+        Value::Boolean(b) => b.to_string(),
+        _ => panic!("unexpected schema value {value}"),
+    }
+}
+
+fn quoted(text: &str) -> String {
+    assert!(!text.contains(char::is_control));
+    let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}

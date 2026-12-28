@@ -55,17 +55,17 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
-    /// Addresses for plain HTTP. `[::]` also accepts IPv4.
+    /// Addresses for plain HTTP. `[::]` also accepts IPv4 on most systems.
     pub http: Vec<SocketAddr>,
-    /// Addresses for HTTPS. `[::]` also accepts IPv4.
+    /// Addresses for HTTPS. `[::]` also accepts IPv4 on most systems.
     pub https: Vec<SocketAddr>,
-    /// Client connections in total. Read it with [`Server::connections`].
+    /// Maximum number of client connections across all sites.
     #[serde(
         deserialize_with = "optional_number",
         skip_serializing_if = "Option::is_none"
     )]
     pub max_connections: Option<u32>,
-    /// Connections from one address that is not a trusted proxy.
+    /// Connections from one IPv4 address or one IPv6 `/64` that is not a trusted proxy.
     #[serde(deserialize_with = "number")]
     pub max_connections_per_ip: u32,
     /// Open requests of one visitor, also behind a trusted proxy.
@@ -81,10 +81,10 @@ pub struct Server {
     /// Time a connection stays open without a request.
     #[serde(deserialize_with = "number")]
     pub idle_seconds: u32,
-    /// For tests, until one of the two is gone. See RFC 0003.
+    /// HTTP client that sends requests to applications.
     #[serde(skip_serializing_if = "is_default")]
     pub application_client: ApplicationClient,
-    /// The same for the other side. See RFC 0005 and RFC 0007.
+    /// HTTP engine that reads requests from visitors.
     #[serde(skip_serializing_if = "is_default")]
     pub visitor_engine: VisitorEngine,
 }
@@ -112,7 +112,7 @@ impl Server {
         self.max_connections.unwrap_or(DEFAULT_CONNECTIONS)
     }
 
-    fn numbers(&self) -> [Number; 6] {
+    pub(crate) fn numbers(&self) -> [Number; 6] {
         let (connections, requests) = (self.max_connections_per_ip, self.max_requests_per_ip);
         [
             ("max_connections", self.connections(), 1..=1_000_000),

@@ -157,6 +157,21 @@ fn run_with(args: &[&str], input: &str) -> Output {
     process.wait_with_output().unwrap()
 }
 
+#[path = "../../pitu-config/tests/documentation/examples.rs"]
+mod examples;
+
+#[test]
+fn the_command_checks_every_documented_configuration() {
+    examples::all(|place, input, invalid| {
+        let output = run_with(&["--check", "/dev/stdin"], input);
+        assert_eq!(
+            output.status.code(),
+            Some(i32::from(invalid)),
+            "{place}: {output:?}"
+        );
+    });
+}
+
 #[test]
 fn only_the_check_reads_a_pipe() {
     let site = "[[sites]]\nhost = 'example.com'\nport = 8001\n";

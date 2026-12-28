@@ -26,6 +26,8 @@ or [from an issuer](#automatic-certificates), and runs [one runtime for each cor
 The rest of this document describes the intended server. It uses hyper and rustls, as decided in [RFC 0002](rfcs/0002-engine.md). The
 [phase 1 plan](plans/phase-1.md) lists what works and what comes next.
 
+The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration types and their field descriptions. Only the tests generate it. The server reads TOML and never fetches the schema.
+
 ## Request lifecycle
 
 1. **Accept the connection.** Pitu selects a certificate using the TLS server

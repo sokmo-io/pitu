@@ -9,6 +9,10 @@ mod error;
 mod limits;
 mod networks;
 
+#[cfg(test)]
+#[path = "../tests/schema/mod.rs"]
+mod schema;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, Metadata, OpenOptions};
@@ -43,7 +47,7 @@ pub struct Config {
     /// Names for lists of addresses. Sites refer to them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub networks: BTreeMap<String, Vec<Network>>,
-    /// At least one site must be present.
+    /// Sites to serve. Add at least one `[[sites]]` table.
     pub sites: Vec<Site>,
 }
 
@@ -51,7 +55,7 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
-    /// Stable name for logs and counters. [`Site::id`] fills in the default.
+    /// Stable name for logs and counters. Defaults to the host in lower case.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// Primary DNS name and destination of the redirects.
@@ -62,23 +66,22 @@ pub struct Site {
     /// DNS names that redirect to the primary name.
     #[serde(default)]
     pub redirect_from: Vec<String>,
-    /// TCP port on 127.0.0.1. The agent cannot select a remote address. A site has either
-    /// this or [`php`](Self::php).
+    /// TCP port of the application on 127.0.0.1. Choose either `port` or `php`.
     #[serde(
         default,
         deserialize_with = "port",
         skip_serializing_if = "Option::is_none"
     )]
     pub port: Option<u16>,
-    /// PHP-FPM runs the `index.php` of [`public`](Self::public).
+    /// PHP-FPM runs `index.php` in the folder named by `public`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub php: Option<Php>,
-    /// The folder whose files Pitu serves itself. Without it, the application gets every
-    /// request.
+    /// The folder whose files Pitu serves itself. Without it, Pitu serves no
+    /// files of this site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public: Option<PathBuf>,
-    /// The folder behind `/storage`. Pitu does not follow a link of that name in
-    /// [`public`](Self::public), because the site itself could change it.
+    /// Folder for uploads under `/storage`. Requires `public`. A link in that folder
+    /// would let the site change which files Pitu serves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<PathBuf>,
     /// How much and how long a request may take.
@@ -97,7 +100,7 @@ pub struct Php {
     /// can run code as the site.
     pub socket: PathBuf,
     /// How many processes the pool has at most. With it, the requests above that number wait in
-    /// Pitu, in order. Without it, all of them go to PHP-FPM at once.
+    /// Pitu, and visitors take turns. Without it, all of them go to PHP-FPM at once.
     #[serde(
         default,
         deserialize_with = "optional_number",
