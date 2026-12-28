@@ -424,13 +424,29 @@ impl Gateway {
             pending.let_go();
         }
         match failure {
-            Failure::Application(reason) => self.log.failed(&Owner::new(site), reason),
+            Failure::Application(reason) => self.application_failed(&Owner::new(site), reason),
             Failure::AllBusy(processes) => {
                 self.log.note(Some(&site.id()), Reason::AllBusy, processes);
             }
             Failure::Client(_) | Failure::Refused(_) => {}
         }
         failure.response()
+    }
+
+    pub(super) fn application_failed(&self, owner: &Owner, reason: Reason) {
+        if owner.port == 0 {
+            self.log.failed(owner, reason);
+        } else if let Some(log) = &self.log.failures {
+            log.failed(self.view.live(), &owner.site, owner.port, reason);
+        }
+    }
+
+    pub(super) fn answered(&self, owner: &Owner) {
+        if self.view.awaits_answer(&owner.site, owner.port) {
+            if let Some(log) = &self.log.failures {
+                log.answered(self.view.live(), &owner.site, owner.port);
+            }
+        }
     }
 
     /// Where to count dropped requests, if a proxy opened the connection.
@@ -653,7 +669,10 @@ pub(super) mod tests {
 
     /// One core of two, with a site at the port of `app`.
     pub(in crate::server) fn gateway(server: &str, app: &TcpListener) -> (Gateway, Site, Route) {
-        let port = app.local_addr().unwrap().port();
+        gateway_at(server, app.local_addr().unwrap().port())
+    }
+
+    pub(in crate::server) fn gateway_at(server: &str, port: u16) -> (Gateway, Site, Route) {
         let text = format!("[server]\n{server}\n[[sites]]\nhost = 'shop'\nport = {port}\n");
         let config = crate::config::Config::parse(&text).unwrap();
         let site = config.sites[0].clone();

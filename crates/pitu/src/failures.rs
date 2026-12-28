@@ -3,12 +3,12 @@
 //! A thousand visitors who meet the same problem are one problem. So the first [`FEW`]
 //! failures of a kind have a line each, and the others of that minute are counted in one.
 //! [`Ledger`] decides that, without a clock or a file. It holds one entry for each site,
-//! [`Reason`] and number of the configuration, so nothing that a visitor sends makes it grow.
+//! event and number of the configuration, so nothing that a visitor sends makes it grow.
 //!
 //! A line names the site and the numbers of the configuration, and nothing of a request.
-//! Requests only change the ledger. A thread of its own writes the lines, so a slow disk or
-//! a journal that stands still holds up nobody. All messages of a running server take this
-//! way, because one that waits for the same log would hold up a reload or the end.
+//! A thread of its own writes the lines, so a slow disk or a journal that stands still holds
+//! up nobody. All messages of a running server take this way, because one that waits for
+//! the same log would hold up a reload or the end.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Display, Formatter};
@@ -24,6 +24,7 @@ use tokio::time::timeout;
 
 use crate::dates;
 use crate::limits::lacks_files;
+use crate::live::Live;
 
 /// So many failures of a kind have a line of their own in a minute.
 const FEW: usize = 3;
@@ -411,14 +412,22 @@ impl Display for App {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Event {
+    Failed(Reason),
+    Answered,
+}
+
 /// One line for the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Line {
     /// Seconds since 1970.
     time: u64,
+    /// A failure and the next answer can come in the same second, in either order.
+    order: usize,
     /// The `id` of the site, if it is about one.
     site: Option<Box<str>>,
-    reason: Reason,
+    event: Event,
     number: u32,
     /// How many more there were, and in how many minutes.
     more: Option<(u64, u64)>,
@@ -431,12 +440,17 @@ impl Display for Line {
             // The configuration allows no such name, and a line must stay one.
             write!(f, "Site {}: ", site.escape_debug())?;
         }
-        self.reason.describe(self.number, f)?;
-        if let Some(status) = self.reason.status() {
-            write!(f, " ({})", status.as_str())?;
+        match self.event {
+            Event::Failed(reason) => {
+                reason.describe(self.number, f)?;
+                if let Some(status) = reason.status() {
+                    write!(f, " ({})", status.as_str())?;
+                }
+            }
+            Event::Answered => write!(f, "{} answers again", App(self.number))?,
         }
         if let Some((count, minutes)) = self.more {
-            if self.reason.is_of_tries() {
+            if matches!(self.event, Event::Failed(reason) if reason.is_of_tries()) {
                 f.write_str(", again in the last ")?;
             } else {
                 write!(f, ", and {} more in the last ", grouped(count))?;
@@ -465,7 +479,7 @@ fn grouped(number: u64) -> String {
 
 /// The site, the reason and the number. A reload can change the number, and a count must not
 /// name the new one for what happened before.
-type Kind = (Option<Box<str>>, Reason, u32);
+type Kind = (Option<Box<str>>, Event, u32);
 
 /// The failures of one kind that nobody has read about yet.
 #[derive(Debug)]
@@ -476,8 +490,8 @@ struct Entry {
     last: Instant,
     /// How many failures had a line of their own since the burst began.
     lines: usize,
-    /// The time of each that still waits for its line. At most [`FEW`].
-    times: Vec<u64>,
+    /// The time and order of each that still waits for its line. At most [`FEW`].
+    times: Vec<(u64, usize)>,
     /// The others of this minute.
     more: u64,
 }
@@ -486,6 +500,8 @@ struct Entry {
 #[derive(Debug, Default)]
 struct Ledger {
     entries: BTreeMap<Kind, Entry>,
+    /// At most [`FEW`] for each entry, reset when the writer takes the lines.
+    order: usize,
 }
 
 impl Ledger {
@@ -499,12 +515,22 @@ impl Ledger {
         now: Instant,
         time: u64,
     ) -> bool {
-        let mut kind = (site.map(Into::into), reason, number);
-        let is_full = self.entries.len() >= MOST_KINDS && !reason.is_of_tries();
-        if is_full && !self.entries.contains_key(&kind) {
-            kind = (None, Reason::Others, 0);
+        self.record(
+            (site.map(Into::into), Event::Failed(reason), number),
+            now,
+            time,
+        )
+    }
+
+    fn record(&mut self, mut kind: Kind, now: Instant, time: u64) -> bool {
+        let reserved = matches!(kind.1, Event::Failed(reason) if reason.is_of_tries());
+        if self.entries.len() >= MOST_KINDS && !reserved && !self.entries.contains_key(&kind) {
+            if kind.1 == Event::Answered {
+                return false;
+            }
+            kind = (None, Event::Failed(Reason::Others), 0);
         }
-        let reason = kind.1;
+        let event = kind.1;
         let entry = self.entries.entry(kind).or_insert_with(|| Entry {
             since: now,
             last: now,
@@ -521,12 +547,17 @@ impl Ledger {
             }
         }
         entry.last = now;
-        if entry.lines == reason.lines() {
+        let limit = match event {
+            Event::Failed(reason) => reason.lines(),
+            Event::Answered => FEW,
+        };
+        if entry.lines == limit {
             entry.more = entry.more.saturating_add(1);
             return false;
         }
         entry.lines += 1;
-        entry.times.push(time);
+        entry.times.push((time, self.order));
+        self.order += 1;
         true
     }
 
@@ -534,15 +565,17 @@ impl Ledger {
     /// and `is_end` asks for it at once. A minute without another failure ends the burst.
     fn take(&mut self, now: Instant, time: u64, is_end: bool) -> Vec<Line> {
         let mut lines = Vec::new();
-        self.entries.retain(|(site, reason, number), entry| {
-            let line = |time, more| Line {
+        let last = mem::take(&mut self.order);
+        self.entries.retain(|(site, event, number), entry| {
+            let line = |(time, order), more| Line {
                 time,
+                order,
                 site: site.clone(),
-                reason: *reason,
+                event: *event,
                 number: *number,
                 more,
             };
-            lines.extend(entry.times.drain(..).map(|time| line(time, None)));
+            lines.extend(entry.times.drain(..).map(|stamp| line(stamp, None)));
             let passed = now.saturating_duration_since(entry.since);
             if passed < MINUTE && !is_end {
                 return true;
@@ -552,7 +585,7 @@ impl Ledger {
             if more > 0 {
                 // Whoever writes the lines can have been held up for longer.
                 let minutes = passed.as_secs().div_ceil(60).max(1);
-                lines.push(line(time, Some((more, minutes))));
+                lines.push(line((time, last), Some((more, minutes))));
             }
             now.saturating_duration_since(entry.last) < MINUTE && !is_end
         });
@@ -605,6 +638,33 @@ impl Failures {
         }
     }
 
+    /// Keep the mark and the line in the same order on every core.
+    pub(crate) fn failed(&self, live: &Live, id: &str, port: u16, reason: Reason) {
+        let mut state = self.state();
+        let kind = (Some(id.into()), Event::Failed(reason), port.into());
+        let has_line = state.ledger.record(kind.clone(), Instant::now(), clock());
+        live.set_failed_if(id, port, true, || state.ledger.entries.contains_key(&kind));
+        drop(state);
+        if has_line {
+            self.news.notify_one();
+        }
+    }
+
+    pub(crate) fn answered(&self, live: &Live, id: &str, port: u16) {
+        let mut state = self.state();
+        let mut has_line = false;
+        live.set_failed_if(id, port, false, || {
+            let kind = (Some(id.into()), Event::Answered, port.into());
+            has_line = state.ledger.record(kind.clone(), Instant::now(), clock());
+            // A count needs no new line. Only a missing entry calls for another try.
+            has_line || state.ledger.entries.contains_key(&kind)
+        });
+        drop(state);
+        if has_line {
+            self.news.notify_one();
+        }
+    }
+
     /// Pass on what the program of a site wrote for the log, a line for each of its lines. A
     /// site that writes a lot cannot push out the messages of the server.
     pub fn quote(&self, site: &str, text: &str) {
@@ -631,7 +691,7 @@ impl Failures {
     /// full one has a single line for all that found no room.
     pub fn keeps(&self, site: &str, reason: Reason) -> bool {
         self.note(Some(site), reason, 0);
-        let kind = (Some(site.into()), reason, 0);
+        let kind = (Some(site.into()), Event::Failed(reason), 0);
         self.state().ledger.entries.contains_key(&kind)
     }
 
@@ -666,7 +726,7 @@ impl Failures {
                 for message in messages {
                     report(&message);
                 }
-                lines.sort_by_key(|line| line.time);
+                lines.sort_by_key(|line| (line.time, line.order));
                 for line in lines {
                     report(&line.to_string());
                 }
@@ -854,6 +914,33 @@ mod tests {
     }
 
     #[test]
+    fn an_application_that_comes_and_goes_every_second_obeys_the_same_limit() {
+        let start = Instant::now();
+        let mut ledger = Ledger::default();
+        let failure = "Site shop: the application does not listen on port 8001 (502)";
+        let recovery = "Site shop: the application on port 8001 answers again";
+        for second in 0..60 {
+            let now = start + SECOND * second;
+            let time = TIME + u64::from(second);
+            ledger.note(Some("shop"), NotListening, 8001, now, time);
+            ledger.record((Some("shop".into()), Event::Answered, 8001), now, time);
+            let lines = text(&ledger.take(now, time, false));
+            if second < 3 {
+                assert_eq!(lines, [failure, recovery]);
+            } else {
+                assert!(lines.is_empty(), "{second}: {lines:?}");
+            }
+        }
+        assert_eq!(
+            text(&ledger.take(start + MINUTE, TIME + 60, false)),
+            [
+                format!("{failure}, and 57 more in the last minute"),
+                format!("{recovery}, and 57 more in the last minute"),
+            ]
+        );
+    }
+
+    #[test]
     fn each_site_and_each_reason_has_its_own_lines() {
         let now = Instant::now();
         let mut ledger = Ledger::default();
@@ -996,6 +1083,43 @@ mod tests {
         assert!(text(&ledger.take(now, TIME, false))[0].starts_with("Site new:"));
     }
 
+    #[test]
+    fn a_recovery_retries_only_if_the_ledger_could_not_keep_it() {
+        let config = "[[sites]]\nid = 'shop'\nhost = 'example.com'\nport = 8001\n";
+        let back = "Site shop: the application on port 8001 answers again";
+        for (previous, expected, later) in [
+            (0, &[][..], &[back][..]),
+            (1, &[None, None], &[]),
+            (FEW, &[None, None, None, Some(1)], &[]),
+        ] {
+            let live = Live::new(crate::config::Config::parse(config).unwrap()).unwrap();
+            let failures = Failures::default();
+            let answer = || failures.answered(&live, "shop", 8001);
+            for _ in 0..previous {
+                failures.failed(&live, "shop", 8001, NotListening);
+                answer();
+            }
+            failures.failed(&live, "shop", 8001, NotListening);
+            let used = failures.state().ledger.entries.len();
+            for number in used..MOST_KINDS {
+                failures.note(Some(&format!("s{number}")), Closed, 8001);
+            }
+            answer();
+            let now = Instant::now() + MINUTE;
+            let first = failures.state().ledger.take(now, TIME, false);
+            let recoveries: Vec<_> = first
+                .iter()
+                .filter(|line| line.event == Event::Answered)
+                .map(|line| line.more.map(|(count, _)| count))
+                .collect();
+            assert_eq!(recoveries, expected, "{previous} previous recoveries");
+            answer();
+            answer();
+            let lines = failures.state().ledger.take(now, TIME, true);
+            assert_eq!(text(&lines), later, "{previous} previous recoveries");
+        }
+    }
+
     /// They are tries of Pitu and no requests, and say what is wrong.
     #[test]
     fn a_full_ledger_still_says_that_nobody_can_be_accepted() {
@@ -1010,8 +1134,14 @@ mod tests {
             }
             let mut lines = ledger.take(now, TIME, true);
             lines.retain(|line| line.site.is_none());
-            let found: Vec<_> = lines.iter().map(|line| (line.reason, line.more)).collect();
-            assert_eq!(found, [(reason, None), (reason, Some((4, 1)))]);
+            let found: Vec<_> = lines.iter().map(|line| (line.event, line.more)).collect();
+            assert_eq!(
+                found,
+                [
+                    (Event::Failed(reason), None),
+                    (Event::Failed(reason), Some((4, 1)))
+                ]
+            );
         }
     }
 
@@ -1103,8 +1233,9 @@ mod tests {
                 for more in [None, Some((1_234_567, 1)), Some((1_234_567, 2))] {
                     let line = Line {
                         time: TIME,
+                        order: 0,
                         site: site.map(Into::into),
-                        reason,
+                        event: Event::Failed(reason),
                         number: 8001,
                         more,
                     };
@@ -1130,8 +1261,9 @@ mod tests {
             let time = TIME;
             Line {
                 time,
+                order: 0,
                 site,
-                reason,
+                event: Event::Failed(reason),
                 number,
                 more,
             }
@@ -1302,8 +1434,9 @@ mod tests {
         for reason in Reason::ALL {
             let line = Line {
                 time: TIME,
+                order: 0,
                 site: Some("shop".into()),
-                reason,
+                event: Event::Failed(reason),
                 number: 0,
                 more: None,
             };
@@ -1311,6 +1444,29 @@ mod tests {
             let is_of_app = line.contains("the application on port");
             assert!(!is_of_app && !line.contains("  "), "{line}");
         }
+    }
+
+    #[test]
+    fn a_slow_writer_keeps_the_order_of_failures_and_answers_in_one_second() {
+        let failures = Failures::default();
+        let now = Instant::now();
+        for _ in 0..2 {
+            let mut state = failures.state();
+            state
+                .ledger
+                .note(Some("shop"), NotListening, 8001, now, TIME);
+            state
+                .ledger
+                .record((Some("shop".into()), Event::Answered, 8001), now, TIME);
+        }
+        failures.end();
+        let (send, receive) = channel();
+        failures.write(|line| send.send(line.to_owned()).unwrap());
+        let lines: Vec<_> = receive.try_iter().collect();
+        let failed =
+            "2026-12-26T03:14:05Z Site shop: the application does not listen on port 8001 (502)";
+        let back = "2026-12-26T03:14:05Z Site shop: the application on port 8001 answers again";
+        assert_eq!(lines, [failed, back, failed, back]);
     }
 
     /// The ledger has them in the order of the sites.

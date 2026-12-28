@@ -5,7 +5,7 @@ use std::mem;
 use std::net::SocketAddr;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
@@ -29,19 +29,34 @@ pub struct Revision {
     told: Told,
 }
 
-/// What the log said once about each site, by its `id`.
+/// What the log remembers about each site, by its `id`.
 ///
 /// A site keeps its mark over a reload, and one that is gone takes it away. A request that
 /// still has an older revision changes the same marks, and brings none back.
 #[derive(Debug, Default)]
-struct Told(HashMap<Box<str>, Arc<AtomicBool>>);
+struct Told(HashMap<Box<str>, Notices>);
+
+#[derive(Debug)]
+struct Notices {
+    exposed: Arc<AtomicBool>,
+    port: Option<u16>,
+    failed: Arc<AtomicBool>,
+}
 
 impl Told {
     fn of(config: &Config, last: &Self) -> Self {
         let marks = config.sites.iter().map(|site| {
             let id = site.id();
-            let mark = last.0.get(&*id).cloned().unwrap_or_default();
-            ((&*id).into(), mark)
+            let before = last.0.get(&*id);
+            let same = before.filter(|old| old.port == site.port);
+            let notices = Notices {
+                exposed: before
+                    .map(|old| Arc::clone(&old.exposed))
+                    .unwrap_or_default(),
+                port: site.port,
+                failed: same.map(|old| Arc::clone(&old.failed)).unwrap_or_default(),
+            };
+            (id.into(), notices)
         });
         Self(marks.collect())
     }
@@ -51,9 +66,10 @@ impl Revision {
     /// Say something about a site that is worth a single line. `say` returns whether it
     /// worked, or else the next one tries again.
     pub(crate) fn tell_once(&self, id: &str, say: impl FnOnce() -> bool) {
-        let Some(is_told) = self.told.0.get(id) else {
+        let Some(site) = self.told.0.get(id) else {
             return;
         };
+        let is_told = &site.exposed;
         // Most of the time, nobody has to write here.
         if is_told.load(Ordering::Acquire) || is_told.swap(true, Ordering::AcqRel) {
             return;
@@ -120,6 +136,8 @@ impl Times {
 #[derive(Debug)]
 pub struct Live {
     current: RwLock<Arc<Revision>>,
+    /// Lets a complete answer skip the log and the configuration while all is well.
+    failed: AtomicUsize,
     /// Absent for a server without HTTPS.
     folder: Option<Folder>,
     times: Times,
@@ -187,6 +205,7 @@ impl Live {
         Self {
             times,
             current: RwLock::new(Arc::new(revision)),
+            failed: AtomicUsize::new(0),
             folder,
             version: AtomicU32::new(0),
             reloading: Mutex::new(()),
@@ -239,6 +258,36 @@ impl Live {
     /// reload cannot change its site halfway.
     pub fn current(&self) -> Arc<Revision> {
         Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn awaits_answer(&self) -> bool {
+        self.failed.load(Ordering::Acquire) != 0
+    }
+
+    /// The log lock keeps the mark and the entry together. Hold the revision too, so
+    /// that a reload cannot count the old marks and then publish the new ones.
+    pub(crate) fn set_failed_if(
+        &self,
+        id: &str,
+        port: u16,
+        failed: bool,
+        keep: impl FnOnce() -> bool,
+    ) {
+        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
+        let Some(site) = current.told.0.get(id) else {
+            return;
+        };
+        if site.port != Some(port) || site.failed.load(Ordering::Relaxed) == failed || !keep() {
+            return;
+        }
+        if site.failed.swap(failed, Ordering::Relaxed) == failed {
+            return;
+        }
+        if failed {
+            self.failed.fetch_add(1, Ordering::Release);
+        } else {
+            self.failed.fetch_sub(1, Ordering::Release);
+        }
     }
 
     /// The time for a head that begins now.
@@ -337,7 +386,16 @@ impl Live {
             certificates,
             folders,
         });
-        *self.current.write().unwrap_or_else(PoisonError::into_inner) = revision;
+        let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
+        if self.awaits_answer() {
+            let sites = revision.told.0.values();
+            let failed = sites
+                .filter(|site| site.failed.load(Ordering::Relaxed))
+                .count();
+            self.failed.store(failed, Ordering::Release);
+        }
+        *current = revision;
+        drop(current);
         self.version.fetch_add(1, Ordering::Release);
         used.use_numbers();
         drop(used);
@@ -433,6 +491,17 @@ impl View {
     /// reads it first gets that revision or a later one.
     pub(crate) fn version(&self) -> u32 {
         self.live.version.load(Ordering::Acquire)
+    }
+
+    /// One stopped application must not send the answers of every site to the log lock.
+    pub(crate) fn awaits_answer(&self, id: &str, port: u16) -> bool {
+        self.live.awaits_answer()
+            && self
+                .current()
+                .told
+                .0
+                .get(id)
+                .is_some_and(|site| site.port == Some(port) && site.failed.load(Ordering::Relaxed))
     }
 
     /// The same as [`Live::current`]. A finished reload is always seen.
