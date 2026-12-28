@@ -55,6 +55,7 @@ If there are two proxies one after the other, name both. Pitu reads the list fro
 
 1. Put the published ranges into `[networks]`. These are the 22 of 26 December 2026. Compare them with [the list of today](https://www.cloudflare.com/ips/) first.
 
+   <!-- pitu: with-site -->
    ```toml
    [networks]
    cloudflare = [
@@ -85,6 +86,7 @@ If there are two proxies one after the other, name both. Pitu reads the list fro
 
 2. Tell each site that uses Cloudflare to believe it:
 
+   <!-- pitu: with-previous -->
    ```toml
    [[sites]]
    host = "example.com"

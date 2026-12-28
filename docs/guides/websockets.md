@@ -46,6 +46,7 @@ Server-sent events leave Pitu as soon as the application sends them. There is no
 
 A connection on which no byte moves for one hour closes. Send a small message from time to time, or set another limit:
 
+<!-- pitu: with-site -->
 ```toml
 [sites.limits]
 stream_idle_seconds = 14400

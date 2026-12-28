@@ -14,6 +14,7 @@ Let's Encrypt checks each name with a request to port 80.
 
 Let's Encrypt limits how many certificates you can order in a week. Its test system has much higher limits, so start there:
 
+<!-- pitu: with-site -->
 ```toml
 [acme]
 directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
@@ -33,6 +34,7 @@ curl --insecure --head https://example.com/
 
 Take the `directory` line out and reload again:
 
+<!-- pitu: with-site -->
 ```toml
 [acme]
 email = "admin@example.com"

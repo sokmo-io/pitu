@@ -41,6 +41,7 @@ There is no limit on how long an upload takes. It only has to go on: a visitor w
 
 A page that works for longer than `response_seconds` gets 504. You can raise the limit:
 
+<!-- pitu: with-site -->
 ```toml
 [sites.limits]
 response_seconds = 900

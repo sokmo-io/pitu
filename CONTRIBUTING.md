@@ -66,6 +66,12 @@ change. If you change the schema, update the example, the
 [configuration reference](docs/configuration.md) and the architecture notes.
 The [roadmap](docs/roadmap.md) shows what is open.
 
+Use a `toml` fence for a configuration example in the README, `docs/` or
+`docs/guides/`. The tests read it as a complete file. Place
+`<!-- pitu: with-site -->` on the line before the fence to supply a site,
+`<!-- pitu: with-previous -->` to include the preceding TOML block on that page,
+or `<!-- pitu: invalid -->` for a file that Pitu must refuse.
+
 For a change to the configuration contract, release protocol or project
 scope, discuss the problem in an issue first. Open a pull request adding
 `docs/rfcs/NNNN-short-title.md` with the next available number. Follow
