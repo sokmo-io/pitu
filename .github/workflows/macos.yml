@@ -1,0 +1,23 @@
+name: macOS
+
+# Servers run Linux, and a machine with macOS is often hard to get. So this runs once a day on main, and no pull request
+# waits for it.
+on:
+  schedule:
+    - cron: "17 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos
+
+jobs:
+  test:
+    name: Test on macos-latest
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --workspace
