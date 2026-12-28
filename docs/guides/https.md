@@ -85,6 +85,8 @@ sudo chmod 600 /var/lib/pitu/certs/example.com.key
 
 Reload Pitu after you replace the files. Your own files always win, and Pitu then orders no certificate for that site.
 
+`pitu --check` warns when less than a third of your certificate's lifetime remains or it has expired. Pitu gives the same warning when it starts or reloads with HTTPS. Look for the site, the file and the end time in UTC.
+
 ## Behind a CDN
 
 A CDN can talk to your server over HTTP or over HTTPS. Choose HTTPS. Over plain HTTP, everybody on that way can read the pages, and without [a setting](proxies.md) Pitu would answer each request with a redirect to HTTPS, so that the browser goes around in circles.

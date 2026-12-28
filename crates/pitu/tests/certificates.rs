@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use pitu::certificates::Folder;
 use pitu::config::Config;
+use pitu::live::Live;
 use pitu::tls::Certificates;
 
 use crate::issue::{KINDS, Kind, issue_between};
@@ -209,6 +210,8 @@ fn a_problem_is_named_without_secrets_and_leaves_the_other_site_alone() {
 
 /// Years in which a certificate is good, but not today.
 const EXPIRED: [&str; 2] = ["20200101000000Z", "20210101000000Z"];
+const EXPIRED_FILE: &str =
+    "the certificate has expired (valid until 2021-01-01T00:00:00Z). Replace it and reload Pitu";
 const LATER: [&str; 2] = ["20900101000000Z", "20910101000000Z"];
 /// Its end comes before its start.
 const REVERSED: [&str; 2] = ["20900101000000Z", "20210101000000Z"];
@@ -284,6 +287,87 @@ impl Shop {
     }
 }
 
+fn check(file: &Path, folder: &Path) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_pitu"))
+        .arg("--check")
+        .arg(file)
+        .arg("--certificates")
+        .arg(folder)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn the_check_names_the_end_of_an_expired_file_and_succeeds() {
+    let shop = Shop::new("check-expiry", false);
+    shop.store_with(EXPIRED);
+    let file = shop.path.join("pitu.toml");
+    fs::write(
+        &file,
+        "[[sites]]\nid = 'shop'\nhost = 'shop.example.com'\nport = 8002\n",
+    )
+    .unwrap();
+    let path = shop.path.join("shop.crt");
+    let expected = format!(
+        "Browsers refuse the certificate of site shop: {}: {EXPIRED_FILE}\n",
+        path.display()
+    );
+    assert_eq!(check(&file, &shop.path), expected);
+}
+
+#[test]
+fn the_last_third_of_a_file_warns_at_check_start_and_reload() {
+    let shop = Shop::new("last-third", true);
+    let now = SystemTime::now();
+    let day = Duration::from_secs(86_400);
+    let end = at(now + day);
+    let pair = issue_between(&[SHOP, GOOD], [&at(now - 5 * day), &end]);
+    shop.store(pair.clone());
+    assert_eq!(shop.load(&Certificates::default()).2, "");
+
+    // The same certificate supplied by the operator takes precedence over ACME.
+    let path = shop.path.join("shop.crt");
+    write(&path, 0o644, pair.0);
+    write(&shop.path.join("shop.key"), 0o600, pair.1);
+    let file = shop.path.join("pitu.toml");
+    let config = format!(
+        "[acme]\nstorage = '{}/acme'\n[[sites]]\nid = 'shop'\nhost = '{SHOP}'\naliases = ['{GOOD}']\nport = 8002\n",
+        shop.path.display()
+    );
+    fs::write(&file, config).unwrap();
+    let warning = check(&file, &shop.path);
+    let (live, start) = Live::with_certificates(shop.config, shop.folder).unwrap();
+    assert!(live.current().certificates().find(SHOP).is_some());
+    let reload = live.reload(&file).unwrap();
+    assert!(live.current().certificates().find(GOOD).is_some());
+    let end = format!(
+        "{}-{}-{}T{}:{}:{}Z",
+        &end[..4],
+        &end[4..6],
+        &end[6..8],
+        &end[8..10],
+        &end[10..12],
+        &end[12..14]
+    );
+    let expected = format!(
+        "Site shop: {}: the certificate expires at {end}. Renew it and reload Pitu",
+        path.display()
+    );
+    assert_eq!(warning, format!("{expected}\n"));
+    for problems in [start, reload.problems] {
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].to_string(), expected);
+    }
+    // A fresh six-day certificate clears the warning.
+    let (certificate, key) = issue_between(&[SHOP, GOOD], [&at(now - day), &at(now + 5 * day)]);
+    write(&path, 0o644, certificate);
+    write(&shop.path.join("shop.key"), 0o600, key);
+    assert_eq!(live.reload(&file).unwrap().problems, []);
+    assert_eq!(check(&file, &shop.path), "");
+}
+
 #[test]
 fn a_certificate_outside_its_dates_does_not_replace_a_good_one() {
     let shop = Shop::new("dates", false);
@@ -291,7 +375,7 @@ fn a_certificate_outside_its_dates_does_not_replace_a_good_one() {
     let (good, is_good, problems) = shop.load(&Certificates::default());
     assert_eq!((is_good, problems.as_str()), (Some(true), ""));
     for (dates, reason) in [
-        (EXPIRED, "the certificate has expired"),
+        (EXPIRED, EXPIRED_FILE),
         (LATER, "the certificate is not valid yet"),
     ] {
         shop.store_with(dates);
@@ -560,7 +644,7 @@ fn a_problem_of_the_last_certificate_is_not_blamed_on_the_new_file() {
     let (_, _, problems) = shop.load(&last);
     let file = shop.path.join("shop.crt");
     let expected = format!(
-        "Site shop keeps its last certificate: {}: the certificate has expired\n\
+        "Site shop keeps its last certificate: {}: {EXPIRED_FILE}\n\
          Site shop has no HTTPS for good.example.com: its last certificate is for other names",
         file.display()
     );
@@ -749,7 +833,9 @@ fn a_valid_earlier_certificate_goes_before_one_outside_its_dates() {
     // The operator replaces the files, and changes the names of the site.
     let mut shop = Shop::new("before-expired", false);
     with_names(&mut shop, &[SHOP, GOOD, OTHER]);
-    shop.store(issue(&[SHOP, GOOD, OTHER]));
+    // The end of the earlier certificate must not be reported as the end of the file.
+    let end = in_minutes(24 * 60);
+    shop.store(issue_between(&[SHOP, GOOD, OTHER], [EXPIRED[0], &end]));
     let (last, ..) = shop.load(&Certificates::default());
     shop.store(issue(&[SHOP]));
     let (last, ..) = shop.load(&last);
@@ -759,7 +845,7 @@ fn a_valid_earlier_certificate_goes_before_one_outside_its_dates() {
     let names = found.find(GOOD).unwrap().names();
     assert!(names.allow(OTHER), "{problems}");
     let expected = format!(
-        "Site shop keeps an earlier certificate for {GOOD}, {OTHER}: {}: the certificate has expired",
+        "Site shop keeps an earlier certificate for {GOOD}, {OTHER}: {}: {EXPIRED_FILE}",
         shop.path.join("shop.crt").display()
     );
     assert_eq!(problems, expected);

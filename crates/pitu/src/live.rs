@@ -108,7 +108,7 @@ impl Deref for Revision {
 pub struct Reloaded {
     /// The number of connections, if the default had to be lowered.
     pub lowered: Option<u32>,
-    /// Certificates that could not be used.
+    /// Certificate problems, including files that need renewal.
     pub problems: Vec<Problem>,
 }
 
@@ -184,7 +184,7 @@ impl Live {
     /// Start with a first revision, and read the certificates in a folder now
     /// and with every reload.
     ///
-    /// The second value lists the certificates that could not be used.
+    /// The second value lists certificate problems, including files that need renewal.
     ///
     /// # Errors
     ///
