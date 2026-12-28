@@ -22,7 +22,7 @@ Version [0.0.1 on crates.io](https://crates.io/crates/pitu) only reserves the na
 
 ## Targets
 
-Sokmo will let you choose between Caddy, nginx and Pitu ([sokmo#52](https://github.com/sokmo-io/sokmo/issues/52)). It recommends Pitu only when every target below is met.
+Sokmo lets you choose between nginx and Caddy today. Pitu will be the third choice ([sokmo#52](https://github.com/sokmo-io/sokmo/issues/52)). Sokmo recommends Pitu only when every target below is met.
 
 ### Parity with how Sokmo uses Caddy
 
