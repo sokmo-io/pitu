@@ -303,7 +303,8 @@ impl Gateway {
     pub(super) fn is_given_away(&self, site: &Site) -> bool {
         let revision = self.view.current();
         let sites = revision.config().sites.iter();
-        let mut owners = sites.filter(|other| other.port == site.port).peekable();
+        let has_port = |other: &&Site| revision.folders().has_port(other, site.port);
+        let mut owners = sites.filter(has_port).peekable();
         owners.peek().is_some() && {
             let id = site.id();
             owners.all(|other| !other.has_id(&id))

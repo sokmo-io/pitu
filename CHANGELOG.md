@@ -131,6 +131,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - When Pitu stopped before it had saved its new account, and the `email` setting changed before the next start, the issuer kept the earlier address. Now Pitu sends the one from the configuration, or removes it.
 - When the `profile` setting changed while Pitu was stopped, an open order still led to a certificate with the earlier profile. Now Pitu begins a new order and asks for every name again. An order that an earlier version saved goes on.
 - Pitu makes no order that it cannot save. Until now a full disk could cost another order with each restart.
+- If a reload cannot open the new public folder, the site keeps its last port and folder together. Before, it could serve new pages with old styles and scripts ([#227](https://github.com/sokmo-io/pitu/issues/227)).
 
 ### Docs
 

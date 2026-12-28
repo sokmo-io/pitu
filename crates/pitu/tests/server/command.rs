@@ -256,8 +256,9 @@ fn a_reload_names_a_folder_that_pitu_cannot_use_and_goes_on() {
 
         let line = format!(
             "Site example.com: the public folder \"{}\" is not used: it does not exist. The site \
-             keeps the last folder that worked.",
-            folder.join("none").display()
+             keeps the last release on port {}.",
+            folder.join("none").display(),
+            app.port
         );
         assert_eq!(pitu.reload(&with("none")), line);
         assert_reloaded(&pitu.message());

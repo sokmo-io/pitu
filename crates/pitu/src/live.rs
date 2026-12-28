@@ -280,9 +280,10 @@ impl Live {
         let lowered = config
             .fit_open_files(self.open_files, self.cores)
             .map_err(invalid)?;
-        let router = Router::owned(config).map_err(invalid)?;
         // Only a reload changes these, so they are still the last ones afterwards.
-        let folders = open(router.config(), &current.folders);
+        let folders = open(&config, &current.folders);
+        folders.use_ports(&mut config);
+        let router = Router::owned(config).map_err(invalid)?;
         let _publishing = lock(&self.publishing);
         // There can be a new certificate since then.
         let current = self.current();

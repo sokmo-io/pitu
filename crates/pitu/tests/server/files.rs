@@ -479,6 +479,32 @@ fn point(current: &Path, release: &str) {
 }
 
 #[test]
+fn an_open_connection_gets_the_page_and_files_of_the_same_release() {
+    let place = Place::new();
+    let current = releases(&place, b"");
+    let old = App::echo("old page");
+    let new = App::echo("new page");
+    let config = |port| site(port, "") + &key("public", &current.join("public"));
+    let proxy = Proxy::serve(&config(old.port), PATIENCE);
+    let mut client = proxy.connect();
+    let mut check = |page: &str, version: &str| {
+        assert_eq!(client.ask(get("/")), (200, page.into()));
+        assert_eq!(client.ask(get("/version.txt")), (200, version.into()));
+    };
+    check("old page", "one");
+
+    point(&current, "missing");
+    let path = file("release.toml");
+    write_config(&path, &config(new.port));
+    proxy.live.reload(&path).unwrap();
+    check("old page", "one");
+    point(&current, "releases/2");
+    check("old page", "one");
+    proxy.live.reload(&path).unwrap();
+    check("new page", "two");
+}
+
+#[test]
 fn an_answer_that_began_before_a_reload_comes_from_the_old_release_to_the_end() {
     let place = Place::new();
     let film = text(LARGE);
