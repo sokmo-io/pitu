@@ -97,7 +97,7 @@ Pitu and nginx 1.30 were compared on 24 December 2026 as HTTPS proxies for the s
 | HTTP/2, 1 KB, 1,000 connections | 12,052 / 11,728 | 100 / 52 | 35 / 36 |
 | HTTP/2, 100 KB, 1,000 connections | 3,832 / 2,764 | 307 / 117 | 89 / 35 |
 
-At 1,000 connections, nginx had lower p99 latency and used less memory for large HTTP/2 responses. The tests ran on a shared machine with access logs disabled. See the [methodology and full results](docs/research/engine-prototypes.md#the-second-deciding-run).
+At 1,000 connections, nginx had lower p99 latency and used less memory for large HTTP/2 responses. For uploads of 100 KB, an nginx that keeps them in memory [answered 7% to 26% more requests](docs/research/engine-prototypes.md#uploads-against-three-settings-of-nginx) than Pitu on 26 December 2026. The tests ran on a shared machine with access logs disabled. See the [methodology and full results](docs/research/engine-prototypes.md#the-second-deciding-run).
 
 ## HTTP libraries
 
