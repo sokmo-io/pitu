@@ -122,6 +122,40 @@ fn the_check_names_the_first_folder_that_makes_a_socket_unsafe() {
 }
 
 #[test]
+fn the_check_gives_advice_only_for_the_test_issuer() {
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-issuer");
+    let _ = std::fs::create_dir(folder);
+    let args = ["--check", "/dev/stdin", "--certificates", folder];
+    for (host, staging) in [
+        ("acme-staging-v02.api.letsencrypt.org", true),
+        ("ACME-STAGING-V02.api.letsencrypt.org:443", true),
+        ("acme-v02.api.letsencrypt.org", false),
+        ("acme-staging-v02.api.letsencrypt.org.example.com", false),
+        ("example.com/acme-staging-v02.api.letsencrypt.org", false),
+    ] {
+        let input = format!(
+            "# directory = 'https://acme-staging-v02.api.letsencrypt.org/directory'\n\
+             [acme]\nstorage = '{folder}/acme'\ndirectory = 'https://{host}/directory'\n\
+             [[sites]]\nhost = 'example.com'\nport = 8001\n"
+        );
+        let output = run_with(&args, &input);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(output.stdout, b"/dev/stdin: configuration is valid\n");
+        let expected = if staging {
+            "/dev/stdin:4:13: advice: Browsers do not trust certificates from the Let's Encrypt \
+             test issuer. Remove directory from [acme] before going live.\n"
+        } else {
+            ""
+        };
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            expected,
+            "{host}"
+        );
+    }
+}
+
+#[test]
 fn the_check_looks_at_the_authority_of_a_test_issuer() {
     let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-authority");
     let _ = std::fs::create_dir(folder);
@@ -281,6 +315,36 @@ fn bad_arguments_name_the_option_and_show_an_example() {
 }
 
 #[test]
+fn a_misspelt_option_is_suggested_but_never_used() {
+    for (args, expected) in [
+        (&["--chek", "missing.toml"][..], "--check"),
+        (&["--sevre"], "--serve"),
+        (&["--helpp"], "--help"),
+        (&["--versiom"], "--version"),
+        (&["--check", "a", "--certificate", "b"], "--certificates"),
+        (&["--serve", "a", "--upload"], "--uploads"),
+        (&["--serve", "a", "--litsen"], "--listen"),
+        (&["--serve", "a", "--listen-http"], "--listen-https"),
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains(&format!("Did you mean {expected}?")),
+            "{error}"
+        );
+        assert!(error.contains("pitu --help"), "{error}");
+    }
+    for name in ["--unknown", "--ch", "check", "--che\nk", "--chéck", "-x"] {
+        let output = run(&[name]);
+        assert_eq!(output.status.code(), Some(2));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(!error.contains("Did you mean"), "{error}");
+        assert_eq!(error.lines().count(), 1);
+    }
+}
+
+#[test]
 fn misplaced_and_unknown_arguments_have_a_next_step() {
     for (args, name, example) in [
         (
@@ -410,7 +474,7 @@ fn unwritable_stderr_preserves_exit_codes() {
 #[test]
 fn unwritable_stderr_still_serves_the_site() {
     use std::io::{BufRead, BufReader};
-    use std::net::{TcpStream, UdpSocket};
+    use std::net::{SocketAddr, TcpStream, UdpSocket};
     use std::time::{Duration, Instant};
 
     struct Server(std::process::Child);
@@ -427,33 +491,43 @@ fn unwritable_stderr_still_serves_the_site() {
     std::fs::write(file, site).unwrap();
     // The listening address cannot be read from the log. UDP only chooses the number: on macOS a program that
     // another test starts right now can inherit an open TCP port, and would take the request instead of Pitu.
-    let address = UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_pitu"))
-            .args(["--serve", file, "--listen", &address.to_string()])
-            .stderr(unwritable_stderr())
-            .spawn()
-            .unwrap(),
-    );
     let limit = Duration::from_secs(10);
-    let start = Instant::now();
-    let mut client = loop {
-        assert_eq!(server.0.try_wait().unwrap(), None);
-        if let Ok(client) = TcpStream::connect_timeout(&address, limit) {
-            break client;
-        }
-        assert!(start.elapsed() < limit, "Pitu did not start");
-        std::thread::sleep(Duration::from_millis(10));
+    let first_line = |address: SocketAddr| -> Result<String, String> {
+        let mut server = Server(
+            Command::new(env!("CARGO_BIN_EXE_pitu"))
+                .args(["--serve", file, "--listen", &address.to_string()])
+                .stderr(unwritable_stderr())
+                .spawn()
+                .unwrap(),
+        );
+        let start = Instant::now();
+        let mut client = loop {
+            if let Some(status) = server.0.try_wait().unwrap() {
+                return Err(format!("Pitu ended: {status}"));
+            }
+            if let Ok(client) = TcpStream::connect_timeout(&address, limit) {
+                break client;
+            }
+            assert!(start.elapsed() < limit, "Pitu did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        client.set_read_timeout(Some(limit)).unwrap();
+        client.set_write_timeout(Some(limit)).unwrap();
+        let mut line = String::new();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n")
+            .and_then(|()| BufReader::new(client).read_line(&mut line))
+            .map_err(|error| error.to_string())?;
+        Ok(line)
     };
-    client.set_read_timeout(Some(limit)).unwrap();
-    client.set_write_timeout(Some(limit)).unwrap();
-    client
-        .write_all(b"GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n")
-        .unwrap();
-    let mut status = String::new();
-    BufReader::new(client).read_line(&mut status).unwrap();
-    assert!(status.starts_with("HTTP/1.1 308 "), "{status}");
+    // Another program can have the TCP port of that number, so a few numbers are tried.
+    let mut others = Vec::new();
+    while others.len() < 5 {
+        let number = UdpSocket::bind("127.0.0.1:0").unwrap();
+        match first_line(number.local_addr().unwrap()) {
+            Ok(line) if line.starts_with("HTTP/1.1 308 ") => return,
+            other => others.push(other),
+        }
+    }
+    panic!("{others:?}");
 }

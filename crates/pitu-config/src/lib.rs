@@ -211,34 +211,50 @@ impl Config {
         open: Option<&[SocketAddr]>,
     ) -> Result<(Self, Metadata, Vec<u8>), LoadError> {
         let (metadata, bytes) = read_file(path).map_err(|error| LoadError::read(path, error))?;
-        let config = Self::from_bytes(path, &bytes, open)?;
+        let (config, _) = Self::from_bytes(path, &bytes, open)?;
         Ok((config, metadata, bytes))
     }
 
     /// The same as [`Config::load`], but the text can also come from a pipe such as
     /// `/dev/stdin`. This waits for whoever writes to it, so a server must not use it.
+    /// `advise` hears about a valid file that is probably a mistake.
     ///
     /// # Errors
     ///
     /// Returns an error if there are more than 16 MiB, if they cannot be read or if the
     /// content is invalid.
-    pub fn load_or_wait(path: &Path) -> Result<Self, LoadError> {
+    pub fn load_with_advice(
+        path: &Path,
+        advise: impl FnOnce(Location, &str),
+    ) -> Result<Self, LoadError> {
         let bytes = File::open(path)
             .and_then(read)
             .map_err(|error| LoadError::read(path, error))?;
-        Self::from_bytes(path, &bytes, None)
+        let (config, input) = Self::from_bytes(path, &bytes, None)?;
+        if config.acme.as_ref().is_some_and(Acme::uses_test_issuer) {
+            if let Some(location) = Key::Acme("directory").locate(input) {
+                advise(
+                    location,
+                    "Browsers do not trust certificates from the Let's Encrypt test issuer. \
+                     Remove directory from [acme] before going live.",
+                );
+            }
+        }
+        Ok(config)
     }
 
-    fn from_bytes(
+    fn from_bytes<'a>(
         path: &Path,
-        bytes: &[u8],
+        bytes: &'a [u8],
         open: Option<&[SocketAddr]>,
-    ) -> Result<Self, LoadError> {
+    ) -> Result<(Self, &'a str), LoadError> {
         let input = std::str::from_utf8(bytes).map_err(|_| {
             let error = io::Error::new(ErrorKind::InvalidData, "the file is not valid UTF-8");
             LoadError::read(path, error)
         })?;
-        Self::parse_for(input, open).map_err(|error| LoadError::config(path, error))
+        let config =
+            Self::parse_for(input, open).map_err(|error| LoadError::config(path, error))?;
+        Ok((config, input))
     }
 
     /// Read and validate a complete TOML document, with the addresses in it.
@@ -545,7 +561,7 @@ enum Field {
 }
 
 impl Key {
-    /// Read the document again to find the value. Only a refused file pays for this.
+    /// Read the document again only when a message needs a location.
     fn locate(&self, input: &str) -> Option<Location> {
         let document = DeTable::parse(input).ok()?;
         let document = document.get_ref();

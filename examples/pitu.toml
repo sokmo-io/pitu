@@ -16,8 +16,8 @@ visitor_engine = "hyper"
 
 [acme]
 email = "admin@example.com"
-# For tests. Browsers do not trust these certificates. Without this line, Pitu
-# uses Let's Encrypt itself.
+# For tests. Browsers do not trust these certificates. The check reminds you
+# to remove this line before going live.
 directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
 profile = "shortlived"
 storage = "/var/lib/pitu/acme"

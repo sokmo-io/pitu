@@ -48,6 +48,11 @@ impl Default for Acme {
 }
 
 impl Acme {
+    pub(crate) fn uses_test_issuer(&self) -> bool {
+        directory_host(&self.directory)
+            .is_some_and(|host| host.eq_ignore_ascii_case("acme-staging-v02.api.letsencrypt.org"))
+    }
+
     pub(crate) fn check(&self) -> Result<(), Invalid> {
         let problem = if self
             .email
@@ -55,7 +60,7 @@ impl Acme {
             .is_some_and(|email| !valid_email(email))
         {
             ("email", "write one address such as admin@example.com.")
-        } else if !valid_directory(&self.directory) {
+        } else if directory_host(&self.directory).is_none() {
             let problem = "directory must be an address that starts with https://, without a \
                            user name or a fragment.";
             ("directory", problem)
@@ -95,10 +100,9 @@ fn valid_email(email: &str) -> bool {
         && crate::valid_host(host)
 }
 
-fn valid_directory(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
-        return false;
-    };
+/// The host of a valid directory address.
+fn directory_host(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://")?;
     let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let authority = &rest[..end];
     let (host, port) = match authority.rsplit_once(':') {
@@ -110,7 +114,7 @@ fn valid_directory(url: &str) -> bool {
     let ipv6 = host
         .strip_prefix('[')
         .and_then(|host| host.strip_suffix(']'));
-    let host = match ipv6 {
+    let valid_host = match ipv6 {
         Some(address) => address.parse::<std::net::Ipv6Addr>().is_ok(),
         None => host.parse::<std::net::Ipv4Addr>().is_ok() || crate::valid_host(host),
     };
@@ -118,7 +122,7 @@ fn valid_directory(url: &str) -> bool {
     let port =
         port.is_none_or(|port| digits(port) && port.parse::<u16>().is_ok_and(|port| port > 0));
     let plain = |b: u8| b.is_ascii_graphic() && !b"#\"<>\\^`{|}".contains(&b);
-    url.len() <= MAX_URL && host && port && rest.bytes().all(plain)
+    (url.len() <= MAX_URL && valid_host && port && rest.bytes().all(plain)).then_some(host)
 }
 
 fn valid_profile(name: &str) -> bool {

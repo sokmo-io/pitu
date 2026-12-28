@@ -177,13 +177,42 @@ fn value(value: Option<&OsStr>, missing: impl Fn() -> String) -> Result<&OsStr, 
     }
 }
 
+const OPTIONS: &[(&str, &str, &str)] = &[
+    ("--certificates", "a folder", certificates::FOLDER),
+    ("--uploads", "a folder", uploads::FOLDER),
+    ("--listen", "an IP address and port", "127.0.0.1:8080"),
+    ("--listen-https", "an IP address and port", "127.0.0.1:8443"),
+];
+
 fn option_example(name: &str) -> Option<(&'static str, &'static str)> {
-    match name {
-        "--certificates" => Some(("a folder", certificates::FOLDER)),
-        "--uploads" => Some(("a folder", uploads::FOLDER)),
-        "--listen" => Some(("an IP address and port", "127.0.0.1:8080")),
-        "--listen-https" => Some(("an IP address and port", "127.0.0.1:8443")),
-        _ => None,
+    OPTIONS
+        .iter()
+        .find_map(|&(option, what, example)| (option == name).then_some((what, example)))
+}
+
+fn long_options() -> impl Iterator<Item = &'static str> {
+    ["--check", "--serve", "--help", "--version"]
+        .into_iter()
+        .chain(OPTIONS.iter().map(|entry| entry.0))
+}
+
+fn suggestion(name: &str) -> Option<&'static str> {
+    if !name.starts_with('-') || !name.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    long_options().find(|option| one_edit(name.as_bytes(), option.as_bytes()))
+}
+
+/// After the first difference, only one missing, extra, wrong or swapped letter fits.
+fn one_edit(left: &[u8], right: &[u8]) -> bool {
+    let common = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+    let (left, right) = (&left[common..], &right[common..]);
+    match (left, right) {
+        ([_, rest @ ..], _) if left.len() > right.len() => rest == right,
+        (_, [_, tail @ ..]) if left.len() < right.len() => left == tail,
+        ([a, b, rest @ ..], [c, d, tail @ ..]) if a == d && b == c => rest == tail,
+        ([_, rest @ ..], [_, tail @ ..]) => rest == tail,
+        _ => false,
     }
 }
 
@@ -203,7 +232,9 @@ fn unexpected(flag: &OsStr) -> String {
             let mut chars = name.chars();
             let part: String = chars.by_ref().take(80).collect();
             let more = if chars.next().is_some() { "..." } else { "" };
-            format!("Unexpected argument {part:?}{more}. Try pitu --help")
+            let hint = suggestion(&name)
+                .map_or_else(String::new, |option| format!(" Did you mean {option}?"));
+            format!("Unexpected argument {part:?}{more}.{hint} Try pitu --help")
         }
     }
 }
@@ -217,7 +248,14 @@ fn print(text: &str) -> Result<(), Error> {
 /// A certificate that cannot be used is no error, because the other sites work.
 fn check(path: &Path, options: &Options) -> Result<(), Error> {
     // This command ends, so it can wait for a pipe.
-    let config = Config::load_or_wait(path)?;
+    let config = Config::load_with_advice(path, |location, message| {
+        write_now(&format!(
+            "{}:{}:{}: advice: {message}",
+            path.display(),
+            location.line,
+            location.column
+        ));
+    })?;
     println!("{}: configuration is valid", path.display());
     let (_, problems) = options.folder()?.load(&config, &Certificates::default());
     report_problems(&problems, write_now);
@@ -482,6 +520,19 @@ mod tests {
     use tokio::time::{resume, sleep};
 
     use super::*;
+
+    #[test]
+    fn any_extra_letter_still_points_to_the_right_option() {
+        for option in long_options() {
+            for position in 2..=option.len() {
+                for letter in 'a'..='z' {
+                    let mut typo = option.to_owned();
+                    typo.insert(position, letter);
+                    assert_eq!(suggestion(&typo), Some(option), "{typo}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_port_error_keeps_the_address_and_system_reason_and_suggests_a_next_step() {
