@@ -810,8 +810,9 @@ impl Folders {
 
     /// Whether the site has this port, or gets it when its new public folder works.
     pub(crate) fn has_port(&self, site: &Site, port: Option<u16>) -> bool {
-        let of_site = self.of(site);
-        site.port == port || of_site.is_some_and(|of_site| of_site.configured_port == port)
+        let gets = |of_site: &OfSite| of_site.configured_port == port;
+        // Every new connection asks this about all sites, and most of them need no look.
+        site.port == port || (site.public.is_some() && self.of(site).is_some_and(gets))
     }
 
     /// Whether this configuration gives a socket that `site` had to other sites only. One that

@@ -70,7 +70,7 @@ A download that broke off can go on where it stopped. Browsers and tools such as
 
 ## When a folder is not used
 
-A problem with a folder never stops a reload. If Pitu cannot open the new `public` folder, the site keeps the old folder and its application port together. **Keep the old application running and its files in place** until the log shows a reload without that problem and the old requests have finished.
+A problem with a folder never stops a reload. If Pitu cannot open the new `public` folder, the site keeps the old folder and its application port together. **Keep the old application running and its files in place** until the new release answers and the old requests have finished. A reload that succeeds does not say so for each site.
 
 ```text
 Site shop.example.com: the public folder "/srv/shop/current/public" is not used: it does not exist. The site keeps the last release on port 8002.

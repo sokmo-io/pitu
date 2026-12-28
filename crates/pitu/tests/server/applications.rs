@@ -627,10 +627,11 @@ fn a_request_that_waits_for_its_application_never_reaches_another_site() {
         let elsewhere = App::echo("");
         let last_release = App::echo("");
         let limits = "limits = { restart_wait_seconds = 10 }\n";
-        let folder = std::env::temp_dir();
-        let public = |folder: &Path| match keeps_release {
-            true => format!("public = {folder:?}\n"),
-            false => String::new(),
+        let folder = file("release");
+        std::fs::create_dir_all(&folder).unwrap();
+        let public = |folder: &Path| {
+            let line = keeps_release.then(|| format!("public = {folder:?}\n"));
+            line.unwrap_or_default()
         };
         let one = sites(&[("one", port)]) + limits;
         let first = one + &sites(&[("two", last_release.port)]) + &public(&folder);
@@ -645,6 +646,8 @@ fn a_request_that_waits_for_its_application_never_reaches_another_site() {
         let next = sites(&[("one", elsewhere.port), ("two", next)]);
         write_config(&path, &(next + &public(&folder.join("missing"))));
         proxy.live.reload(&path).unwrap();
+        let problems = proxy.live.current().folders().problems().len();
+        assert_eq!(problems, usize::from(keeps_release));
         let app = App::echo_on(port, "");
         let (status, _) = client.response().unwrap();
         assert_eq!(
