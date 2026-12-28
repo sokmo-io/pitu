@@ -224,3 +224,83 @@ fn distinguishes_file_errors_from_bad_arguments() {
     assert_eq!(run(&["--check"]).status.code(), Some(2));
     assert_eq!(run(&["--unknown"]).status.code(), Some(2));
 }
+
+fn unwritable_stderr() -> Stdio {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+            .into()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // A closed socket also fails on the first write.
+        let (writer, reader) = std::os::unix::net::UnixStream::pair().unwrap();
+        drop(reader);
+        std::os::fd::OwnedFd::from(writer).into()
+    }
+}
+
+#[test]
+fn unwritable_stderr_preserves_exit_codes() {
+    for (args, code) in [(&["--serve", "Cargo.toml"][..], 1), (&["--serve"], 2)] {
+        let status = Command::new(env!("CARGO_BIN_EXE_pitu"))
+            .args(args)
+            .stderr(unwritable_stderr())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "{args:?}");
+    }
+}
+
+#[test]
+fn unwritable_stderr_still_serves_the_site() {
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    struct Server(std::process::Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let file = concat!(env!("CARGO_TARGET_TMPDIR"), "/unwritable-stderr.toml");
+    let site =
+        "[[sites]]\nhost = 'example.com'\nredirect_from = ['www.example.com']\nport = 8001\n";
+    std::fs::write(file, site).unwrap();
+    // The listening address cannot be read from the log.
+    let address = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_pitu"))
+            .args(["--serve", file, "--listen", &address.to_string()])
+            .stderr(unwritable_stderr())
+            .spawn()
+            .unwrap(),
+    );
+    let limit = Duration::from_secs(10);
+    let start = Instant::now();
+    let mut client = loop {
+        assert_eq!(server.0.try_wait().unwrap(), None);
+        if let Ok(client) = TcpStream::connect_timeout(&address, limit) {
+            break client;
+        }
+        assert!(start.elapsed() < limit, "Pitu did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    client.set_read_timeout(Some(limit)).unwrap();
+    client.set_write_timeout(Some(limit)).unwrap();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n")
+        .unwrap();
+    let mut status = String::new();
+    BufReader::new(client).read_line(&mut status).unwrap();
+    assert!(status.starts_with("HTTP/1.1 308 "), "{status}");
+}

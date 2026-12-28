@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Failure;
 use super::encoding::{base64url, new_key, pem};
+use super::schedule::MINUTE;
 use crate::certificates::{self, MOST_BYTES, MOST_EARLIER_BYTES};
 use crate::config::{Acme, Site};
 
@@ -92,6 +93,17 @@ pub(super) struct State {
     pub next_try: u64,
     /// The issuer wants to be left alone until then.
     pub wait_until: u64,
+    /// Only the copy in memory can still need saving.
+    #[serde(skip)]
+    pub retry_save_at: Option<u64>,
+}
+
+impl State {
+    pub(super) fn save_due(&self, now: u64) -> bool {
+        // A longer wait means the clock went back since the failed write.
+        self.retry_save_at
+            .is_some_and(|at| at <= now || at > now + MINUTE)
+    }
 }
 
 /// Names that an issuer refused while the certificate for the others is not there yet.
@@ -265,6 +277,18 @@ impl Store {
 
     pub(super) fn save_state(&self, id: &str, state: &State) -> Result<(), Failure> {
         save(&self.state_file(id), state)
+    }
+
+    /// After a job or a clock correction, saving need not wait for another order.
+    pub(super) fn save_or_retry(
+        &self,
+        id: &str,
+        state: &mut State,
+        now: u64,
+    ) -> Result<(), Failure> {
+        let saved = self.save_state(id, state);
+        state.retry_save_at = saved.is_err().then_some(now + MINUTE);
+        saved
     }
 
     /// Write a new certificate, beside the one that is there.

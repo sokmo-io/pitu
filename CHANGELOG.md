@@ -79,6 +79,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Pitu keeps the pause it chose for a certificate when the clock goes back. If the disk fills up during an order, Pitu tries to save it again about once a minute.
+- Pitu starts even when it cannot write its messages. A bad configuration still gives exit code 1.
 - When many visitors come at once, up to 4,096 of them can wait until Pitu takes their connection, or as many as the system allows. Before, there was room for 128, and in a measurement the others waited a second or longer.
 - An answer of Pitu itself to `HEAD`, such as a 502, has no body over HTTP/2 any more. hyper sent the text of the error there.
 - Headers in which a client names its own address, scheme or port no longer reach the application when they are written with a dot or another sign in place of the hyphen. `Remote-Addr`, `Https` and `Server-Port` are removed as well.

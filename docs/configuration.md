@@ -340,7 +340,9 @@ To try it, use `https://acme-staging-v02.api.letsencrypt.org/directory`. Its lim
 - In the window that the issuer suggests ([RFC 9773](https://www.rfc-editor.org/rfc/rfc9773)), but never with less than a sixth of the lifetime left.
 - Without a suggestion, with a third of the lifetime left, or a little earlier so that sites do not renew together. For six days that is two days before the end, and for 90 days it is 30.
 
-**When something fails.** Pitu tries again after 10 minutes, then waits twice as long each time, up to 6 hours, plus a random part of up to a quarter. If the issuer names a time, Pitu waits for that. The old certificate stays in use. An order that was open when Pitu stopped goes on after a restart, without the names that the issuer had refused by then. A reload tries failed sites again at once, if the last attempt is at least 15 minutes old and the issuer named no later time.
+**When something fails.** Pitu tries again after 10 minutes, then waits twice as long each time, up to 6 hours, plus a random part of up to a quarter. If the clock goes back to before the last attempt, the wait from then on is at most the pause Pitu chose, even after a restart. If the issuer names a time, Pitu still waits for that. The old certificate stays in use. A reload tries failed sites again at once, if the last attempt is at least 15 minutes old and the issuer named no later time.
+
+Pitu saves an open order so it can continue after a restart, without the names that the issuer had refused by then. If Pitu cannot save the state of the site, it tries to save it again about once a minute. A restart before that succeeds can cost another order.
 
 If the issuer refuses only some names, the others get a certificate. Pitu asks for the missing ones again after a day, or with the renewal if that comes first. If a missing name still has an earlier certificate that ends within three days, Pitu asks more than once a day: after a quarter of the time that is left, plus a random part of up to a quarter of that, but at most once an hour. If the issuer names a time for a refused name, Pitu still orders the others in the same attempt. The next attempt for any name of the site waits until then, and if the issuer named several times, until the last of them.
 
@@ -451,6 +453,8 @@ With `--listen` or `--listen-https`, Pitu uses no address from the file. The sam
 | 0 | Success |
 | 1 | A problem with the file, the configuration or the network |
 | 2 | Wrong arguments |
+
+If Pitu cannot write a message to standard error, the message is lost. This does not stop a site from starting or change the exit code.
 
 `SIGTERM` and `SIGINT` stop the server. It accepts no new connections and gives open requests 30 seconds, including those that wait for an application.
 
