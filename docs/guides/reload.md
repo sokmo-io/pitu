@@ -59,7 +59,7 @@ sequenceDiagram
 - Open connections stay open, and a request that has started ends as it began. Only when you name a [trusted proxy](proxies.md) or remove one, its HTTP/2 connections finish their requests and open again.
 - New limits, names and ports count from the next request.
 - New certificates count for new connections.
-- [Files from the public folder](files.md) come from the release that `current` points at now. So a deploy ends with a reload.
+- End a deploy with a reload so Pitu opens the [public folder](files.md) of the new release. If that fails, the site [keeps the previous release and its port](files.md#when-a-folder-is-not-used).
 
 ## What needs a restart
 

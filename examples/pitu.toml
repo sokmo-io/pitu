@@ -35,6 +35,7 @@ id = "shop"
 host = "shop.example.com"
 port = 8002
 # Pitu sends these files itself. Reload it after each deploy.
+# If the new public folder cannot be opened, the site keeps its last folder and port.
 public = "/srv/shop/current/public"
 storage = "/srv/shop/shared/storage/app/public"
 # Only these addresses can say who the visitor is.

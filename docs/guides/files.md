@@ -70,7 +70,13 @@ A download that broke off can go on where it stopped. Browsers and tools such as
 
 ## When a folder is not used
 
-A problem with a folder never stops a reload. The site keeps the last folder that worked, or the application gets the requests. A [PHP site](php.md#after-each-deploy) also needs its `index.php`. The log says why, and `pitu --check` does too:
+A problem with a folder never stops a reload. If Pitu cannot open the new `public` folder, the site keeps the old folder and its application port together. **Keep the old application running and its files in place** until the log shows a reload without that problem and the old requests have finished.
+
+```text
+Site shop.example.com: the public folder "/srv/shop/current/public" is not used: it does not exist. The site keeps the last release on port 8002.
+```
+
+Fix the folder and reload again. Pitu then tries the new folder and port together. If there is no previous release or another site has taken the old port, the configured application gets all requests. A [PHP site](php.md#after-each-deploy) also needs its `index.php`. Look for the reason in the log or run `pitu --check`.
 
 ```sh
 journalctl -u pitu -n 20

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use pitu::certificates::Folder;
 use pitu::config::Config;
+use pitu::files::path::find;
 use pitu::live::Live;
 use pitu::routing::{Route, Router};
 
@@ -44,6 +45,95 @@ fn a_reload_applies_to_new_requests_only() {
     live.reload(&file("next.toml", revision(8101))).unwrap();
     assert_eq!(port(&started_before, "example.com"), 8001);
     assert_eq!(port(&live.current(), "example.com"), 8101);
+}
+
+#[test]
+fn a_reload_keeps_the_port_and_public_folder_of_one_release() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("releases");
+    let [one, two] = ["one", "two"].map(|name| root.join(name));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&one).unwrap();
+    fs::write(one.join("app.css"), "old").unwrap();
+    let config = |public: &Path, shop, blog| {
+        format!(
+            "[[sites]]\nhost = 'blog.example.com'\nport = {blog}\n\
+             [[sites]]\nid = 'shop'\nhost = 'shop.example.com'\nport = {shop}\npublic = {public:?}\n"
+        )
+    };
+    let live = Live::new(Config::parse(&config(&one, 8001, 8101)).unwrap()).unwrap();
+    let check = |shop, css: &str, blog| {
+        let current = live.current();
+        let Some(Route::Proxy(site)) = current.resolve("shop.example.com") else {
+            panic!("missing shop");
+        };
+        let wanted = find("/app.css", false).unwrap();
+        let folder = current
+            .folders()
+            .of(site)
+            .unwrap()
+            .holding(&wanted)
+            .unwrap();
+        let (file, _) = folder.file(&wanted).unwrap().unwrap();
+        assert_eq!(std::io::read_to_string(file).unwrap(), css);
+        assert_eq!(site.port, Some(shop));
+        assert_eq!(port(&current, "blog.example.com"), blog);
+    };
+    check(8001, "old", 8101);
+    let next = file("release.toml", config(&two, 8002, 8102));
+    for _ in 0..2 {
+        live.reload(&next).unwrap();
+        check(8001, "old", 8102);
+        let current = live.current();
+        let [problem] = current.folders().problems() else {
+            panic!("{:?}", current.folders().problems());
+        };
+        let expected = format!(
+            "Site shop: the public folder {two:?} is not used: it does not exist. \
+             The site keeps the last release on port 8001."
+        );
+        assert_eq!(problem.to_string(), expected);
+    }
+    fs::create_dir(&two).unwrap();
+    fs::write(two.join("app.css"), "new").unwrap();
+    check(8001, "old", 8102);
+    live.reload(&next).unwrap();
+    check(8002, "new", 8102);
+    assert!(live.current().folders().problems().is_empty());
+
+    live.reload(&file("port.toml", config(&two, 8003, 8102)))
+        .unwrap();
+    check(8003, "new", 8102);
+    live.reload(&file("folder.toml", config(&one, 8003, 8102)))
+        .unwrap();
+    check(8003, "old", 8102);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_missing_public_folder_cannot_take_back_another_sites_port() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("reassigned");
+    fs::create_dir_all(&root).unwrap();
+    let config = |public: &Path, shop, other| {
+        format!(
+            "[[sites]]\nhost = 'shop.example.com'\nport = {shop}\npublic = {public:?}\n\
+             [[sites]]\nhost = 'other.example.com'\nport = {other}\n"
+        )
+    };
+    let missing = root.join("missing");
+    let next = config(&missing, 8002, 8001);
+    let live = Live::new(Config::parse(&config(&root, 8001, 8101)).unwrap()).unwrap();
+    live.reload(&file("reassigned.toml", &next)).unwrap();
+    let start = Live::new(Config::parse(&next).unwrap()).unwrap();
+    for current in [start.current(), live.current()] {
+        assert_eq!(port(&current, "shop.example.com"), 8002);
+        assert_eq!(port(&current, "other.example.com"), 8001);
+        assert!(current.folders().of(&current.config().sites[0]).is_none());
+        let problem = current.folders().problems()[0].to_string();
+        assert!(
+            problem.ends_with("The application gets these requests."),
+            "{problem}"
+        );
+    }
 }
 
 #[test]

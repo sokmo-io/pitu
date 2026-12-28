@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::Shutdown;
+use std::path::Path;
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep};
@@ -620,11 +621,20 @@ fn a_reload_that_changes_nothing_for_a_site_keeps_its_connection() {
 
 #[test]
 fn a_request_that_waits_for_its_application_never_reaches_another_site() {
-    for is_given_away in [true, false] {
+    // The other site can also keep its last release, because its new public folder is missing.
+    for (is_given_away, keeps_release) in [(true, false), (true, true), (false, false)] {
         let port = free_port();
         let elsewhere = App::echo("");
+        let last_release = App::echo("");
         let limits = "limits = { restart_wait_seconds = 10 }\n";
-        let proxy = Proxy::on_cores(1, &(sites(&[("one", port)]) + limits), PATIENCE);
+        let folder = std::env::temp_dir();
+        let public = |folder: &Path| match keeps_release {
+            true => format!("public = {folder:?}\n"),
+            false => String::new(),
+        };
+        let one = sites(&[("one", port)]) + limits;
+        let first = one + &sites(&[("two", last_release.port)]) + &public(&folder);
+        let proxy = Proxy::on_cores(1, &first, PATIENCE);
         let mut client = proxy.connect();
         client.send(request("GET /", "").replace("example.com", "one"));
         eventually("the request waits", || proxy.load.waiting.count() == 1);
@@ -632,7 +642,8 @@ fn a_request_that_waits_for_its_application_never_reaches_another_site() {
         // Its site moves, and another site can get the port.
         let next = if is_given_away { port } else { elsewhere.port };
         let path = file("given.toml");
-        write_config(&path, &sites(&[("one", elsewhere.port), ("two", next)]));
+        let next = sites(&[("one", elsewhere.port), ("two", next)]);
+        write_config(&path, &(next + &public(&folder.join("missing"))));
         proxy.live.reload(&path).unwrap();
         let app = App::echo_on(port, "");
         let (status, _) = client.response().unwrap();

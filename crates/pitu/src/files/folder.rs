@@ -7,7 +7,7 @@
 //!
 //! Everything here can wait for the disk.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fmt::{self, Display, Formatter};
 use std::fs::{self, File};
@@ -316,6 +316,7 @@ impl From<Errno> for Fault {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Instead {
     LastFolder,
+    LastRelease(u16),
     /// PHP-FPM runs the last program, at the socket that belongs to it.
     LastProgram,
     /// There is no program that PHP-FPM could run.
@@ -324,6 +325,30 @@ enum Instead {
     Application,
     /// So many processes count for all sites at the socket.
     Processes(u32),
+}
+
+impl Instead {
+    fn for_public(
+        site: &Site,
+        before: Option<&OfSite>,
+        socket: Option<&Path>,
+        ports: &HashSet<u16>,
+    ) -> Self {
+        match (before, site.php.is_some()) {
+            (Some(before), false) => match before.port {
+                // A port given to another site cannot serve the old release any more.
+                Some(port) if site.port != Some(port) && ports.contains(&port) => Self::Application,
+                Some(port) => Self::LastRelease(port),
+                // PHP-FPM ran the last release, and the new application cannot go with its files.
+                None if site.port.is_some() => Self::Application,
+                None => Self::LastFolder,
+            },
+            (Some(_), true) if socket.is_some() => Self::LastProgram,
+            (Some(_), true) => Self::OnlyFiles,
+            (None, true) => Self::Nothing,
+            (None, false) => Self::Application,
+        }
+    }
 }
 
 /// A folder or a socket of a site that Pitu does not use as the configuration says.
@@ -400,6 +425,9 @@ impl Display for Problem {
         }
         f.write_str(match self.instead {
             Instead::LastFolder => ". The site keeps the last folder that worked.",
+            Instead::LastRelease(port) => {
+                return write!(f, ". The site keeps the last release on port {port}.");
+            }
             Instead::LastProgram => ". The site keeps the last folder and socket that worked.",
             Instead::OnlyFiles => {
                 ". The site keeps the files of the last folder that worked, and answers the \
@@ -555,6 +583,10 @@ fn with_socket<'a>(
 pub struct OfSite {
     public: Arc<Folder>,
     storage: Option<Arc<Folder>>,
+    /// The application that goes with this public folder.
+    port: Option<u16>,
+    /// The one in the configuration. Another one while the site keeps its last release.
+    configured_port: Option<u16>,
     /// The socket of the PHP-FPM that runs the program in `public`, if there is one.
     socket: Option<PathBuf>,
     /// The queue at that socket, if the configuration knows how many processes there are.
@@ -676,6 +708,7 @@ impl Folders {
         let place = |site: &Site| site.php.as_ref().map(|php| place_of(&php.socket));
         let places: Vec<_> = config.sites.iter().map(place).collect();
         let owners = Owners::new(config, &places);
+        let ports = config.sites.iter().filter_map(|site| site.port).collect();
         let pools = Pools::new(config, &places);
         folders.problems = pools.problems(config, &places);
         between();
@@ -701,8 +734,8 @@ impl Folders {
                 (Ok(Some(_)), Some(Err(fault))) => Err(fault),
                 (found, _) => found,
             };
-            let (public, socket) = match (folder_now, socket) {
-                (Ok(folder), Ok(socket)) => (folder, socket),
+            let (public, socket, port) = match (folder_now, socket) {
+                (Ok(folder), Ok(socket)) => (folder, socket, site.port),
                 // The new socket can lead to another user or another version of PHP, so the old
                 // program does not go there. The new one does not go to the old socket either.
                 (folder, socket) => {
@@ -713,13 +746,7 @@ impl Folders {
                             && !owners.is_given_away(last, site)
                             && place_of(last).is_ok_and(|place| place == *last)
                     });
-                    let instead = match (public, has_php) {
-                        (Some(_), false) => Instead::LastFolder,
-                        (Some(_), true) if last.is_some() => Instead::LastProgram,
-                        (Some(_), true) => Instead::OnlyFiles,
-                        (None, true) => Instead::Nothing,
-                        (None, false) => Instead::Application,
-                    };
+                    let instead = Instead::for_public(site, before, last.as_deref(), &ports);
                     if let Err(fault) = folder {
                         problem("public folder", path, fault, instead);
                     }
@@ -727,7 +754,12 @@ impl Folders {
                         problem("socket", &php.socket, fault, instead);
                     }
                     let Some(public) = public else { continue };
-                    (Arc::clone(public), last)
+                    let port = match instead {
+                        Instead::Application => continue,
+                        Instead::LastRelease(port) => Some(port),
+                        _ => site.port,
+                    };
+                    (Arc::clone(public), last, port)
                 }
             };
             let storage = site.storage.as_ref().and_then(|path| {
@@ -744,6 +776,8 @@ impl Folders {
             let of_site = OfSite {
                 public,
                 storage,
+                port,
+                configured_port: site.port,
                 turns: socket
                     .as_ref()
                     .and_then(|socket| folders.queue(socket, &pools, last)),
@@ -763,6 +797,21 @@ impl Folders {
             folders.known.insert(socket.clone(), Arc::downgrade(turns));
         }
         folders
+    }
+
+    /// Build the routes with the ports of the releases that will serve the files.
+    pub(crate) fn use_ports(&self, config: &mut Config) {
+        for site in &mut config.sites {
+            if let Some(folders) = self.of(site) {
+                site.port = folders.port;
+            }
+        }
+    }
+
+    /// Whether the site has this port, or gets it when its new public folder works.
+    pub(crate) fn has_port(&self, site: &Site, port: Option<u16>) -> bool {
+        let of_site = self.of(site);
+        site.port == port || of_site.is_some_and(|of_site| of_site.configured_port == port)
     }
 
     /// Whether this configuration gives a socket that `site` had to other sites only. One that
@@ -956,7 +1005,7 @@ mod tests {
                 panic!("{mode:o}: {:?}", next.problems());
             };
             let expected = "is not used: the user of Pitu has no right to open it. The site \
-                            keeps the last folder that worked.";
+                            keeps the last release on port 1.";
             assert!(problem.to_string().ends_with(expected), "{problem}");
             let folder = &next.of(&config.sites[0]).unwrap().public;
             assert_eq!(read(folder, "/a.txt").unwrap(), "one", "{mode:o}");
@@ -1538,7 +1587,7 @@ mod tests {
                 Some(("one", "/b")),
                 "last folder and socket that worked.",
             ),
-            ("none", None, None, "keeps the last folder that worked."),
+            ("none", None, None, "The application gets these requests."),
             (
                 "none",
                 Some("/d"),

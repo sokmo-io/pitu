@@ -420,7 +420,8 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 - A new or changed site gets its certificate after the reload, without another signal.
 - An open order ends if its site, its issuer or the `[acme]` table is gone. It goes on if they come back in time.
 - If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked. A certificate that has expired, or is not valid yet, never replaces one that is valid now. For a certificate that Pitu got itself, five minutes are allowed, because the clock of the server can be slow. Send the signal again when the files are right. Pitu keeps the last certificate only in memory, so after a restart the files count.
-- Pitu opens the folders in `public` and `storage` again. A request that has started gets its file from the old folder to the end. If a folder has a problem, Pitu says so and the site keeps the last one that worked.
+- Pitu opens `public` and `storage` again. A download that has started finishes from the old folder. If Pitu cannot open `public`, a site with a `port` keeps the last working folder and port together. The log names the site, the folder that failed, the reason and the port still in use. Other sites get their changes. Fix the folder and reload again.
+- Without a usable previous release, the application on the configured port gets all requests when `public` cannot be opened. This happens at startup, when PHP-FPM ran the site before, or when another site has taken the old port. If only `storage` fails, the site keeps its last working storage folder and the new port takes effect.
 - `application_client` counts from the next request on. Unused connections of the other one close within 35 seconds.
 - `visitor_engine` counts for new connections, over HTTP/1.1 and HTTP/2. An open one keeps its engine.
 - The addresses in `http` and `https` cannot change. Pitu refuses such a file and asks for a restart.

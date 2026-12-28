@@ -583,9 +583,11 @@ contact upstreams, check DNS or request certificates.
 For a reload, the agent will write a complete TOML revision to a temporary
 file, validate it and rename it into place. Pitu will then call
 [`Live::reload`](../crates/pitu/src/live.rs), which parses the revision and
-builds a complete routing table before publishing it. If any site fails, the
-previous revision stays active and the agent receives the error. Existing
-requests finish using the revision they started with. The experimental server
+builds a complete routing table before publishing it. An invalid configuration
+leaves the previous revision active. If a public folder cannot be opened,
+Pitu keeps that site's previous folder and port together when building the
+routes. Other sites get their changes. Existing requests finish using the
+revision they started with. The experimental server
 reloads on `SIGHUP` and prints the result. A reload cannot change the addresses
 that Pitu listens on, because opening and closing them can fail halfway.
 The agent must persist a successful release's port so a restart uses the
