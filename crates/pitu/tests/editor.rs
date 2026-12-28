@@ -1,0 +1,52 @@
+//! The schema at the address used by the editor and the guide.
+
+use serde_json::{Value, json};
+use std::fs;
+
+const FILE: &str = concat!(
+    "../../docs/schema/",
+    env!("CARGO_PKG_VERSION"),
+    "/pitu.json"
+);
+
+#[test]
+fn the_example_and_the_first_site_use_the_schema_of_this_release() {
+    let url = format!(
+        "{}/schema/{}/pitu.json",
+        env!("CARGO_PKG_HOMEPAGE"),
+        env!("CARGO_PKG_VERSION")
+    );
+    let directive = format!("#:schema {url}");
+    let example = include_str!("../../../examples/pitu.toml");
+    let guide = include_str!("../../../docs/getting-started.md");
+    let reference = include_str!("../../../docs/configuration.md");
+    assert_eq!(example.lines().next(), Some(directive.as_str()));
+    assert!(guide.contains(&format!("```toml\n{directive}\n")));
+    assert!(reference.lines().any(|line| line == directive));
+    assert_eq!(schema()["$id"], url);
+}
+
+fn schema() -> Value {
+    let text = fs::read_to_string(FILE).unwrap_or_else(|error| panic!("{FILE}: {error}"));
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn the_editor_can_suggest_site_keys_and_mark_a_quoted_port() {
+    let schema = schema();
+    let site = &schema["properties"]["sites"]["items"];
+    assert_eq!(site["additionalProperties"], false);
+    let keys = &site["properties"];
+    assert!(
+        keys["host"]["description"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    assert_eq!(keys["port"]["type"], "integer");
+    assert_eq!(keys["port"]["minimum"], 1);
+    assert_eq!(keys["port"]["maximum"], 65535);
+    assert_eq!(keys["php"]["required"], json!(["socket"]));
+}
+
+#[path = "editor/keys.rs"]
+mod keys;

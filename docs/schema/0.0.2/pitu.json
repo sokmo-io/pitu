@@ -1,0 +1,252 @@
+{
+  "$id": "https://pitu.sokmo.io/schema/0.0.2/pitu.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "properties": {
+    "acme": {
+      "additionalProperties": false,
+      "description": "Automatic certificates. Without it, Pitu asks nobody for one.",
+      "properties": {
+        "directory": {
+          "description": "The `https` address where the issuer describes itself.",
+          "type": "string"
+        },
+        "directory_ca": {
+          "description": "A PEM file with the authority that signs the certificate of the directory itself. Only a test server needs it. The system's authorities do not count then.",
+          "type": "string"
+        },
+        "email": {
+          "description": "Where the issuer may write about the account.",
+          "type": "string"
+        },
+        "profile": {
+          "description": "The kind of certificate to ask for. The issuer defines the names.",
+          "type": "string"
+        },
+        "storage": {
+          "description": "Folder for the account, the certificates and the state of each site.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "networks": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "type": "array"
+      },
+      "description": "Names for lists of addresses. Sites refer to them.",
+      "type": "object"
+    },
+    "server": {
+      "additionalProperties": false,
+      "description": "Settings that apply before Pitu knows the site of a request.",
+      "properties": {
+        "application_client": {
+          "description": "HTTP client that sends requests to applications.",
+          "enum": ["hyper", "pitu-http"],
+          "type": "string"
+        },
+        "header_kib": {
+          "description": "Size of the request line and headers together.",
+          "maximum": 256,
+          "minimum": 8,
+          "type": "integer"
+        },
+        "header_seconds": {
+          "description": "Time for the TLS handshake, and for the request line and headers. Each counts from its first byte.",
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "http": {
+          "description": "Addresses for plain HTTP. `[::]` also accepts IPv4 on most systems.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "https": {
+          "description": "Addresses for HTTPS. `[::]` also accepts IPv4 on most systems.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "minItems": 1,
+          "type": "array"
+        },
+        "idle_seconds": {
+          "description": "Time a connection stays open without a request.",
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_connections": {
+          "description": "Maximum number of client connections across all sites.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_connections_per_ip": {
+          "description": "Connections from one IPv4 address or one IPv6 `/64` that is not a trusted proxy.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "max_requests_per_ip": {
+          "description": "Open requests of one visitor, also behind a trusted proxy.",
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "visitor_engine": {
+          "description": "HTTP engine that reads requests from visitors.",
+          "enum": ["hyper", "pitu-http"],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "sites": {
+      "description": "Sites to serve. Add at least one `[[sites]]` table.",
+      "items": {
+        "additionalProperties": false,
+        "dependencies": {
+          "php": ["public"],
+          "storage": ["public"]
+        },
+        "oneOf": [{
+          "required": ["port"]
+        }, {
+          "required": ["php"]
+        }],
+        "properties": {
+          "aliases": {
+            "description": "Additional DNS names that serve the same site directly.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "host": {
+            "description": "Primary DNS name and destination of the redirects.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable name for logs and counters. Defaults to the host in lower case.",
+            "type": "string"
+          },
+          "limits": {
+            "additionalProperties": false,
+            "description": "How much and how long a request may take.",
+            "properties": {
+              "body_mib": {
+                "description": "Size of a request body.",
+                "maximum": 10240,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "connect_seconds": {
+                "description": "Time to connect to the application.",
+                "maximum": 60,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "response_seconds": {
+                "description": "Time to wait for the response headers after the request was sent.",
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "restart_wait_seconds": {
+                "description": "Time to wait for an application that refuses connections.",
+                "maximum": 60,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stream_idle_seconds": {
+                "description": "Time without a byte in any direction while a body is open.",
+                "maximum": 86400,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "php": {
+            "additionalProperties": false,
+            "description": "PHP-FPM runs `index.php` in the folder named by `public`.",
+            "properties": {
+              "processes": {
+                "description": "How many processes the pool has at most. With it, the requests above that number wait in Pitu, and visitors take turns. Without it, all of them go to PHP-FPM at once.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "socket": {
+                "description": "The whole path of its Unix socket. There is no TCP, because whoever reaches PHP-FPM can run code as the site.",
+                "type": "string"
+              }
+            },
+            "required": ["socket"],
+            "type": "object"
+          },
+          "port": {
+            "description": "TCP port of the application on 127.0.0.1. Choose either `port` or `php`.",
+            "maximum": 65535,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "public": {
+            "description": "The folder whose files Pitu serves itself. Without it, Pitu serves no files of this site.",
+            "type": "string"
+          },
+          "redirect_from": {
+            "description": "DNS names that redirect to the primary name.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "storage": {
+            "description": "Folder for uploads under `/storage`. Requires `public`. A link in that folder would let the site change which files Pitu serves.",
+            "type": "string"
+          },
+          "trusted_proxies": {
+            "additionalProperties": false,
+            "description": "Whoever may state the address of a visitor. Without it, nobody.",
+            "properties": {
+              "from": {
+                "description": "Names from `[networks]`.",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "header": {
+                "description": "The one header that counts.",
+                "enum": ["x-forwarded-for", "cf-connecting-ip"],
+                "type": "string"
+              }
+            },
+            "required": ["from", "header"],
+            "type": "object"
+          }
+        },
+        "required": ["host"],
+        "type": "object"
+      },
+      "minItems": 1,
+      "type": "array"
+    }
+  },
+  "required": ["sites"],
+  "title": "Pitu 0.0.2",
+  "type": "object"
+}

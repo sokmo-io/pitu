@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A [schema](docs/configuration.md#help-in-the-editor) lets editors suggest keys in `pitu.toml` and flag mistakes such as a port in quotes ([#225](https://github.com/sokmo-io/pitu/issues/225)).
 - After a failure, the log says once when the application on that port answers again. ([#202](https://github.com/sokmo-io/pitu/issues/202)).
 - Pitu warns once when a configuration edit still needs a reload ([#219](https://github.com/sokmo-io/pitu/issues/219)).
 - The log says why Pitu refused an application’s answer with a 502. It also covers a refusal that used to leave no line ([#201](https://github.com/sokmo-io/pitu/issues/201)).

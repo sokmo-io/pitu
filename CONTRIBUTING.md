@@ -72,6 +72,19 @@ Use a `toml` fence for a configuration example in the README, `docs/` or
 `<!-- pitu: with-previous -->` to include the preceding TOML block on that page,
 or `<!-- pitu: invalid -->` for a file that Pitu must refuse.
 
+After changing a setting or the workspace version, generate the
+[editor schema](docs/rfcs/0010-editor-schema.md) from the repository root.
+
+```sh
+PITU_SCHEMA=write cargo test --locked -p pitu-config --lib schema::release_schema
+```
+
+Check in `docs/schema/<version>/pitu.json`. Update the first line of
+`examples/pitu.toml`, the getting started guide and the configuration
+reference together. For a release, copy `docs/schema/` to `/schema/` on
+`https://pitu.sokmo.io` and check that the address in the example serves
+the same file. Keep every released version at its original address.
+
 For a change to the configuration contract, release protocol or project
 scope, discuss the problem in an issue first. Open a pull request adding
 `docs/rfcs/NNNN-short-title.md` with the next available number. Follow

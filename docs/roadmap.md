@@ -23,6 +23,7 @@ This page gives the order. The issues hold the details and their current state, 
 The [phase 1 plan](plans/phase-1.md) describes each slice.
 
 - [x] Configuration, routing and request checks
+  - [x] [Help in the editor](configuration.md#help-in-the-editor) for `pitu.toml` ([#225](https://github.com/sokmo-io/pitu/issues/225))
 - [x] HTTP/1.1 server with a streaming proxy and reload
 - [x] [Settings of a site](rfcs/0004-site-settings.md)
 - [x] Limits ([#11](https://github.com/sokmo-io/pitu/issues/11))

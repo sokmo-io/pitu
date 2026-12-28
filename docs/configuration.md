@@ -6,6 +6,18 @@ On a Sokmo server the agent will write this file. You can write it by hand to tr
 
 A site needs a `host`, and either the `port` of its application or [`php`](#php) and `public`. Every other setting has a safe default. The [example file](../examples/pitu.toml) shows all of them.
 
+## Help in the editor
+
+If your TOML editor understands JSON Schema, copy the first line of the [example file](../examples/pitu.toml) to the top of `pitu.toml`.
+
+```text
+#:schema https://pitu.sokmo.io/schema/0.0.2/pitu.json
+```
+
+Use the version shown by `pitu --version`. To work offline, point the editor at the [local schema](schema/0.0.2/pitu.json) for that version.
+
+The editor can suggest keys, explain them and flag a mistake such as `port = "8001"`. Pitu reads the first line as a comment. Always run `pitu --check pitu.toml` before reloading. It also checks things the editor cannot see, such as two sites claiming the same name.
+
 ## Sites
 
 Each site is a `[[sites]]` table, and there must be at least one.
