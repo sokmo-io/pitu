@@ -7,6 +7,7 @@ mod authority;
 #[path = "../issue/mod.rs"]
 mod issue;
 mod pebble;
+mod retry;
 #[allow(dead_code, reason = "shared with the tests of the server")]
 #[path = "../server/secure.rs"]
 mod secure;

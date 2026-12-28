@@ -372,9 +372,14 @@ impl Rounds {
             let job = self.busy.values().find(|job| job.id == id);
             // One for another folder can still be there, and it saves nothing in this one.
             let saves_here = job.is_some_and(|job| job.acme.storage == acme.storage);
-            if state.correct(now) && !saves_here {
-                // Else a restart would begin the pause again. That is all that a failure does.
-                let _ = store.save_state(&id, state);
+            let corrected = state.correct(now);
+            if !saves_here {
+                if corrected || state.save_due(now) {
+                    let _ = store.save_or_retry(&id, state, now);
+                }
+                if let Some(at) = state.retry_save_at {
+                    next = next.min(at);
+                }
             }
             if job.is_none() {
                 state.find_finished(&store, &id, revision.certificates(), share());
@@ -517,6 +522,78 @@ mod tests {
             );
             assert!(rounds.busy.is_empty(), "{storage} {ending}");
         }
+    }
+
+    #[test]
+    fn a_failed_save_is_tried_again_during_the_pause() {
+        use std::fs;
+
+        use crate::certificates::Folder;
+
+        let root = std::env::temp_dir().join(format!("pitu-retry-{}", std::process::id()));
+        let store = Store::open(&root).unwrap();
+        let config = Config::parse(&format!(
+            "[acme]\nstorage = '{}'\n[[sites]]\nid = 'shop'\nhost = 'shop.example.com'\nport = 1\n",
+            root.display()
+        ))
+        .unwrap();
+        let acme = config.acme.clone().unwrap();
+        let names = wanted(&config.sites[0]);
+        let folder = Folder::new(root.join("manual")).unwrap();
+        let (live, _) = Live::with_certificates(config, folder).unwrap();
+        let shared = Arc::new(Shared {
+            live: Arc::new(live),
+            clock: Arc::default(),
+            report: Box::new(|_| {}),
+            registering: tokio::sync::Mutex::default(),
+            hold_until: AtomicU64::new(0),
+        });
+        let ca = root.join("ca.pem");
+        let issue = &order::issue::KINDS[0];
+        fs::write(&ca, order::issue::issue(issue, &["example.com"]).1).unwrap();
+        let mut state = State::default();
+        state.want(&names);
+        store.save_state("shop", &state).unwrap();
+        let key = encoding::new_key().unwrap();
+        let url = "https://example.com/order/0";
+        state.order = Some(store::Open::new(url.into(), &acme, names, &key));
+        let blocked = root.join("sites/.shop.json.new");
+        fs::create_dir(&blocked).unwrap();
+        let failure = store.save_state("shop", &state).unwrap_err();
+        state.failed(&failure, shared.clock.now(), 0);
+        let next = state.next_try;
+        // Only the final save of the job is due. The issuer can wait.
+        let job = Job {
+            shared: Arc::clone(&shared),
+            http: Http::new(Some(&ca)).unwrap(),
+            store: store.clone(),
+            before: Vec::new(),
+            acme,
+            state,
+            id: "shop".into(),
+            current: None,
+            is_stopped: false,
+        };
+        let mut rounds = Rounds::new(Arc::clone(&shared));
+        rounds.folder = root.clone();
+        let runtime = runtime::Builder::new_current_thread().build().unwrap();
+        let outcome = runtime.block_on(job.run());
+        rounds.states.insert(outcome.id, outcome.state.unwrap());
+        shared.clock.forward(Duration::from_secs(MINUTE));
+        rounds.round().unwrap();
+        fs::remove_dir(&blocked).unwrap();
+        rounds.round().unwrap();
+        assert!(store.state("shop", None).order.is_none());
+        shared.clock.forward(Duration::from_secs(MINUTE));
+        rounds.round().unwrap();
+        drop(rounds);
+        let saved = Store::open(&root).unwrap().state("shop", None);
+        assert_eq!(
+            saved.order.as_ref().map(|open| open.url.as_str()),
+            Some(url)
+        );
+        assert_eq!(saved.next_try, next);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

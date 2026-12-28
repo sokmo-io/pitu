@@ -61,6 +61,8 @@ pub struct Faults {
     pub contact: bool,
     /// Forget all accounts.
     pub forget: bool,
+    /// Block the next save after the issuer has accepted the order.
+    pub block_save: Option<PathBuf>,
     /// Never answer a request for a new order.
     pub silent: bool,
     /// The address of this order does not work any more.
@@ -468,6 +470,9 @@ impl Server {
             profile: text("profile"),
             certificate: None,
         });
+        if let Some(path) = state.faults.block_save.take() {
+            std::fs::create_dir(path).unwrap();
+        }
         let index = state.orders.len() - 1;
         let at = vec![("Location", format!("{}/order/{index}", self.base))];
         (201, at, self.order(state, index).to_string())

@@ -56,6 +56,11 @@ impl State {
         };
         let before = times(self);
         self.issued_at = self.issued_at.min(now);
+        // Keep the pause we chose, including its random part. An issuer's
+        // deadline, on the other hand, names a time on the clock.
+        if self.last_try > now && self.wait_until <= now {
+            self.next_try = self.next_try.saturating_sub(self.last_try - now);
+        }
         self.last_try = self.last_try.min(now);
         let latest = now + schedule::LONGEST;
         self.next_try = self.next_try.min(latest);
@@ -259,7 +264,8 @@ impl Job {
             }
             self.settle(result);
         }
-        if let Err(failure) = self.store.save_state(&self.id, &self.state) {
+        let now = self.shared.clock.now();
+        if let Err(failure) = self.store.save_or_retry(&self.id, &mut self.state, now) {
             self.report(&failure.why);
         }
         Outcome {
@@ -850,6 +856,60 @@ mod tests {
             let before = site.clone();
             site.correct(now + MINUTE);
             assert_eq!(site.next_try, before.next_try);
+        }
+    }
+
+    #[test]
+    fn a_corrected_clock_keeps_the_chosen_pause() {
+        let failed = 1001 * DAY;
+        let now = failed - DAY + MINUTE;
+        for wait in [Some(HOUR), None] {
+            for restart in [false, true] {
+                for share in [0, 12345, u16::MAX] {
+                    let mut site = State::default();
+                    site.failed(
+                        &Failure {
+                            wait,
+                            ..Failure::new("busy")
+                        },
+                        failed,
+                        share,
+                    );
+                    let chosen = site.next_try - failed;
+                    if restart {
+                        let saved = serde_json::to_vec(&site).unwrap();
+                        site = serde_json::from_slice(&saved).unwrap();
+                    }
+                    site.correct(now);
+                    let next = site.order_at(None, &acme(ISSUER));
+                    if let Some(wait) = wait {
+                        assert!(next >= failed + wait);
+                    } else {
+                        assert_eq!(next, now + chosen);
+                    }
+                    assert!(!site.correct(now + MINUTE));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_corrected_pause_never_grows_even_with_broken_dates() {
+        let now = 1000 * DAY;
+        for last_try in [now + 1, now + DAY, u64::MAX - MINUTE, u64::MAX] {
+            for next_try in [0, now, last_try - 1, last_try, u64::MAX] {
+                let mut site = State {
+                    last_try,
+                    next_try,
+                    ..State::default()
+                };
+                site.correct(now);
+                let pause = next_try.saturating_sub(last_try);
+                assert_eq!(
+                    site.next_try.saturating_sub(now),
+                    pause.min(schedule::LONGEST)
+                );
+            }
         }
     }
 

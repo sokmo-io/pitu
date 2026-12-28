@@ -89,7 +89,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            write_now(&error.to_string());
             ExitCode::FAILURE
         }
     }
@@ -146,7 +146,7 @@ impl Options {
 }
 
 fn invalid_arguments() -> ExitCode {
-    eprintln!("Invalid arguments.\n\n{HELP}");
+    write_now(&format!("Invalid arguments.\n\n{HELP}"));
     ExitCode::from(2)
 }
 
@@ -168,9 +168,9 @@ fn check(path: &Path, options: &Options) -> Result<(), Error> {
     Ok(())
 }
 
-/// Not while the server runs, because this waits for whoever reads it.
+/// Once serving, only the log thread may wait for whoever reads this.
 fn write_now(line: &str) {
-    eprintln!("{line}");
+    let _ = writeln!(io::stderr(), "{line}");
 }
 
 fn report_problems(problems: &[impl Display], say: impl Fn(&str)) {
@@ -217,7 +217,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
     // An issuer always asks over plain HTTP first.
     let automatic = !http.is_empty() && !https.is_empty();
     if live.current().config().acme.is_some() && !automatic {
-        eprintln!("No certificate is requested, because that needs both HTTP and HTTPS");
+        write_now("No certificate is requested, because that needs both HTTP and HTTPS");
     }
     run(async {
         // Before the first message, so that whoever reads it can send signals.
@@ -238,16 +238,17 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         // The system can have chosen the port of a site.
         live.current().config().check_open(&open).map_err(invalid)?;
         let live = Arc::new(live.with_open_addresses(open));
-        eprintln!("Experimental server, not for production.");
+        write_now("Experimental server, not for production.");
         for (scheme, listeners) in [("http", &listeners.http), ("https", &listeners.https)] {
             for listener in listeners {
-                eprintln!("Listening on {scheme}://{}", listener.local_addr()?);
+                let address = listener.local_addr()?;
+                write_now(&format!("Listening on {scheme}://{address}"));
             }
         }
 
         // From here on, all messages go to one thread. A pipe that nobody reads holds up no
         // reload and no stop, and one that is closed is no reason to stop.
-        let writer = Writer::start(|line| drop(writeln!(io::stderr(), "{line}")))?;
+        let writer = Writer::start(write_now)?;
         let log = writer.failures();
         let manager = if automatic {
             let log = Arc::clone(&log);
