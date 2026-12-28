@@ -474,7 +474,7 @@ fn unwritable_stderr_preserves_exit_codes() {
 #[test]
 fn unwritable_stderr_still_serves_the_site() {
     use std::io::{BufRead, BufReader};
-    use std::net::{TcpStream, UdpSocket};
+    use std::net::{SocketAddr, TcpStream, UdpSocket};
     use std::time::{Duration, Instant};
 
     struct Server(std::process::Child);
@@ -491,33 +491,43 @@ fn unwritable_stderr_still_serves_the_site() {
     std::fs::write(file, site).unwrap();
     // The listening address cannot be read from the log. UDP only chooses the number: on macOS a program that
     // another test starts right now can inherit an open TCP port, and would take the request instead of Pitu.
-    let address = UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap();
-    let mut server = Server(
-        Command::new(env!("CARGO_BIN_EXE_pitu"))
-            .args(["--serve", file, "--listen", &address.to_string()])
-            .stderr(unwritable_stderr())
-            .spawn()
-            .unwrap(),
-    );
     let limit = Duration::from_secs(10);
-    let start = Instant::now();
-    let mut client = loop {
-        assert_eq!(server.0.try_wait().unwrap(), None);
-        if let Ok(client) = TcpStream::connect_timeout(&address, limit) {
-            break client;
-        }
-        assert!(start.elapsed() < limit, "Pitu did not start");
-        std::thread::sleep(Duration::from_millis(10));
+    let first_line = |address: SocketAddr| -> Result<String, String> {
+        let mut server = Server(
+            Command::new(env!("CARGO_BIN_EXE_pitu"))
+                .args(["--serve", file, "--listen", &address.to_string()])
+                .stderr(unwritable_stderr())
+                .spawn()
+                .unwrap(),
+        );
+        let start = Instant::now();
+        let mut client = loop {
+            if let Some(status) = server.0.try_wait().unwrap() {
+                return Err(format!("Pitu ended: {status}"));
+            }
+            if let Ok(client) = TcpStream::connect_timeout(&address, limit) {
+                break client;
+            }
+            assert!(start.elapsed() < limit, "Pitu did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        client.set_read_timeout(Some(limit)).unwrap();
+        client.set_write_timeout(Some(limit)).unwrap();
+        let mut line = String::new();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n")
+            .and_then(|()| BufReader::new(client).read_line(&mut line))
+            .map_err(|error| error.to_string())?;
+        Ok(line)
     };
-    client.set_read_timeout(Some(limit)).unwrap();
-    client.set_write_timeout(Some(limit)).unwrap();
-    client
-        .write_all(b"GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n")
-        .unwrap();
-    let mut status = String::new();
-    BufReader::new(client).read_line(&mut status).unwrap();
-    assert!(status.starts_with("HTTP/1.1 308 "), "{status}");
+    // Another program can have the TCP port of that number, so a few numbers are tried.
+    let mut others = Vec::new();
+    while others.len() < 5 {
+        let number = UdpSocket::bind("127.0.0.1:0").unwrap();
+        match first_line(number.local_addr().unwrap()) {
+            Ok(line) if line.starts_with("HTTP/1.1 308 ") => return,
+            other => others.push(other),
+        }
+    }
+    panic!("{others:?}");
 }
