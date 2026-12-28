@@ -118,7 +118,9 @@ fn a_full_queue_refuses_at_once_and_the_queue_is_served_later() {
     let app = App::echo_on(port, "back");
     for client in clients.iter_mut().chain([&mut late]) {
         let response = client.response();
-        assert_eq!(response, Some((200, "back".into())), "{:?}", proxy.log());
+        let back = response == Some((200, "back".into()));
+        // The answer can reach the client before the writer has its reason.
+        assert!(back, "{response:?}\n{}", proxy.log_after_the_end().join("\n"));
     }
     assert_eq!(app.requests().len(), PLACES - 99);
     bystander.assert_served();
