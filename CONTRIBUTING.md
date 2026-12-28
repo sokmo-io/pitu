@@ -20,6 +20,9 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 ```
 
+A pull request runs these on Linux. On macOS they run once a day on `main` (`.github/workflows/macos.yml`), so run them
+yourself before you send a change that behaves differently there.
+
 With the toolchain and dependencies cached, set `CARGO_NET_OFFLINE=true`
 to run these checks offline. The separate dependency policy job needs
 cargo-deny and a current advisory database. It runs `cargo deny check` for
