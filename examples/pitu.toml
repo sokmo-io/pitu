@@ -30,6 +30,7 @@ front = ["10.0.0.5", "2001:db8:f::/48"]
 host = "example.com"
 aliases = ["example.org"]
 redirect_from = ["www.example.com"]
+# Write the port of the application without quotes.
 port = 8001
 
 [[sites]]

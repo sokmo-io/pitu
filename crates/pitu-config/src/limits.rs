@@ -338,8 +338,31 @@ pub(crate) fn optional_number<'de, D: Deserializer<'de>>(
 
 /// Read a port. One that does not fit becomes 0, which is refused.
 pub(crate) fn port<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u16>, D::Error> {
-    let value = i64::deserialize(deserializer)?;
-    Ok(Some(u16::try_from(value).unwrap_or(0)))
+    struct Port;
+
+    impl serde::de::Visitor<'_> for Port {
+        type Value = u16;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a port number between 1 and 65535")
+        }
+
+        fn visit_i64<E>(self, value: i64) -> Result<u16, E> {
+            Ok(u16::try_from(value).unwrap_or(0))
+        }
+
+        fn visit_u64<E>(self, value: u64) -> Result<u16, E> {
+            Ok(u16::try_from(value).unwrap_or(0))
+        }
+
+        fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<u16, E> {
+            Err(E::custom(
+                "write a port from 1 to 65535 without quotes, for example port = 8001.",
+            ))
+        }
+    }
+
+    deserializer.deserialize_i64(Port).map(Some)
 }
 
 #[cfg(test)]
@@ -366,6 +389,15 @@ mod tests {
         ("limits", "stream_idle_seconds", 1, 86_400, 3_600),
         ("limits", "restart_wait_seconds", 0, 60, 10),
     ];
+
+    #[test]
+    fn a_port_can_come_as_an_unsigned_number_too() {
+        use serde::de::value::{Error, U64Deserializer};
+        for (value, expected) in [(8001, 8001), (65_536, 0), (u64::MAX, 0)] {
+            let read = port(U64Deserializer::<Error>::new(value));
+            assert_eq!(read, Ok(Some(expected)));
+        }
+    }
 
     fn document(table: &str, line: &str) -> String {
         match table {

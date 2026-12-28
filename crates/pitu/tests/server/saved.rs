@@ -4,8 +4,8 @@ use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -521,7 +521,7 @@ fn launch(place: &Place, socket: &Path, uploads: &Path) -> Pitu {
 fn reloaded(pitu: &mut Pitu) -> Vec<String> {
     pitu.signal("-HUP");
     let mut lines = vec![pitu.message()];
-    while !lines.last().unwrap().ends_with(": reloaded") {
+    while !lines.last().unwrap().ends_with(": reloaded, 1 site") {
         lines.push(pitu.message());
     }
     lines

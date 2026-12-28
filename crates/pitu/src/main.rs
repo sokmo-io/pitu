@@ -14,7 +14,7 @@ use pitu::acme::Manager;
 use pitu::certificates::{self, Folder};
 use pitu::config::{Config, LoadError, check_overlap};
 use pitu::cores;
-use pitu::failures::{Failures, Writer};
+use pitu::failures::{Failures, Writer, timed};
 use pitu::files::folder::Folders;
 use pitu::live::{ConfigFile, Live, Reloaded};
 use pitu::open_files;
@@ -77,14 +77,14 @@ fn main() -> ExitCode {
         [] => print(VERSION),
         [flag] if *flag == "--version" || *flag == "-V" => print(VERSION),
         [flag] if *flag == "--help" || *flag == "-h" => print(&format!("{VERSION}\n{HELP}")),
-        [flag, path, options @ ..] => match (flag.to_str(), Options::read(options)) {
-            (Some("--check"), Some(options)) if !options.serves() => {
-                check(Path::new(path), &options)
+        [flag, rest @ ..] => match Options::read(flag, rest) {
+            Ok((path, options)) if *flag == "--check" => check(path, &options),
+            Ok((path, options)) => serve(path, &options),
+            Err(message) => {
+                write_now(&message);
+                return ExitCode::from(2);
             }
-            (Some("--serve"), Some(options)) => serve(Path::new(path), &options),
-            _ => return invalid_arguments(),
         },
-        [_] => return invalid_arguments(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -105,32 +105,52 @@ struct Options {
 }
 
 impl Options {
-    fn read(arguments: &[&OsStr]) -> Option<Self> {
+    fn read<'a>(flag: &OsStr, arguments: &[&'a OsStr]) -> Result<(&'a Path, Self), String> {
+        let Some(command @ ("--check" | "--serve")) = flag.to_str() else {
+            return Err(unexpected(flag));
+        };
+        let mut arguments = arguments.iter().copied();
+        let path = value(arguments.next(), || {
+            format!("{command} needs a configuration file. Try pitu {command} pitu.toml")
+        })?;
         let mut options = Self::default();
-        for pair in arguments.chunks(2) {
-            let &[name, value] = pair else { return None };
-            let address = || value.to_str()?.parse().ok();
-            let repeated = match name.to_str()? {
+        while let Some(flag) = arguments.next() {
+            let Some(name) = flag.to_str() else {
+                return Err(unexpected(flag));
+            };
+            if name == command {
+                return Err(format!("Use {name} only once. Try pitu {name} pitu.toml"));
+            }
+            let (what, example) = option_example(name).ok_or_else(|| unexpected(flag))?;
+            if command == "--check" && name != "--certificates" {
+                return Err(format!(
+                    "{name} only works with --serve. Leave it out to check, as in pitu --check pitu.toml"
+                ));
+            }
+            let needed = || format!("{name} needs {what}. Try {name} {example}");
+            let value = value(arguments.next(), needed)?;
+            let address = || {
+                value
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(needed)
+            };
+            let repeated = match name {
                 "--certificates" => options.certificates.replace(value.into()).is_some(),
                 "--uploads" => options.uploads.replace(value.into()).is_some(),
                 "--listen" => options.http.replace(address()?).is_some(),
                 "--listen-https" => options.https.replace(address()?).is_some(),
-                _ => return None,
+                _ => return Err(unexpected(flag)),
             };
             if repeated {
-                return None;
+                return Err(format!("Use {name} only once. Try {name} {example}"));
             }
         }
-        Some(options)
+        Ok((Path::new(path), options))
     }
 
     fn listens(&self) -> bool {
         self.http.is_some() || self.https.is_some()
-    }
-
-    /// Whether an option is only for a server that runs.
-    fn serves(&self) -> bool {
-        self.listens() || self.uploads.is_some()
     }
 
     fn uploads(&self) -> Store {
@@ -145,9 +165,47 @@ impl Options {
     }
 }
 
-fn invalid_arguments() -> ExitCode {
-    write_now(&format!("Invalid arguments.\n\n{HELP}"));
-    ExitCode::from(2)
+/// The value of an option. One that starts with a dash is more likely the next option.
+fn value(value: Option<&OsStr>, missing: impl Fn() -> String) -> Result<&OsStr, String> {
+    match value {
+        Some(value) if value.as_encoded_bytes().starts_with(b"-") => Err(format!(
+            "{}. Put ./ before a name that starts with a dash",
+            missing()
+        )),
+        Some(value) if !value.is_empty() => Ok(value),
+        _ => Err(missing()),
+    }
+}
+
+fn option_example(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "--certificates" => Some(("a folder", certificates::FOLDER)),
+        "--uploads" => Some(("a folder", uploads::FOLDER)),
+        "--listen" => Some(("an IP address and port", "127.0.0.1:8080")),
+        "--listen-https" => Some(("an IP address and port", "127.0.0.1:8443")),
+        _ => None,
+    }
+}
+
+fn unexpected(flag: &OsStr) -> String {
+    let name = flag.to_string_lossy();
+    if let Some((what, example)) = option_example(&name) {
+        return format!(
+            "{name} needs {what} after the file. Try pitu --serve pitu.toml {name} {example}"
+        );
+    }
+    match name.as_ref() {
+        "--help" | "-h" | "--version" | "-V" => {
+            format!("{name} takes no other arguments. Try pitu {name}")
+        }
+        "--check" | "--serve" => format!("Use {name} on its own. Try pitu {name} pitu.toml"),
+        _ => {
+            let mut chars = name.chars();
+            let part: String = chars.by_ref().take(80).collect();
+            let more = if chars.next().is_some() { "..." } else { "" };
+            format!("Unexpected argument {part:?}{more}. Try pitu --help")
+        }
+    }
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "matches the other commands")]
@@ -163,6 +221,14 @@ fn check(path: &Path, options: &Options) -> Result<(), Error> {
     println!("{}: configuration is valid", path.display());
     let (_, problems) = options.folder()?.load(&config, &Certificates::default());
     report_problems(&problems, write_now);
+    if problems
+        .iter()
+        .any(certificates::Problem::permission_denied)
+    {
+        write_now(
+            "Check as the user that runs Pitu, with the same file and folder, for example with sudo -u pitu. If that user has no access either, make it the owner of the files",
+        );
+    }
     let folders = Folders::open(&config, &Folders::default());
     report_problems(folders.problems(), write_now);
     Ok(())
@@ -206,19 +272,28 @@ fn load(
     };
     let invalid = |error| LoadError::config(path, error);
     let lowered = config.fit_open_files(open_files, cores).map_err(invalid)?;
-    report_lowered(lowered, open_files, write_now);
+    report_lowered(lowered, open_files, write_start);
     let live = if https.is_empty() {
         Live::new(config)?
     } else {
         let (live, problems) = Live::with_certificates(config, options.folder()?)?;
-        report_problems(&problems, write_now);
+        report_problems(&problems, write_start);
         live
     };
-    report_problems(live.current().folders().problems(), write_now);
+    report_problems(live.current().folders().problems(), write_start);
     let live = live
         .with_config_file(file)
         .with_open_files(open_files, cores);
     Ok((live, http, https))
+}
+
+fn write_start(line: &str) {
+    write_now(&timed(line));
+}
+
+fn status(event: impl Display, sites: usize) -> String {
+    let unit = if sites == 1 { "site" } else { "sites" };
+    timed(format_args!("{event}, {sites} {unit}"))
 }
 
 fn serve(path: &Path, options: &Options) -> Result<(), Error> {
@@ -230,7 +305,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
     // An issuer always asks over plain HTTP first.
     let automatic = !http.is_empty() && !https.is_empty();
     if live.current().config().acme.is_some() && !automatic {
-        write_now("No certificate is requested, because that needs both HTTP and HTTPS");
+        write_start("No certificate is requested, because that needs both HTTP and HTTPS");
     }
     run(async {
         // Before the first message, so that whoever reads it can send signals.
@@ -238,7 +313,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         if let Err(problem) = uploads.prepare_for(live.current().config()).await {
-            write_now(&problem.to_string());
+            write_start(&problem.to_string());
         }
         let listeners = Listeners {
             http: bind(http)?,
@@ -251,11 +326,15 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         // The system can have chosen the port of a site.
         live.current().config().check_open(&open).map_err(invalid)?;
         let live = Arc::new(live.with_open_addresses(open));
-        write_now("Experimental server, not for production.");
+        write_start("Experimental server, not for production.");
+        let sites = live.current().config().sites.len();
         for (scheme, listeners) in [("http", &listeners.http), ("https", &listeners.https)] {
             for listener in listeners {
                 let address = listener.local_addr()?;
-                write_now(&format!("Listening on {scheme}://{address}"));
+                write_now(&status(
+                    format_args!("Listening on {scheme}://{address}"),
+                    sites,
+                ));
             }
         }
 
@@ -324,9 +403,21 @@ fn bind(addresses: Vec<SocketAddr>) -> Result<Vec<TcpListener>, Error> {
     let mut listeners = Vec::with_capacity(addresses.len());
     for address in addresses {
         let listener = listen(address);
-        listeners.push(listener.map_err(|error| format!("{address}: {error}"))?);
+        listeners.push(listener.map_err(|error| bind_error(address, &error))?);
     }
     Ok(listeners)
+}
+
+fn bind_error(address: SocketAddr, error: &io::Error) -> String {
+    let advice = match error.kind() {
+        io::ErrorKind::AddrInUse => ". Stop the program using this port or choose another port",
+        io::ErrorKind::PermissionDenied if address.port() < 1024 => {
+            ". Use the Pitu service or choose a port of 1024 or higher"
+        }
+        io::ErrorKind::PermissionDenied => ". Check that the service may listen on this port",
+        _ => "",
+    };
+    format!("{address}: {error}{advice}")
 }
 
 fn listen(address: SocketAddr) -> io::Result<TcpListener> {
@@ -349,6 +440,7 @@ async fn reload(
     uploads: Arc<Store>,
     log: Arc<Failures>,
 ) {
+    let say = |line: &str| log.say(timed(line));
     while hangup.recv().await.is_some() {
         let live = Arc::clone(&live);
         let file = path.clone();
@@ -358,19 +450,23 @@ async fn reload(
         match reloaded {
             Ok(Ok(Reloaded { lowered, problems })) => {
                 // In the same order as at the start.
-                report_lowered(lowered, open_files, |line| log.say(line));
-                report_problems(&problems, |line| log.say(line));
-                report_problems(live.current().folders().problems(), |line| log.say(line));
-                if let Err(problem) = uploads.prepare_for(live.current().config()).await {
-                    log.say(problem.to_string());
+                let current = live.current();
+                report_lowered(lowered, open_files, say);
+                report_problems(&problems, say);
+                report_problems(current.folders().problems(), say);
+                if let Err(problem) = uploads.prepare_for(current.config()).await {
+                    log.say(timed(problem));
                 }
-                log.say(format!("{}: reloaded", path.display()));
+                log.say(status(
+                    format_args!("{}: reloaded", path.display()),
+                    current.config().sites.len(),
+                ));
             }
             Ok(Err(error)) => {
-                log.say(error.to_string());
-                log.say("Keeping the previous configuration");
+                log.say(timed(error));
+                say("Keeping the previous configuration");
             }
-            Err(error) => log.say(format!("Reload failed: {error}")),
+            Err(error) => log.say(timed(format_args!("Reload failed: {error}"))),
         }
     }
 }
@@ -386,6 +482,40 @@ mod tests {
     use tokio::time::{resume, sleep};
 
     use super::*;
+
+    #[test]
+    fn a_port_error_keeps_the_address_and_system_reason_and_suggests_a_next_step() {
+        use io::ErrorKind::{AddrInUse, AddrNotAvailable, PermissionDenied};
+        let address = "192.0.2.1:80".parse().unwrap();
+        for (kind, advice) in [
+            (AddrInUse, "choose another port"),
+            (PermissionDenied, "1024"),
+            (AddrNotAvailable, ""),
+        ] {
+            let error = io::Error::new(kind, "system reason");
+            let line = bind_error(address, &error);
+            assert!(line.starts_with("192.0.2.1:80: system reason"), "{line}");
+            if advice.is_empty() {
+                assert_eq!(line, "192.0.2.1:80: system reason");
+            } else {
+                assert!(line.contains(advice), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn start_and_reload_report_the_time_and_site_count() {
+        for (event, sites, expected) in [
+            ("Listening on http://192.0.2.1:80", 1, "1 site"),
+            ("pitu.toml: reloaded", 12, "12 sites"),
+        ] {
+            let line = status(event, sites);
+            let (time, message) = line.split_once(' ').unwrap();
+            assert_eq!(time.len(), 20, "{line}");
+            assert!(time.ends_with('Z') && time.contains('T'), "{line}");
+            assert_eq!(message, format!("{event}, {expected}"));
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_forgotten_reload_has_one_line_with_the_edit_time_and_command() {

@@ -90,9 +90,11 @@ What the less common lines do:
 | `TimeoutStopSec` | Longer than the 30 seconds that open requests get when Pitu stops |
 | `ProtectSystem` and the lines below | Pitu can write only into its own folder, and sees no home folders. For [files](files.md) below `/home`, write `ProtectHome=read-only` |
 
-## 5. Open the firewall
+## 5. Check DNS and open the firewall
 
-Do this before Pitu starts, because Let's Encrypt checks each name through port 80 at once. With `ufw`:
+With `[acme]`, Let's Encrypt checks each name through port 80 as soon as Pitu starts. Point the DNS records for each name at this server, including the names in `aliases` and `redirect_from`. Wait until the public records show the right addresses. Check both A for IPv4 and AAAA for IPv6 if you use both.
+
+Open ports 80 and 443 before you start Pitu. If you use `ufw`, run these commands.
 
 ```sh
 sudo ufw allow 80/tcp

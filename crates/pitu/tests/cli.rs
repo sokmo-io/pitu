@@ -203,6 +203,143 @@ fn a_pipe_is_read_up_to_a_limit() {
 }
 
 #[test]
+fn a_quoted_port_has_a_correction_at_the_value() {
+    for port in ["\"8001\"", "'8001'", "'123456789'", "'bad\\nvalue'"] {
+        let site = format!("[[sites]]\nhost = 'example.com'\nport = {port}\n");
+        let output = run_with(&["--check", "/dev/stdin"], &site);
+        assert_eq!(output.status.code(), Some(1));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(
+            error,
+            "/dev/stdin:3:8: write a port from 1 to 65535 without quotes, for example port = 8001.\n"
+        );
+    }
+}
+
+#[test]
+fn a_check_without_permission_suggests_the_service_user() {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    // Root can read the files even without permission.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let private = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-private");
+    fs::create_dir_all(private).unwrap();
+    let certs = format!("{private}/certs");
+    let site = "[[sites]]\nhost = 'example.com'\nport = 8001\n";
+    for folder in [private, &certs] {
+        fs::set_permissions(private, Permissions::from_mode(0o000)).unwrap();
+        let output = run_with(&["--check", "/dev/stdin", "--certificates", folder], site);
+        fs::set_permissions(private, Permissions::from_mode(0o700)).unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains(folder) && error.contains("permission denied"),
+            "{error}"
+        );
+        assert!(error.contains("sudo -u pitu"), "{error}");
+        assert!(error.contains("the owner of the files"), "{error}");
+    }
+}
+
+#[test]
+fn bad_arguments_name_the_option_and_show_an_example() {
+    let file = "missing.toml";
+    for (name, example, invalid) in [
+        ("--check", "pitu.toml", ""),
+        ("--serve", "pitu.toml", ""),
+        ("--certificates", "/var/lib/pitu/certs", ""),
+        ("--uploads", "/var/lib/pitu/uploads", ""),
+        ("--listen", "127.0.0.1:8080", "localhost:8080"),
+        ("--listen-https", "127.0.0.1:8443", "127.0.0.1:65536"),
+    ] {
+        let prefix = if matches!(name, "--check" | "--serve") {
+            &[][..]
+        } else {
+            &["--serve", file][..]
+        };
+        for (tail, reason) in [
+            (&[name][..], "needs"),
+            (&[name, "--help"][..], "needs"),
+            (&[name, invalid][..], "needs"),
+            (&[name, example, name, example][..], "once"),
+        ] {
+            let args = [prefix, tail].concat();
+            let output = run(&args);
+            let error = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {error}");
+            assert!(error.contains(reason), "{args:?}: {error}");
+            assert!(
+                error.contains(&format!("{name} {example}")),
+                "{args:?}: {error}"
+            );
+            assert_eq!(error.lines().count(), 1, "{error}");
+        }
+    }
+}
+
+#[test]
+fn misplaced_and_unknown_arguments_have_a_next_step() {
+    for (args, name, example) in [
+        (
+            &["--listen", "localhost:8080"][..],
+            "--listen",
+            "pitu --serve pitu.toml --listen 127.0.0.1:8080",
+        ),
+        (
+            &["--check", "a", "--uploads", "b"],
+            "--uploads",
+            "as in pitu --check pitu.toml",
+        ),
+        (&["--check", "-staging.toml"], "--check", "Put ./ before"),
+        (
+            &["--check", "a", "--listen", "127.0.0.1:0"],
+            "--listen",
+            "as in pitu --check pitu.toml",
+        ),
+        (
+            &["--check", "a", "--listen-https", "127.0.0.1:0"],
+            "--listen-https",
+            "as in pitu --check pitu.toml",
+        ),
+        (
+            &["--serve", "a", "--check", "b"],
+            "--check",
+            "--check pitu.toml",
+        ),
+        (&["--help", "extra"], "--help", "pitu --help"),
+        (&["--version", "--version"], "--version", "pitu --version"),
+        (&["--unknown\nextra"], "--unknown", "pitu --help"),
+        (
+            &["--serve", "a", "--certificate", "b"],
+            "--certificate",
+            "pitu --help",
+        ),
+    ] {
+        let output = run(args);
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(error.contains(name) && error.contains(example), "{error}");
+        assert_eq!(error.lines().count(), 1, "{error}");
+    }
+}
+
+#[test]
+fn an_unknown_argument_cannot_fill_the_log_or_add_a_line() {
+    for text in ["\n", "\r", "\x1b", "é", "a"] {
+        let name = format!("--unknown{}", text.repeat(4096));
+        let output = run(&[&name]);
+        assert_eq!(output.status.code(), Some(2));
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.starts_with("Unexpected argument") && error.contains("--unknown"));
+        assert_eq!(error.lines().count(), 1);
+        assert!(error.len() < 1024);
+    }
+}
+
+#[test]
 fn options_need_a_value_and_appear_once() {
     let file = "../../examples/pitu.toml";
     for arguments in [
@@ -273,7 +410,7 @@ fn unwritable_stderr_preserves_exit_codes() {
 #[test]
 fn unwritable_stderr_still_serves_the_site() {
     use std::io::{BufRead, BufReader};
-    use std::net::{TcpListener, TcpStream};
+    use std::net::{TcpStream, UdpSocket};
     use std::time::{Duration, Instant};
 
     struct Server(std::process::Child);
@@ -288,8 +425,9 @@ fn unwritable_stderr_still_serves_the_site() {
     let site =
         "[[sites]]\nhost = 'example.com'\nredirect_from = ['www.example.com']\nport = 8001\n";
     std::fs::write(file, site).unwrap();
-    // The listening address cannot be read from the log.
-    let address = TcpListener::bind("127.0.0.1:0")
+    // The listening address cannot be read from the log. UDP only chooses the number: on macOS a program that
+    // another test starts right now can inherit an open TCP port, and would take the request instead of Pitu.
+    let address = UdpSocket::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap();

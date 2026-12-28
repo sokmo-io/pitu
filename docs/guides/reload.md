@@ -4,13 +4,13 @@ Edit the file, check it and tell Pitu to read it again. Open connections stay op
 
 ## Three steps
 
-Check the new version first. This changes nothing on the running server:
+Check the new version as the user of the service. Only that user can read the certificate folder. With the service from [Run Pitu on a server](server.md), run this command.
 
 ```sh
-pitu --check /etc/pitu/pitu.toml
+sudo -u pitu pitu --check /etc/pitu/pitu.toml
 ```
 
-Run it as the user of Pitu, and read its warnings too. If it says that the configuration is valid, load it. With the service from [Run Pitu on a server](server.md):
+The check changes nothing on the running server. Read its warnings too. If the configuration is valid, load it.
 
 ```sh
 sudo systemctl reload pitu
@@ -26,6 +26,12 @@ Then look at what Pitu says. `systemctl` only sends the signal, so whether Pitu 
 
 ```sh
 journalctl -u pitu -n 20
+```
+
+A successful reload gives the time in UTC and the number of sites in the new file.
+
+```text
+2026-12-20T09:15:00Z /etc/pitu/pitu.toml: reloaded, 12 sites
 ```
 
 ## If the file has a mistake
