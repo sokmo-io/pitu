@@ -892,7 +892,7 @@ mod tests {
             ("", 1, 1, "add the port"),
             ("port = 0", 4, 8, "between 1 and 65535"),
             (&format!("port = 8001\n{php}"), 5, 7, "either port or php"),
-            ("php = '/run/shop.sock'", 4, 7, "Php"),
+            ("php = '/run/shop.sock'", 4, 7, "php = { socket"),
             ("php = {}", 4, 7, "socket"),
             ("php = { socket = '/a', port = 1 }", 4, 24, "port"),
             ("php = { socket = '' }", 4, 18, "whole path"),
@@ -928,7 +928,7 @@ mod tests {
                 "php = { socket = '/a', processes = '8' }",
                 4,
                 36,
-                "expected i64",
+                "write processes as a whole number from 1 to 1000, without quotes.",
             ),
         ] {
             let error = Config::parse(&format!("{base}{extra}")).unwrap_err();

@@ -127,19 +127,7 @@ fn field_schema(ty: &str, key: &str) -> Table {
 }
 
 fn integer(key: &str) -> Table {
-    let range = match key {
-        "port" => 1..=u32::from(u16::MAX),
-        "processes" => 1..=crate::MOST_PROCESSES,
-        _ => {
-            Server::default()
-                .numbers()
-                .into_iter()
-                .chain(Limits::default().numbers())
-                .find(|(name, ..)| *name == key)
-                .unwrap_or_else(|| panic!("no range for {key}"))
-                .2
-        }
-    };
+    let range = crate::limits::number_range(key).unwrap_or_else(|| panic!("no range for {key}"));
     let mut schema = toml::toml! { type = "integer" };
     schema.insert("minimum".into(), i64::from(*range.start()).into());
     schema.insert("maximum".into(), i64::from(*range.end()).into());

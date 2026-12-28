@@ -429,7 +429,7 @@ mod tests {
             ),
             ("['::ffff:10.0.0.0/104']", 5, "Write it as IPv4"),
             ("['everywhere']", 5, "not an address"),
-            ("[1]", 6, "string"),
+            ("[1]", 6, "list of addresses or ranges in quotes"),
         ] {
             let error = Config::parse(&format!("[networks]\na = {list}\n{site}")).unwrap_err();
             let location = error.location().unwrap();

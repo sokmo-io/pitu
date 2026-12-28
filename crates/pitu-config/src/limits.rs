@@ -314,6 +314,20 @@ impl Config {
     }
 }
 
+/// The editor and a message about a value that is not a number need the range alone.
+pub(crate) fn number_range(key: &str) -> Option<RangeInclusive<u32>> {
+    match key {
+        "port" => Some(1..=u32::from(u16::MAX)),
+        "processes" => Some(1..=crate::MOST_PROCESSES),
+        _ => Server::default()
+            .numbers()
+            .into_iter()
+            .chain(Limits::default().numbers())
+            .find(|(name, ..)| *name == key)
+            .map(|(_, _, range)| range),
+    }
+}
+
 /// The first number outside its range, and what to tell the operator.
 pub(crate) fn out_of_range(numbers: &[Number]) -> Option<(&'static str, String)> {
     let (key, _, range) = numbers
@@ -440,10 +454,28 @@ mod tests {
                 };
                 assert_eq!(error.location(), Some(location), "{error}");
             }
-            for value in ["'5'", "1.5", "true", "99999999999999999999", "[5]"] {
+            for value in [
+                "'5'",
+                "1.5",
+                "true",
+                "99999999999999999999",
+                "[5]",
+                "'many'",
+            ] {
                 let input = document(table, &format!("{key} = {value}"));
                 let error = Config::parse(&input).unwrap_err();
                 assert!(error.location().is_some(), "{error}");
+                let section = if table == "server" {
+                    "[server]"
+                } else {
+                    "[sites.limits]"
+                };
+                assert_eq!(
+                    error.message(),
+                    format!(
+                        "{section}: write {key} as a whole number from {low} to {high}, without quotes."
+                    )
+                );
             }
         }
         let count = defaults.server.numbers().len() + defaults.sites[0].limits.numbers().len();

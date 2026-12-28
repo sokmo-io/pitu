@@ -422,6 +422,12 @@ Pitu reports the first problem with its line and column:
 pitu.toml:6:8: Site 2: the name "example.com" is already in use by site 1.
 ```
 
+If you write `max_connections = "500"` under `[server]`, the quotes make `500` text. The check tells you how to write the number.
+
+```text
+pitu.toml:2:19: [server]: write max_connections as a whole number from 1 to 1000000, without quotes.
+```
+
 A number outside its range is an error too, and the message names the range:
 
 ```text
