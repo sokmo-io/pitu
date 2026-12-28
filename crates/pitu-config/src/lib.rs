@@ -11,7 +11,7 @@ mod networks;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::os::unix::fs::OpenOptionsExt;
@@ -184,7 +184,7 @@ impl Config {
     /// Returns an error if this is not a plain file of at most 16 MiB, if it cannot be
     /// read or if its content is invalid.
     pub fn load(path: &Path) -> Result<Self, LoadError> {
-        Self::load_from(path, false, None)
+        Self::load_with_source(path, None).map(|(config, ..)| config)
     }
 
     /// The same for a server that listens on `open`, whatever addresses the file has.
@@ -194,7 +194,22 @@ impl Config {
     /// Returns an error if this is not a plain file of at most 16 MiB, if it cannot be
     /// read or if its content is invalid.
     pub fn load_for(path: &Path, open: &[SocketAddr]) -> Result<Self, LoadError> {
-        Self::load_from(path, false, Some(open))
+        Self::load_with_source(path, Some(open)).map(|(config, ..)| config)
+    }
+
+    /// Also return the metadata and bytes of the file that was read. The name may
+    /// already point to a different file when this returns.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Config::load`] or, with listening addresses, [`Config::load_for`].
+    pub fn load_with_source(
+        path: &Path,
+        open: Option<&[SocketAddr]>,
+    ) -> Result<(Self, Metadata, Vec<u8>), LoadError> {
+        let (metadata, bytes) = read_file(path).map_err(|error| LoadError::read(path, error))?;
+        let config = Self::from_bytes(path, &bytes, open)?;
+        Ok((config, metadata, bytes))
     }
 
     /// The same as [`Config::load`], but the text can also come from a pipe such as
@@ -205,12 +220,22 @@ impl Config {
     /// Returns an error if there are more than 16 MiB, if they cannot be read or if the
     /// content is invalid.
     pub fn load_or_wait(path: &Path) -> Result<Self, LoadError> {
-        Self::load_from(path, true, None)
+        let bytes = File::open(path)
+            .and_then(read)
+            .map_err(|error| LoadError::read(path, error))?;
+        Self::from_bytes(path, &bytes, None)
     }
 
-    fn load_from(path: &Path, pipes: bool, open: Option<&[SocketAddr]>) -> Result<Self, LoadError> {
-        let input = read(path, pipes).map_err(|error| LoadError::read(path, error))?;
-        Self::parse_for(&input, open).map_err(|error| LoadError::config(path, error))
+    fn from_bytes(
+        path: &Path,
+        bytes: &[u8],
+        open: Option<&[SocketAddr]>,
+    ) -> Result<Self, LoadError> {
+        let input = std::str::from_utf8(bytes).map_err(|_| {
+            let error = io::Error::new(ErrorKind::InvalidData, "the file is not valid UTF-8");
+            LoadError::read(path, error)
+        })?;
+        Self::parse_for(input, open).map_err(|error| LoadError::config(path, error))
     }
 
     /// Read and validate a complete TOML document, with the addresses in it.
@@ -450,27 +475,34 @@ pub fn open_without_waiting(path: &Path) -> io::Result<File> {
     options.read(true).custom_flags(libc::O_NONBLOCK).open(path)
 }
 
-fn read(path: &Path, pipes: bool) -> io::Result<String> {
-    let file = if pipes {
-        File::open(path)?
-    } else {
-        let file = open_without_waiting(path)?;
-        if !file.metadata()?.is_file() {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "this is not a file",
-            ));
-        }
-        file
-    };
+/// Read the configuration without parsing it, with the same limits as [`Config::load`].
+///
+/// # Errors
+///
+/// Returns an error for anything but a readable plain file of at most 16 MiB.
+pub fn read_file(path: &Path) -> io::Result<(Metadata, Vec<u8>)> {
+    let file = open_without_waiting(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "this is not a file",
+        ));
+    }
+    Ok((metadata, read(file)?))
+}
+
+fn read(file: File) -> io::Result<Vec<u8>> {
     let most = MOST_MIB * 1024 * 1024;
     let mut bytes = Vec::new();
     file.take(most + 1).read_to_end(&mut bytes)?;
-    let invalid = |problem: String| io::Error::new(ErrorKind::InvalidData, problem);
     if u64::try_from(bytes.len()).map_or(true, |length| length > most) {
-        return Err(invalid(format!("the file is larger than {MOST_MIB} MiB")));
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("the file is larger than {MOST_MIB} MiB"),
+        ));
     }
-    String::from_utf8(bytes).map_err(|_| invalid("the file is not valid UTF-8".into()))
+    Ok(bytes)
 }
 
 /// A validation error and the key that caused it.

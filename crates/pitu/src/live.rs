@@ -1,5 +1,10 @@
 //! The configuration in use, and how a new revision replaces it.
 
+mod changes;
+
+use changes::Changes;
+pub use changes::{ConfigFile, ConfigStatus};
+
 use std::collections::HashMap;
 use std::mem;
 use std::net::SocketAddr;
@@ -138,6 +143,7 @@ pub struct Live {
     current: RwLock<Arc<Revision>>,
     /// Lets a complete answer skip the log and the configuration while all is well.
     failed: AtomicUsize,
+    changes: Mutex<Option<Changes>>,
     /// Absent for a server without HTTPS.
     folder: Option<Folder>,
     times: Times,
@@ -206,6 +212,7 @@ impl Live {
             times,
             current: RwLock::new(Arc::new(revision)),
             failed: AtomicUsize::new(0),
+            changes: Mutex::default(),
             folder,
             version: AtomicU32::new(0),
             reloading: Mutex::new(()),
@@ -320,10 +327,7 @@ impl Live {
         // Without this, a slow reload could publish an older file last.
         let _reloading = lock(&self.reloading);
         let invalid = |error| LoadError::config(path, error);
-        let mut config = match &self.open {
-            Some(open) => Config::load_for(path, open)?,
-            None => Config::load(path)?,
-        };
+        let (mut config, file) = ConfigFile::load(path, self.open.as_deref())?;
         let current = self.current();
         current.config().check_reload(&config).map_err(invalid)?;
         let lowered = config
@@ -340,7 +344,9 @@ impl Live {
             Some(folder) => folder.load(router.config(), &current.certificates),
             None => Default::default(),
         };
+        let mut changes = lock(&self.changes);
         self.publish(Arc::new(router), certificates, Arc::new(folders));
+        *changes = Some(Changes::new(file));
         self.reloaded.notify_one();
         Ok(Reloaded { lowered, problems })
     }

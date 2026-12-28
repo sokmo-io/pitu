@@ -16,7 +16,7 @@ use pitu::config::{Config, LoadError, check_overlap};
 use pitu::cores;
 use pitu::failures::{Failures, Writer};
 use pitu::files::folder::Folders;
-use pitu::live::{Live, Reloaded};
+use pitu::live::{ConfigFile, Live, Reloaded};
 use pitu::open_files;
 use pitu::server::{Listeners, Server};
 use pitu::tls::Certificates;
@@ -188,18 +188,21 @@ fn report_lowered(lowered: Option<u32>, open_files: u64, say: impl Fn(&str)) {
     }
 }
 
-fn serve(path: &Path, options: &Options) -> Result<(), Error> {
-    let open_files = open_files::raise()?;
-    let cores = cores::count(open_files);
-    let (mut config, http, https) = if options.listens() {
+fn load(
+    path: &Path,
+    options: &Options,
+    open_files: u64,
+    cores: usize,
+) -> Result<(Live, Vec<SocketAddr>, Vec<SocketAddr>), Error> {
+    let (mut config, file, http, https) = if options.listens() {
         let (http, https) = (Vec::from_iter(options.http), Vec::from_iter(options.https));
         check_overlap(&http, &https)?;
-        let config = Config::load_for(path, &[&http[..], &https].concat())?;
-        (config, http, https)
+        let (config, file) = ConfigFile::load(path, Some(&[&http[..], &https].concat()))?;
+        (config, file, http, https)
     } else {
-        let config = Config::load(path)?;
+        let (config, file) = ConfigFile::load(path, None)?;
         let (http, https) = (config.server.http.clone(), config.server.https.clone());
-        (config, http, https)
+        (config, file, http, https)
     };
     let invalid = |error| LoadError::config(path, error);
     let lowered = config.fit_open_files(open_files, cores).map_err(invalid)?;
@@ -212,8 +215,18 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         live
     };
     report_problems(live.current().folders().problems(), write_now);
+    let live = live
+        .with_config_file(file)
+        .with_open_files(open_files, cores);
+    Ok((live, http, https))
+}
+
+fn serve(path: &Path, options: &Options) -> Result<(), Error> {
+    let open_files = open_files::raise()?;
+    let cores = cores::count(open_files);
+    let (live, http, https) = load(path, options, open_files, cores)?;
+    let invalid = |error| LoadError::config(path, error);
     let uploads = Arc::new(options.uploads());
-    let live = live.with_open_files(open_files, cores);
     // An issuer always asks over plain HTTP first.
     let automatic = !http.is_empty() && !https.is_empty();
     if live.current().config().acme.is_some() && !automatic {
@@ -364,12 +377,52 @@ async fn reload(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::sync::mpsc::channel;
     use std::thread;
+    use std::time::UNIX_EPOCH;
 
     use tokio::sync::oneshot;
+    use tokio::time::{resume, sleep};
 
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_forgotten_reload_has_one_line_with_the_edit_time_and_command() {
+        let path = env::temp_dir().join(format!("pitu-forgotten-{}.toml", std::process::id()));
+        let site = |port| format!("[[sites]]\nhost = 'example.com'\nport = {port}\n");
+        fs::write(&path, site(8001)).unwrap();
+        let options = Options {
+            http: Some("192.0.2.1:80".parse().unwrap()),
+            ..Options::default()
+        };
+        let (live, _, _) = load(&path, &options, u64::MAX, 1).unwrap();
+        let live = Arc::new(live);
+        let (send, lines) = channel();
+        let writer = Writer::start(move |line| send.send(line.to_owned()).unwrap()).unwrap();
+        let shutdown = async {
+            sleep(Duration::from_secs(181)).await;
+            fs::write(&path, site(8002)).unwrap();
+            fs::File::open(&path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(86_400))
+                .unwrap();
+            sleep(Duration::from_secs(300)).await;
+            assert_eq!(live.current().config().sites[0].port, Some(8001));
+        };
+        Server::new(Arc::clone(&live), 1)
+            .reporting(writer.failures())
+            .serve(Listeners::default(), shutdown, DRAIN_LIMIT)
+            .await
+            .unwrap();
+        resume();
+        writer.finish().await;
+        fs::remove_file(path).unwrap();
+        let lines: Vec<_> = lines.try_iter().collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("1970-01-02T00:00:00Z"), "{lines:?}");
+        assert!(lines[0].contains(&format!("kill -HUP {}", std::process::id())));
+    }
 
     #[test]
     fn a_reload_that_hangs_does_not_hold_up_the_stop() {

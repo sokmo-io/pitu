@@ -7,6 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - After a failure, the log says once when the application on that port answers again. ([#202](https://github.com/sokmo-io/pitu/issues/202)).
+- Pitu warns once when a configuration edit still needs a reload ([#219](https://github.com/sokmo-io/pitu/issues/219)).
 - The log says why Pitu refused an application’s answer with a 502. It also covers a refusal that used to leave no line ([#201](https://github.com/sokmo-io/pitu/issues/201)).
 - The tests check every configuration example in the README, the reference and the guides ([#218](https://github.com/sokmo-io/pitu/issues/218)).
 - A Rust 2024 workspace with the `pitu` library and binary and the `pitu-config` crate.

@@ -202,11 +202,14 @@ impl Server {
             });
             move |client, stopping| Arc::clone(&gateway).connection(client, stopping)
         })?;
+        let mut background = tokio::task::JoinSet::new();
+        if let Some(log) = &log.failures {
+            background.spawn(Arc::clone(&live).watch_config(Arc::clone(log)));
+        }
         let mut shutdown = pin!(shutdown);
         let mut idle_check = interval(IDLE_CHECK);
         idle_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let mut next = 0;
-        let mut failures = 0_u32;
+        let (mut next, mut failures) = (0, 0_u32);
         loop {
             let (index, accepted) = tokio::select! {
                 () = &mut shutdown => break,
