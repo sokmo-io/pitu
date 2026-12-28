@@ -124,6 +124,41 @@ fn an_application_that_is_away_has_one_line_after_the_wait() {
 }
 
 #[test]
+fn only_a_complete_answer_ends_an_outage() {
+    let port = free_port();
+    let proxy = Proxy::with_limits(port, "restart_wait_seconds = 0");
+    assert_eq!(proxy.connect().ask(get("/")).0, 502);
+    let app = App::start_on(port, |wire, head| {
+        if head.starts_with("GET /short ") {
+            wire.send("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc");
+            return false;
+        }
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        true
+    });
+    let refused = line("the application does not listen on port PORT (502)", app.port);
+    let back = line("the application on port PORT answers again", app.port);
+    assert_eq!(proxy.connect().ask(get("/")).0, 200);
+    proxy.assert_log(&[&refused, &back]);
+
+    // The head of the second one comes while the failure of the first one waits for a good answer.
+    for _ in 0..2 {
+        let mut client = proxy.connect();
+        client.send(get("/short"));
+        let head = client.head().unwrap();
+        assert!(client.body(&head).is_err());
+    }
+    for _ in 0..10 {
+        assert_eq!(proxy.connect().ask(get("/")).0, 200);
+    }
+    let cut_off = line(
+        "an answer of the application on port PORT broke off in the middle",
+        app.port,
+    );
+    assert_eq!(proxy.log_after_the_end(), [refused, back.clone(), cut_off.clone(), cut_off, back]);
+}
+
+#[test]
 fn a_port_that_another_site_got_has_a_line() {
     let port = free_port();
     let proxy = Proxy::with_limits(port, "restart_wait_seconds = 60");

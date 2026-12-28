@@ -92,6 +92,8 @@ pub(super) enum Reading {
     Open,
     /// The application sent all of it.
     Complete,
+    /// Some readers are at the end after an error too.
+    Broken,
     /// Nobody asks for more, and the application and the watch know it.
     Over,
 }
@@ -168,6 +170,7 @@ impl Body for Reply {
         }
         let frame = ready!(poll_data(&mut this.body, cx));
         if let Some(Err(error)) = frame {
+            this.reading = Reading::Broken;
             this.note_cut_off();
             this.error = Some(error);
             cx.waker().wake_by_ref();
@@ -208,7 +211,8 @@ impl Reply {
         if self.reading == Reading::Over {
             return;
         }
-        let complete = self.reading == Reading::Complete || self.body.is_end_stream();
+        let complete = self.reading == Reading::Complete
+            || (self.reading == Reading::Open && self.body.is_end_stream());
         self.watch.answered(complete);
         if complete {
             mem::take(&mut self.pending).answered();
@@ -242,18 +246,25 @@ impl Reply {
             return;
         }
         mem::take(&mut self.pending).let_go();
-        let from = match &self.body {
+        match &self.body {
+            Answer::Php(body) => body.note_cut_off(),
+            Answer::File(body) => body.note_cut_off(),
+            _ => {
+                if let Some((gateway, owner)) = self.application() {
+                    gateway.application_failed(owner, Reason::CutOff);
+                }
+            }
+        }
+    }
+
+    fn application(&self) -> Option<(&Gateway, &super::Owner)> {
+        match &self.body {
             Answer::Own(body) => Some(body.origin()),
             Answer::Early(body) => Some(body.origin()),
-            Answer::Php(body) => return body.note_cut_off(),
-            Answer::File(body) => return body.note_cut_off(),
-            Answer::Text(_) | Answer::Incoming(_) | Answer::Whole(_) => {
-                let lease = self.lease.as_ref();
-                lease.map(|lease| (&*lease.gateway, &lease.route.owner))
-            }
-        };
-        if let Some((gateway, owner)) = from {
-            gateway.log.failed(owner, Reason::CutOff);
+            _ => self
+                .lease
+                .as_ref()
+                .map(|lease| (&*lease.gateway, &lease.route.owner)),
         }
     }
 
@@ -261,6 +272,9 @@ impl Reply {
     /// request.
     pub(super) fn give_back(&mut self) {
         self.reading = Reading::Complete;
+        if let Some((gateway, owner)) = self.application() {
+            gateway.answered(owner);
+        }
         if let Some(lease) = self.lease.take() {
             lease.give_back();
         }

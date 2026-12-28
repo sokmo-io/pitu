@@ -192,7 +192,7 @@ impl Gateway {
                 name_websocket(response.headers_mut());
                 let tunnel = Box::new(Tunnel::new(socket, unread, idle, transfer));
                 *agreed.lock().unwrap_or_else(PoisonError::into_inner) = Some(tunnel);
-                return Ok(response.map(|()| Answer::Text(Full::default())));
+                return Ok(response.map(|()| self.empty_answer(&owner)));
             }
             if exchange.stage() == Stage::Sent {
                 let gateway = Arc::clone(self);
@@ -208,7 +208,7 @@ impl Gateway {
             let rest = rest(&site.limits);
             if exchange.is_end_stream() {
                 tokio::spawn(async move { finish(&mut exchange, &transfer, rest).await });
-                return Ok(response.map(|()| Answer::Text(Full::default())));
+                return Ok(response.map(|()| self.empty_answer(&owner)));
             }
             let origin = Box::new((Arc::clone(self), owner));
             let (parts, next) = mpsc::channel(1);
@@ -221,6 +221,13 @@ impl Gateway {
                 })
             }))
         }
+    }
+
+    /// A WebSocket handshake or an empty early answer has no body left to remember
+    /// the application.
+    fn empty_answer(&self, owner: &Owner) -> Answer {
+        self.answered(owner);
+        Answer::Text(Full::default())
     }
 
     /// Open a connection to the application.
@@ -585,12 +592,105 @@ pub(super) async fn finish<S, B>(
 mod tests {
     use std::pin::pin;
     use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, channel};
     use std::task::Waker;
 
     use tokio::net::TcpListener;
 
-    use super::super::gateway::tests::gateway;
+    use super::super::gateway::tests::{gateway, gateway_at};
     use super::*;
+    use crate::drops::Pending;
+    use crate::failures::Writer;
+    use crate::server::Log;
+    use crate::server::reply::{Reading, Reply};
+
+    /// The application sent its whole answer before the upload ended.
+    fn answer(gateway: &Arc<Gateway>, owner: &Owner) {
+        let (_, next) = mpsc::channel(1);
+        let body = Answer::Early(EarlyAnswer {
+            next,
+            size: SizeHint::with_exact(0),
+            origin: Box::new((Arc::clone(gateway), owner.clone())),
+        });
+        drop(Reply {
+            body,
+            reading: Reading::Open,
+            under_way: false,
+            error: None,
+            lease: None,
+            watch: Arc::new(Watch::new(gateway.view.current().server())),
+            is_refusal: false,
+            transfer: None,
+            pending: Pending::default(),
+        });
+    }
+
+    fn reporting() -> (Arc<Gateway>, Owner, Writer, Receiver<String>) {
+        let (send, receive) = channel();
+        let writer = Writer::start(move |line| send.send(line.to_owned()).unwrap()).unwrap();
+        let (mut gateway, _, route) = gateway_at("", 8001);
+        gateway.log = Log::new(Some(writer.failures()));
+        (Arc::new(gateway), route.owner, writer, receive)
+    }
+
+    #[tokio::test]
+    async fn the_first_complete_answer_after_a_failure_has_one_line() {
+        let (gateway, owner, writer, receive) = reporting();
+        answer(&gateway, &owner);
+        gateway.application_failed(&owner, Why::NotListening);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..25 {
+                        answer(&gateway, &owner);
+                    }
+                });
+            }
+        });
+        writer.finish().await;
+        let lines: Vec<_> = receive.try_iter().collect();
+        let text: Vec<_> = lines
+            .iter()
+            .map(|line| line.split_once(' ').unwrap().1)
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "Site shop: the application does not listen on port 8001 (502)",
+                "Site shop: the application on port 8001 answers again",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn only_a_site_that_kept_its_port_reports_a_recovery() {
+        let path = std::env::temp_dir().join(format!("pitu-recovery-{}.toml", std::process::id()));
+        for (id, port, expected) in [("shop", 8001, 1), ("shop", 8002, 0), ("blog", 8001, 0)] {
+            let (gateway, ref owner, writer, receive) = reporting();
+            gateway.application_failed(owner, Why::NoAnswer);
+            let reload = |id: &str, port: u16| {
+                let config =
+                    format!("[[sites]]\nid = '{id}'\nhost = 'example.com'\nport = {port}\n");
+                std::fs::write(&path, config).unwrap();
+                gateway.view.live().reload(&path).unwrap();
+            };
+            reload(id, port);
+            answer(&gateway, owner);
+            reload("shop", 8001);
+            answer(&gateway, owner);
+            writer.finish().await;
+            let lines: Vec<_> = receive.try_iter().collect();
+            assert_eq!(
+                lines
+                    .iter()
+                    .filter(|line| line.ends_with("answers again"))
+                    .count(),
+                expected,
+                "{id} {port}: {lines:?}"
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[tokio::test]
     async fn tasks_that_are_ready_go_first() {

@@ -38,6 +38,8 @@ The log says which application it is, for example:
 2. If that fails too, start the application, and read its own log. Memory that ran out is a common reason.
 3. If it answers, compare its port with `port` of the site in `pitu.toml`, and reload Pitu.
 
+After the restart, ask for a page through Pitu that the application serves. When the answer is complete, look for `Site shop: the application on port 8001 answers again` in [the log](../configuration.md#when-a-request-fails).
+
 The application has to listen on `127.0.0.1` or on every address. In a container, publish the port on `127.0.0.1` of the server.
 
 ## 504: the application is too slow
