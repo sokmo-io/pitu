@@ -416,6 +416,10 @@ The check also looks at the [certificates](#https). It prints every problem with
 
 Send `SIGHUP` to load the file again. Pitu checks the whole file first, then changes all sites in one step.
 
+Pitu checks the file about once a minute. If it sees the same edit a minute later, it logs the edit time in UTC and the command to reload. Saving the same text again or changing permissions does not restart the wait or repeat the warning. Check the file before running the command. Pitu never reloads it on its own.
+
+Restoring the original text or reloading successfully before the second check prevents the warning. Pitu logs a refused reload and keeps the previous version in use. If the file is missing or unreadable for two checks in a row, Pitu logs that once too.
+
 - Connections stay open, and a request that has started keeps its application. One exception: when an address becomes a trusted proxy or stops being one, its HTTP/2 connections finish their requests and close.
 - A request that waits for a restart keeps waiting for the port it started with. If another site gets that port, the request gets 502.
 - A site that keeps its `id` and its `port` keeps its connections to the application.

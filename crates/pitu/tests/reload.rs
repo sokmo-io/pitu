@@ -2,16 +2,18 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{TryRecvError, channel};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use pitu::certificates::Folder;
 use pitu::config::Config;
 use pitu::files::path::find;
-use pitu::live::Live;
+use pitu::live::{ConfigFile, ConfigStatus, Live};
 use pitu::routing::{Route, Router};
+use tokio::time::sleep;
 
 fn revision(port: u16) -> String {
     // Both sites carry the port, so a mixture of two revisions is visible.
@@ -36,6 +38,95 @@ fn file(name: &str, content: impl AsRef<[u8]>) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
     fs::write(&path, content).unwrap();
     path
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_a_successful_reload_acknowledges_an_edit() {
+    let path = file("watched.toml", revision(8001));
+    let (config, source) = ConfigFile::load(&path, None).unwrap();
+    let live = Arc::new(Live::new(config).unwrap().with_config_file(source));
+    let minute = Duration::from_secs(60);
+    let check = || sleep(minute);
+    let task = tokio::spawn(Arc::clone(&live).watch_config(Arc::default()));
+    sleep(minute + Duration::from_secs(1)).await;
+    assert_eq!(live.config_status(), Some(ConfigStatus::Current));
+
+    fs::write(&path, revision(8002)).unwrap();
+    fs::File::open(&path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    check().await;
+    assert_eq!(live.config_status(), Some(ConfigStatus::Pending));
+    fs::write(&path, revision(8001)).unwrap();
+    fs::File::open(&path)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + minute)
+        .unwrap();
+    check().await;
+    assert_eq!(live.config_status(), Some(ConfigStatus::Current));
+
+    fs::write(&path, "[[sites]]").unwrap();
+    check().await;
+    assert!(live.reload(&path).is_err());
+    check().await;
+    assert!(matches!(
+        live.config_status(),
+        Some(ConfigStatus::Changed(_))
+    ));
+    assert_eq!(port(&live.current(), "example.com"), 8001);
+
+    fs::write(&path, revision(8003)).unwrap();
+    check().await;
+    assert_eq!(live.config_status(), Some(ConfigStatus::Pending));
+    live.reload(&path).unwrap();
+    assert_eq!(live.config_status(), Some(ConfigStatus::Current));
+    sleep(2 * minute).await;
+    assert_eq!(live.config_status(), Some(ConfigStatus::Current));
+    assert_eq!(port(&live.current(), "example.com"), 8003);
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replacement_with_the_same_size_and_time_and_a_missing_file_are_seen() {
+    let path = file("replaced.toml", revision(8001));
+    let next = file("replacement.toml", revision(8002));
+    let edited = UNIX_EPOCH + Duration::from_secs(86_400);
+    for name in [&path, &next] {
+        fs::File::open(name).unwrap().set_modified(edited).unwrap();
+    }
+    let (config, source) = ConfigFile::load(&path, None).unwrap();
+    fs::rename(next, &path).unwrap();
+    let live = Arc::new(Live::new(config).unwrap().with_config_file(source));
+    let task = tokio::spawn(Arc::clone(&live).watch_config(Arc::default()));
+    sleep(Duration::from_secs(121)).await;
+    assert_eq!(live.config_status(), Some(ConfigStatus::Changed(edited)));
+    assert_eq!(port(&live.current(), "example.com"), 8001);
+    fs::remove_file(&path).unwrap();
+    sleep(Duration::from_secs(120)).await;
+    assert_eq!(live.config_status(), Some(ConfigStatus::Missing));
+    fs::write(&path, revision(8001)).unwrap();
+    sleep(Duration::from_secs(60)).await;
+    assert_eq!(live.config_status(), Some(ConfigStatus::Current));
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_check_is_unknown_and_never_changes_the_running_site() {
+    let path = file("unreadable.toml", revision(8001));
+    let link = path.with_extension("link");
+    let _ = fs::remove_file(&link);
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let (config, source) = ConfigFile::load(&link, None).unwrap();
+    let live = Arc::new(Live::new(config).unwrap().with_config_file(source));
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&link, &link).unwrap();
+    let task = tokio::spawn(Arc::clone(&live).watch_config(Arc::default()));
+    sleep(Duration::from_secs(121)).await;
+    assert_eq!(live.config_status(), Some(ConfigStatus::Unreadable));
+    assert_eq!(port(&live.current(), "example.com"), 8001);
+    fs::remove_file(link).unwrap();
+    task.abort();
 }
 
 #[test]
