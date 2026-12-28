@@ -19,7 +19,7 @@ use http_body_util::Full;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::ext::ReasonPhrase;
 use pitu_http::answer::Reason;
-use pitu_http::{Connection, Error, Idle, Settings, Stage};
+use pitu_http::{Connection, Error, Idle, Refusal, Settings, Stage};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
@@ -29,7 +29,7 @@ use super::tunnel::Tunnel;
 use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Owner, Transfer};
 use super::{BoxError, Upload, amount, overdue, rest, seconds};
 use crate::config::{ApplicationClient, Site};
-use crate::failures::Reason as Why;
+use crate::failures::{AnswerFault, Reason as Why};
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
 use crate::load::Taken;
 use crate::room::Room;
@@ -143,7 +143,7 @@ impl Gateway {
                 let exchange = connection.send(request, settings);
                 // On the heap, because every future on the way would keep room for it.
                 let mut exchange =
-                    Box::new(exchange.map_err(|error| transfer.broken(why(&error)))?);
+                    Box::new(exchange.map_err(|error| transfer.broken(http_failure(&error)))?);
                 if takes_turns {
                     others_first().await;
                 }
@@ -165,7 +165,7 @@ impl Gateway {
                     // request left, or this would not give it back.
                     Err(error) => match exchange.into_request().filter(|_| reused) {
                         Some(unsent) => request = unsent,
-                        None => return Err(transfer.broken(why(&error))),
+                        None => return Err(transfer.broken(http_failure(&error))),
                     },
                 }
             };
@@ -187,7 +187,7 @@ impl Gateway {
                 // `exchange` refuses this answer if nobody asked for it.
                 let (Some(agreed), Some((socket, unread))) = (agreed, exchange.into_tunnel())
                 else {
-                    return Err(Failure::Application(Why::InvalidAnswer));
+                    return Err(Failure::Application(Why::Refused(AnswerFault::Upgrade)));
                 };
                 name_websocket(response.headers_mut());
                 let tunnel = Box::new(Tunnel::new(socket, unread, idle, transfer));
@@ -295,6 +295,19 @@ impl Gateway {
             }
         }
     }
+}
+
+/// FastCGI uses the same errors for a different protocol.
+pub(super) fn http_failure(error: &Error) -> Why {
+    let Error::Refused(refusal) = error else {
+        return why(error);
+    };
+    Why::Refused(match refusal {
+        Refusal::HeadTooLarge | Refusal::TooManyHeaders => AnswerFault::Head,
+        Refusal::Length | Refusal::TwoFramings => AnswerFault::Length,
+        Refusal::Upgrade => AnswerFault::Upgrade,
+        _ => AnswerFault::NotHttp,
+    })
 }
 
 /// Why an exchange got no answer from an application.

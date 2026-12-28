@@ -12,7 +12,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 
 use super::{Answer, CLIENT_CHECK, amount, refuse, seconds, status};
 use crate::config::{Limits, Site};
-use crate::failures::Reason;
+use crate::failures::{AnswerFault, Reason};
 use crate::limits::{self, MAX_WAITING};
 use crate::load::{self, Asked, Load, Taken, Visitor};
 use crate::turns;
@@ -52,8 +52,16 @@ impl Failure {
 
 /// Why hyper got no answer from an application.
 pub(super) fn of_hyper(error: &hyper::Error) -> Reason {
-    if error.is_parse() {
-        Reason::InvalidAnswer
+    if error.is_parse_too_large() {
+        Reason::Refused(AnswerFault::Head)
+    } else if error.is_parse() {
+        // hyper has no public predicate for this parse error. Only compare its fixed
+        // description. Never pass an error or its source on to the log.
+        if error.to_string() == "invalid content-length parsed" {
+            Reason::Refused(AnswerFault::Length)
+        } else {
+            Reason::Refused(AnswerFault::NotHttp)
+        }
     } else if error.is_user() {
         Reason::NotSent
     } else {

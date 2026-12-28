@@ -61,8 +61,10 @@ pub enum Reason {
     /// The application closed the connection before it answered, or said something before it
     /// had the request.
     Closed,
-    /// The answer was not HTTP, could be read in two ways or had too large a head.
+    /// The application sent an answer that was refused without a more specific reason.
     InvalidAnswer,
+    /// The HTTP client or the visitor could not use this answer.
+    Refused(AnswerFault),
     /// Pitu itself could not pass the request on.
     NotSent,
     /// The application did not get the whole request in time. It did not take it, or over
@@ -120,9 +122,24 @@ pub enum Reason {
     NoVisitors,
 }
 
+/// Which part of an HTTP answer Pitu could not use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AnswerFault {
+    /// Too many header lines, or too many bytes. hyper does not tell them apart.
+    Head,
+    /// The status line or headers are malformed.
+    NotHttp,
+    /// An invalid or contradictory body length.
+    Length,
+    /// The application switched protocols without agreement.
+    Upgrade,
+    /// The HTTP/1.1 engine for visitors could not write it.
+    CannotSend,
+}
+
 impl Reason {
     /// Every reason.
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 39] = [
         Self::NotListening,
         Self::NotAccepted,
         Self::Unreachable,
@@ -131,6 +148,11 @@ impl Reason {
         Self::NoFile,
         Self::Closed,
         Self::InvalidAnswer,
+        Self::Refused(AnswerFault::Head),
+        Self::Refused(AnswerFault::NotHttp),
+        Self::Refused(AnswerFault::Length),
+        Self::Refused(AnswerFault::Upgrade),
+        Self::Refused(AnswerFault::CannotSend),
         Self::NotSent,
         Self::NotRead,
         Self::NoAnswer,
@@ -210,6 +232,7 @@ impl Reason {
             | Self::NoFile
             | Self::Closed
             | Self::InvalidAnswer
+            | Self::Refused(_)
             | Self::NotSent
             | Self::SocketRefused
             | Self::NoProgram => Some(StatusCode::BAD_GATEWAY),
@@ -264,6 +287,7 @@ impl Reason {
                  or spoke before the request"
             ),
             Self::InvalidAnswer => write!(f, "Pitu refused the answer of {app}"),
+            Self::Refused(fault) => app.refused(fault, f),
             Self::NotSent => write!(f, "Pitu could not pass a request on to {app}"),
             Self::NotRead => write!(f, "the request did not reach {app} in time"),
             Self::NoAnswer => {
@@ -363,6 +387,20 @@ impl Reason {
 
 /// What answers the requests of a site, by its port or by 0.
 struct App(u32);
+
+impl App {
+    fn refused(&self, fault: AnswerFault, f: &mut Formatter<'_>) -> fmt::Result {
+        match fault {
+            AnswerFault::Head => write!(f, "{self} sent too many headers, or too large ones"),
+            AnswerFault::NotHttp => write!(f, "{self} did not send a valid HTTP answer"),
+            AnswerFault::Length => {
+                write!(f, "{self} sent an invalid or conflicting Content-Length")
+            }
+            AnswerFault::Upgrade => write!(f, "{self} tried to switch protocols without agreement"),
+            AnswerFault::CannotSend => f.write_str("Pitu could not send an answer over HTTP/1.1"),
+        }
+    }
+}
 
 impl Display for App {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {

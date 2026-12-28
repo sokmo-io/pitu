@@ -459,3 +459,6 @@ mod tests {
         assert!(head.ends_with(&format!("content-length: {}", body.len())));
     }
 }
+
+#[cfg(test)]
+mod refusals;

@@ -24,19 +24,20 @@ fn line(text: &str, port: u16) -> String {
 fn an_answer_that_never_came_has_one_line_with_its_reason() {
     let closed = "the application on port PORT closed the connection before it answered, \
         or spoke before the request (502)";
-    let invalid = "Pitu refused the answer of the application on port PORT (502)";
+    let invalid = "the application on port PORT did not send a valid HTTP answer (502)";
+    let upgrade = "the application on port PORT tried to switch protocols without agreement (502)";
     for (answer, expected) in [
         ("", closed),
         ("HTTP/1.1 200", closed),
         ("nonsense\r\n\r\n", invalid),
         (
             "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
-            invalid,
+            LENGTH,
         ),
         // Nobody asked for it.
         (
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: upgrade\r\n\r\n",
-            invalid,
+            upgrade,
         ),
     ] {
         let app = App::start(move |wire, head| {
@@ -50,19 +51,23 @@ fn an_answer_that_never_came_has_one_line_with_its_reason() {
     }
 }
 
+const LENGTH: &str =
+    "the application on port PORT sent an invalid or conflicting Content-Length (502)";
+
 /// Pitu refuses these too, and they are not nonsense.
 #[test]
 fn an_answer_that_pitu_does_not_take_has_a_line() {
     // hyper looks at the size only after a read, which can be large.
     let long = format!("X-Long: {}\r\n", "x".repeat(3_000_000));
     let many = "X-Many: 1\r\n".repeat(101);
-    for (method, headers) in [
-        ("GET", &long[..]),
-        ("GET", &many),
-        ("HEAD", "Content-Length: nonsense\r\n"),
-        ("HEAD", "Content-Length: +3\r\n"),
-        ("GET", "Content-Length: 3, 4\r\n"),
-        ("HEAD", "Content-Length: 1\r\nContent-Length: 2\r\n"),
+    let head = "the application on port PORT sent too many headers, or too large ones (502)";
+    for (method, headers, expected) in [
+        ("GET", &long[..], head),
+        ("GET", &many, head),
+        ("HEAD", "Content-Length: nonsense\r\n", LENGTH),
+        ("HEAD", "Content-Length: +3\r\n", LENGTH),
+        ("GET", "Content-Length: 3, 4\r\n", LENGTH),
+        ("HEAD", "Content-Length: 1\r\nContent-Length: 2\r\n", LENGTH),
     ] {
         let answer = format!("HTTP/1.1 200 OK\r\n{headers}\r\n");
         let app = App::start(move |wire, _| {
@@ -74,7 +79,6 @@ fn an_answer_that_pitu_does_not_take_has_a_line() {
         client.send(get("/").replace("GET", method));
         let start = &headers[..20.min(headers.len())];
         assert_eq!(status(&client.head().unwrap()), 502, "{method} {start:?}");
-        let expected = "Pitu refused the answer of the application on port PORT (502)";
         proxy.assert_log(&[line(expected, app.port)]);
     }
 }

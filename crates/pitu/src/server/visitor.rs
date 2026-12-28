@@ -23,6 +23,7 @@ use tokio::sync::watch;
 use super::{Agreed, BoxError, Facts, Gateway, Origin, Reply, amount};
 use crate::dates;
 use crate::early::Early;
+use crate::failures::{AnswerFault, Reason as Why};
 use crate::parts;
 use crate::request::MOST_HEADERS;
 use crate::watch::{Alarm, ClientSocket, Observe, Watch, Watched};
@@ -155,7 +156,10 @@ impl Gateway {
                     let (socket, unread) = connection.into_tunnel();
                     return Some(Early::new(socket.into_socket(), unread.into()));
                 }
+                // No application causes this: what it sends was checked before.
                 Err(Error::Answer(_)) => {
+                    self.log
+                        .note(None, Why::Refused(AnswerFault::CannotSend), 0);
                     connection.refuse(StatusCode::BAD_GATEWAY).await.ok()?;
                     break;
                 }

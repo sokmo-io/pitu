@@ -25,7 +25,7 @@ use super::upload::Upload;
 use super::visitor::Arriving;
 use super::{ANSWER_BUFFER, Gateway, Owner, Route, exchange, rest, seconds};
 use crate::config::Site;
-use crate::failures::Reason;
+use crate::failures::{AnswerFault, Reason};
 use crate::forwarding::strip_hop_by_hop;
 use crate::limits;
 use crate::load::Taken;
@@ -127,6 +127,18 @@ pub(super) fn is_sent(transfer: &Transfer, current: &Current) -> bool {
     transfer.progress().stage == Stage::Sent && !current.is_held()
 }
 
+/// hyper lets a list of equal lengths pass, and after HEAD anything.
+pub(super) fn check_answer<B>(response: &mut Response<B>) -> Result<(), Reason> {
+    if one_length(response.headers_mut()).is_err() {
+        return Err(Reason::Refused(AnswerFault::Length));
+    }
+    // The Upgrade header was removed, so nobody asked for this.
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        return Err(Reason::Refused(AnswerFault::Upgrade));
+    }
+    Ok(())
+}
+
 impl Lease {
     /// Keep the connection for another request.
     pub(super) fn give_back(self) {
@@ -177,15 +189,8 @@ impl Gateway {
                 failure = transfer.overdue(&site.limits, watch) => return Err(failure),
             };
             match answer {
-                Ok(response) if response.status() == StatusCode::SWITCHING_PROTOCOLS => {
-                    // The Upgrade header was removed, so nobody asked for this.
-                    return Err(Failure::Application(Reason::InvalidAnswer));
-                }
                 Ok(mut response) => {
-                    // hyper lets a list of equal lengths pass, and after HEAD anything.
-                    if one_length(response.headers_mut()).is_err() {
-                        return Err(Failure::Application(Reason::InvalidAnswer));
-                    }
+                    check_answer(&mut response).map_err(Failure::Application)?;
                     let ends = !has_late_body(is_head, &response);
                     strip_hop_by_hop(response.headers_mut());
                     if many {
