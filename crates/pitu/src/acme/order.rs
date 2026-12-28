@@ -569,7 +569,9 @@ impl Job {
         self.state.finished(self.acme.directory.clone(), now);
         let revision = self.shared.live.current();
         let used = revision.certificates().of_site(&self.id);
-        let problem = problems.first().map(ToString::to_string);
+        // A file that somebody added meanwhile may end soon. That is no failure of the order.
+        let problem = problems.iter().find(|problem| !problem.is_advice());
+        let problem = problem.map(ToString::to_string);
         check_use(&open, used.map(|used| &**used.key()), problem).map(|()| life)
     }
 

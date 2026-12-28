@@ -873,6 +873,24 @@ fn connections_that_do_not_fit_the_open_files_are_refused() {
 }
 
 #[test]
+fn an_expired_file_warns_without_stopping_a_start_or_reload() {
+    let certificates = Certificates::new("expired-file");
+    let dates = ["20200101000000Z", "20210101000000Z"];
+    let (certificate, key) = crate::issue::issue_between(&["example.com"], dates);
+    certificates.write("example.com", &certificate, &key);
+    let (mut pitu, _) = secured("expired-file", 8001, &certificates);
+    let path = certificates.path().join("example.com.crt");
+    let expected = format!(
+        "Browsers refuse the certificate of site example.com: {}: the certificate has expired \
+         (valid until 2021-01-01T00:00:00Z). Replace it and reload Pitu",
+        path.display()
+    );
+    assert!(pitu.notes.contains(&expected), "{:?}", pitu.notes);
+    assert_eq!(pitu.reload(&revision(8001)), expected);
+    assert_reloaded(&pitu.timed_message());
+}
+
+#[test]
 fn a_signal_replaces_the_certificate_without_closing_connections() {
     let app = App::echo("");
     let certificates = Certificates::new("command");

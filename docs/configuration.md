@@ -312,7 +312,9 @@ Pitu reads your files from `/var/lib/pitu/certs`. There is no key for this in th
 
 One certificate should cover `host`, `aliases` and `redirect_from`. A name that it does not cover has no HTTPS, and the other names work. If you replace a certificate with one for fewer names, Pitu keeps the earlier one for the other names until it ends, and tells you so at each reload. That only holds while Pitu runs, because it writes nothing into your folder: after a restart, only your files count.
 
-A problem with one site never stops the others. Pitu says what is wrong, and never shows what is in a file:
+When less than a third of your certificate's lifetime remains, `--check` and each HTTPS start or reload warn you. For a six-day certificate, that means less than two days left. The warning names the site, the file and the end time in UTC. It says if the certificate has already expired. Replace the files and reload Pitu. The warning leaves the exit code unchanged and never stops a start or reload.
+
+A problem with one site never stops the others. Pitu says what is wrong without quoting lines from a file:
 
 ```text
 Site shop has no HTTPS: /var/lib/pitu/certs/shop.key: other users can use this key (mode 0644). Set the mode to 0600, and replace the key if someone else may have read it

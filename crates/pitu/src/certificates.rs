@@ -7,8 +7,8 @@
 //! A site without these files uses the certificate that [`crate::acme`]
 //! got for it, if the configuration turns that on.
 //!
-//! No message contains anything from inside a file. Errors of the PEM reader
-//! can quote a line, so they are never passed on.
+//! Only the end date may appear in a message. Errors of the PEM reader can
+//! quote a line, so they are never passed on.
 
 use std::cmp::Reverse;
 use std::fmt;
@@ -29,6 +29,7 @@ use rustls::{Error, InconsistentKeys, RootCertStore};
 
 use crate::acme;
 use crate::config::{Acme, Config, Site, open_without_waiting};
+use crate::dates::utc;
 use crate::tls::{Certificate, Certificates, Handshakes, Names, seconds_now};
 use crate::x509::Facts;
 
@@ -172,7 +173,7 @@ impl Folder {
             Err(trouble) => (None, Some(trouble)),
         };
         // The file is not the reason for anything that is wrong with the last certificate.
-        let reason = found.is_some().then(|| source.clone());
+        let mut reason = found.is_some().then(|| source.clone());
         // One that was an earlier one still ends at its time.
         let mut until = last_one
             .filter(|_| found.is_none())
@@ -206,7 +207,7 @@ impl Folder {
         if names.is_empty() {
             // The current one is gone, or the configuration changed.
             if let Some((index, end)) = useful(&others, &candidates, now).first() {
-                trouble = trouble.or_else(|| Some((reason.clone()?, fault?)));
+                trouble = trouble.or_else(|| Some((reason.take()?, fault?)));
                 key = Some(Arc::clone(&candidates[*index]));
                 until = Some(*end);
                 (names, others) = divide(key.as_deref(), &[], site);
@@ -215,11 +216,7 @@ impl Folder {
                 subject = Subject::KeepsEarlier(id.to_string(), served);
             }
         }
-        problems.extend(trouble.map(|(path, fault)| Problem {
-            subject,
-            path: Some(path),
-            fault,
-        }));
+        problems.extend(trouble.map(|error| Problem::file(subject, error, automatic)));
         let earlier = self.earlier(site, &others, &candidates, now);
         let is_kept = |name: &String| earlier.iter().any(|kept| kept.names().allow(name));
         let (kept, missing): (Vec<_>, Vec<_>) = others.into_iter().partition(is_kept);
@@ -237,15 +234,7 @@ impl Folder {
             problems.extend(not_covered(&id, kept, missing, reason.as_ref()));
         }
         let key = key.filter(|_| !names.is_empty())?;
-        // Nobody can say more about dates that cannot be read.
-        let fault = out_of_date(&key, now, 0).filter(|fault| *fault != Fault::NoDates);
-        if let Some(fault) = fault {
-            problems.push(Problem {
-                subject: Subject::OutOfDate(id.to_string()),
-                path: reason,
-                fault,
-            });
-        }
+        problems.extend(Problem::dates(&id, &key, now, reason, automatic));
         let certificate = Certificate::new(key, names, &self.handshakes);
         if certificate.is_err() {
             let path = automatic.map_or_else(|| self.file(&id, "key"), |_| source);
@@ -432,7 +421,7 @@ pub(crate) fn worth_keeping(
 ) -> Kept {
     let provider = default_provider();
     // One that has expired covers no name, or the only good one for it could go.
-    let is_good = |key: &_| out_of_date(key, now, 0) != Some(Fault::Expired);
+    let is_good = |key: &_| !matches!(out_of_date(key, now, 0), Some(Fault::Expired(_)));
     let missing = |text| match pair(text, &provider) {
         Ok(key) if is_good(&key) => covered(&key, site).1,
         _ => site.names().map(str::to_ascii_lowercase).collect(),
@@ -567,16 +556,26 @@ pub(crate) fn certified(
 /// Why browsers refuse a certificate now, if they do. It may start `early` seconds
 /// later.
 fn out_of_date(key: &CertifiedKey, now: u64, early: u64) -> Option<Fault> {
-    let Some(facts) = key.cert.first().and_then(|first| Facts::read(first)) else {
-        return Some(Fault::NoDates);
-    };
+    valid_dates(key, now, early).err()
+}
+
+fn valid_dates(key: &CertifiedKey, now: u64, early: u64) -> Result<Facts<'_>, Fault> {
+    let facts = key
+        .cert
+        .first()
+        .and_then(|first| Facts::read(first))
+        .ok_or(Fault::NoDates)?;
     if facts.until < now {
-        Some(Fault::Expired)
+        Err(Fault::Expired(facts.until))
     } else if facts.from > now.saturating_add(early) {
-        Some(Fault::TooEarly)
+        Err(Fault::TooEarly)
     } else {
-        None
+        Ok(facts)
     }
+}
+
+fn last_third(lifetime: u64, left: u64) -> bool {
+    left < lifetime.div_ceil(3)
 }
 
 /// How many seconds later a certificate may start. For an automatic one it is as much as an
@@ -623,7 +622,7 @@ pub(crate) fn covers(key: &CertifiedKey) -> impl Fn(&str) -> bool {
     }
 }
 
-/// Why some names have no HTTPS, or an old certificate.
+/// What the operator needs to know about a certificate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     subject: Subject,
@@ -633,6 +632,51 @@ pub struct Problem {
 }
 
 impl Problem {
+    fn file(subject: Subject, (path, fault): (PathBuf, Fault), automatic: Option<&Acme>) -> Self {
+        let fault = match fault {
+            Fault::Expired(end) if automatic.is_none() => Fault::ExpiredFile(end),
+            other => other,
+        };
+        Self {
+            subject,
+            path: Some(path),
+            fault,
+        }
+    }
+
+    fn dates(
+        id: &str,
+        key: &CertifiedKey,
+        now: u64,
+        path: Option<PathBuf>,
+        automatic: Option<&Acme>,
+    ) -> Option<Self> {
+        let (subject, fault) = match valid_dates(key, now, 0) {
+            Ok(facts)
+                if automatic.is_none()
+                    && path.is_some()
+                    && last_third(facts.lifetime(), facts.until - now) =>
+            {
+                (Subject::Site(id.to_owned()), Fault::Expiring(facts.until))
+            }
+            Ok(_) | Err(Fault::NoDates) => return None,
+            Err(fault) => (Subject::OutOfDate(id.to_owned()), fault),
+        };
+        Some(match path {
+            Some(path) => Self::file(subject, (path, fault), automatic),
+            None => Self {
+                subject,
+                path,
+                fault,
+            },
+        })
+    }
+
+    /// Whether the certificate works and only has to be renewed soon.
+    pub(crate) fn is_advice(&self) -> bool {
+        matches!(self.fault, Fault::Expiring(_))
+    }
+
     /// Whether checking the certificates as the service user may help.
     pub fn permission_denied(&self) -> bool {
         self.fault == Fault::Unreadable(io::ErrorKind::PermissionDenied)
@@ -648,6 +692,7 @@ enum Subject {
     KeepsLast(String),
     KeepsEarlier(String, Vec<String>),
     Names(String, Vec<String>),
+    Site(String),
     OutOfDate(String),
 }
 
@@ -663,7 +708,9 @@ pub(crate) enum Fault {
     OtherKey,
     Unusable,
     NotCovered,
-    Expired,
+    Expired(u64),
+    ExpiredFile(u64),
+    Expiring(u64),
     TooEarly,
     NoDates,
 }
@@ -676,6 +723,7 @@ impl fmt::Display for Problem {
                 f.write_str("No certificate can be requested: directory_ca")?;
             }
             Subject::NoHttps(id) => write!(f, "Site {id} has no HTTPS")?,
+            Subject::Site(id) => write!(f, "Site {id}")?,
             Subject::KeepsLast(id) => write!(f, "Site {id} keeps its last certificate")?,
             Subject::OutOfDate(id) => {
                 write!(f, "Browsers refuse the certificate of site {id}")?;
@@ -713,9 +761,49 @@ impl fmt::Display for Problem {
             Fault::OtherKey => f.write_str("the key does not belong to the certificate"),
             Fault::Unusable => f.write_str("this type of key is not supported"),
             Fault::NotCovered => write!(f, "{certificate} is for other names"),
-            Fault::Expired => write!(f, "{certificate} has expired"),
+            Fault::Expired(_) => write!(f, "{certificate} has expired"),
+            Fault::ExpiredFile(end) => write!(
+                f,
+                "{certificate} has expired (valid until {}). Replace it and reload Pitu",
+                utc(end)
+            ),
+            Fault::Expiring(end) => write!(
+                f,
+                "{certificate} expires at {}. Renew it and reload Pitu",
+                utc(end)
+            ),
             Fault::TooEarly => write!(f, "{certificate} is not valid yet"),
             Fault::NoDates => f.write_str("its dates cannot be read"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn less_than_a_third_is_strict_even_for_short_certificates() {
+        const DAY: u64 = 86_400;
+        for (lifetime, left, warn) in [
+            (6 * DAY, 3 * DAY, false),
+            (6 * DAY, 2 * DAY, false),
+            (6 * DAY, 2 * DAY - 1, true),
+            (90 * DAY, 29 * DAY, true),
+            (4, 1, true),
+            (1, 0, true),
+            (0, 0, false),
+            (u64::MAX, u64::MAX, false),
+        ] {
+            assert_eq!(last_third(lifetime, left), warn, "{lifetime}, {left}");
+        }
+        for lifetime in (0..100).chain([u64::MAX]) {
+            for left in (0..100).chain([lifetime / 3, u64::MAX]) {
+                assert_eq!(
+                    last_third(lifetime, left),
+                    3 * u128::from(left) < u128::from(lifetime)
+                );
+            }
         }
     }
 }
