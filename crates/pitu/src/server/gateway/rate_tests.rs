@@ -202,3 +202,55 @@ async fn rate_of_a_whole_site_leaves_unusual_paths_alone() {
         assert_eq!(ask(&g, "example.com", path, ip).0, code, "{path}");
     }
 }
+
+#[tokio::test]
+async fn a_second_site_still_counts_clients_apart_over_tcp() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let hour = ONE.replace("seconds = 7", "seconds = 3600");
+    let g = Arc::new(gateway(&format!(
+        "{hour}\n[[sites]]\nhost='new.example.com'\nport=8002\ntrusted_proxies={{from=['front'],header='x-forwarded-for'}}\n{hour}"
+    )));
+    // Fill through the same rules without making thousands of connections.
+    let revision = g.view.current();
+    let host = crate::authority::Authority::parse("example.com").unwrap();
+    let (_, _, rules) = revision.with_rules(&host).unwrap();
+    let table = &g.load.rates;
+    for i in 0..=u16::MAX {
+        let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, i, 0, 0, 0, 1);
+        let _ = rules.admit(&revision.config().sites[0], &[], |matched| {
+            table.take(matched, ip.into(), || table.now(), || {})
+        });
+    }
+    assert_eq!(ask(&g, "new.example.com", "/", "192.0.2.2"), (413, None));
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut visitor = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (socket, _) = listener.accept().await.unwrap();
+    let address = [192, 0, 2, 1].into();
+    let origin = Origin {
+        address,
+        visitor: g.load.visitors.at(address),
+        port: 80,
+        ends: Ends {
+            client: 1234,
+            server: address,
+        },
+        certificate: None,
+        drops: None,
+    };
+    let (_sender, stopping) = watch::channel(false);
+    let request = async {
+        visitor.write_all(b"POST / HTTP/1.1\r\nHost: new.example.com\r\nX-Forwarded-For: 192.0.2.3\r\nContent-Length: 999999999\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n").await.unwrap();
+        let mut status = String::new();
+        BufReader::new(visitor)
+            .read_line(&mut status)
+            .await
+            .unwrap();
+        assert!(status.starts_with("HTTP/1.1 413 "), "{status}");
+    };
+    tokio::join!(g.http1(socket, &origin, stopping), request);
+}
