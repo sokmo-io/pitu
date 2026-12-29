@@ -84,10 +84,10 @@ fn act<'a>(
     // All checks before this are about the connection, whoever is behind it.
     *client = Client::of(router.config(), site, &authority, &request.headers, peer);
     // Validate before redirects, but compare only after them. OPTIONS * has no path.
-    let path = if site.paths.is_empty() || request.uri.path() == "*" {
+    let readings = if site.paths.is_empty() || request.uri.path() == "*" {
         None
     } else {
-        Some(paths::normal(request.uri.path().as_bytes()).ok_or(Refusal::InvalidTarget)?)
+        Some(paths::readings(request.uri.path().as_bytes()).ok_or(Refusal::InvalidTarget)?)
     };
     if matches!(request.method, Method::GET | Method::HEAD) {
         let answer = https.challenges.find(authority.host(), request.uri.path());
@@ -111,7 +111,7 @@ fn act<'a>(
     }
     match route {
         Route::Proxy(site) => {
-            if path.is_some_and(|path| site.blocks(&path)) {
+            if readings.is_some_and(|readings| site.blocks(&readings)) {
                 return Err(Refusal::Blocked);
             }
             let host = authority.to_string();

@@ -1,5 +1,6 @@
 //! A checked path entry has one selector and always blocks.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
@@ -71,11 +72,11 @@ impl PathRule {
 }
 
 impl Site {
-    /// Whether a rule blocks a path in normal form.
-    pub fn blocks(&self, path: &[u8]) -> bool {
-        let any = |path: &[u8]| self.paths.iter().any(|rule| rule.blocks(path));
-        any(path)
-            || self.php.is_some() && paths::behind_program(path).is_some_and(|rest| any(&rest))
+    /// Whether a rule blocks one of these [readings](paths::readings) of a path.
+    pub fn blocks(&self, readings: &[Cow<'_, [u8]>]) -> bool {
+        self.paths
+            .iter()
+            .any(|rule| readings.iter().any(|path| rule.blocks(path)))
     }
 
     pub(super) fn check_paths(&self) -> Result<(), (Field, &'static str)> {

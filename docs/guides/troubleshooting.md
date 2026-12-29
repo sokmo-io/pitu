@@ -24,7 +24,7 @@ Without a service, the messages are in the terminal where Pitu runs.
 | [No connection at all](#no-connection-at-all) | Pitu does not run, or a firewall is in the way |
 | [A warning about the certificate](https.md#when-a-certificate-does-not-come) | It is a test certificate, or it has expired |
 
-A 500 or a 404 comes from the application, and not from Pitu. Look at the log of the application.
+A 500 comes from the application, and not from Pitu. So does a 404, unless the site [blocks the path](../configuration.md#blocking-paths). Look at the log of the application.
 
 ## 502: the application is not there
 

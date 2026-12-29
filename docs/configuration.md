@@ -72,7 +72,7 @@ exact = "/preview"
 block = true
 ```
 
-- A prefix covers whole segments. The first rule blocks `/internal` and `/internal/reports`, but leaves `/internally` alone. A longer rule cannot undo a block. The prefix `/` covers every path.
+- A prefix covers whole segments. The first rule blocks `/internal` and `/internal/reports`, but leaves `/internally` alone. A longer rule cannot undo a block. The prefix `/` covers every path, but not `OPTIONS *`, which has none.
 - An exact rule covers one path. The second rule blocks `/preview` and `/preview/`, and leaves `/preview/page` alone. Both kinds respect upper and lower case and ignore the query.
 - Give either `prefix` or `exact` and always write `block = true`. No other path settings are accepted. Write each path once per site, in normal form, starting with `/` and without a query or fragment.
 
@@ -80,7 +80,12 @@ block = true
 
 Once the spelling passes, Pitu answers a pending certificate challenge and applies redirects from other names and to HTTPS before checking for a block. A match gets 404 for every method, including an upgrade request. Pitu looks for no file and asks neither PHP nor the application. When the request goes through, the application gets the original path and query.
 
-Laravel reads `/index.php/internal` as `/internal`. So on a site with `php`, a rule for `/internal` blocks both, and `/index.phpinternal` too.
+Some applications read more into a path, so a rule for `/internal` also blocks these:
+
+| Path | Why |
+| --- | --- |
+| `/index.php/internal`, `/index.phpinternal` | Laravel leaves out the program in front |
+| `//name/internal`, `/\name/internal` | A URL parser takes `name` for a host |
 
 ## Files
 

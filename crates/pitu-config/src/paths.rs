@@ -25,9 +25,39 @@ pub fn normal(path: &[u8]) -> Option<Cow<'_, [u8]>> {
     Some(path)
 }
 
-/// What a PHP framework takes for the path when it starts with the only program that runs. Symfony, and so
+/// Every path that an application may take this one for, each in normal form, and first the normal form itself.
+/// `None` when it has none.
+pub fn readings(path: &[u8]) -> Option<Vec<Cow<'_, [u8]>>> {
+    let mut readings = vec![normal(path)?];
+    let slash = |byte: &u8| matches!(byte, b'/' | b'\\');
+    // `//x/internal` is a URL without a scheme, so a URL parser takes `x` for the host and `/internal` for the path.
+    if path.get(1).is_some_and(slash) {
+        let host = path.iter().position(|b| !slash(b)).unwrap_or(path.len());
+        let host = &path[host..];
+        // Browsers and Node.js end the host at a backslash too, and PHP does not.
+        for end in [
+            host.iter().position(|&b| b == b'/'),
+            host.iter().position(slash),
+        ] {
+            let rest = end.map_or(&b"/"[..], |end| &host[end..]);
+            readings.push(if rest.starts_with(b"/") {
+                normal(rest)?
+            } else {
+                Cow::Owned(normal(&[b"/", &rest[1..]].concat())?.into_owned())
+            });
+        }
+    }
+    for index in 0..readings.len() {
+        if let Some(rest) = behind_program(&readings[index]).map(Cow::into_owned) {
+            readings.push(Cow::Owned(rest));
+        }
+    }
+    Some(readings)
+}
+
+/// What a PHP framework takes for the path when it starts with the program that runs. Symfony, and so
 /// Laravel, reads `/index.php/internal` as `/internal`.
-pub fn behind_program(path: &[u8]) -> Option<Cow<'_, [u8]>> {
+fn behind_program(path: &[u8]) -> Option<Cow<'_, [u8]>> {
     let rest = path.strip_prefix(b"/index.php")?;
     Some(if rest.starts_with(b"/") {
         Cow::Borrowed(rest)
@@ -126,6 +156,28 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn a_host_in_front_is_no_part_of_the_path() {
+        for (path, expected) in [
+            ("/a/b", &["/a/b"][..]),
+            ("/a//x/b", &["/a/x/b"]),
+            ("//x/a", &["/x/a", "/a", "/a"]),
+            (r"/\x/a", &["/x/a", "/a", "/a"]),
+            (r"//x\y/a", &["/x/y/a", "/a", "/y/a"]),
+            ("//x%2Fy/a", &["/x/y/a", "/a", "/a"]),
+            ("///", &["/", "/", "/"]),
+            ("//x", &["/x", "/", "/"]),
+            (
+                "//x/index.php/a",
+                &["/x/index.php/a", "/index.php/a", "/index.php/a", "/a", "/a"],
+            ),
+        ] {
+            let expected: Vec<_> = expected.iter().map(|path| path.as_bytes()).collect();
+            assert_eq!(readings(path.as_bytes()).unwrap(), expected, "{path}");
+        }
+        assert!(readings(b"//x/../a").is_none());
     }
 
     #[test]

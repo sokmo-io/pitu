@@ -19,6 +19,7 @@ fn paths_block_files_and_php() {
         "/private%2Fform",
         "/index.php/private",
         "//index%2Ephp/private/form",
+        "//x/private",
     ] {
         let mut client = proxy.connect();
         client.send(get(path));
@@ -31,6 +32,12 @@ fn paths_block_files_and_php() {
 fn paths_block_an_upgrade_and_leave_other_targets_alone() {
     let app = App::echo("");
     let proxy = Proxy::serve(&(site(app.port, "") + BLOCK), PATIENCE);
+    // As a URL without a scheme, and as a Laravel behind a port reads it.
+    for path in ["//x/private", r"/\x/private", "/index.php/private"] {
+        let mut client = proxy.connect();
+        client.send(get(path));
+        assert_eq!(status(&client.head().unwrap()), 404, "{path}");
+    }
     let mut client = proxy.connect();
     client.send("GET /private/chat HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
     assert_eq!(status(&client.head().unwrap()), 404);
@@ -52,6 +59,7 @@ fn paths_on_http2_refuse_only_the_blocked_stream() {
         ("GET", "/private", 404),
         ("POST", "/%70rivate%5Cform", 404),
         ("HEAD", "/private/./", 400),
+        ("GET", "//x/private", 404),
         ("GET", "/a%2Fb//?next=/private", 200),
     ] {
         let stream = http2.get(&fields(method, path));

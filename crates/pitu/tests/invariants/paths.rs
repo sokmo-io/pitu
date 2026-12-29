@@ -1,8 +1,14 @@
 //! Escaping a byte cannot change the segments a block protects.
 
-use pitu::config::{PathRule, paths::normal};
+use pitu::config::{PathRule, paths::normal, paths::readings};
 
 pub fn check_path(input: &[u8]) {
+    let all = readings(input);
+    assert_eq!(all.as_ref().map(|all| &all[0]), normal(input).as_ref());
+    for path in all.iter().flatten() {
+        assert!(path.starts_with(b"/") && path.len() <= input.len());
+        assert!(!path.contains(&b'\\') && !path.windows(2).any(|pair| pair == b"//"));
+    }
     if let Some(path) = normal(input) {
         assert!(path.len() <= input.len());
         assert!(path.starts_with(b"/"));

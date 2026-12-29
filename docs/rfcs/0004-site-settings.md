@@ -205,7 +205,7 @@ Each entry has either `prefix` or `exact`.
 4. Refuse a path with a `.` or `..` segment with 400. Browsers resolve these themselves, so honest requests do not contain them.
 5. Remove slashes at the end, except for `/` itself. Laravel and Laravel for Rust treat `/register/` as `/register`, so a rule must too.
 
-The application still receives the path as the client wrote it. The normal form makes more requests match, so an odd spelling meets a rule and does not avoid it. `public` works the other way round, because there a match removes protection. It therefore compares the path exactly as the client wrote it. Matching respects upper and lower case, as Laravel routes do.
+The application still receives the path as the client wrote it. The normal form makes more requests match, so an odd spelling meets a rule and does not avoid it. A rule also applies to a path behind `/index.php`, and behind a host as in `//name/register`, because some applications read them that way. `public` works the other way round, because there a match removes protection. It therefore compares the path exactly as the client wrote it. Matching respects upper and lower case, as Laravel routes do.
 
 ### Access
 
