@@ -258,6 +258,8 @@ Your sites should work the same with both. These are the differences on purpose:
 
 With both, a connection to an application serves one site only.
 
+With the default client, each core checks unused connections every five seconds. It looks up the site’s `id` and port in the index Pitu builds when it loads the configuration. At this check, while the server has more connections to applications than it may keep, each core closes its oldest unused ones, one at a time.
+
 When an application restarts, all its unused connections close at once. With `application_client = "pitu-http"`, Pitu looks at four of them and then opens a new one, so that the first request does not have to clear them all. The rest go by themselves within a minute.
 
 With both, the connection to the application closes after an answer to `HEAD`, unless that says `Content-Length: 0`, and after a 204 or 304 that announces a body. Some applications send a body there by mistake, and it must not become the answer to the next request.

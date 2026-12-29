@@ -70,6 +70,38 @@ fn there_are_never_more_than_allowed() {
 }
 
 #[test]
+fn lowering_the_limit_does_not_copy_a_port_for_each_connection_closed() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COPIES: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Eq, PartialEq, Hash)]
+    struct Port(usize);
+
+    impl Clone for Port {
+        fn clone(&self) -> Self {
+            COPIES.fetch_add(1, Ordering::Relaxed);
+            Self(self.0)
+        }
+    }
+
+    let start = Instant::now();
+    let mut idle = Idle::new(128);
+    for number in 0..128 {
+        let at = start + Duration::from_secs(u64::try_from(number).unwrap());
+        idle.put(Port(number % 16), at, wire(number, []));
+    }
+    idle.limit(10);
+    let copies = COPIES.load(Ordering::Relaxed);
+    assert!(copies <= 16, "{copies} copies for 16 ports");
+    assert_eq!(idle.len(), 10);
+    for number in 118..128 {
+        assert_eq!(name(idle.take(&Port(number % 16))), Some(number));
+    }
+    assert!(idle.is_empty());
+}
+
+#[test]
 fn a_connection_that_closed_or_spoke_is_passed_over() {
     let now = Instant::now();
     let mut idle = Idle::new(10);

@@ -68,6 +68,14 @@ impl Told {
 }
 
 impl Revision {
+    /// The site must still own the port. A reload can give it to another site.
+    pub(crate) fn has_port(&self, id: &str, port: u16) -> bool {
+        self.told
+            .0
+            .get(id)
+            .is_some_and(|site| site.port == Some(port))
+    }
+
     /// Say something about a site that is worth a single line. `say` returns whether it
     /// worked, or else the next one tries again.
     pub(crate) fn tell_once(&self, id: &str, say: impl FnOnce() -> bool) {

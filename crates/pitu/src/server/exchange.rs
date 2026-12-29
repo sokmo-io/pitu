@@ -6,7 +6,6 @@
 //! both directions have to go on, whatever the client takes.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::future::poll_fn;
 use std::io::{self, IoSlice};
 use std::pin::Pin;
@@ -31,7 +30,8 @@ use super::{BoxError, Upload, amount, overdue, rest, seconds};
 use crate::config::{ApplicationClient, Site};
 use crate::failures::{AnswerFault, Reason as Why};
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
-use crate::load::Taken;
+use crate::live::Revision;
+use crate::load::{Load, Taken};
 use crate::room::Room;
 use crate::watch::{Alarm, Watch};
 
@@ -283,18 +283,8 @@ impl Gateway {
                 }
             }
             let revision = self.view.current();
-            let server = revision.server();
-            let own = server.application_client == ApplicationClient::PituHttp;
-            // A search through all sites for each connection would take its time with many.
-            let sites = revision.config().sites.iter().filter(|_| own);
-            let wanted: HashSet<_> = sites.map(Owner::new).collect();
-            let now = Instant::now();
             let left = with_unused(|unused| {
-                unused.tidy(now.checked_sub(IDLE_LIMIT).unwrap_or(now), |owner| {
-                    wanted.contains(owner)
-                });
-                let most = amount(server.connections());
-                while self.load.applications() > most && unused.evict() {}
+                tidy_unused(unused, &revision, &self.load);
                 unused.len()
             });
             if left.unwrap_or(0) == 0 {
@@ -302,6 +292,22 @@ impl Gateway {
             }
         }
     }
+}
+
+fn tidy_unused<S: AsyncRead + Unpin>(
+    unused: &mut Idle<Owner, S>,
+    revision: &Revision,
+    load: &Load,
+) {
+    let server = revision.server();
+    let own = server.application_client == ApplicationClient::PituHttp;
+    let now = Instant::now();
+    unused.tidy(now.checked_sub(IDLE_LIMIT).unwrap_or(now), |owner| {
+        own && revision.has_port(&owner.site, owner.port)
+    });
+    let most = amount(server.connections());
+    // Another core can make room too, so check the shared count after each close.
+    unused.evict_while(|_| load.applications() > most);
 }
 
 /// FastCGI uses the same errors for a different protocol.
@@ -599,10 +605,104 @@ mod tests {
 
     use super::super::gateway::tests::{gateway, gateway_at};
     use super::*;
+    use crate::config::Config;
     use crate::drops::Pending;
     use crate::failures::Writer;
+    use crate::live::Live;
     use crate::server::Log;
     use crate::server::reply::{Reading, Reply};
+
+    #[tokio::test(start_paused = true)]
+    async fn tidy_unused_checks_the_site_and_port_before_lowering_the_count() {
+        let text = "[server]\nmax_connections = 3\n\
+                    [[sites]]\nhost = 'Shop.example.com'\nport = 8001\n\
+                    [[sites]]\nid = 'blog'\nhost = 'blog.example.com'\nport = 8002";
+        let shop = "shop.example.com";
+        for client in [ApplicationClient::PituHttp, ApplicationClient::Hyper] {
+            let mut config = Config::parse(text).unwrap();
+            config.server.application_client = client;
+            let revision = Live::new(config).unwrap().current();
+            let load = Load::new(2);
+            // One connection on the other core still counts.
+            let _busy = load.upstreams.take(10).unwrap();
+            let mut idle = Idle::new(10);
+            let owner = |site: &str, port| Owner {
+                site: site.into(),
+                port,
+            };
+            let mut peers = Vec::new();
+            for (site, port) in [
+                (shop, 8001),
+                ("blog", 8002),
+                (shop, 8001),
+                (shop, 8001),
+                ("gone", 8002),
+                ("blog", 8001),
+                (shop, 8003),
+            ] {
+                let (near, far) = tokio::io::duplex(1);
+                peers.push(far);
+                let socket = Socket::new(near, load.upstreams.take(10).unwrap());
+                idle.put(owner(site, port), Instant::now(), Connection::new(socket));
+                tokio::time::advance(Duration::from_millis(1)).await;
+            }
+            tidy_unused(&mut idle, &revision, &load);
+            if client == ApplicationClient::PituHttp {
+                assert_eq!(load.applications(), 3);
+                for _ in 0..2 {
+                    assert!(idle.take(&owner(shop, 8001)).is_some());
+                }
+            }
+            assert!(idle.is_empty());
+            assert_eq!(load.applications(), 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "prints local timings for issue 141"]
+    fn time_to_tidy_unused_connections() {
+        use std::fmt::Write;
+
+        for sites in [20, 400, 2_000] {
+            let mut text = String::new();
+            for n in 0..sites {
+                writeln!(
+                    text,
+                    "[[sites]]\nhost = 's{n}.example.com'\nport = {}",
+                    8000 + n
+                )
+                .unwrap();
+            }
+            let cases = [(20, 20), (sites, sites), (sites, sites / 2)];
+            for &(connections, keep) in &cases[usize::from(sites == 20)..] {
+                let mut config = Config::parse(&text).unwrap();
+                config.server.max_connections = Some(u32::try_from(keep).unwrap());
+                let revision = Live::new(config).unwrap().current();
+                let mut samples = [Duration::ZERO; 31];
+                for sample in &mut samples {
+                    let load = Load::new(1);
+                    let mut idle = Idle::new(connections);
+                    let mut peers = Vec::new();
+                    for site in revision.config().sites.iter().take(connections) {
+                        let (near, far) = tokio::io::duplex(1);
+                        peers.push(far);
+                        let place = load.upstreams.take(connections).unwrap();
+                        let socket = Socket::new(near, place);
+                        idle.put(Owner::new(site), Instant::now(), Connection::new(socket));
+                    }
+                    let start = std::time::Instant::now();
+                    tidy_unused(&mut idle, &revision, &load);
+                    *sample = start.elapsed();
+                    assert_eq!((idle.len(), load.applications()), (keep, keep));
+                }
+                samples.sort_unstable();
+                println!(
+                    "{sites} sites, {connections} to {keep} connections: {:?}",
+                    samples[15]
+                );
+            }
+        }
+    }
 
     /// The application sent its whole answer before the upload ended.
     fn answer(gateway: &Arc<Gateway>, owner: &Owner) {
