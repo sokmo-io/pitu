@@ -8,6 +8,7 @@ full:<cell of run.py>     busy connections, and one minute after them
 import json, re, subprocess, sys, time
 
 import run
+from failures import failures
 from run import HERE, STATE, WEB, certificate, configuration, group, opens, save, sh, unit
 
 
@@ -101,7 +102,7 @@ def show(row):
         line += f"  closed {row['closed']}"
     if "load" in row:
         load = row["load"]
-        line += f"  {load['rps']}/s p50 {load['p50'] / 1000:.1f} p99 {load['p99'] / 1000:.1f} ms  failed {load['failed']}"
+        line += f"  {load['rps']}/s p50 {load['p50'] / 1000:.1f} p99 {load['p99'] / 1000:.1f} ms  {failures([load])}"
     print(line + ("  DISTURBED" if row["disturbed"] else ""), flush=True)
 
 

@@ -11,6 +11,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::crypto::{CryptoProvider, ring};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{CipherSuite, ClientConfig, DigitallySignedStruct, SignatureScheme};
+use tokio::io::{self, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep};
 use tokio_rustls::TlsConnector;
@@ -105,6 +106,9 @@ pub fn connector(h2: bool) -> Result<TlsConnector, Error> {
 pub struct Seen {
     /// The warm-up is over.
     pub recording: bool,
+    pub sent: u64,
+    pub answered: u64,
+    /// The throughput and latency sample includes answers crossing the warm-up boundary.
     pub complete: u64,
     /// Complete answers by time in microseconds, in steps of about 1%.
     pub latencies: BTreeMap<u32, u64>,
@@ -113,15 +117,19 @@ pub struct Seen {
     pub retried: u64,
     /// Requests that a visitor would notice, by reason.
     pub failed: BTreeMap<String, u64>,
+    pub connection_errors: BTreeMap<String, u64>,
     pub reopened: u64,
     /// Cipher, key exchange and protocol.
     pub negotiated: String,
 }
 
 impl Seen {
-    pub fn complete(&mut self, since: Instant) {
+    pub fn complete(&mut self, sent: Sent, since: Instant) {
         if !self.recording {
             return;
+        }
+        if matches!(sent, Sent::Measured) {
+            self.answered += 1;
         }
         self.complete += 1;
         let time = since.elapsed().as_micros() as u32;
@@ -129,8 +137,18 @@ impl Seen {
         *self.latencies.entry(time / step * step).or_default() += 1;
     }
 
-    pub fn fail(&mut self, reason: &str) {
-        *self.failed.entry(reason.to_owned()).or_default() += 1;
+    pub fn fail(&mut self, sent: Sent, reason: &str) {
+        if matches!(sent, Sent::Measured) {
+            *self.failed.entry(reason.to_owned()).or_default() += 1;
+        }
+    }
+
+    pub fn connection_error(&mut self, reason: String) {
+        *self.connection_errors.entry(reason).or_default() += 1;
+    }
+
+    pub fn open(&self) -> u64 {
+        self.sent - self.answered - self.failed.values().sum::<u64>()
     }
 
     /// The time that this part of the requests did not exceed, in microseconds.
@@ -145,14 +163,49 @@ impl Seen {
     }
 }
 
+/// A retry keeps the first send, even across a reconnect or the end of warm-up.
+#[derive(Clone, Copy, Default)]
+pub enum Sent {
+    #[default]
+    Pending,
+    Warm,
+    Measured,
+}
+
+#[derive(Clone, Copy)]
+pub struct Slot {
+    pub due: Instant,
+    pub sent: Sent,
+}
+
+impl Slot {
+    pub fn new(due: Instant) -> Self {
+        Self {
+            due,
+            sent: Sent::Pending,
+        }
+    }
+
+    pub fn flushed(&mut self, seen: &mut Seen) {
+        if matches!(self.sent, Sent::Pending) {
+            self.sent = if seen.recording {
+                seen.sent += 1;
+                Sent::Measured
+            } else {
+                Sent::Warm
+            };
+        }
+    }
+}
+
 /// When each request that a connection may have open has to start, the earliest first.
-pub type Slots = VecDeque<Instant>;
+pub type Slots = VecDeque<Slot>;
 
 /// Add a request. Answers can end in another order than their requests began, and one
 /// that is due must not wait behind a later one.
-pub fn plan(slots: &mut Slots, due: Instant) {
-    let place = slots.partition_point(|&other| other <= due);
-    slots.insert(place, due);
+pub fn plan(slots: &mut Slots, slot: Slot) {
+    let place = slots.partition_point(|other| other.due <= slot.due);
+    slots.insert(place, slot);
 }
 
 pub struct Client {
@@ -179,6 +232,38 @@ impl Client {
             .map_or_else(Instant::now, |interval| due + interval)
     }
 
+    fn io_error(&self, operation: &str, error: &io::Error) {
+        self.seen
+            .borrow_mut()
+            .connection_error(format!("{operation}: {error}"));
+    }
+
+    pub async fn read(
+        &self,
+        stream: &mut (impl AsyncRead + Unpin),
+        buffer: &mut [u8],
+    ) -> io::Result<usize> {
+        stream
+            .read(buffer)
+            .await
+            .inspect_err(|error| self.io_error("read", error))
+    }
+
+    pub async fn send(
+        &self,
+        stream: &mut (impl AsyncWrite + Unpin),
+        bytes: &[u8],
+    ) -> io::Result<()> {
+        stream
+            .write_all(bytes)
+            .await
+            .inspect_err(|error| self.io_error("write", error))?;
+        stream
+            .flush()
+            .await
+            .inspect_err(|error| self.io_error("flush", error))
+    }
+
     async fn open(&self) -> Result<TlsStream<TcpStream>, String> {
         let stream = TcpStream::connect(&self.address).await;
         let stream = stream.map_err(|error| format!("connect: {error}"))?;
@@ -203,13 +288,13 @@ impl Client {
         let interval = self.interval.unwrap_or_default();
         let slots = 0..self.slots;
         let mut slots: Slots = slots
-            .map(|slot| first + interval * slot / self.slots)
+            .map(|slot| Slot::new(first + interval * slot / self.slots))
             .collect();
         loop {
             let stream = match self.open().await {
                 Ok(stream) => stream,
                 Err(reason) => {
-                    self.seen.borrow_mut().fail(&reason);
+                    self.seen.borrow_mut().connection_error(reason);
                     sleep(Duration::from_millis(5)).await;
                     continue;
                 }
@@ -222,7 +307,13 @@ impl Client {
             let mut seen = self.seen.borrow_mut();
             seen.reopened += 1;
             if let Err(reason) = end {
-                seen.fail(&reason);
+                // HTTP/2 settles each stream on close. A connection error is
+                // not an extra failed request.
+                if self.h2 {
+                    seen.connection_error(reason);
+                } else {
+                    seen.fail(std::mem::take(&mut slots[0].sent), &reason);
+                }
             }
         }
     }

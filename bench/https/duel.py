@@ -12,6 +12,7 @@ Show the results of a file again: duel.py <out.jsonl>
 import json, random, statistics, sys, time
 from collections import defaultdict
 
+from failures import failures
 from run import command, disturbed, group, load, opens, prepare, sh, stop, unit
 
 PORT = 8443
@@ -74,7 +75,7 @@ def show(rows, only=None):
         for server, runs in servers.items():
             middle = lambda key: statistics.median(row[key] for row in runs.values())
             line = (f"{cell:18} {server:22} {middle('rps'):6.0f}/s {middle('core_us'):6.1f} us  p50 {middle('p50') / 1000:.2f} p99 {middle('p99') / 1000:.2f} ms  "
-                    f"{middle('mem'):6.1f} MiB  busy {middle('core_busy'):.0f}%, load {middle('load_busy'):.0f}%  failed {sum(row['failed'] for row in runs.values())}  runs {len(runs)}")
+                    f"{middle('mem'):6.1f} MiB  busy {middle('core_busy'):.0f}%, load {middle('load_busy'):.0f}%  {failures(runs.values())}  runs {len(runs)}")
             pairs = [(row, base[r]) for r, row in runs.items() if r in base]
             if runs is not base and pairs:
                 line += "".join(f"  {key} {interval([100 * a[key] / max(b[key], 0.01) for a, b in pairs])}" for key in KEYS)

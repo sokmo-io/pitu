@@ -55,7 +55,11 @@ The first [common run of nginx, Pitu, Apache and Caddy](research/engine-prototyp
 | At least 90% of nginx in requests per second | 105% to 144% in seven cases, 87% with 1,000 busy HTTP/2 connections and small answers | Missed in one case |
 | At least 130% of Caddy | 224% to 630% | Met there |
 | 50 MB with 1,000 connections, and less than Caddy | 15 MiB quiet over HTTP/1.1, 31 quiet over HTTP/2, 65 busy over HTTP/2 with 1 KB answers, 128 with 100 KB, 215 over HTTP/1.1 with 100 KB. Caddy: 68, 75, 174, 239 and 171 | Missed when they are busy. Over HTTP/1.1 with 100 KB also more than Caddy |
-| No dropped connection on a reload | None in 60 reloads under load. nginx, Apache and Caddy closed all 100 connections each time, and no server lost a request for good | Met there |
+| No dropped connection on a reload | Pitu closed no connection in 60 reloads under load. The client reopened connections with nginx, Apache and Caddy | Met there |
+
+At a target of 2,000 requests a second, Apache answered 139,639 requests with reloads and 238,756 without. The target was about 240,000 in each group. The raw file [`reload.jsonl`](../bench/results/2026-12-23-common/reload.jsonl) shows no recorded failures. It does not say how many requests were never sent or how many were still open when the runs ended.
+
+These totals add up `done` for Apache over both protocols, grouped by `reloads`. To estimate the target, multiply the rate in `cell` by the duration of each run (`done` divided by `rps`, rounded to the nearest second) and add the results.
 
 The run had one site and no second machine, so it does not replace the test bed. A minute after a load, Pitu holds 10 to 12 MiB, because it [gives memory back](research/engine-prototypes.md#a-minute-after-large-answers) since that day.
 

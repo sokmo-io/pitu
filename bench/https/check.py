@@ -6,6 +6,7 @@ comes back. The configuration changes once a second, and some clients leave in t
 middle of an answer. The answers have a length, chunks, or end with the connection.
 """
 import json, subprocess, sys, threading
+from pathlib import Path
 
 import run
 from reload import reload
@@ -19,7 +20,8 @@ if __name__ == "__main__":
         proto, connections, streams = cell.split(":")
         for server in servers.split(","):
             run.start(server)
-            seen = open(f"{STATE}/{APP}.log").read()
+            log = Path(STATE, APP + ".log")
+            seen = log.read_text()
             done, reloads = threading.Event(), [0]
 
             def change():
@@ -40,10 +42,12 @@ if __name__ == "__main__":
             print(json.dumps({"server": server, "cell": cell, "reloads": reloads[0], **row}))
             print(client.stderr[-2000:], end="")
             # An upload that broke after its answer is only seen there.
-            complaints = open(f"{STATE}/{APP}.log").read()[len(seen):]
+            complaints = log.read_text()[len(seen):]
             broken += len(complaints.splitlines())
             print(complaints, end="", flush=True)
             state = sh(f"systemctl is-active {WEB}").stdout.strip()
             assert state == "active", f"the server is {state}"
     run.stop()
     print("DONE" if broken == 0 else f"{broken} BROKEN")
+    if broken:
+        sys.exit(1)

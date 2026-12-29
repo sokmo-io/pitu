@@ -6,6 +6,8 @@ that, so their ratio is steadier than the numbers.
 import json, statistics, sys
 from collections import defaultdict
 
+from failures import failures
+
 rows, repeated, before, last = defaultdict(dict), 0, 0, 0
 for line in open(sys.argv[1]):
     row = json.loads(line)
@@ -23,7 +25,7 @@ for (cell, server), runs in sorted(rows.items(), key=lambda item: (list(dict.fro
     middle = lambda key: statistics.median(run[key] for run in runs.values())
     speeds = [run["rps"] for run in runs.values()]
     line = (f"{cell:14} {server:16} {middle('rps'):6.0f}/s ({min(speeds)}–{max(speeds)})  {middle('core_us'):6.1f} us  p50 {middle('p50') / 1000:7.2f}  "
-            f"p99 {middle('p99') / 1000:7.2f}  p99.9 {middle('p999') / 1000:7.2f} ms  {middle('mem'):6.1f} MiB  failed {sum(run['failed'] for run in runs.values())}  runs {len(runs)}")
+            f"p99 {middle('p99') / 1000:7.2f}  p99.9 {middle('p999') / 1000:7.2f} ms  {middle('mem'):6.1f} MiB  {failures(runs.values())}  runs {len(runs)}")
     if server != base:
         for key in ("rps", "core_us", "mem"):
             ratios = [100 * run[key] / rows[cell, base][r][key] for r, run in runs.items() if r in rows[cell, base]]
