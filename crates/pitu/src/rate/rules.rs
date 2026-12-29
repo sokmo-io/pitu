@@ -2,15 +2,14 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use super::Rule;
 use crate::config::{Config, Site};
 
 #[derive(Debug, Default)]
 pub(crate) struct Rules {
-    site: Option<Arc<Rule>>,
-    paths: Vec<(usize, Arc<Rule>)>,
+    site: Option<Rule>,
+    paths: Vec<(usize, Rule)>,
 }
 
 impl Rules {
@@ -29,9 +28,9 @@ impl Rules {
                 let whole = site.rate.map(|rate| {
                     before
                         .and_then(|(_, rules)| rules.site.as_ref())
-                        .filter(|rule| rule.rate == rate)
+                        .filter(|rule| rule.rate() == rate)
                         .cloned()
-                        .unwrap_or_else(|| Arc::new(Rule::new(rate)))
+                        .unwrap_or_else(|| Rule::new(rate))
                 });
                 let mut kept = BTreeMap::new();
                 if let Some((old, rules)) = before {
@@ -49,7 +48,9 @@ impl Rules {
                         let key = path.rate()?;
                         let rule = kept
                             .get(&key)
-                            .map_or_else(|| Arc::new(Rule::new(key.2)), |r| Arc::clone(r));
+                            .copied()
+                            .cloned()
+                            .unwrap_or_else(|| Rule::new(key.2));
                         Some((i, rule))
                     })
                     .collect();
@@ -65,18 +66,17 @@ impl Rules {
         check: impl FnOnce(&[&Rule]) -> Result<(), u64>,
     ) -> Result<(), u64> {
         if self.paths.is_empty() {
-            return match self.site.as_deref() {
+            return match self.site.as_ref() {
                 None => Ok(()),
                 Some(rule) => check(&[rule]),
             };
         }
         // Match before taking the lock shared by cores.
-        let paths = self.paths.iter().filter_map(|(i, rule)| {
-            site.paths[*i]
-                .matches_any(readings)
-                .then_some(rule.as_ref())
-        });
-        let rules: Vec<_> = self.site.as_deref().into_iter().chain(paths).collect();
+        let paths = self
+            .paths
+            .iter()
+            .filter_map(|(i, rule)| site.paths[*i].matches_any(readings).then_some(rule));
+        let rules: Vec<_> = self.site.as_ref().into_iter().chain(paths).collect();
         check(&rules)
     }
 }

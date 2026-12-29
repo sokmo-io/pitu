@@ -283,7 +283,7 @@ impl Log {
     fn rates_full(&self) {
         if let Some(log) = &self.failures {
             log.say(crate::failures::timed(
-                "The rate limit table is full. New clients share allowances until there is room.",
+                "At least one rate limit has no places left. New clients there share allowances by network.",
             ));
         }
     }

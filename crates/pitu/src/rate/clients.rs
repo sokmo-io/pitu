@@ -3,6 +3,9 @@
 //! bound. No second index, resize, or backlog of old deadlines.
 
 use std::mem;
+use std::sync::{Arc, Weak};
+
+use super::{Limit, Rule};
 
 #[derive(Debug, Default)]
 pub(super) struct Clients {
@@ -21,8 +24,15 @@ struct Node {
 #[derive(Debug)]
 struct Entry {
     key: u128,
-    finish: u128,
     expires: u128,
+    slack: u64,
+    _place: Weak<Limit>,
+}
+
+impl Entry {
+    fn finish(&self, rule: &Rule) -> u128 {
+        self.expires * u128::from(rule.rate().requests) - u128::from(self.slack)
+    }
 }
 
 fn branch(key: u128, depth: u32) -> usize {
@@ -34,14 +44,14 @@ impl Clients {
         self.len
     }
 
-    pub(super) fn get(&self, key: u128) -> Option<u128> {
-        self.find(key).map(|entry| entry.finish)
+    pub(super) fn get(&self, rule: &Rule, key: u128) -> Option<u128> {
+        self.find(key).map(|entry| entry.finish(rule))
     }
 
-    pub(super) fn keep_until(&mut self, key: u128, until: u128) {
+    pub(super) fn keep_until(&mut self, rule: &Rule, key: u128, until: u128) {
         if let Some(entry) = self.find(key) {
             if entry.expires < until {
-                self.set(key, entry.finish, until);
+                self.set(rule, key, entry.finish(rule), until);
             }
         }
     }
@@ -58,7 +68,7 @@ impl Clients {
         None
     }
 
-    pub(super) fn set(&mut self, key: u128, finish: u128, expires: u128) {
+    pub(super) fn set(&mut self, rule: &Rule, key: u128, finish: u128, expires: u128) {
         let mut next = &mut self.root;
         let mut depth = 0;
         while let Some(node) = next.as_ref() {
@@ -69,33 +79,39 @@ impl Clients {
             next = &mut node.children[branch(key, depth)];
             depth += 1;
         }
-        let mut entry = Entry {
-            key,
-            finish,
-            expires,
-        };
+        // Expiry exceeds the exact deadline only by rounding or a retry
+        // hold. Even 3,601 seconds at 1,000,000 requests fit in 64 bits
+        // after scaling. This leaves one word for the rule in a 64-byte node.
+        let difference = expires * u128::from(rule.rate().requests) - finish;
+        let slack = u64::try_from(difference).unwrap_or(u64::MAX);
         // Reinsert the changed key by its own bits. It need not belong
         // on the side from which its replacement was promoted.
-        let reuse = remove(next);
-        let mut next = &mut self.root;
-        let mut depth = 0;
-        while let Some(node) = next {
-            if entry.expires < node.entry.expires {
-                mem::swap(&mut entry, &mut node.entry);
-            }
-            next = &mut node.children[branch(entry.key, depth)];
-            depth += 1;
-        }
-        *next = Some(if let Some(mut slot) = reuse {
-            slot.entry = entry;
+        let mut slot = if let Some(mut slot) = remove(next) {
+            slot.entry.expires = expires;
+            slot.entry.slack = slack;
             slot
         } else {
             self.len += 1;
             Box::new(Node {
-                entry,
+                entry: Entry {
+                    key,
+                    expires,
+                    slack,
+                    _place: Arc::downgrade(&rule.0),
+                },
                 children: [None, None],
             })
-        });
+        };
+        let mut next = &mut self.root;
+        let mut depth = 0;
+        while let Some(node) = next {
+            if slot.entry.expires < node.entry.expires {
+                mem::swap(&mut slot.entry, &mut node.entry);
+            }
+            next = &mut node.children[branch(slot.entry.key, depth)];
+            depth += 1;
+        }
+        *next = Some(slot);
     }
 
     pub(super) fn expire_one(&mut self, now: u128) -> bool {
@@ -135,12 +151,18 @@ mod tests {
 
     #[test]
     fn bytes_per_client_including_both_links() {
+        assert_eq!(size_of::<Rule>(), size_of::<usize>());
         assert_eq!(size_of::<Node>(), 64);
         assert_eq!(size_of::<Clients>(), 2 * size_of::<usize>());
     }
 
     #[test]
     fn changing_and_expiring_clients_matches_a_map_even_with_long_common_prefixes() {
+        let rule = Rule::new(crate::config::Rate {
+            requests: 1,
+            per_seconds: 1,
+            burst: 0,
+        });
         let mut seed = 73_u64;
         let mut clients = Clients::default();
         let mut model = BTreeMap::new();
@@ -148,13 +170,13 @@ mod tests {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
             let key = u128::from(seed >> 56) << 120;
             let expiry = time + u128::from(seed % 500);
-            clients.set(key, time, expiry);
+            clients.set(&rule, key, time, expiry);
             model.insert(key, (time, expiry));
             model.retain(|_, (_, expiry)| *expiry > time);
             while clients.expire_one(time) {}
             assert_eq!(clients.len(), model.len());
             for (&key, &(finish, _)) in &model {
-                assert_eq!(clients.get(key), Some(finish));
+                assert_eq!(clients.get(&rule, key), Some(finish));
             }
         }
         while clients.expire_one(u128::MAX) {}
