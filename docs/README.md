@@ -56,6 +56,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [RFC 0008: Public files](rfcs/0008-public-files.md) | How Pitu finds a file, what it never sends, and how the disk is kept away from requests |
 | [RFC 0009: PHP-FPM](rfcs/0009-php-fpm.md) | Why each request gets its own connection, what PHP gets, and what is never sent twice |
 | [RFC 0010: Help in the editor](rfcs/0010-editor-schema.md) · draft | How the editor gets the keys of `pitu.toml` for each release |
+| [RFC 0011: Access logs](rfcs/0011-access-logs.md) · draft | One line for each request: what it says, what stays private, and what happens when the disk is full |
 | [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
 | [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
 

@@ -161,6 +161,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Docs
 
+- [RFC 0011](docs/rfcs/0011-access-logs.md), a draft, proposes the access log: one line for each request, what stays private and what happens when the disk is full. The plan no longer says that it follows a format of the Sokmo panel, which reads no such log today ([#18](https://github.com/sokmo-io/pitu/issues/18)).
 - [RFC 0003](docs/rfcs/0003-pitu-http.md#how-to-judge-p99) now gives p99 a 5% margin. The published comparisons say “Not decidable” when the median is within the limit but the range goes above it ([#220](https://github.com/sokmo-io/pitu/issues/220)).
 - [RFC 0008](docs/rfcs/0008-public-files.md) has the reasons behind files from the public folder.
 - [RFC 0009](docs/rfcs/0009-php-fpm.md) says how Pitu talks to PHP-FPM, and what the next two steps are.
