@@ -9,7 +9,9 @@ mod check;
 mod error;
 mod limits;
 mod networks;
+pub mod paths;
 pub mod questions;
+mod rules;
 
 #[cfg(test)]
 #[path = "../tests/schema/mod.rs"]
@@ -33,6 +35,7 @@ pub use check::{Locations, SiteLocations};
 pub use error::{ConfigError, LoadError, Location};
 pub use limits::{ApplicationClient, FileShortage, Limits, Server, VisitorEngine};
 pub use networks::{Network, ProxyHeader, TrustedProxies, counted, is_near};
+pub use rules::PathRule;
 
 /// Far more than a configuration needs. This only keeps a wrong file out of memory.
 const MOST_MIB: u64 = 16;
@@ -93,6 +96,9 @@ pub struct Site {
     /// Whoever may state the address of a visitor. Without it, nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_proxies: Option<TrustedProxies>,
+    /// Paths that Pitu blocks before serving files or asking the application.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<PathRule>,
 }
 
 /// Where PHP-FPM listens for a site.
@@ -425,6 +431,8 @@ impl Config {
                 return Err(invalid(Field::Folder("storage"), problem));
             }
             self.check_proxies(index, site)?;
+            site.check_paths()
+                .map_err(|(field, problem)| invalid(field, problem.into()))?;
             for (field, host) in site.named_fields() {
                 if !valid_host(host) {
                     let problem = format!(
@@ -549,6 +557,7 @@ enum Field {
     Whole,
     Folder(&'static str),
     Limit(&'static str),
+    Path(usize, &'static str),
     TrustedProxies,
     /// A name in `from`.
     TrustedFrom(usize),
@@ -591,6 +600,9 @@ impl Key {
                     Field::Whole => return None,
                     Field::Folder(key) => site.get(key)?,
                     Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
+                    Field::Path(rule, key) => {
+                        site.get("paths")?.get_ref().get(rule)?.get_ref().get(key)?
+                    }
                     Field::TrustedProxies => site.get("trusted_proxies")?,
                     Field::TrustedFrom(name) => {
                         let proxies = site.get("trusted_proxies")?.get_ref();

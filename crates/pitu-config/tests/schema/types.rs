@@ -100,6 +100,17 @@ fn field_schema(ty: &str, key: &str) -> Table {
         "Acme" => object::<Acme>(include_str!("../../src/acme.rs"), ty),
         "Limits" => object::<Limits>(LIMITS, ty),
         "TrustedProxies" => object::<TrustedProxies>(NETWORKS, ty),
+        "PathRule" => {
+            let mut rule =
+                object::<crate::rules::Entry>(include_str!("../../src/rules.rs"), "Entry");
+            rule.extend(toml::toml! {
+                oneOf = [{ required = ["prefix"] }, { required = ["exact"] }]
+            });
+            rule
+        }
+        "bool" if key == "block" => toml::toml! { type = "boolean"
+            const = true
+        },
         "Php" => object::<Php>(ROOT, ty),
         "Site" => {
             let mut site = object::<Site>(ROOT, ty);

@@ -316,3 +316,23 @@ fn no_configuration_breaks_an_invariant() {
     }
     assert!((1..ROUNDS / 4).contains(&accepted), "{accepted} accepted");
 }
+
+#[test]
+fn no_path_spelling_breaks_a_rule() {
+    let mut random = Random(0x17);
+    for _ in 0..ROUNDS {
+        let mut path = random
+            .pick(&["/a", "/%61", "/a/", "/", "//", "/a%5c"])
+            .as_bytes()
+            .to_vec();
+        for _ in 0..random.below(6) {
+            path.extend(
+                random
+                    .pick(&["a", "/b", "%00", ".", "..", "%2E", "%2f", "\\", "%25", "//"])
+                    .as_bytes(),
+            );
+        }
+        random.damage(&mut path);
+        invariants::paths::check_path(&path);
+    }
+}

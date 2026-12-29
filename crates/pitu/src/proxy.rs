@@ -13,7 +13,7 @@ use http::uri::Scheme;
 
 use crate::acme::Challenges;
 use crate::client::Client;
-use crate::config::Site;
+use crate::config::{Site, paths};
 use crate::forwarding::{self, Peer};
 use crate::request::{Refusal, announced_length, validate};
 use crate::routing::{Route, Router};
@@ -83,8 +83,12 @@ fn act<'a>(
     }
     // All checks before this are about the connection, whoever is behind it.
     *client = Client::of(router.config(), site, &authority, &request.headers, peer);
-    // Before every other rule, because the answer proves control of the name
-    // and nothing else.
+    // Validate before redirects, but compare only after them. OPTIONS * has no path.
+    let readings = if site.paths.is_empty() || request.uri.path() == "*" {
+        None
+    } else {
+        Some(paths::readings(request.uri.path().as_bytes()).ok_or(Refusal::InvalidTarget)?)
+    };
     if matches!(request.method, Method::GET | Method::HEAD) {
         let answer = https.challenges.find(authority.host(), request.uri.path());
         if let Some(answer) = answer {
@@ -107,6 +111,9 @@ fn act<'a>(
     }
     match route {
         Route::Proxy(site) => {
+            if readings.is_some_and(|readings| site.blocks(&readings)) {
+                return Err(Refusal::Blocked);
+            }
             let host = authority.to_string();
             forwarding::prepare(&mut request.headers, &host, client)?;
             // The server counts the bytes too, because a chunked body has no

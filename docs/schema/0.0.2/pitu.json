@@ -178,6 +178,35 @@
             },
             "type": "object"
           },
+          "paths": {
+            "description": "Paths that Pitu blocks before serving files or asking the application.",
+            "items": {
+              "additionalProperties": false,
+              "oneOf": [{
+                "required": ["prefix"]
+              }, {
+                "required": ["exact"]
+              }],
+              "properties": {
+                "block": {
+                  "const": true,
+                  "description": "Set to true to answer with 404.",
+                  "type": "boolean"
+                },
+                "exact": {
+                  "description": "Block only this path.",
+                  "type": "string"
+                },
+                "prefix": {
+                  "description": "Block this path and everything below it.",
+                  "type": "string"
+                }
+              },
+              "required": ["block"],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "php": {
             "additionalProperties": false,
             "description": "PHP-FPM runs `index.php` in the folder named by `public`.",

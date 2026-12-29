@@ -4,6 +4,7 @@
 //! these checks. Each function panics when an invariant is broken.
 
 pub mod file;
+pub mod paths;
 
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

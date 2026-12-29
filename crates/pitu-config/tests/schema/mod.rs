@@ -59,6 +59,24 @@ fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
     let schema = generate();
     for (settings, valid) in [
         ("port = 8001", true),
+        (
+            "port = 8001\n[[sites.paths]]\nprefix = '/a'\nblock = true",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/'\nblock = true",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/'\nblock = false",
+            false,
+        ),
+        ("port = 8001\n[[sites.paths]]\nblock = true", false),
+        (
+            "port = 8001\n[[sites.paths]]\nprefix = '/a'\nexact = '/b'\nblock = true",
+            false,
+        ),
+        ("port = 8001\n[[sites.paths]]\nexact = '/a'", false),
         ("port = \"8001\"", false),
         ("port = 0", false),
         ("port = 65536", false),

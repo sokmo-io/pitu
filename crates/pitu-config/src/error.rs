@@ -92,15 +92,19 @@ fn in_table(section: &str, table: &DeTable<'_>, offset: usize) -> Option<String>
     table.iter().find_map(|(key, value)| {
         let key = key.get_ref().as_ref();
         let child = |name| in_table(name, value.get_ref().as_table()?, offset);
+        let entries = |name| {
+            value
+                .get_ref()
+                .as_array()?
+                .iter()
+                .find_map(|entry| in_table(name, entry.get_ref().as_table()?, offset))
+        };
         let nested = match (section, key) {
             ("", "server") => child("[server]"),
             ("", "acme") => child("[acme]"),
             ("", "networks") => child("[networks]"),
-            ("", "sites") => value.get_ref().as_array().and_then(|sites| {
-                sites
-                    .iter()
-                    .find_map(|site| in_table("[[sites]]", site.get_ref().as_table()?, offset))
-            }),
+            ("", "sites") => entries("[[sites]]"),
+            ("[[sites]]", "paths") => entries("[[sites.paths]]"),
             ("[[sites]]", "limits") => child("[sites.limits]"),
             ("[[sites]]", "php" | "trusted_proxies") => child(key),
             _ => None,
@@ -133,6 +137,9 @@ fn instruction(section: &str, key: &str) -> Option<String> {
         "server" | "acme" | "networks" => {
             return Some(format!("put these settings under [{key}]."));
         }
+        "paths" => return Some("write each path in its own [[sites.paths]] table.".into()),
+        "block" => "true, without quotes",
+        "prefix" | "exact" => "a path in quotes starting with /",
         "limits" => "a table, for example limits = { body_mib = 64 }",
         "php" => r#"a table, for example php = { socket = "/run/shop.sock" }"#,
         "trusted_proxies" => "a table with from and header",

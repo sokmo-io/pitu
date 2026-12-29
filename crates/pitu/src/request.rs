@@ -45,6 +45,8 @@ pub enum Refusal {
     OtherCertificate,
     /// No site uses this host.
     UnknownHost,
+    /// A path rule of this site blocks the request.
+    Blocked,
     /// The body is larger than the site allows.
     BodyTooLarge,
 }
@@ -64,6 +66,7 @@ impl Refusal {
             Self::NotSecured | Self::OtherCertificate | Self::UnknownHost => {
                 StatusCode::MISDIRECTED_REQUEST
             }
+            Self::Blocked => StatusCode::NOT_FOUND,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
     }
@@ -84,6 +87,7 @@ impl fmt::Display for Refusal {
             Self::NotSecured => "the request needs a connection with TLS",
             Self::OtherCertificate => "the connection was opened for another name",
             Self::UnknownHost => "no site uses this host",
+            Self::Blocked => "the site blocks this path",
             Self::BodyTooLarge => "the body is larger than the site allows",
         })
     }
@@ -420,6 +424,7 @@ mod tests {
             Refusal::NotSecured,
             Refusal::OtherCertificate,
             Refusal::UnknownHost,
+            Refusal::Blocked,
             Refusal::BodyTooLarge,
         ] {
             let status = refusal.status();

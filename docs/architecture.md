@@ -37,11 +37,14 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
    or the HTTP/2 or HTTP/3 `:authority`. The [router](../crates/pitu/src/routing.rs)
    ignores ASCII case, an optional final dot and a valid port. An unknown
    host never falls through to the first site. The [request checks](#request-checks)
-   refuse malformed or conflicting authorities first.
+   refuse malformed or conflicting authorities first. Only on a site with
+   [path rules](configuration.md#blocking-paths), check that the path has a
+   [normal form](../crates/pitu-config/src/paths.rs). Keep the request URI as it came.
 3. **Redirect or proxy.** Answer the [check of an issuer](#automatic-certificates)
    first. Send plain HTTP to HTTPS if the name has a certificate. For a name in
    `redirect_from`, use the configured primary name and retain the path and query. An alias serves the site
-   directly. If the site has a public folder, look for a
+   directly. If any path rule matches the normal form, or another way an application may read the path, answer 404 before
+   checking the body size or asking for a file. If the site has a public folder, look for a
    [file](rfcs/0008-public-files.md) there and send it. If there is none,
    apply the site's size limits and timeouts, then forward to
    `127.0.0.1` on the active release's port, or to the
@@ -72,6 +75,8 @@ does no input or output and does not depend on the engine.
 | A well-formed host that no site uses | 421 |
 | A host that does not belong on [this TLS connection](#names-on-a-tls-connection) | 421 |
 | More than 100 headers. The parts of a split `Cookie` header count as one. | 431 |
+| A path with no normal form on a site with path rules | 400 |
+| A blocked path after challenges and redirects | 404 |
 | A `Content-Length` above the limit of the site | 413 |
 
 Over HTTP/1.1 the connection closes after a refused request. Over HTTP/2 it stays

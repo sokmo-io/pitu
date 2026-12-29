@@ -798,7 +798,7 @@ fn questions_reject_bad_entries_without_showing_values() {
 fn questions_cannot_enable_wildcards_or_path_rules_the_server_rejects() {
     for setting in [
         "aliases = ['*.example.com']",
-        "[[sites.paths]]\nprefix = '/checkout'\nblock = true",
+        "[[sites.paths]]\nprefix = '/checkout'\nport = 8080",
     ] {
         let config = format!("{SHOP}{setting}\n");
         assert!(Config::parse(&config).is_err());
@@ -875,5 +875,55 @@ fn questions_cannot_change_the_route_by_changing_the_expectation() {
     for group in rows.chunks(3) {
         assert!(group.iter().all(|row| row["actual"] == group[0]["actual"]));
         assert_eq!(group.iter().filter(|row| row["matches"] == true).count(), 1);
+    }
+}
+
+#[test]
+fn path_rules_are_private_and_order_does_not_matter() {
+    let a = "[[sites.paths]]\nprefix = '/private'\nblock = true\n";
+    let b = "[[sites.paths]]\nexact = '/hidden'\nblock = true\n";
+    let empty = file("no-paths", SHOP);
+    let one = file("one-path", &format!("{SHOP}{a}"));
+    let both = file("both-paths", &format!("{SHOP}{a}{b}"));
+    let reversed = file("paths-reversed", &format!("{SHOP}{b}{a}"));
+    for (old, new, before, after) in [
+        (&empty, &one, false, true),
+        (&one, &both, true, true),
+        (&both, &empty, true, false),
+    ] {
+        let text = plan(old, new);
+        assert!(text.contains("paths changed."), "{text}");
+        assert!(!text.contains("/private") && !text.contains("/hidden"));
+        let json = json_plan(old, new, 0);
+        assert_eq!(
+            json["changes"][0]["settings"],
+            serde_json::json!([
+                {"field":"paths", "before":before, "after":after}
+            ])
+        );
+    }
+    assert_eq!(
+        json_plan(&both, &reversed, 0)["changes"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn path_questions_use_the_same_refusal_as_the_server() {
+    let config = format!("{SHOP}[[sites.paths]]\nprefix = '/checkout'\nblock = true");
+    let questions = "
+[[question]]
+url = 'https://shop.example.com/check%6Fut%2forders'
+refused = true
+[[question]]
+url = 'https://shop.example.com/a/%2e'
+refused = true
+[[question]]
+url = 'https://shop.example.com/checkout2?next=/checkout'
+site = 'shop'
+";
+    for json in [false, true] {
+        let output = ask("paths", &config, questions, json);
+        assert!(output.status.success(), "{output:?}");
     }
 }

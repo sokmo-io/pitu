@@ -96,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [request, file, config, certificate, records, handshake, answer, chunked, exchange, fastcgi, visitor, hpack, frames, streams, http3_request, http3_one_way, qpack]
+        target: [request, path, file, config, certificate, records, handshake, answer, chunked, exchange, fastcgi, visitor, hpack, frames, streams, http3_request, http3_one_way, qpack]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

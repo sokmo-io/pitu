@@ -10,6 +10,7 @@ mod http2;
 mod issue;
 mod lessons;
 mod limits;
+mod paths;
 mod patience;
 mod php;
 mod plan;
