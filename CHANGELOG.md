@@ -98,6 +98,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The [default client for applications](docs/configuration.md#the-client-for-applications) reuses the index of sites and ports when it checks unused connections. At this check it also no longer searches every port for each connection that it closes above a lowered limit ([#141](https://github.com/sokmo-io/pitu/issues/141)).
 - Control characters in a configuration error can no longer overwrite the line in a terminal.
 - When an option has the wrong kind of value, the [configuration check](docs/configuration.md#checking-a-file) names the option and says what to write. For whole numbers it gives the range ([#263](https://github.com/sokmo-io/pitu/issues/263)).
 - Pitu keeps the pause it chose for a certificate when the clock goes back. If the disk fills up during an order, Pitu tries to save it again about once a minute.

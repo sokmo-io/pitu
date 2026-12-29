@@ -1,6 +1,7 @@
 //! The connections of one core that wait for a request.
 
-use std::collections::{HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::hash::Hash;
 
 use tokio::io::AsyncRead;
@@ -38,7 +39,7 @@ impl<K: Clone + Eq + Hash, S: AsyncRead + Unpin> Idle<K, S> {
     /// Keep up to `most` connections from now on, and close the oldest above that.
     pub fn limit(&mut self, most: usize) {
         self.most = most;
-        while self.count > self.most && self.evict() {}
+        self.evict_while(|count| count > most);
     }
 
     /// Keep a connection that finished its request at `now`. If there are too many,
@@ -89,6 +90,34 @@ impl<K: Clone + Eq + Hash, S: AsyncRead + Unpin> Idle<K, S> {
             *count += unused.len();
             !unused.is_empty()
         });
+    }
+
+    /// Close the oldest connections while `needed` says so, given the number left.
+    pub fn evict_while(&mut self, mut needed: impl FnMut(usize) -> bool) {
+        if self.count == 0 || !needed(self.count) {
+            return;
+        }
+        // Only the front of each queue can be next. Keep its position so that
+        // closing one connection never has to search all the other queues again.
+        let mut queues: Vec<_> = self.kinds.values_mut().collect();
+        let first: Vec<_> = queues
+            .iter()
+            .enumerate()
+            .filter_map(|(index, queue)| Some(Reverse((queue.front()?.0, index))))
+            .collect();
+        let mut oldest = BinaryHeap::from(first);
+        while let Some(Reverse((_, index))) = oldest.pop() {
+            let queue = &mut *queues[index];
+            queue.pop_front();
+            self.count -= 1;
+            if !needed(self.count) {
+                break;
+            }
+            if let Some((since, _)) = queue.front() {
+                oldest.push(Reverse((*since, index)));
+            }
+        }
+        self.kinds.retain(|_, queue| !queue.is_empty());
     }
 
     /// Close the connection that was not used for the longest time. Returns whether
