@@ -53,6 +53,12 @@ fn object(rules: &Table, table: &Table) -> bool {
             .iter()
             .all(|key| table.contains_key(key.as_str().unwrap()))
     };
+    if rules
+        .get("not")
+        .is_some_and(|excluded| object(excluded.as_table().unwrap(), table))
+    {
+        return false;
+    }
     if let Some(keys) = rules.get("required") {
         if !present(keys) {
             return false;

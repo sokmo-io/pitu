@@ -104,6 +104,7 @@ fn in_table(section: &str, table: &DeTable<'_>, offset: usize) -> Option<String>
             ("", "acme") => child("[acme]"),
             ("", "networks") => child("[networks]"),
             ("", "sites") => entries("[[sites]]"),
+            ("[[sites]]" | "[[sites.paths]]", "access") => child("access"),
             ("[[sites]]", "paths") => entries("[[sites.paths]]"),
             ("[[sites.paths]]", "limits") => child("[sites.paths.limits]"),
             ("[[sites]]", "response") => child("[sites.response]"),
@@ -141,6 +142,9 @@ fn instruction(section: &str, key: &str) -> Option<String> {
         }
         "paths" => return Some("write each path in its own [[sites.paths]] table.".into()),
         "compress" => "true or false, without quotes",
+        "access" => "a table with allow or deny",
+        "allow" | "deny" => "a list of addresses, ranges or network names in quotes",
+        "public" if section == "[[sites.paths]]" => "true, without quotes",
         "block" => "true, without quotes",
         "prefix" | "exact" => "a path in quotes starting with /",
         "response" => "a table, for example response = { hsts_seconds = 0 }",

@@ -1,12 +1,13 @@
-//! Blocks and limits protect every reading. Only the normal form selects a port.
+//! Blocks, access rules and limits protect every reading. Only the normal form selects a port.
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
 use crate::limits::{optional_number, out_of_range, port};
-use crate::{Field, Limits, Site, paths};
+use crate::{Access, Config, Field, Limits, Site, paths};
 
 /// One path and what to do when it matches.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -14,6 +15,8 @@ use crate::{Field, Limits, Site, paths};
 pub struct PathRule {
     selector: Selector,
     action: Action,
+    access: Option<Access>,
+    public: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -43,6 +46,12 @@ pub struct Entry {
     /// Set to true to answer with 404.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block: Option<bool>,
+    /// Additional client address rules for this path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
+    /// Set to true to lift access rules for one exact path as written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public: Option<bool>,
     /// TCP port of the application on 127.0.0.1.
     #[serde(
         default,
@@ -101,10 +110,18 @@ impl TryFrom<Entry> for PathRule {
         };
         let action = match (entry.block, entry.port, entry.limits) {
             (Some(false), ..) => return Err("in [[sites.paths]], write block = true."),
-            (Some(true), None, None) => Action::Block,
-            (Some(true), ..) => return Err("leave out port and limits on a blocked path."),
-            (None, None, None) => {
-                return Err("in [[sites.paths]], give port, limits or block = true.");
+            (Some(true), None, None) if entry.access.is_none() && entry.public.is_none() => {
+                Action::Block
+            }
+            (Some(true), ..) => {
+                return Err(
+                    "write block = true on its own, without port, limits, access or public.",
+                );
+            }
+            (None, None, None) if entry.access.is_none() && entry.public.is_none() => {
+                return Err(
+                    "in [[sites.paths]], give port, limits, access, public = true or block = true.",
+                );
             }
             (None, _, Some(limits)) if limits == PathLimits::default() => {
                 return Err("give at least one path limit or remove the empty limits table.");
@@ -114,7 +131,12 @@ impl TryFrom<Entry> for PathRule {
                 limits: limits.unwrap_or_default(),
             },
         };
-        Ok(Self { selector, action })
+        Ok(Self {
+            selector,
+            action,
+            access: entry.access,
+            public: entry.public,
+        })
     }
 }
 
@@ -136,6 +158,8 @@ impl From<PathRule> for Entry {
             prefix,
             exact,
             block,
+            access: rule.access,
+            public: rule.public,
             port,
             limits,
         }
@@ -164,6 +188,17 @@ impl PathRule {
     /// The configured prefix or exact path.
     pub fn path(&self) -> &str {
         self.selector.field().1
+    }
+
+    /// Whether this is an exact exception to the site's access rules.
+    pub fn is_public(&self) -> bool {
+        self.public == Some(true) && matches!(self.selector, Selector::Exact(_))
+    }
+
+    /// The selector and rule, for comparing access across revisions.
+    pub fn access(&self) -> Option<(&str, &str, &Access)> {
+        let (kind, path) = self.selector.field();
+        Some((kind, path, self.access.as_ref()?))
     }
 
     /// The application port explicitly set by this rule.
@@ -258,6 +293,19 @@ fn resolve(
 }
 
 impl Site {
+    /// Put address lists in a stable order when comparing two revisions.
+    pub fn sort_access(&mut self) {
+        let paths = self
+            .paths
+            .iter_mut()
+            .filter_map(|rule| rule.access.as_mut());
+        for rule in self.access.iter_mut().chain(paths) {
+            for list in [&mut rule.allow, &mut rule.deny].into_iter().flatten() {
+                list.sort_unstable();
+            }
+        }
+    }
+
     /// Every application port that this site can use, including path overrides.
     pub fn ports(&self) -> impl Iterator<Item = u16> + '_ {
         self.port_fields().map(|(_, port)| port)
@@ -282,6 +330,33 @@ impl Site {
             .any(|rule| readings.iter().any(|path| rule.blocks(path)))
     }
 
+    /// A restriction applies on any reading. An exception needs the original
+    /// spelling too, and cannot lift a restriction on another reading.
+    pub fn permits(
+        &self,
+        config: &Config,
+        address: IpAddr,
+        raw: &[u8],
+        readings: &[Cow<'_, [u8]>],
+    ) -> bool {
+        let passes = |access: &Access| access.permits(config, address);
+        if !readings.is_empty()
+            && self.paths.iter().any(|rule| {
+                rule.is_public()
+                    && rule.selector.matches(raw)
+                    && readings.iter().all(|path| path.as_ref() == raw)
+            })
+        {
+            return true;
+        }
+        self.access.as_ref().is_none_or(passes)
+            && self.paths.iter().all(|rule| {
+                rule.access.as_ref().is_none_or(|access| {
+                    !readings.iter().any(|path| rule.selector.matches(path)) || passes(access)
+                })
+            })
+    }
+
     /// Route by the normal form and keep the lowest resolved value of each limit.
     /// Returns None for an empty list of [readings](paths::readings).
     pub fn settings_for_readings(
@@ -304,7 +379,7 @@ impl Site {
         (found.port.value.or(self.port), found.limits(&self.limits))
     }
 
-    pub(super) fn check_paths(&self) -> Result<(), (Field, String)> {
+    pub(super) fn check_paths(&self, config: &Config) -> Result<(), (Field, String)> {
         let mut seen = HashSet::new();
         for (index, rule) in self.paths.iter().enumerate() {
             let (key, path) = rule.selector.field();
@@ -315,6 +390,21 @@ impl Site {
                     field,
                     "this site already has a rule for this path. Keep only one.".into(),
                 ));
+            }
+            if let Some(public) = rule.public {
+                let field = Field::Path(index, "public");
+                if !public {
+                    return Err((field, "write public = true or remove public.".into()));
+                }
+                if !rule.is_public() {
+                    return Err((field, "public needs an exact path.".into()));
+                }
+                if rule.access.is_some() {
+                    return Err((field, "choose either public or access on this path.".into()));
+                }
+            }
+            if let Some(access) = &rule.access {
+                access.check(config, Some(index))?;
             }
             if let Action::Forward { port, limits } = &rule.action {
                 if *port == Some(0) {

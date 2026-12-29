@@ -347,7 +347,17 @@ fn no_path_spelling_breaks_a_rule() {
     let mut random = Random(0x17);
     for _ in 0..ROUNDS {
         let mut path = random
-            .pick(&["/a", "/%61", "/a/", "/", "//", "/a%5c"])
+            .pick(&[
+                "/a",
+                "/%61",
+                "/a/",
+                "/",
+                "//",
+                "/a%5c",
+                "/a/up",
+                "/index.php/a/up",
+                "//x/a/up",
+            ])
             .as_bytes()
             .to_vec();
         for _ in 0..random.below(6) {

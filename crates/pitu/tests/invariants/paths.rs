@@ -1,4 +1,4 @@
-//! A spelling cannot escape a block or a stricter limit.
+//! A spelling cannot escape a block, an address rule or a stricter limit.
 
 use std::sync::LazyLock;
 
@@ -23,11 +23,15 @@ static RULES: LazyLock<Config> = LazyLock::new(|| {
         limits.body_mib = 4
         [[sites.paths]]
         prefix = '/a'
+        access.deny = ['192.0.2.1']
         port = 8002
         limits.body_mib = 2
         [[sites.paths]]
         prefix = '/'
         limits.connect_seconds = 1
+        [[sites.paths]]
+        exact = '/a/up'
+        public = true
     ",
     )
     .unwrap()
@@ -38,6 +42,13 @@ pub fn check_path(input: &[u8]) {
     assert_eq!(all.as_ref().map(|all| &all[0]), normal(input).as_ref());
     if let Some(readings) = &all {
         let site = &RULES.sites[2];
+        let protected = readings
+            .iter()
+            .any(|path| path.as_ref() == b"/a" || path.starts_with(b"/a/"));
+        assert_eq!(
+            site.permits(&RULES, [192, 0, 2, 1].into(), input, readings),
+            !protected || input == b"/a/up"
+        );
         let (port, limits) = site.settings_for_readings(readings).unwrap();
         let resolved: Vec<_> = readings.iter().map(|path| site.settings(path)).collect();
         assert_eq!(port, resolved[0].0);

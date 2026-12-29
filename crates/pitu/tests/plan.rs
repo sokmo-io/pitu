@@ -985,5 +985,8 @@ fn path_port_conflicts_with_a_current_listener_refuse_the_reload_and_the_plan() 
     assert_eq!(report["refusal_reason"], reason);
 }
 
+#[path = "plan/access.rs"]
+mod access;
+
 #[path = "plan/response.rs"]
 mod response;

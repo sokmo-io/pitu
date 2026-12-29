@@ -37,13 +37,17 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
    or the HTTP/2 or HTTP/3 `:authority`. The [router](../crates/pitu/src/routing.rs)
    ignores ASCII case, an optional final dot and a valid port. An unknown
    host never falls through to the first site. The [request checks](#request-checks)
-   refuse malformed or conflicting authorities first. Only on a site with
-   [path rules](configuration.md#path-rules), check that the path has a
+   refuse malformed or conflicting authorities first. On a site with
+   [path rules](configuration.md#path-rules) or an address rule, check that the path has a
    [normal form](../crates/pitu-config/src/paths.rs). Keep the request URI as it came.
 3. **Redirect or proxy.** Answer the [check of an issuer](#automatic-certificates)
    first. Send plain HTTP to HTTPS if the name has a certificate. For a name in
    `redirect_from`, use the configured primary name and retain the path and query. An alias serves the site
-   directly. A block on any reading of the path answers 404. Choose the port from
+   directly. A block on any reading of the path answers 404. The site and every
+   [access rule](configuration.md#access-rules) matching any reading must accept
+   the visitor address or Pitu answers 403. Only an exact public path that
+   agrees with the original spelling and every reading skips these rules.
+   Choose the port from
    the normal form alone. Resolve each limit for every reading using the most
    specific match that sets it or the site value, then keep the lowest value.
    Check the announced body size before looking
@@ -81,8 +85,9 @@ does no input or output and does not depend on the engine.
 | A well-formed host that no site uses | 421 |
 | A host that does not belong on [this TLS connection](#names-on-a-tls-connection) | 421 |
 | More than 100 headers. The parts of a split `Cookie` header count as one. | 431 |
-| A path with no normal form on a site with path rules | 400 |
+| A path with no normal form on a site with path or access rules | 400 |
 | A blocked path after challenges and redirects | 404 |
+| An address refused by the site or any matching path | 403 |
 | A `Content-Length` above the limit of the site | 413 |
 
 Over HTTP/1.1 the connection closes after a refused request. Over HTTP/2 it stays
@@ -106,8 +111,8 @@ which some application servers take for facts about the connection.
 ### Who the visitor is
 
 [`Client::of`](../crates/pitu/src/client.rs) decides it once for each request, and
-everything else uses that one answer: the headers for the application, the redirect to
-HTTPS and the count of open requests. The [reference](configuration.md#trusted-proxies)
+the redirect to HTTPS, access rules, the count of open requests and the headers
+for the application all use that address. The [reference](configuration.md#trusted-proxies)
 has the rules.
 
 - **The connection comes first.** Only if its address is a proxy of this site, Pitu
