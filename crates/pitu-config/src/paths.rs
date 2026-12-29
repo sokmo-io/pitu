@@ -62,7 +62,7 @@ fn behind_program(path: &[u8]) -> Option<Cow<'_, [u8]>> {
     Some(if rest.starts_with(b"/") {
         Cow::Borrowed(rest)
     } else {
-        // Older versions also cut the name off without a slash behind it.
+        // To be safe, for a program that cuts the name off without looking for a slash.
         Cow::Owned([b"/", rest].concat())
     })
 }

@@ -43,7 +43,7 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
 3. **Redirect or proxy.** Answer the [check of an issuer](#automatic-certificates)
    first. Send plain HTTP to HTTPS if the name has a certificate. For a name in
    `redirect_from`, use the configured primary name and retain the path and query. An alias serves the site
-   directly. If any path rule matches the normal form, answer 404 before
+   directly. If any path rule matches the normal form, or another way an application may read the path, answer 404 before
    checking the body size or asking for a file. If the site has a public folder, look for a
    [file](rfcs/0008-public-files.md) there and send it. If there is none,
    apply the site's size limits and timeouts, then forward to

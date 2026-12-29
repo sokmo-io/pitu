@@ -84,7 +84,7 @@ Some applications read more into a path, so a rule for `/internal` also blocks t
 
 | Path | Why |
 | --- | --- |
-| `/index.php/internal`, `/index.phpinternal` | Laravel leaves out the program in front |
+| `/index.php/internal` | Laravel leaves out the program in front. `/index.phpinternal` is blocked too, to be safe |
 | `//name/internal`, `/\name/internal` | A URL parser takes `name` for a host |
 
 ## Files
