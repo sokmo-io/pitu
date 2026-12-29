@@ -1,5 +1,6 @@
 #:schema https://pitu.sokmo.io/schema/0.0.2/pitu.json
 # To preview a change, edit a copy called next.toml and run pitu plan pitu.toml next.toml.
+# For the panel, run pitu plan pitu.toml next.toml --json.
 
 [server]
 http = ["[::]:80"]

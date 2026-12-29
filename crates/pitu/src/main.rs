@@ -39,13 +39,14 @@ const HELP: &str = "Check or compare configurations, list certificates or serve 
 
 Usage: pitu --check <config> [--certificates <folder>]
        pitu certs <config> [--certificates <folder>]
-       pitu plan <current> <next>
+       pitu plan <current> <next> [--json]
        pitu --serve <config> [OPTIONS]
 
       --check <config>  Validate a TOML file, look at the certificates and exit
       certs <config>    List certificates and last errors from disk
-      plan <current> <next>
+      plan <current> <next> [--json]
                         Show what a reload would change, from the two files
+      --json            Print the plan as one JSON object
       --serve <config>  Serve the sites. Experimental: do not use it in
                         production
       --certificates <folder>
@@ -86,7 +87,10 @@ fn main() -> ExitCode {
         [flag] if *flag == "--version" || *flag == "-V" => print(VERSION),
         [flag] if *flag == "--help" || *flag == "-h" => print(&format!("{VERSION}\n{HELP}")),
         [command, rest @ ..] if *command == "plan" => match plan_files(rest) {
-            Ok((current, next)) => plan::show(current, next),
+            Ok((current, next, format)) => match plan::show(current, next, format) {
+                Ok(code) => return code,
+                Err(error) => Err(error),
+            },
             Err(message) => {
                 write_now(&message);
                 return ExitCode::from(2);
@@ -111,13 +115,15 @@ fn main() -> ExitCode {
     }
 }
 
-fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(&'a Path, &'a Path), String> {
+fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(&'a Path, &'a Path, plan::Format), String> {
     let usage = || "Give two files. Try pitu plan current.toml next.toml".to_owned();
-    let [current, next] = args else {
-        return Err(usage());
+    let (current, next, format) = match args {
+        [current, next] => (current, next, plan::Format::Text),
+        [current, next, flag] if *flag == "--json" => (current, next, plan::Format::Json),
+        _ => return Err(usage()),
     };
     let file = |name| value(Some(name), usage).map(Path::new);
-    Ok((file(current)?, file(next)?))
+    Ok((file(current)?, file(next)?, format))
 }
 
 /// What follows the configuration file. Each option may appear once.

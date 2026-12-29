@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The [reload preview](docs/configuration.md#the-plan-as-json) can give the panel the changes in JSON, including why a reload would fail ([#137](https://github.com/sokmo-io/pitu/issues/137)).
 - [`pitu plan`](docs/configuration.md#previewing-a-reload) compares two configuration files. It shows what a reload would change and when Pitu needs a restart ([#137](https://github.com/sokmo-io/pitu/issues/137)).
 - [`pitu certs`](docs/configuration.md#listing-certificates) shows each site's certificate source, end date, state and last error for its current names, even when Pitu is stopped ([#222](https://github.com/sokmo-io/pitu/issues/222)).
 - The check, startup and reload warn when [your own certificate](docs/configuration.md#https) has less than a third of its lifetime left or has expired ([#222](https://github.com/sokmo-io/pitu/issues/222)).

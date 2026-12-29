@@ -374,3 +374,228 @@ fn adding_or_removing_a_site_includes_its_own_limits() {
         );
     }
 }
+
+fn json_plan(current: &Path, next: &Path, code: i32) -> serde_json::Value {
+    let output = run("plan", &[current, next, Path::new("--json")]);
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["version"], 1);
+    assert_eq!(
+        report["restart_required"],
+        report["restart_reason"].is_string()
+    );
+    assert_eq!(report["refused"], report["refusal_reason"].is_string());
+    assert_eq!(
+        report["reloadable"],
+        code == 0 && report["restart_required"] == false && report["refused"] == false
+    );
+    report
+}
+
+#[test]
+fn json_has_one_versioned_plan_for_names_sites_and_limits() {
+    use serde_json::json;
+
+    let current = file(
+        "json-current",
+        &format!("{SHOP}aliases = ['WWW.example.com']\n"),
+    );
+    let next = file(
+        "json-next",
+        &format!(
+            "[server]\nheader_seconds = 15\n{}redirect_from = ['www.example.com']\nlimits.body_mib = 8\n",
+            SHOP.replace("8001", "8101")
+        ),
+    );
+    let mut expected = json!({
+        "version": 1, "reloadable": true, "restart_required": false, "restart_reason": null,
+        "refused": false, "refusal_reason": null, "current_error": null, "changes": []
+    });
+    assert_eq!(json_plan(&current, &current, 0), expected);
+    expected["changes"] = json!([
+        {"kind":"server","field":"header_seconds","before":10,"after":15},
+        {"kind":"name","name":"www.example.com",
+         "before":{"site":"shop","redirect":null},
+         "after":{"site":"shop","redirect":"shop.example.com"}},
+        {"kind":"site","site":"shop","before":8001,"after":8101,
+         "settings":[{"field":"body_mib","before":64,"after":8}]}
+    ]);
+    assert_eq!(json_plan(&current, &next, 0), expected);
+}
+
+#[test]
+fn json_distinguishes_a_restart_from_a_port_refusal_and_keeps_both_reasons() {
+    let current = file(
+        "json-open",
+        &format!("[server]\nhttps = ['[::]:8443']\n{SHOP}"),
+    );
+    for (port, refused) in [("8001", false), ("8443", true)] {
+        let next = file("json-port", &SHOP.replace("8001", port));
+        let report = json_plan(&current, &next, 0);
+        assert_eq!(report["restart_required"], true);
+        assert_eq!(report["refused"], refused);
+        let text = plan(&current, &next);
+        let mut lines = text.lines();
+        if refused {
+            assert_eq!(report["refusal_reason"], lines.next().unwrap());
+        }
+        assert_eq!(report["restart_reason"], lines.next().unwrap());
+        assert_eq!(
+            report["changes"][0],
+            serde_json::json!({
+                "kind":"address","scheme":"https","before":"[::]:8443","after":null
+            })
+        );
+        assert_eq!(
+            report["changes"][2],
+            serde_json::json!({
+                "kind":"server","field":"redirect_port","before":8443,"after":443
+            })
+        );
+    }
+}
+
+#[test]
+fn json_reports_private_changes_without_the_values() {
+    let current = file("json-basic", SHOP);
+    let next = file(
+        "json-private",
+        "[server]\napplication_client = 'hyper'\nvisitor_engine = 'pitu-http'\nmax_connections = 500\n\
+         [networks]\nprivate = ['192.0.2.1']\n\
+         [acme]\nemail = 'private@example.com'\ndirectory = 'https://example.com/private'\n\
+         directory_ca = '/private/ca'\nprofile = 'private'\nstorage = '/private/certs'\n\
+         [[sites]]\nid = 'shop'\nhost = 'shop.example.com'\npublic = '/private/public'\n\
+         storage = '/private/storage'\nphp = { socket = '/private/php.sock', processes = 4 }\n\
+         trusted_proxies = { from = ['private'], header = 'x-forwarded-for' }\n",
+    );
+    for (before, after) in [(&current, &next), (&next, &current)] {
+        let report = json_plan(before, after, 0);
+        let text = report.to_string();
+        for private in ["private", "192.0.2.1", "@", "/"] {
+            assert!(!text.contains(private), "{text}");
+        }
+        let plain = plan(before, after);
+        for field in [
+            "directory",
+            "directory_ca",
+            "email",
+            "profile",
+            "storage",
+            "public",
+            "trusted_proxies",
+            "php.socket",
+            "php.processes",
+            "networks",
+            "max_connections",
+            "application_client",
+            "visitor_engine",
+        ] {
+            assert!(
+                text.contains(&format!("\"{field}\"")) && plain.contains(field),
+                "{field}"
+            );
+        }
+        assert!(text.contains("php-fpm") && text.contains("pitu-http"));
+        let changes = report["changes"].as_array().unwrap();
+        let storage = |entry: &&serde_json::Value| entry["field"] == "storage";
+        // Both sides have a certificate folder, one of them by default.
+        let acme = changes.iter().filter(|c| c["kind"] == "acme").find(storage);
+        assert_eq!(acme.unwrap()["before"], true);
+        assert_eq!(acme.unwrap()["after"], true);
+        let shop = changes.iter().find(|c| c["kind"] == "site").unwrap();
+        let folder = shop["settings"].as_array().unwrap().iter().find(storage);
+        let added = before == &current;
+        assert_eq!(folder.unwrap()["before"], !added);
+        assert_eq!(folder.unwrap()["after"], added);
+    }
+}
+
+#[test]
+fn json_file_errors_never_echo_paths_or_invalid_input() {
+    let good = file("json-good", SHOP);
+    let missing = good.with_file_name("plan-private-missing.toml");
+    for bad in [
+        "private = 'value'".to_owned(),
+        format!("{SHOP}aliases = ['private/example.com']"),
+        format!("{SHOP}\"private\\rkey\" = 1"),
+        format!("{SHOP}{} = 1", "private".repeat(10000)),
+    ] {
+        let invalid = file("json-private-invalid", &bad);
+        for path in [&invalid, &missing] {
+            for (current, next) in [(path, &good), (&good, path)] {
+                let report = json_plan(current, next, 1);
+                assert!(!report.to_string().contains("private"));
+                assert_eq!(report["current_error"].is_string(), current == path);
+                assert_eq!(report["refused"], next == path);
+                assert_eq!(report["restart_required"], false);
+                assert_eq!(report["changes"], serde_json::json!([]));
+                let reason = if current == path {
+                    "current_error"
+                } else {
+                    "refusal_reason"
+                };
+                let message = report[reason].as_str().unwrap();
+                assert!(message.contains(if path == &missing { "read" } else { "invalid" }));
+            }
+        }
+    }
+}
+
+#[test]
+fn json_needs_two_files_and_no_other_options() {
+    for args in [
+        &["a", "--json"][..],
+        &["a", "b", "--json", "--json"],
+        &["a", "b", "--json", "--serve"],
+        &["--json", "--json", "b"],
+        &["a", "b", "--json=1"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_pitu"))
+            .arg("plan")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert_eq!(output.stdout, b"");
+    }
+    assert!(
+        String::from_utf8(run("--help", &[]).stdout)
+            .unwrap()
+            .contains("--json")
+    );
+}
+
+#[test]
+fn json_uses_null_for_absent_sites_names_and_settings() {
+    use serde_json::json;
+    let one = file("json-one", SHOP);
+    let two = file(
+        "json-two",
+        &format!(
+            "{SHOP}[[sites]]\nhost = 'blog.example.com'\n\
+        port = 8002\nlimits.response_seconds = 42\npublic = '/private/blog'\n"
+        ),
+    );
+    let mut changes = json!([
+        {"kind":"name","name":"blog.example.com","before":null,
+         "after":{"site":"blog.example.com","redirect":null}},
+        {"kind":"site","site":"blog.example.com","before":null,"after":8002,"settings":[
+            {"field":"response_seconds","before":null,"after":42},
+            {"field":"public","before":null,"after":true}
+        ]}
+    ]);
+    assert_eq!(json_plan(&one, &two, 0)["changes"], changes);
+    for entry in changes.as_array_mut().unwrap() {
+        entry["before"] = entry["after"].take();
+        if let Some(settings) = entry
+            .get_mut("settings")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for setting in settings {
+                setting["before"] = setting["after"].take();
+            }
+        }
+    }
+    assert_eq!(json_plan(&two, &one, 0)["changes"], changes);
+}

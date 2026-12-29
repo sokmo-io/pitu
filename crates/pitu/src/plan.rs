@@ -1,80 +1,240 @@
 //! Compare two files without opening anything they name.
 
+mod text;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::error::Error as _;
 use std::ffi::OsStr;
-use std::fmt::{self, Display};
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::Path;
+use std::process::ExitCode;
 
-use pitu::config::{Acme, Config, Limits, Server, Site};
+use pitu::config::{
+    Acme, ApplicationClient, Config, ConfigError, Limits, LoadError, Server, Site, VisitorEngine,
+};
 use pitu::routing::{Route, Router};
 use pitu::server::redirect_port;
+use serde::Serialize;
 
 use super::Error;
 
-pub(super) fn show(current: &Path, next: &Path) -> Result<(), Error> {
-    let mut old = Config::load(current)?;
-    let mut new = Config::load(next)?;
-    for config in [&mut old, &mut new] {
-        for addresses in config.networks.values_mut() {
-            addresses.sort_unstable();
-        }
-        for site in &mut config.sites {
-            if let Some(proxies) = &mut site.trusted_proxies {
-                proxies.from.sort_unstable();
-            }
-        }
-    }
-    let before = Router::new(&old)?;
-    let after = Router::new(&new)?;
-    let mut out = io::BufWriter::new(io::stdout().lock());
+#[derive(Clone, Copy)]
+pub(super) enum Format {
+    Text,
+    Json,
+}
 
-    let mut lines = Vec::new();
-    let open = [&old.server.http[..], &old.server.https].concat();
-    let refusals = [new.check_open(&open), old.check_reload(&new)];
-    lines.extend(
-        refusals
-            .into_iter()
-            .filter_map(|check| Some(check.err()?.to_string())),
-    );
-    if !lines.is_empty() {
-        lines.push("A reload would leave all of the following changes unapplied.".into());
-    }
-    server(&old.server, &new.server, &mut lines);
-    certificates(old.acme.as_ref(), new.acme.as_ref(), &mut lines);
-    if old.networks != new.networks {
-        lines.push("The address lists in [networks] changed.".into());
-    }
-    for line in &lines {
-        writeln!(out, "{line}")?;
-    }
-    let changed = names(&before, &after, &mut out)?;
-    let sites_changed = sites(&old, &new, &changed, &mut out)?;
-    if !sites_changed && lines.is_empty() {
-        writeln!(out, "No changes.")?;
+pub(super) fn show(current: &Path, next: &Path, format: Format) -> Result<ExitCode, Error> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let old = match load(current) {
+        Ok(router) => router,
+        Err(error) => return file_error(format, Input::Current, error, &mut out),
+    };
+    let new = match load(next) {
+        Ok(router) => router,
+        Err(error) => return file_error(format, Input::Next, error, &mut out),
+    };
+    let plan = compare(&old, &new);
+    match format {
+        Format::Text => plan.text(&mut out)?,
+        Format::Json => plan.json(&mut out)?,
     }
     out.flush()?;
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
-fn change(lines: &mut Vec<String>, key: &str, old: impl Display, new: impl Display) {
-    lines.push(format!("{key} changes from {old} to {new}."));
-}
-
-fn server(old: &Server, new: &Server, lines: &mut Vec<String>) {
-    for (scheme, before, after) in [
-        ("HTTP", &old.http, &new.http),
-        ("HTTPS", &old.https, &new.https),
-    ] {
-        for address in before.iter().filter(|a| !after.contains(a)) {
-            lines.push(format!("Removed {scheme} address {address}."));
-        }
-        for address in after.iter().filter(|a| !before.contains(a)) {
-            lines.push(format!("Added {scheme} address {address}."));
+fn load(path: &Path) -> Result<Router<'static>, LoadError> {
+    let mut config = Config::load(path)?;
+    for addresses in config.networks.values_mut() {
+        addresses.sort_unstable();
+    }
+    for site in &mut config.sites {
+        if let Some(proxies) = &mut site.trusted_proxies {
+            proxies.from.sort_unstable();
         }
     }
+    Router::owned(config).map_err(|error| LoadError::config(path, error))
+}
+
+#[derive(Clone, Copy)]
+enum Input {
+    Current,
+    Next,
+}
+
+fn file_error(
+    format: Format,
+    file: Input,
+    error: LoadError,
+    out: &mut impl Write,
+) -> Result<ExitCode, Error> {
+    if matches!(format, Format::Text) {
+        return Err(error.into());
+    }
+    let mut plan = Plan::default();
+    let reason = Some(file_problem(&error));
+    match file {
+        Input::Current => plan.current_error = reason,
+        Input::Next => plan.refusal_reason = reason,
+    }
+    plan.json(out)?;
+    out.flush()?;
+    Ok(ExitCode::FAILURE)
+}
+
+// Diagnostics can quote keys, values and paths. Only the position is public.
+fn file_problem(error: &LoadError) -> String {
+    let Some(invalid) = error
+        .source()
+        .and_then(|cause| cause.downcast_ref::<ConfigError>())
+    else {
+        return "Cannot read the configuration file.".into();
+    };
+    match invalid.location() {
+        Some(at) => format!(
+            "The configuration is invalid at line {}, column {}.",
+            at.line, at.column
+        ),
+        None => "The configuration is invalid.".into(),
+    }
+}
+
+#[derive(Default, Serialize)]
+struct Plan<'a> {
+    restart_reason: Option<String>,
+    refusal_reason: Option<String>,
+    current_error: Option<String>,
+    changes: Vec<Change<'a>>,
+}
+
+impl Plan<'_> {
+    fn reloadable(&self) -> bool {
+        self.current_error.is_none()
+            && self.restart_reason.is_none()
+            && self.refusal_reason.is_none()
+    }
+
+    fn json(&self, out: &mut impl Write) -> Result<(), Error> {
+        #[derive(Serialize)]
+        struct Report<'a> {
+            version: u32,
+            reloadable: bool,
+            restart_required: bool,
+            refused: bool,
+            #[serde(flatten)]
+            plan: &'a Plan<'a>,
+        }
+        let report = Report {
+            version: 1,
+            reloadable: self.reloadable(),
+            restart_required: self.restart_reason.is_some(),
+            refused: self.refusal_reason.is_some(),
+            plan: self,
+        };
+        serde_json::to_writer(&mut *out, &report)?;
+        writeln!(out)?;
+        Ok(())
+    }
+}
+
+fn compare<'a>(before: &'a Router<'_>, after: &'a Router<'_>) -> Plan<'a> {
+    let (old, new) = (before.config(), after.config());
+    let open = [&old.server.http[..], &old.server.https].concat();
+    let refusal_reason = new.check_open(&open).err().map(|e| e.to_string());
+    let restart_reason = old.check_reload(new).err().map(|e| e.to_string());
+    let mut changes = Vec::new();
+    server(&old.server, &new.server, &mut changes);
+    certificates(old.acme.as_ref(), new.acme.as_ref(), &mut changes);
+    if old.networks != new.networks {
+        changes.push(Change::Networks {
+            before: !old.networks.is_empty(),
+            after: !new.networks.is_empty(),
+        });
+    }
+    let affected = names(before, after, &mut changes);
+    sites(old, new, &affected, &mut changes);
+    Plan {
+        restart_reason,
+        refusal_reason,
+        current_error: None,
+        changes,
+    }
+}
+
+// Only public values belong here. Neither renderer needs a configuration.
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Change<'a> {
+    Address {
+        scheme: &'static str,
+        before: Option<SocketAddr>,
+        after: Option<SocketAddr>,
+    },
+    Server(Setting<ServerValue>),
+    Acme(Setting<bool>),
+    Networks {
+        before: bool,
+        after: bool,
+    },
+    Name {
+        name: String,
+        before: Option<Destination<'a>>,
+        after: Option<Destination<'a>>,
+    },
+    Site {
+        site: Cow<'a, str>,
+        before: Option<Backend>,
+        after: Option<Backend>,
+        settings: Vec<SiteSetting<'a>>,
+    },
+}
+
+#[derive(Serialize)]
+struct Setting<T> {
+    field: &'static str,
+    before: T,
+    after: T,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum ServerValue {
+    Number(u32),
+    Default { default_max: u32 },
+    Client(ApplicationClient),
+    Engine(VisitorEngine),
+}
+
+fn server(old: &Server, new: &Server, changes: &mut Vec<Change<'_>>) {
+    use ServerValue::{Client, Engine, Number};
+    for (scheme, before, after) in [
+        ("http", &old.http, &new.http),
+        ("https", &old.https, &new.https),
+    ] {
+        for address in before.iter().filter(|a| !after.contains(a)) {
+            changes.push(Change::Address {
+                scheme,
+                before: Some(*address),
+                after: None,
+            });
+        }
+        for address in after.iter().filter(|a| !before.contains(a)) {
+            changes.push(Change::Address {
+                scheme,
+                before: None,
+                after: Some(*address),
+            });
+        }
+    }
+    let mut change = |field, before, after| {
+        changes.push(Change::Server(Setting {
+            field,
+            before,
+            after,
+        }));
+    };
     // With no command line overrides the file supplies all the open ports.
     let port = |server: &Server| {
         let ports: Vec<_> = server.https.iter().map(SocketAddr::port).collect();
@@ -82,32 +242,37 @@ fn server(old: &Server, new: &Server, lines: &mut Vec<String>) {
     };
     if let (Some(from), Some(to)) = (port(old), port(new)) {
         if from != to {
-            change(lines, "HTTPS redirect port", from, to);
+            change("redirect_port", Number(from.into()), Number(to.into()));
         }
     }
     for ((key, from, _), (_, to, _)) in old.numbers().into_iter().zip(new.numbers()) {
         if from != to && key != "max_connections" {
-            change(lines, &format!("[server] {key}"), from, to);
+            change(key, Number(from), Number(to));
         }
     }
     if old.max_connections != new.max_connections {
         // Pitu lowers only the default to fit the open file limit.
         let limit = |server: &Server| match server.max_connections {
-            Some(fixed) => fixed.to_string(),
-            None => format!("the default (at most {})", server.connections()),
+            Some(fixed) => Number(fixed),
+            None => ServerValue::Default {
+                default_max: server.connections(),
+            },
         };
-        change(lines, "[server] max_connections", limit(old), limit(new));
+        change("max_connections", limit(old), limit(new));
     }
-    for (key, changed) in [
-        (
+    if old.application_client != new.application_client {
+        change(
             "application_client",
-            old.application_client != new.application_client,
-        ),
-        ("visitor_engine", old.visitor_engine != new.visitor_engine),
-    ] {
-        if changed {
-            lines.push(format!("[server] {key} changed."));
-        }
+            Client(old.application_client),
+            Client(new.application_client),
+        );
+    }
+    if old.visitor_engine != new.visitor_engine {
+        change(
+            "visitor_engine",
+            Engine(old.visitor_engine),
+            Engine(new.visitor_engine),
+        );
     }
 }
 
@@ -116,37 +281,45 @@ fn written(path: Option<&Path>) -> Option<&OsStr> {
     path.map(Path::as_os_str)
 }
 
-fn certificates(old: Option<&Acme>, new: Option<&Acme>, lines: &mut Vec<String>) {
-    match (old, new) {
-        (None, Some(_)) => lines.push("Automatic certificates enabled.".into()),
-        (Some(_), None) => lines.push("Automatic certificates disabled.".into()),
-        _ => {}
-    }
+// Compare private values here and let only their presence reach the plan.
+fn presence<T: PartialEq + Copy>(
+    field: &'static str,
+    before: Option<T>,
+    after: Option<T>,
+) -> Option<Setting<bool>> {
+    (before != after).then_some(Setting {
+        field,
+        before: before.is_some(),
+        after: after.is_some(),
+    })
+}
+
+fn certificates(old: Option<&Acme>, new: Option<&Acme>, changes: &mut Vec<Change<'_>>) {
     let defaults = Acme::default();
-    let (old, new) = (old.unwrap_or(&defaults), new.unwrap_or(&defaults));
-    for (key, changed) in [
-        ("directory", old.directory != new.directory),
-        (
+    let (from, to) = (old.unwrap_or(&defaults), new.unwrap_or(&defaults));
+    let settings = [
+        presence("enabled", old.map(|_| ()), new.map(|_| ())),
+        presence("directory", Some(&from.directory), Some(&to.directory)),
+        presence(
             "directory_ca",
-            written(old.directory_ca.as_deref()) != written(new.directory_ca.as_deref()),
+            written(from.directory_ca.as_deref()),
+            written(to.directory_ca.as_deref()),
         ),
-        ("email", old.email != new.email),
-        ("profile", old.profile != new.profile),
-        (
+        presence("email", from.email.as_ref(), to.email.as_ref()),
+        presence("profile", from.profile.as_ref(), to.profile.as_ref()),
+        presence(
             "storage",
-            old.storage.as_os_str() != new.storage.as_os_str(),
+            Some(from.storage.as_os_str()),
+            Some(to.storage.as_os_str()),
         ),
-    ] {
-        if changed {
-            lines.push(format!("[acme] {key} changed."));
-        }
-    }
+    ];
+    changes.extend(settings.into_iter().flatten().map(Change::Acme));
 }
 
 /// A new limit or port does not change which site a name selects.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Serialize)]
 struct Destination<'a> {
-    id: Cow<'a, str>,
+    site: Cow<'a, str>,
     redirect: Option<String>,
 }
 
@@ -154,23 +327,13 @@ impl<'a> From<Route<'a>> for Destination<'a> {
     fn from(route: Route<'a>) -> Self {
         match route {
             Route::Proxy(site) => Self {
-                id: site.id(),
+                site: site.id(),
                 redirect: None,
             },
             Route::Redirect(site) => Self {
-                id: site.id(),
+                site: site.id(),
                 redirect: Some(site.host.to_ascii_lowercase()),
             },
-        }
-    }
-}
-
-impl Display for Destination<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let id = &self.id;
-        match &self.redirect {
-            Some(host) => write!(f, "redirects to {host} (site {id})"),
-            None => write!(f, "serves site {id}"),
         }
     }
 }
@@ -178,8 +341,8 @@ impl Display for Destination<'_> {
 fn names<'a>(
     old: &'a Router<'_>,
     new: &'a Router<'_>,
-    out: &mut impl Write,
-) -> io::Result<BTreeSet<Cow<'a, str>>> {
+    changes: &mut Vec<Change<'a>>,
+) -> BTreeSet<Cow<'a, str>> {
     let names: BTreeSet<_> = old
         .config()
         .sites
@@ -188,135 +351,152 @@ fn names<'a>(
         .flat_map(Site::names)
         .map(str::to_ascii_lowercase)
         .collect();
-    let mut changed = BTreeSet::new();
+    let mut affected = BTreeSet::new();
     for name in names {
-        let from = old.resolve(&name).map(Destination::from);
-        let to = new.resolve(&name).map(Destination::from);
-        if from == to {
-            continue;
+        let before = old.resolve(&name).map(Destination::from);
+        let after = new.resolve(&name).map(Destination::from);
+        if before != after {
+            affected.extend(before.iter().chain(&after).map(|route| route.site.clone()));
+            changes.push(Change::Name {
+                name,
+                before,
+                after,
+            });
         }
-        match (&from, &to) {
-            (None, Some(to)) => writeln!(out, "Added name {name}. It {to}.")?,
-            (Some(from), None) => {
-                writeln!(out, "Removed name {name}. In the current file it {from}.")?;
-            }
-            (Some(from), Some(to)) => {
-                writeln!(out, "{name} now {to}. In the current file it {from}.")?;
-            }
-            (None, None) => continue,
-        }
-        changed.extend(from.into_iter().chain(to).map(|route| route.id));
     }
-    Ok(changed)
+    affected
 }
 
 fn by_id(config: &Config) -> BTreeMap<Cow<'_, str>, &Site> {
     config.sites.iter().map(|site| (site.id(), site)).collect()
 }
 
-fn whole_site(action: &str, site: &Site, out: &mut impl Write) -> io::Result<()> {
-    let id = site.id();
-    if let Some(port) = site.port {
-        writeln!(out, "{action} site {id} on port {port}.")?;
-    } else if let Some(php) = &site.php {
-        writeln!(out, "{action} site {id} using PHP-FPM (php.socket).")?;
-        if let Some(count) = php.processes {
-            writeln!(out, "  php.processes = {count}")?;
-        }
-    }
-    let defaults = Limits::default().numbers();
-    for ((key, value, _), (_, default, _)) in site.limits.numbers().into_iter().zip(defaults) {
-        if value != default {
-            writeln!(out, "  {key} = {value}")?;
-        }
-    }
-    for (key, set) in [
-        ("public", site.public.is_some()),
-        ("storage", site.storage.is_some()),
-        ("trusted_proxies", site.trusted_proxies.is_some()),
-    ] {
-        if set {
-            writeln!(out, "  {key} is set.")?;
-        }
-    }
-    Ok(())
+#[derive(Serialize, PartialEq, Eq)]
+enum Backend {
+    #[serde(rename = "php-fpm")]
+    Php,
+    #[serde(untagged)]
+    Port(u16),
 }
 
-fn sites(
-    old: &Config,
-    new: &Config,
-    changed: &BTreeSet<Cow<'_, str>>,
-    out: &mut impl Write,
-) -> io::Result<bool> {
+impl From<&Site> for Backend {
+    fn from(site: &Site) -> Self {
+        site.port.map_or(Self::Php, Self::Port)
+    }
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SiteSetting<'a> {
+    Host(Setting<&'a str>),
+    Number(Setting<Option<u32>>),
+    Private(Setting<Option<bool>>),
+}
+
+fn sites<'a>(
+    old: &'a Config,
+    new: &'a Config,
+    affected: &BTreeSet<Cow<'_, str>>,
+    changes: &mut Vec<Change<'a>>,
+) {
     let mut before = by_id(old);
-    let mut any = false;
-    for (id, site) in by_id(new) {
-        if let Some(previous) = before.remove(&id) {
-            let details = site_changes(previous, site);
-            if details.is_empty() && !changed.contains(&id) {
-                continue;
-            }
-            writeln!(out, "Site {id} changed.")?;
-            for line in details {
-                writeln!(out, "  {line}")?;
-            }
-        } else {
-            whole_site("Added", site, out)?;
+    for (site, next) in by_id(new) {
+        let previous = before.remove(&site);
+        let settings = site_settings(previous, Some(next));
+        let from = previous.map(Backend::from);
+        let to = Some(Backend::from(next));
+        if from != to || !settings.is_empty() || affected.contains(&site) {
+            changes.push(Change::Site {
+                site,
+                before: from,
+                after: to,
+                settings,
+            });
         }
-        any = true;
     }
-    for site in before.into_values() {
-        whole_site("Removed", site, out)?;
-        any = true;
+    for (site, previous) in before {
+        changes.push(Change::Site {
+            site,
+            before: Some(Backend::from(previous)),
+            after: None,
+            settings: site_settings(Some(previous), None),
+        });
     }
-    Ok(any)
 }
 
-fn site_changes(old: &Site, new: &Site) -> Vec<String> {
-    let mut lines = Vec::new();
-    if !old.host.eq_ignore_ascii_case(&new.host) {
-        change(&mut lines, "Primary name", &old.host, &new.host);
+fn site_settings<'a>(old: Option<&'a Site>, new: Option<&'a Site>) -> Vec<SiteSetting<'a>> {
+    let mut settings = Vec::new();
+    if let (Some(from), Some(to)) = (old, new) {
+        if !from.host.eq_ignore_ascii_case(&to.host) {
+            settings.push(SiteSetting::Host(Setting {
+                field: "host",
+                before: &from.host,
+                after: &to.host,
+            }));
+        }
     }
-    match (old.port, new.port) {
-        (Some(from), Some(to)) if from != to => change(&mut lines, "port", from, to),
-        (Some(port), None) => lines.push(format!("PHP-FPM replaces port {port}.")),
-        (None, Some(port)) => lines.push(format!("Port {port} replaces PHP-FPM.")),
-        _ => {}
-    }
-    for ((key, from, _), (_, to, _)) in old.limits.numbers().into_iter().zip(new.limits.numbers()) {
-        if from != to {
-            change(&mut lines, key, from, to);
+    let defaults = Limits::default();
+    let from = old.map_or(&defaults, |site| &site.limits);
+    let to = new.map_or(&defaults, |site| &site.limits);
+    for ((field, before, _), (_, after, _)) in from.numbers().into_iter().zip(to.numbers()) {
+        if before != after {
+            settings.push(SiteSetting::Number(Setting {
+                field,
+                before: old.map(|_| before),
+                after: new.map(|_| after),
+            }));
         }
     }
     let processes = |site: &Site| site.php.as_ref().and_then(|php| php.processes);
-    match (processes(old), processes(new)) {
-        (Some(from), Some(to)) if from != to => change(&mut lines, "php.processes", from, to),
-        (Some(from), None) => lines.push(format!("Removed php.processes ({from}).")),
-        (None, Some(to)) => lines.push(format!("Set php.processes to {to}.")),
-        _ => {}
-    }
-    for (key, changed) in [
-        (
-            "php.socket",
-            old.php.as_ref().map(|php| php.socket.as_os_str())
-                != new.php.as_ref().map(|php| php.socket.as_os_str()),
-        ),
-        (
-            "public",
-            written(old.public.as_deref()) != written(new.public.as_deref()),
-        ),
-        (
-            "storage",
-            written(old.storage.as_deref()) != written(new.storage.as_deref()),
-        ),
-        (
-            "trusted_proxies",
-            old.trusted_proxies != new.trusted_proxies,
-        ),
-    ] {
-        if changed {
-            lines.push(format!("{key} changed."));
+    let before = old.and_then(processes);
+    let after = new.and_then(processes);
+    if before != after {
+        let setting = SiteSetting::Number(Setting {
+            field: "php.processes",
+            before,
+            after,
+        });
+        if old.is_some() && new.is_some() {
+            settings.push(setting);
+        } else {
+            settings.insert(0, setting);
         }
     }
-    lines
+    let mut private = |setting: Option<Setting<bool>>| {
+        if let Some(Setting {
+            field,
+            before,
+            after,
+        }) = setting
+        {
+            settings.push(SiteSetting::Private(Setting {
+                field,
+                before: old.map(|_| before),
+                after: new.map(|_| after),
+            }));
+        }
+    };
+    if let (Some(from), Some(to)) = (old, new) {
+        private(presence(
+            "php.socket",
+            from.php.as_ref().map(|php| php.socket.as_os_str()),
+            to.php.as_ref().map(|php| php.socket.as_os_str()),
+        ));
+    }
+    private(presence(
+        "public",
+        written(old.and_then(|s| s.public.as_deref())),
+        written(new.and_then(|s| s.public.as_deref())),
+    ));
+    private(presence(
+        "storage",
+        written(old.and_then(|s| s.storage.as_deref())),
+        written(new.and_then(|s| s.storage.as_deref())),
+    ));
+    private(presence(
+        "trusted_proxies",
+        old.and_then(|s| s.trusted_proxies.as_ref()),
+        new.and_then(|s| s.trusted_proxies.as_ref()),
+    ));
+    settings
 }

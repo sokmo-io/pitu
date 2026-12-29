@@ -472,6 +472,63 @@ If a change needs a restart, the first line gives the reason a reload would refu
 
 The plan reads only the two plain files. It shows the names of changed settings under `[acme]` and of changed paths and proxy settings, keeping their values private. It uses the listening addresses in the files and cannot see command line overrides, the system's open file limit or the contents of folders and certificates. Run `pitu --check next.toml` as the service user before reloading.
 
+### The plan as JSON
+
+```sh
+pitu plan current.toml next.toml --json
+```
+
+Pitu writes one object to standard output. For the same change from an alias to a redirect, with the application still on port 8001, the panel gets
+
+```json
+{
+  "version": 1,
+  "reloadable": true,
+  "restart_required": false,
+  "refused": false,
+  "restart_reason": null,
+  "refusal_reason": null,
+  "current_error": null,
+  "changes": [
+    {
+      "kind": "name",
+      "name": "www.example.com",
+      "before": {"site": "shop", "redirect": null},
+      "after": {"site": "shop", "redirect": "example.com"}
+    },
+    {
+      "kind": "site",
+      "site": "shop",
+      "before": 8001,
+      "after": 8001,
+      "settings": []
+    }
+  ]
+}
+```
+
+`version` is the format number. Use the flags to decide what to offer and the reasons for display. A reason is a string or `null` when there is none.
+
+- `reloadable` is true when the two files pass the reload checks, including when `changes` is empty.
+- `restart_required` means the listening addresses changed. `restart_reason` says which check failed.
+- `refused` means the proposed file could not be read, was invalid or sends an application to a port Pitu has open. `refusal_reason` says why. A port conflict and a change of listening addresses can set both `refused` and `restart_required`.
+- If the current file cannot be read or is invalid, `current_error` gives the reason. Pitu stops before checking the proposed file. All three flags are false.
+
+The exit codes stay the same. A completed comparison exits with 0, even if a reload would fail. A file error exits with 1 and an empty list of changes. The object gives the line and column when known and omits paths and input from error messages. Invalid arguments exit with 2 and print only a usage message on standard error.
+
+Each entry in `changes` has a `kind`, a value `before` and a value `after`. A missing side is `null`. Entries follow the text plan in order.
+
+| `kind` | What the values mean |
+| --- | --- |
+| `address` | A listening address with its port, as a string. `scheme` is `http` or `https`. |
+| `server` | `field` names a server setting or `redirect_port` for HTTPS. Values are numbers, except for the two engine choices (`hyper` or `pitu-http`) and the default for `max_connections` (`{"default_max": 10000}`). |
+| `acme` | For `field` equal to `enabled`, whether automatic certificates are on. For `directory`, `directory_ca`, `email`, `profile` or `storage`, whether the setting has a value after defaults apply. |
+| `networks` | Whether any address lists exist. |
+| `name` | `name` is the lower-case name. Each destination gives the site id in `site` and the redirect host in `redirect`, or `null` for a name that serves the site. |
+| `site` | `site` is the id. Values are the application port or `"php-fpm"`. The `settings` array lists the other changes. A change to names alone leaves it empty. |
+
+Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Limits and `php.processes` are numbers. For an added or removed site, the list includes only limits that differ from the defaults. For `php.socket`, `public`, `storage` and `trusted_proxies`, only the presence of a value is shown. As with certificate settings and networks, two `true` values mean the private value changed.
+
 ## Reloading
 
 Send `SIGHUP` to load the file again. Pitu checks the whole file first, then changes all sites in one step.
@@ -505,7 +562,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 | Command | What it does |
 | --- | --- |
 | `pitu --check <file>` | Checks a file and the certificates, and exits |
-| `pitu plan <current> <next>` | [Shows what a reload would change](#previewing-a-reload) and whether it needs a restart |
+| `pitu plan <current> <next> [--json]` | [Shows what a reload would change](#previewing-a-reload) and whether it needs a restart |
 | `pitu certs <file>` | [Lists the certificates](#listing-certificates) and last errors on disk |
 | `pitu --serve <file>` | Serves the sites on the addresses in `http` and `https`, for development only |
 | `pitu --version` | Shows the version |
@@ -513,6 +570,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 
 | Option | What it does |
 | --- | --- |
+| `--json` | Prints [the plan as JSON](#the-plan-as-json). Only with `plan`. |
 | `--certificates <folder>` | Reads your own certificates from this folder instead of `/var/lib/pitu/certs`. Works with `--check`, `certs` and `--serve`. |
 | `--uploads <folder>` | Keeps large bodies for [PHP](#php) in this folder instead of `/var/lib/pitu/uploads`, until all of a body is there. Only with `--serve`. Pitu makes the folder if it is missing, and uses it only if it belongs to the user of Pitu and nobody else can open it. |
 | `--listen <address>` | Serves plain HTTP on this address |
