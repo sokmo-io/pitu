@@ -106,7 +106,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 
 | Feature | What Pitu will do | Priority | Phase | Other servers |
 | --- | --- | --- | --- | --- |
-| Compression | Compress text above a minimum size with gzip, zstd or Brotli. Skip compressed content and responses marked `no-transform`. | Must | 1 | Caddy's `encode` supports zstd and gzip [K]. |
+| Compression | [Gzip](configuration.md#gzip) for selected types from 512 bytes or with unknown length. Skip event streams, encoded answers, ranges and `no-transform`. | Must | 1 | Caddy's `encode` supports zstd and gzip [K]. |
 | Immutable assets | Send `Cache-Control: public, max-age=31536000, immutable` when absent for hashed files under the configured prefixes: on 200, 206 and 304 answers for files that Pitu serves, and on 200 and 206 answers of an application that are not HTML. | Must | 1 | Other servers need an explicit header rule. |
 | Files of earlier releases | Look up a hashed build file that the current release no longer has in the earlier releases on the server, so a page that was open during a deploy keeps working. | Should | 2 | Other servers answer 404 unless the files are copied along. |
 | Conditional and range requests | Honour `ETag`, `Last-Modified` and byte ranges for assets, including resumable downloads. | Must | 1 | nginx and Apache handle these for static files. |

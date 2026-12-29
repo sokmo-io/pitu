@@ -123,6 +123,9 @@ fn field_schema(ty: &str, key: &str) -> Table {
         "bool" if key == "block" => toml::toml! { type = "boolean"
             const = true
         },
+        "bool" if key == "compress" => toml::toml! { type = "boolean"
+            default = true
+        },
         "Php" => object::<Php>(ROOT, ty),
         "Site" => {
             let mut site = object::<Site>(ROOT, ty);

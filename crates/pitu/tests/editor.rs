@@ -52,12 +52,14 @@ fn the_editor_can_suggest_site_keys_and_mark_a_quoted_port() {
 mod keys;
 
 #[test]
-fn response_has_only_the_two_working_settings() {
+fn response_has_only_the_three_working_settings() {
     let schema = schema();
     let table = &schema["properties"]["sites"]["items"]["properties"]["response"];
     assert_eq!(table["additionalProperties"], false);
     let keys = &table["properties"];
-    assert_eq!(keys.as_object().unwrap().len(), 2);
+    assert_eq!(keys.as_object().unwrap().len(), 3);
+    assert_eq!(keys["compress"]["type"], "boolean");
+    assert_eq!(keys["compress"]["default"], true);
     assert_eq!(keys["hsts_seconds"]["minimum"], 0);
     assert_eq!(keys["hsts_seconds"]["maximum"], 63_072_000);
     assert_eq!(keys["immutable"]["items"]["type"], "string");

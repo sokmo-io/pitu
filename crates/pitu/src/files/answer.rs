@@ -68,6 +68,8 @@ pub struct Head {
     pub headers: HeaderMap,
     /// Which bytes follow. It is empty after `HEAD` too.
     pub bytes: Range<u64>,
+    /// Whether the 200 behind this 304 can vary by content coding.
+    pub(crate) varies: bool,
 }
 
 /// Which part of a file a request gets.
@@ -124,6 +126,8 @@ pub fn describe(wanted: &Wanted, question: &Question, facts: &Facts) -> Head {
         status,
         headers,
         bytes,
+        varies: status == StatusCode::NOT_MODIFIED
+            && crate::compression::file_varies(kind::media_type(wanted.name()), length),
     }
 }
 
@@ -191,7 +195,7 @@ fn names_tag(headers: &HeaderMap, name: &HeaderName, tag: &str, allows_weak: boo
 
 /// The tags of a list, and whether each is a weak one. A tag of somebody else can have a comma
 /// or a `*` inside. The list ends where it is broken.
-fn tags(mut list: &[u8]) -> impl Iterator<Item = (bool, &[u8])> {
+pub(crate) fn tags(mut list: &[u8]) -> impl Iterator<Item = (bool, &[u8])> {
     std::iter::from_fn(move || {
         while let [b',' | b' ' | b'\t', rest @ ..] = list {
             list = rest;

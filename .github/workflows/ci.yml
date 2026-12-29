@@ -23,6 +23,11 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
+      - name: Check the gzip backend independently of the benchmark dependencies
+        run: |
+          cargo tree --locked -p pitu --edges normal --prefix none > pitu-dependencies
+          grep '^zlib-rs ' pitu-dependencies
+          if grep -E '^(flate2|miniz_oxide|libz-sys) ' pitu-dependencies; then exit 1; fi
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   # The same server tests for each pair of engines take most of the time, so each pair has its own job.
@@ -96,7 +101,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [request, path, file, config, certificate, records, handshake, answer, chunked, exchange, fastcgi, visitor, hpack, frames, streams, http3_request, http3_one_way, qpack]
+        target: [request, path, file, accept_encoding, config, certificate, records, handshake, answer, chunked, exchange, fastcgi, visitor, hpack, frames, streams, http3_request, http3_one_way, qpack]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

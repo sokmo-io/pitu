@@ -6,7 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- [RFC 0012](docs/rfcs/0012-compression.md), a draft, proposes how Pitu compresses answers with gzip and zstd: which ones, what changes in their headers, and a limit on memory for the whole server. Pitu does not compress yet ([#22](https://github.com/sokmo-io/pitu/issues/22)).
+- [Gzip](docs/configuration.md#gzip) is on by default for eligible files, PHP and application answers. Set `compress = false` under `[sites.response]` to turn it off ([#22](https://github.com/sokmo-io/pitu/issues/22)).
 - The [server check](docs/configuration.md#dns-for-automatic-certificates) gives name and DNS advice only for sites using automatic certificates. It flags missing records, signs of old records and addresses a public issuer cannot reach. Text groups matching findings and JSON keeps each name’s location ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - A [path](docs/configuration.md#path-rules) can have its own application port and limits. Pitu chooses the port from the normal form and takes the lowest value of each limit across all readings of the path. The server check includes path ports ([#17](https://github.com/sokmo-io/pitu/issues/17)).
 - A site can [block a path](docs/configuration.md#blocking-paths) or everything below it with `[[sites.paths]]`. Pitu answers 404 before serving a file or asking the application ([#17](https://github.com/sokmo-io/pitu/issues/17)).

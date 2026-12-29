@@ -39,6 +39,7 @@ pub(super) enum Answer {
     Php(Box<FromPhp>),
     /// The same, when all of it came with the head.
     Whole(Whole),
+    Gzip(Box<super::gzip::Gzip<Answer>>),
 }
 
 impl Body for Answer {
@@ -50,6 +51,7 @@ impl Body for Answer {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         match self.get_mut() {
+            Self::Gzip(body) => Pin::new(body).poll_frame(cx),
             Self::Text(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
             Self::Incoming(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
             Self::Own(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
@@ -62,6 +64,7 @@ impl Body for Answer {
 
     fn is_end_stream(&self) -> bool {
         match self {
+            Self::Gzip(body) => body.is_end_stream(),
             Self::Text(body) => body.is_end_stream(),
             Self::Incoming(body) => body.is_end_stream(),
             Self::Own(body) => body.is_end_stream(),
@@ -74,6 +77,7 @@ impl Body for Answer {
 
     fn size_hint(&self) -> SizeHint {
         match self {
+            Self::Gzip(body) => body.size_hint(),
             Self::Text(body) => body.size_hint(),
             Self::Incoming(body) => body.size_hint(),
             Self::Own(body) => body.size_hint(),
@@ -239,6 +243,13 @@ impl Reply {
         }
     }
 
+    fn source(&self) -> &Answer {
+        match &self.body {
+            Answer::Gzip(body) => &body.source,
+            body => body,
+        }
+    }
+
     /// The answer ends too early. If Pitu cut off the request, that is why.
     fn note_cut_off(&mut self) {
         let is_cut = |transfer: &Arc<Transfer>| transfer.cut().is_some();
@@ -246,7 +257,7 @@ impl Reply {
             return;
         }
         mem::take(&mut self.pending).let_go();
-        match &self.body {
+        match self.source() {
             Answer::Php(body) => body.note_cut_off(),
             Answer::File(body) => body.note_cut_off(),
             _ => {
@@ -258,7 +269,7 @@ impl Reply {
     }
 
     fn application(&self) -> Option<(&Gateway, &super::Owner)> {
-        match &self.body {
+        match self.source() {
             Answer::Own(body) => Some(body.origin()),
             Answer::Early(body) => Some(body.origin()),
             _ => self
@@ -279,6 +290,10 @@ impl Reply {
             lease.give_back();
         }
         let body = mem::replace(&mut self.body, Answer::Text(Full::default()));
+        let body = match body {
+            Answer::Gzip(gzip) => gzip.source,
+            body => body,
+        };
         if let Answer::Own(body) = body {
             body.give_back();
         }
@@ -287,6 +302,7 @@ impl Reply {
     /// The engine can send this many bytes now, so there is no use in more.
     pub(super) fn tell_room(self: Pin<&mut Self>, bytes: usize) {
         match &mut self.get_mut().body {
+            Answer::Gzip(body) => body.limit_parts(bytes),
             Answer::Own(body) => body.limit_parts(bytes),
             Answer::File(body) => body.limit_parts(bytes),
             Answer::Php(body) => body.limit_parts(bytes),

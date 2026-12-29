@@ -46,6 +46,18 @@ async fn ask(
     h2: bool,
     extra: &[(&str, &str)],
 ) -> (StatusCode, HeaderMap) {
+    ask_method(gateway, Method::GET, host, path, trusted, h2, extra).await
+}
+
+async fn ask_method(
+    gateway: &Arc<Gateway>,
+    method: Method,
+    host: &str,
+    path: &str,
+    trusted: bool,
+    h2: bool,
+    extra: &[(&str, &str)],
+) -> (StatusCode, HeaderMap) {
     let address = [192, 0, 2, if trusted { 1 } else { 2 }].into();
     let origin = Origin {
         address,
@@ -70,7 +82,9 @@ async fn ask(
         }
     };
     let visitor = async {
-        let mut request = Request::get(format!("http://{host}{path}"))
+        let mut request = Request::builder()
+            .method(method)
+            .uri(format!("http://{host}{path}"))
             .header("host", host)
             .header("x-forwarded-proto", "https");
         for &(name, value) in extra {
@@ -397,4 +411,69 @@ fn application_cache_depends_on_the_answer_and_method() {
             "{method} {code} {fields:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn gzip_file_and_revalidation_share_a_weak_tag() {
+    let folder = std::env::temp_dir().join(format!("pitu-gzip-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("page.txt"), "a".repeat(512)).unwrap();
+    for (engine, h2) in [("hyper", false), ("pitu-http", false), ("pitu-http", true)] {
+        let server = gateway(engine, &format!("public = '{}'", folder.display()));
+        let request = |extra| ask(&server, "example.com", "/page.txt", false, h2, extra);
+        let accept = ("accept-encoding", "gzip");
+        let get = [accept];
+        let (status, headers) = request(&get).await;
+        assert_eq!(status, 200);
+        assert_eq!(headers[header::CONTENT_ENCODING], "gzip");
+        let tag = headers[header::ETAG].to_str().unwrap();
+        assert!(tag.starts_with("W/"));
+        assert_eq!(headers[header::VARY], "Accept-Encoding");
+        assert!(!headers.contains_key(header::ACCEPT_RANGES));
+        let (status, head) = ask_method(
+            &server,
+            Method::HEAD,
+            "example.com",
+            "/page.txt",
+            false,
+            h2,
+            &get,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(head[header::ETAG], tag);
+        assert_eq!(head[header::VARY], "Accept-Encoding");
+        assert!(
+            !head.contains_key(header::CONTENT_LENGTH),
+            "{engine} {h2} {head:?}"
+        );
+        assert!(!head.contains_key(header::CONTENT_ENCODING));
+        let date = headers[header::LAST_MODIFIED].to_str().unwrap();
+        let conditional = [accept, ("if-modified-since", date)];
+        let (status, by_date) = request(&conditional).await;
+        assert_eq!(status, 304);
+        assert_eq!(by_date[header::ETAG], tag);
+        assert_eq!(by_date[header::VARY], "Accept-Encoding");
+        let range = [accept, ("range", "bytes=1-3")];
+        let (status, partial) = request(&range).await;
+        assert_eq!(status, 206);
+        assert_eq!(partial[header::ETAG], &tag[2..]);
+        assert_eq!(partial[header::CONTENT_RANGE], "bytes 1-3/512");
+        assert!(!partial.contains_key(header::CONTENT_ENCODING));
+        let disabled = gateway(
+            engine,
+            &format!("public = '{}'\nresponse.compress = false", folder.display()),
+        );
+        let (_, plain) = ask(&disabled, "example.com", "/page.txt", false, h2, &get).await;
+        assert_eq!(plain[header::ETAG], &tag[2..]);
+        assert!(!plain.contains_key(header::VARY));
+        assert!(!plain.contains_key(header::CONTENT_ENCODING));
+        let check = [accept, ("if-none-match", tag)];
+        let (status, headers) = request(&check).await;
+        assert_eq!(status, 304);
+        assert_eq!(headers[header::ETAG], tag);
+        assert_eq!(headers[header::VARY], "Accept-Encoding");
+        assert!(!headers.contains_key(header::CONTENT_ENCODING));
+    }
+    std::fs::remove_dir_all(folder).unwrap();
 }

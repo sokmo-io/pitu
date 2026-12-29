@@ -172,16 +172,20 @@ fn check_body(version: Version, headers: &HeaderMap) -> Result<(), Refusal> {
                 Err(Refusal::TransferCoding)
             }
         }
-        (None, Some(length)) if lengths.next().is_none() && is_length(length) => Ok(()),
+        (None, Some(length)) if lengths.next().is_none() && parse_length(length).is_some() => {
+            Ok(())
+        }
         _ => Err(Refusal::AmbiguousBody),
     }
 }
 
-fn is_length(value: &HeaderValue) -> bool {
+pub(crate) fn parse_length(value: &HeaderValue) -> Option<u64> {
     // FromStr also accepts a leading plus sign.
-    value
-        .to_str()
-        .is_ok_and(|text| text.bytes().all(|b| b.is_ascii_digit()) && text.parse::<u64>().is_ok())
+    let text = value.to_str().ok()?;
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// The length that a validated request announces. A chunked body has none.

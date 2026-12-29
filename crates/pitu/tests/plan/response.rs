@@ -33,3 +33,14 @@ fn response_settings_hide_prefixes_and_ignore_their_order() {
     let reversed = changed("response-reversed", "'/other', '/private'");
     assert_eq!(json_plan(&new, &reversed, 0)["changes"], json!([]));
 }
+
+#[test]
+fn gzip_changes_are_visible_in_both_plans() {
+    let old = file("gzip-on", SHOP);
+    let new = file("gzip-off", &format!("{SHOP}response.compress = false"));
+    assert!(plan(&old, &new).contains("response.compress changes from true to false"));
+    assert_eq!(
+        json_plan(&old, &new, 0)["changes"][0]["settings"],
+        json!([{"field":"response.compress","before":true,"after":false}])
+    );
+}

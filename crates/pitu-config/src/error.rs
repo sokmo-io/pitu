@@ -140,6 +140,7 @@ fn instruction(section: &str, key: &str) -> Option<String> {
             return Some(format!("put these settings under [{key}]."));
         }
         "paths" => return Some("write each path in its own [[sites.paths]] table.".into()),
+        "compress" => "true or false, without quotes",
         "block" => "true, without quotes",
         "prefix" | "exact" => "a path in quotes starting with /",
         "response" => "a table, for example response = { hsts_seconds = 0 }",

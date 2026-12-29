@@ -214,6 +214,10 @@ impl Gateway {
             response
         };
         response.headers_mut().extend(head.headers);
+        if site.response.compress {
+            let offer = crate::compression::Offer::file(request, head.varies);
+            self.compress(&mut response, offer.as_ref());
+        }
         Some(response)
     }
 
