@@ -25,13 +25,53 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-  test:
-    name: Test on ubuntu-latest
+  # The same server tests for each pair of engines take most of the time, so each pair has its own job.
+  server-tests:
+    name: Test ${{ matrix.suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [server, server_hyper, server_visitor, server_visitor_hyper]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --locked --workspace
+      - run: cargo test --locked -p pitu --test ${{ matrix.suite }}
+
+  # Everything that server-tests does not name, so a new test file runs here by itself.
+  other-tests:
+    name: Test everything else
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test the other files of pitu
+        run: |
+          targets=()
+          for file in crates/pitu/tests/*.rs crates/pitu/tests/*/main.rs; do
+            name="$(basename "${file%/main.rs}" .rs)"
+            case "$name" in
+              server | server_hyper | server_visitor | server_visitor_hyper) ;;
+              *) targets+=(--test "$name") ;;
+            esac
+          done
+          cargo test --locked -p pitu --lib --bins "${targets[@]}"
+      - run: cargo test --locked -p pitu --doc
+      - run: cargo test --locked --workspace --exclude pitu
+
+  # The name that a merge waits for. Without always() a failed part would skip this job, and GitHub
+  # counts a skipped job as passed.
+  test:
+    name: Test on ubuntu-latest
+    if: always()
+    needs: [server-tests, other-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part passed
+        env:
+          SERVER: ${{ needs.server-tests.result }}
+          OTHER: ${{ needs.other-tests.result }}
+        run: test "$SERVER $OTHER" = "success success"
 
   pebble:
     name: Certificates from Pebble
