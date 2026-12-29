@@ -640,20 +640,20 @@ Five minutes for each, on a Mac: 3.1 million inputs for `handshake` and 255,000 
 
 nginx, Pitu, Apache httpd (event MPM) and Caddy as HTTPS proxies for the same small test application, one after the other in every round. Measured on 29 and 30 December 2026 with Pitu at commit 5b0efa0, on two servers with 2 shared processors and 4 GB of memory each: one with Ubuntu 26.04, one with 24.04. The [plan](../../bench/results/2026-12-29-common/plan.md) was written before the run, with the rule for a clear result and the promise to publish Ubuntu 26.04 first whatever it says. The [raw output](../../bench/results/2026-12-29-common) has every run, the [versions](../../bench/results/2026-12-29-common/ubuntu-26.04/machine.txt) and all tables of both servers. The [configurations](../../bench/README.md#https-on-one-small-server) say why a setting differs from its default.
 
-**One server is better than another only when it is better in every round that counts.** For memory, whose rounds are not neighbours, the ranges must not touch. Bold in the tables means better than all others by this rule.
+**One server is better than another only when it is better in every round that counts.** Memory and reloads were not measured in turns, so there the ranges must not touch, and for reloads each server needs two runs that count. Bold in the tables means better than all others by this rule. Connections such as 8 × 8 are 8 connections with 8 requests at once on each.
 
 - **Requests at full load:** on Ubuntu 26.04 Pitu answers more than nginx in all eight cases. On 24.04 it does in six, and two are not clear.
 - **Waiting time at full load:** for one request in a hundred (p99), Pitu is quicker in two cases on 26.04 and nginx in three, all three with 1,000 connections. The other three are not clear.
 - **Waiting time at a steady 1,000 requests a second:** no clear difference between nginx and Pitu.
 - **Uploads:** an nginx that keeps them in memory answers more than Pitu over HTTP/2. Over HTTP/1.1 the difference is not clear.
-- **Memory:** Pitu needs less than nginx in ten of the eleven measurements on 26.04 and in nine on 24.04. While 1,000 HTTP/2 connections load 100 KB, nginx needs half of what Pitu does on 26.04 and a third on 24.04.
-- **Reloads:** no server loses a request. Pitu keeps all connections open, the others close them.
+- **Memory:** Pitu needs less than nginx in ten of the eleven measurements on 26.04 and in nine on 24.04. This is the highest memory of each run. While 1,000 HTTP/2 connections load 100 KB, nginx needs half of what Pitu does on 26.04 and a third on 24.04.
+- **Reloads:** Pitu keeps all connections open, the others close them. No server loses a request, but Apache falls far behind.
 
 At full load Apache and Caddy answer fewer requests than nginx and Pitu in every case.
 
 #### Speed in the common run
 
-Requests per second at full load on Ubuntu 26.04, the middle and the range of three to seven rounds:
+Requests per second at full load on Ubuntu 26.04, the middle and the range. nginx and Pitu have five to seven rounds in common in each case, Apache and Caddy three to seven that count:
 
 | Protocol | Answer | Connections | nginx | Pitu | Apache | Caddy |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -666,18 +666,18 @@ Requests per second at full load on Ubuntu 26.04, the middle and the range of th
 | HTTP/2 | 100 KB | 8 × 8 | 2,088 (2,009–2,228) | **3,600** (3,360–3,878) | 1,044 (1,009–1,091) | 1,278 (1,217–1,323) |
 | HTTP/2 | 100 KB | 1,000 × 1 | 2,477 (2,390–2,762) | **2,791** (2,651–2,952) | 657 (558–695) | 1,066 (832–1,083) |
 
-Pitu in percent of nginx in the same round, on both servers. More than 100 is better for requests, less for p99. Bold is better for Pitu in every round:
+Pitu in percent of nginx in the same round, on both servers. For requests more than 100 is better for Pitu, for p99 less than 100. Bold is clear in every round, for Pitu or for nginx:
 
 | Protocol | Answer | Connections | Requests, 26.04 | Requests, 24.04 | p99, 26.04 | p99, 24.04 |
 | --- | --- | --- | --- | --- | --- | --- |
 | HTTP/1.1 | 1 KB | 16 | **122** (103–173) | 118 (58–127) | 86 (63–112) | 97 (87–370) |
 | HTTP/1.1 | 1 KB | 1,000 | **126** (103–149) | **124** (110–138) | 158 (97–191) | 143 (92–163) |
 | HTTP/1.1 | 100 KB | 16 | **137** (113–140) | **144** (131–153) | 79 (65–163) | **73** (68–84) |
-| HTTP/1.1 | 100 KB | 1,000 | **129** (114–142) | **133** (123–135) | 178 (134–210) | 203 (183–228) |
+| HTTP/1.1 | 100 KB | 1,000 | **129** (114–142) | **133** (123–135) | **178** (134–210) | **203** (183–228) |
 | HTTP/2 | 1 KB | 8 × 8 | **150** (137–172) | **150** (128–164) | **71** (44–86) | **72** (61–89) |
-| HTTP/2 | 1 KB | 1,000 × 1 | **109** (103–117) | 113 (99–121) | 182 (125–267) | 179 (149–227) |
+| HTTP/2 | 1 KB | 1,000 × 1 | **109** (103–117) | 113 (99–121) | **182** (125–267) | **179** (149–227) |
 | HTTP/2 | 100 KB | 8 × 8 | **170** (161–184) | **123** (116–154) | **56** (50–88) | 97 (81–105) |
-| HTTP/2 | 100 KB | 1,000 × 1 | **111** (102–120) | **116** (112–131) | 270 (178–306) | 279 (238–326) |
+| HTTP/2 | 100 KB | 1,000 × 1 | **111** (102–120) | **116** (112–131) | **270** (178–306) | **279** (238–326) |
 
 p50 / p99 in milliseconds at full load on 26.04, with the range of the p99:
 
@@ -692,7 +692,7 @@ p50 / p99 in milliseconds at full load on 26.04, with the range of the p99:
 | HTTP/2 | 100 KB | 8 × 8 | 30 / 42 (38–58) | 18 / **26** (23–36) | 60 / 105 (98–119) | 49 / 86 (83–95) |
 | HTTP/2 | 100 KB | 1,000 × 1 | 96 / **164** (141–223) | 352 / 401 (393–557) | 270 / 2,556 (1,458–3,965) | 918 / 1,130 (1,098–1,589) |
 
-**With 1,000 connections, do not read this table alone.** The load tool counts a request when its answer is complete, so one that is still waiting at the end of the six seconds is missing. That flatters a server that lets some clients wait. The average follows from the connections and the requests per second, and it cannot hide anyone:
+**With 1,000 connections, do not read this table alone.** The load tool counts a request when its answer is complete, so one that is still waiting at the end of the six seconds is missing. That flatters a server that lets some clients wait. The average follows from the connections and the requests per second, so it includes the clients that still wait:
 
 | 1,000 connections | nginx p50 / p99.9 / average | Pitu p50 / p99.9 / average |
 | --- | --- | --- |
@@ -703,7 +703,7 @@ p50 / p99 in milliseconds at full load on 26.04, with the range of the p99:
 
 nginx answers some connections again and again while others wait, over HTTP/1.1 for seconds. Pitu treats them alike, so its average and its median are close. For most visitors nginx is quicker then, and for the others much slower.
 
-**A site is seldom at full load.** With 1,000 connections that ask for 1,000 requests a second together, nginx and Pitu use about a fifth of the processor:
+**A site is seldom at full load.** With 1,000 connections that ask for 1,000 requests a second together, nginx uses 18% of its processor and Pitu 21% over HTTP/1.1 and 23% over HTTP/2. For each request Pitu needs 122% and 127% of the time of nginx, in the middle of rounds that do not agree. At full load it needs less than nginx, in all eight cases and every round. p50 / p99 in milliseconds:
 
 | Protocol | Answer | Connections | nginx | Pitu | Apache | Caddy |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -723,7 +723,7 @@ The fair comparison is the one with nginx in memory. Pitu answers 90% of its req
 
 #### Memory in the common run
 
-All processes in MiB (PSS) on 26.04, three passes. A question mark means that no run counts, and then nothing in the row is bold:
+All processes in MiB (PSS) on 26.04, the highest value of a run and the value a minute later. One to three runs count for each number. A question mark means that no run counts, and then nothing in the row is bold:
 
 | Case | nginx | Pitu | Apache | Caddy |
 | --- | --- | --- | --- | --- |
@@ -740,40 +740,42 @@ All processes in MiB (PSS) on 26.04, three passes. A question mark means that no
 | One minute later | 39.0 (35.0–39.2) | **10.1** (10.0–10.5) | 203.4 (186.8–207.7) | 186.9 (141.6–188.3) |
 
 - On 24.04 nginx needs less memory than on 26.04, and there it also needs less than Pitu while 1,000 HTTP/1.1 connections load 100 KB: 24 MiB against 30. The likely reason is OpenSSL, 3.0.13 there and 3.5.5 here. That is not proven.
+- At the end of the shorter speed runs on 24.04 nginx needs less than Pitu in three of eight cases, all with 1,000 connections. The third is 1 KB over HTTP/1.1, 25 MiB against 26.
 - With 100 KB over HTTP/2 Pitu needs 98 to 118 MiB, nginx 49 to 60. On 24.04 it is 105 to 106 against 34 to 35.
 
 #### Reload in the common run
 
-100 connections at 2,000 requests a second for 20 seconds, while the configuration changes ten times. Every server gets the same change, a site that is added and taken away. Here is Ubuntu 24.04, because on 26.04 the host disturbed every run of nginx over HTTP/1.1. The [tables of 26.04](../../bench/results/2026-12-29-common/ubuntu-26.04/tables.md) say the same where they have a result.
+100 connections at 2,000 requests a second for 20 seconds, while the configuration changes ten times. Every server gets the same change, a site that is added and taken away. Here is Ubuntu 24.04, because on 26.04 the host disturbed all runs of nginx over HTTP/1.1 with reloads, and all of Pitu without. With ten reloads the [tables of 26.04](../../bench/results/2026-12-29-common/ubuntu-26.04/tables.md) point the same way where both have a result.
 
 | Ten reloads | nginx | Pitu | Apache | Caddy |
 | --- | --- | --- | --- | --- |
 | Requests lost, HTTP/1.1 | 0 (0–0) | 0 (0–0) | 0 (0–0) | 0 (0–0) |
 | Requests lost, HTTP/2 | 0 (0–0) | 0 (0–0) | 0 (0–0) | 0 (0–0) |
 | Requests sent again, HTTP/1.1 | 155 (131–179) | **0** (0–0) | 297 (151–469) | 288 (242–314) |
-| Requests sent again, HTTP/2 | 210 (207–212) | **0** (0–0) | 607 (602–612) | 290 (286–321) |
+| Requests sent again, HTTP/2 | 210 (207–212) | 0 (0–0) | 607 (602–612) | 290 (286–321) |
 | Connections closed, HTTP/1.1 | 1,000 (1,000–1,000) | **0** (0–0) | 1,214 (1,134–1,904) | 1,000 (1,000–1,000) |
-| Connections closed, HTTP/2 | 1,000 (1,000–1,000) | **0** (0–0) | 1,258 (1,252–1,263) | 1,000 (1,000–1,000) |
+| Connections closed, HTTP/2 | 1,000 (1,000–1,000) | 0 (0–0) | 1,258 (1,252–1,263) | 1,000 (1,000–1,000) |
 | p99 without a reload in ms, HTTP/1.1 | 1.1 (0.8–1.4) | 0.8 (0.8–0.8) | 12 (2.1–22) | 12 (11–18) |
 | p99 with ten reloads in ms, HTTP/1.1 | 71 (68–75) | **1.3** (0.8–1.4) | 3,899 (2,195–4,784) | 116 (105–123) |
 | p99 without a reload in ms, HTTP/2 | **0.9** (0.9–0.9) | 2.8 (2.5–3.1) | 14 (13–15) | 86 (61–93) |
-| p99 with ten reloads in ms, HTTP/2 | 78 (74–82) | **2.2** (2.2–2.2) | 10,420 (10,224–10,617) | 217 (182–291) |
+| p99 with ten reloads in ms, HTTP/2 | 78 (74–82) | 2.2 (2.2–2.2) | 10,420 (10,224–10,617) | 217 (182–291) |
 | Answers of 40,000 requests, HTTP/1.1 | 40,001 (40,000–40,002) | 40,004 (40,002–40,004) | 39,999 (33,782–40,000) | 40,002 (40,001–40,006) |
 | Answers of 40,000 requests, HTTP/2 | 40,001 (40,000–40,002) | 40,002 (40,002–40,002) | 21,244 (20,867–21,620) | 40,001 (39,992–40,009) |
 
-A request is lost when the client gets no answer although it may send it again. The client sends a request again when its connection closes before the answer. One that may not do that, for example for an order form, sees an error.
+A request is lost when the client gets no answer although it may send it again. The client sends a request again when its connection closes before the answer. One that may not do that, for example for an order form, sees an error. The last rows also count the answers to the first requests before the rate starts, so they can be above 40,000.
 
-Each number has only one to three runs. Without a reload the two servers disagree over HTTP/2: Pitu waits less on 26.04 and nginx on 24.04. So nothing follows from those rows.
+Two or three runs count for each number, and one for Pitu over HTTP/2 with reloads. Without a reload the two machines disagree over HTTP/2: Pitu waits less on 26.04 and nginx on 24.04. So nothing follows from those rows.
 
 #### Trust in the common run
 
 - This page belongs to Pitu, and we ran the test ourselves. Repeat it before you rely on it: the scripts and the plan are in the repository.
 - Small, shared servers without a network between the machines, and one processor for each web server. How the four use several is not measured. Neither are PHP, static files and compression, which no server did.
-- The hosts were busy. On 26.04, 397 speed runs were made and 204 do not count, on 24.04 324 and 108. A run does not count when other machines took more than 1.5% of the web server's processor or more than 3% of the load tool's. A disturbed run was repeated up to three times, and every one is in the raw output with a mark. The runs with quiet connections count even with a mark, because a busy processor changes little about memory at rest.
-- For 100 KB over HTTP/1.1 the load tool used 91% to 100% of its own processor with Pitu, so Pitu may be able to do more there. For uploads in memory both were close to that limit.
+- The hosts were busy. On 26.04, 397 speed runs were made and 204 do not count, on 24.04 324 and 108. A run does not count when other machines took more than 1.5% of the web server's processor or more than 3% of the load tool's. A disturbed run was repeated up to three times, and every one is in the raw output with a mark. Of the reload runs 110 of 136 do not count on 26.04 and 66 of 103 on 24.04, of the memory runs 85 of 157 and 56 of 131. Quiet connections were not checked for disturbance, because a busy processor changes little about memory at rest.
+- For 100 KB over HTTP/1.1 the load tool used 91% to 100% of its own processor with Pitu, so Pitu may be able to do more there. For uploads over HTTP/1.1 it was at 85% or more with both Pitu and nginx in memory.
 - Access logs are off everywhere, because Pitu has none yet.
-- Each server has the settings of an administrator who wants 1,000 connections, not more: see the reasons in the configurations. Another choice can move Apache and Caddy. Go's garbage collector, for example, has its default, which trades memory against speed.
-- The script for the tables changed once after the run. It stopped at a server without a run that counts, and now it prints a question mark.
+- Each server has the settings of an administrator who wants 1,000 connections, not more: see the reasons in the configurations. nginx has 32 buffers of 8 KB for an answer, so that 100 KB fit in memory, and we did not try other sizes. In Pitu the two limits for one address are raised, because the whole load comes from one. Another choice can move Apache and Caddy too. Go's garbage collector, for example, has its default, which trades memory against speed.
+- The script for the tables changed after the run. It stopped at a server without a run that counts. Now it prints a question mark and no bold in that row, and a reload result needs two runs of each server to be bold.
+- The plan says that the configurations are those of the first common run. Three lines have changed since: nginx no longer writes a warning for each upload that goes to a file, and Pitu got the two limits for one address.
 
 #### The run before it
 

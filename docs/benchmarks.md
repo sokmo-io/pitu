@@ -52,9 +52,9 @@ The [common run of nginx, Pitu, Apache and Caddy](research/engine-prototypes.md#
 
 | Target | Pitu in the common run | State |
 | --- | --- | --- |
-| At least 90% of nginx in requests per second | 109% to 170% in the middle of the rounds, 102% in the worst round | Met there |
+| At least 90% of nginx in requests per second | 109% to 170% in the middle, at least 102% in every round | Met there |
 | At least 130% of Caddy | 222% to 759% | Met there |
-| 50 MB with 1,000 connections, and less than Caddy | 14 MiB quiet over HTTP/1.1, 31 quiet over HTTP/2. Busy: 28 to 30 over HTTP/1.1, 40 over HTTP/2 with 1 KB answers, 112 with 100 KB. Caddy: 85 and 93 quiet, 188 to 257 busy | Missed for 100 KB over HTTP/2 |
+| 50 MB with 1,000 connections, and less than Caddy | 14 MiB quiet over HTTP/1.1, 31 quiet over HTTP/2. Busy: 28 to 30 over HTTP/1.1, 40 over HTTP/2 with 1 KB answers, 112 with 100 KB. Caddy: 85 and 93 quiet, 188 to 257 busy, without a counted run for 1 KB over HTTP/2 | Missed for 100 KB over HTTP/2 |
 | No dropped connection on a reload | Pitu closed no connection. The client reopened connections with nginx, Apache and Caddy | Met there |
 
 The run had one site and no second machine, so it does not replace the test bed. A minute after a load, Pitu holds 10 to 12 MiB, because it [gives memory back](research/engine-prototypes.md#a-minute-after-large-answers).

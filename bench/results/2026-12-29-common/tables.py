@@ -4,7 +4,8 @@ With --json it prints the same figures for the website: every figure as the midd
 A run that the host disturbed does not count. A percentage compares two servers in the same round.
 Bold is a server that is better than every other one in every round that counts. For memory, whose rounds are not
 neighbours, its range must not touch another one. Where nothing is bold, the rounds do not agree.
-A question mark is a server without a run that counts. Then nothing in the row is bold.
+A question mark is a server without a run that counts. Then nothing in the row is bold. Reloads are judged like memory,
+and only when each server has two runs that count.
 """
 import json, statistics, sys
 from collections import defaultdict
@@ -66,6 +67,10 @@ def lowest(values):
     if not all(values.values()):
         return None
     return next((s for s in values if all(max(values[s]) < min(values[o]) for o in values if o != s)), None)
+
+
+def enough(values):
+    return all(len(v) > 1 for v in values.values())
 
 
 def mark(text, bold):
@@ -160,7 +165,7 @@ def reloads():
     rows = []
     def add(title, protocol, reloads, key, text, scale=1, judge=True):
         values = {s: [r[key] / scale for r in found[protocol, reloads, s]] for s in SERVERS}
-        best = lowest(values) if judge else None
+        best = lowest(values) if judge and enough(values) else None
         rows.append([f"{title}, {PROTOCOLS[protocol]}"] + [mark(ranged(values[s], text), s == best) for s in SERVERS])
 
     for key, title in (("failed", "Requests lost"), ("retried", "Requests sent again"), ("reopened", "Connections closed")):
@@ -229,8 +234,8 @@ def figures():
             values = {s: [r[key] / scale for r in found[protocol, reloads, s]] for s in SERVERS}
             pair = {s: values[s] for s in ("nginx", "pitu-main")}
             judged = key != "done"
-            reload.append({"protocol": name, "reloads": reloads, "measure": key, "best": SERVERS.get(lowest(values)) if judged else None,
-                           "ahead": SERVERS.get(lowest(pair)) if judged else None,
+            reload.append({"protocol": name, "reloads": reloads, "measure": key, "best": SERVERS.get(lowest(values)) if judged and enough(values) else None,
+                           "ahead": SERVERS.get(lowest(pair)) if judged and enough(pair) else None,
                            "servers": {SERVERS[s]: three(v, text) for s, v in values.items()}})
     return {
         "speed": cases("speed.jsonl", SERVERS, "nginx"), "steady": cases("steady.jsonl", SERVERS, "nginx"),

@@ -1711,8 +1711,8 @@
    "protocol": "HTTP/2",
    "reloads": 10,
    "measure": "retried",
-   "best": "Pitu",
-   "ahead": "Pitu",
+   "best": null,
+   "ahead": null,
    "servers": {
     "nginx": [
      "210",
@@ -1740,8 +1740,8 @@
    "protocol": "HTTP/2",
    "reloads": 10,
    "measure": "reopened",
-   "best": "Pitu",
-   "ahead": "Pitu",
+   "best": null,
+   "ahead": null,
    "servers": {
     "nginx": [
      "1,000",
@@ -1798,8 +1798,8 @@
    "protocol": "HTTP/2",
    "reloads": 10,
    "measure": "p99",
-   "best": "Pitu",
-   "ahead": "Pitu",
+   "best": null,
+   "ahead": null,
    "servers": {
     "nginx": [
      "78",

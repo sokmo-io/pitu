@@ -101,7 +101,7 @@ Pitu and nginx 1.30 were compared on 29 December 2026 as HTTPS proxies for the s
 | HTTP/2, 1 KB, 1,000 connections | 9,279 / 8,265 | 143 / 86 | 37 / 41 |
 | HTTP/2, 100 KB, 1,000 connections | 2,791 / 2,477 | 401 / 164 | 85 / 32 |
 
-Pitu answered more requests in every round of these four cases. On a second server with Ubuntu 24.04, two of eight cases were not clear. With 1,000 connections nginx has the lower p99 latency in three of four cases, and it needs less memory for large HTTP/2 responses. At a steady 1,000 requests a second there is no clear difference in latency. For uploads of 100 KB, an nginx that keeps them in memory [answered 7% to 26% more requests](docs/research/engine-prototypes.md#uploads-against-three-settings-of-nginx) than Pitu on 26 December 2026. The machines were shared and access logs were off. See the [method and all results](docs/research/engine-prototypes.md#four-servers-in-one-run).
+Pitu answered more requests in every round of these four cases. On a second server with Ubuntu 24.04, two of eight cases were not clear. With 1,000 connections nginx has the lower p99 latency in three of four cases, and it needs less memory for large HTTP/2 responses. At a steady 1,000 requests a second there is no clear difference in latency. For uploads of 100 KB, an nginx that keeps them in memory [answered 7% to 26% more requests](docs/research/engine-prototypes.md#uploads-against-three-settings-of-nginx) than Pitu on 26 December 2026. The machines were shared and access logs were off. The memory was read at the end of each speed run of 6 seconds. The full results also have the highest value of longer runs. See the [method and all results](docs/research/engine-prototypes.md#four-servers-in-one-run).
 
 ## HTTP libraries
 

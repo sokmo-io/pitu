@@ -1671,7 +1671,7 @@
    "protocol": "HTTP/2",
    "reloads": 10,
    "measure": "retried",
-   "best": "Pitu",
+   "best": null,
    "ahead": "Pitu",
    "servers": {
     "nginx": [
@@ -1700,7 +1700,7 @@
    "protocol": "HTTP/2",
    "reloads": 10,
    "measure": "reopened",
-   "best": "Pitu",
+   "best": null,
    "ahead": "Pitu",
    "servers": {
     "nginx": [
@@ -1758,7 +1758,7 @@
    "protocol": "HTTP/2",
    "reloads": 10,
    "measure": "p99",
-   "best": "Pitu",
+   "best": null,
    "ahead": "Pitu",
    "servers": {
     "nginx": [
