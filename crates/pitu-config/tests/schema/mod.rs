@@ -56,8 +56,7 @@ fn every_example_fits_the_schema_before_defaults_are_filled_in() {
 
 #[test]
 fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
-    let schema = generate();
-    for (settings, valid) in [
+    agree(&[
         ("port = 8001", true),
         ("port = 8001\nresponse.hsts_seconds = 0", true),
         ("port = 8001\nresponse.hsts_seconds = 63072001", false),
@@ -134,7 +133,42 @@ fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
         ),
         ("public = '/srv/public'\nphp = { processes = 8 }", false),
         ("", false),
-    ] {
+    ]);
+}
+
+#[test]
+fn access_mistakes_are_visible_in_the_editor_and_at_check_time() {
+    agree(&[
+        ("port = 8001\naccess.allow = ['192.0.2.0/24']", true),
+        ("port = 8001\naccess.allow = []", false),
+        ("port = 8001\naccess.users = ['admin']", false),
+        (
+            "port = 8001\n[[sites.paths]]\nprefix = '/'\naccess.deny = ['::/0']",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/up'\npublic = true",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nprefix = '/'\npublic = true",
+            false,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/'\npublic = false",
+            false,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/'\npublic = true\naccess.deny = ['::/0']",
+            false,
+        ),
+    ]);
+}
+
+/// Compare the schema and the check of the file for the settings of one site.
+fn agree(cases: &[(&str, bool)]) {
+    let schema = generate();
+    for &(settings, valid) in cases {
         let input = format!("[[sites]]\nhost = 'example.com'\n{settings}");
         assert_eq!(Config::parse(&input).is_ok(), valid, "{input}");
         assert_eq!(

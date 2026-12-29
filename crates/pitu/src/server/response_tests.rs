@@ -485,3 +485,28 @@ async fn compressed_file_and_revalidation_share_a_weak_tag() {
     }
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[tokio::test]
+async fn access_refusals_keep_the_site_headers() {
+    for (engine, h2) in [("hyper", false), ("pitu-http", false), ("pitu-http", true)] {
+        let gateway = gateway(
+            engine,
+            "response.hsts_seconds = 15\naccess.deny = ['192.0.2.1']",
+        );
+        let (status, headers) = ask(&gateway, "example.com", "/", true, h2, &[]).await;
+        assert_eq!(status, 403);
+        assert_eq!(headers[header::STRICT_TRANSPORT_SECURITY], "max-age=15");
+        assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
+}
+
+#[tokio::test]
+async fn access_refusals_count_as_requests_of_the_visitor() {
+    let gateway = gateway("hyper", "access.deny = ['192.0.2.1']");
+    let visitor = gateway.load.visitors.at([192, 0, 2, 1].into());
+    let limit = usize::try_from(gateway.view.current().server().max_requests_per_ip).unwrap();
+    let _held: Vec<_> = (0..limit).map(|_| visitor.ask(limit).unwrap()).collect();
+    // Or a visitor who does not read the refusals could fill every place of the server.
+    let (status, _) = ask(&gateway, "example.com", "/", true, false, &[]).await;
+    assert_eq!(status, 429);
+}

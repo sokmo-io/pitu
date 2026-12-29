@@ -494,7 +494,7 @@ impl Gateway {
             covers: &|host| certificates.find(host).is_some(),
             challenges: self.view.live().challenges(),
         };
-        let (client, action) =
+        let (client, site, action) =
             proxy::decide_with_headers(revision, https, parts, &origin.peer(), headers);
         let limit = server.max_requests_per_ip;
         if !taken.count(&self.load, &origin.visitor, client.address, limit) {
@@ -503,11 +503,6 @@ impl Gateway {
             *place = None;
             return ControlFlow::Break(later(Duration::ZERO));
         }
-        let site = match &action {
-            Ok(Action::Proxy(destination)) => Some(destination.site),
-            Ok(Action::Redirect(site, _)) => Some(*site),
-            _ => None,
-        };
         if let (Some(site), Some(proxy)) = (site, client.proxy) {
             self.log.arrived(revision, site, proxy);
         }

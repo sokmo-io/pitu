@@ -175,7 +175,16 @@ fn site_text(
                 (None, None) => {}
             },
             SiteSetting::Private(setting) => {
-                let action = if whole { "is set" } else { "changed" };
+                let action = match (whole, setting.field, setting.before, setting.after) {
+                    (true, _, _, _) => "is set",
+                    (_, "access" | "paths.access" | "paths.public", Some(true), Some(false)) => {
+                        "removed"
+                    }
+                    (_, "access" | "paths.access" | "paths.public", Some(false), Some(true)) => {
+                        "added"
+                    }
+                    _ => "changed",
+                };
                 writeln!(out, "  {} {action}.", setting.field)?;
             }
         }

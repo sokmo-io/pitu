@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- [Access rules](docs/configuration.md#access-rules) can allow or deny client addresses on a site or path. Use `public = true` on an exact path such as `/up` to let everyone reach it ([#20](https://github.com/sokmo-io/pitu/issues/20)).
 - Pitu now offers [zstd alongside gzip](docs/configuration.md#gzip-and-zstd). It chooses the encoding with the higher weight and uses zstd when the weights are equal ([#22](https://github.com/sokmo-io/pitu/issues/22)).
 - [Gzip](docs/configuration.md#gzip-and-zstd) is on by default for eligible files, PHP and application answers. Set `compress = false` under `[sites.response]` to turn it off ([#22](https://github.com/sokmo-io/pitu/issues/22)).
 - The [server check](docs/configuration.md#dns-for-automatic-certificates) gives name and DNS advice only for sites using automatic certificates. It flags missing records, signs of old records and addresses a public issuer cannot reach. Text groups matching findings and JSON keeps each name’s location ([#215](https://github.com/sokmo-io/pitu/issues/215)).

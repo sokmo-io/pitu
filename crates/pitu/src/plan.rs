@@ -1,5 +1,6 @@
 //! Preview a configuration without opening anything it names.
 
+mod access;
 mod questions;
 mod text;
 
@@ -56,6 +57,7 @@ fn load(path: &Path) -> Result<Router<'static>, LoadError> {
         addresses.sort_unstable();
     }
     for site in &mut config.sites {
+        site.sort_access();
         site.paths.sort_unstable();
         site.response.immutable.sort_unstable();
         if let Some(proxies) = &mut site.trusted_proxies {
@@ -407,10 +409,11 @@ fn sites<'a>(
     affected: &BTreeSet<Cow<'_, str>>,
     changes: &mut Vec<Change<'a>>,
 ) {
+    let networks = access::changed_lists(old, new);
     let mut before = by_id(old);
     for (site, next) in by_id(new) {
         let previous = before.remove(&site);
-        let settings = site_settings(previous, Some(next));
+        let settings = site_settings(previous, Some(next), &networks);
         let from = previous.map(Backend::from);
         let to = Some(Backend::from(next));
         if from != to || !settings.is_empty() || affected.contains(&site) {
@@ -427,12 +430,16 @@ fn sites<'a>(
             site,
             before: Some(Backend::from(previous)),
             after: None,
-            settings: site_settings(Some(previous), None),
+            settings: site_settings(Some(previous), None, &networks),
         });
     }
 }
 
-fn site_settings<'a>(old: Option<&'a Site>, new: Option<&'a Site>) -> Vec<SiteSetting<'a>> {
+fn site_settings<'a>(
+    old: Option<&'a Site>,
+    new: Option<&'a Site>,
+    networks: &BTreeSet<&str>,
+) -> Vec<SiteSetting<'a>> {
     let mut settings = Vec::new();
     if let (Some(from), Some(to)) = (old, new) {
         if !from.host.eq_ignore_ascii_case(&to.host) {
@@ -515,6 +522,7 @@ fn site_settings<'a>(old: Option<&'a Site>, new: Option<&'a Site>) -> Vec<SiteSe
         Some(&from.immutable).filter(|paths| !paths.is_empty()),
         Some(&to.immutable).filter(|paths| !paths.is_empty()),
     ));
+    access::compare(old, new, networks, &mut private);
     private(presence(
         "paths",
         old.map(|site| &site.paths)

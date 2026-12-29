@@ -47,6 +47,8 @@ pub enum Refusal {
     UnknownHost,
     /// A path rule of this site blocks the request.
     Blocked,
+    /// A site or path rule refuses this client address.
+    Forbidden,
     /// The body is larger than the site allows.
     BodyTooLarge,
 }
@@ -66,6 +68,7 @@ impl Refusal {
             Self::NotSecured | Self::OtherCertificate | Self::UnknownHost => {
                 StatusCode::MISDIRECTED_REQUEST
             }
+            Self::Forbidden => StatusCode::FORBIDDEN,
             Self::Blocked => StatusCode::NOT_FOUND,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
@@ -87,6 +90,7 @@ impl fmt::Display for Refusal {
             Self::NotSecured => "the request needs a connection with TLS",
             Self::OtherCertificate => "the connection was opened for another name",
             Self::UnknownHost => "no site uses this host",
+            Self::Forbidden => "the site refuses this client address",
             Self::Blocked => "the site blocks this path",
             Self::BodyTooLarge => "the body is larger than the site allows",
         })

@@ -39,6 +39,7 @@ storage = "/var/lib/pitu/acme"
 # Names for addresses. The order of addresses in each list does not matter.
 [networks]
 front = ["10.0.0.5", "2001:db8:f::/48"]
+office = ["192.0.2.0/24", "2001:db8:1::/48"]
 
 [[sites]]
 host = "example.com"
@@ -58,6 +59,9 @@ public = "/srv/shop/current/public"
 storage = "/srv/shop/shared/storage/app/public"
 # Only these addresses can say who the visitor is.
 trusted_proxies = { from = ["front"], header = "x-forwarded-for" }
+
+# Deny this address even on paths that allow the office. Only /up is exempt.
+access = { deny = ["192.0.2.7"] }
 
 # These defaults apply to answers from the application, PHP and public files.
 [sites.response]
@@ -82,11 +86,18 @@ restart_wait_seconds = 10
 prefix = "/reports"
 port = 8080
 limits = { body_mib = 2, response_seconds = 90 }
+# Reports and everything below them also require an office address.
+access = { allow = ["office"] }
 
 # Raise only the body limit for this exact path.
 [[sites.paths]]
 exact = "/reports/import"
 limits = { body_mib = 16 }
+
+# Only this spelling of the health check skips the address rules.
+[[sites.paths]]
+exact = "/up"
+public = true
 
 # A prefix also blocks everything below it. An exact rule blocks one path.
 [[sites.paths]]

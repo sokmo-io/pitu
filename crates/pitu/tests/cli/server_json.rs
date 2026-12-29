@@ -169,3 +169,36 @@ fn a_path_port_is_checked_once_at_its_first_use_even_if_php_is_unavailable() {
         [&json!({"kind":"application","result":"error","line":10,"column":8})]
     );
 }
+
+#[test]
+fn a_bad_access_list_stops_the_server_check_before_any_probe() {
+    let args = ["--check", "/dev/stdin", "--server", "--json"];
+    let input = "[[sites]]\nhost='example.com'\nport=8001\naccess.allow = ['missing']";
+    let output = run_with(&args[..3], input);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.starts_with("/dev/stdin:4:17: Site 1"), "{text}");
+    assert!(text.contains("[networks]"), "{text}");
+    assert_eq!(
+        report(&run_with(&args, input), 1)["diagnostics"],
+        json!([{"kind":"configuration","result":"error","line":4,"column":17}])
+    );
+}
+
+#[test]
+fn the_server_check_probes_a_protected_application_directly() {
+    let app = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = app.local_addr().unwrap().port();
+    let input = format!(
+        "[[sites]]\nhost='example.com'\nport={port}\naccess.deny=['0.0.0.0/0']\n\
+         [[sites.paths]]\nexact='/up'\npublic=true"
+    );
+    let output = run_with(&["--check", "/dev/stdin", "--server", "--json"], &input);
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    for item in result["diagnostics"].as_array().unwrap() {
+        assert_ne!(item["kind"], "application", "{item}");
+        assert_ne!(item["kind"], "configuration", "{item}");
+    }
+    app.set_nonblocking(true).unwrap();
+    app.accept().unwrap();
+}
