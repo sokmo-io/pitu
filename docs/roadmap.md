@@ -31,6 +31,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
   - [x] [Preview a reload](configuration.md#previewing-a-reload) with `pitu plan` ([#137](https://github.com/sokmo-io/pitu/issues/137))
   - [x] [Show the plan as JSON for the panel](configuration.md#the-plan-as-json) ([#137](https://github.com/sokmo-io/pitu/issues/137))
   - [x] [Check expected routes](configuration.md#checking-expected-routes) before a reload ([#137](https://github.com/sokmo-io/pitu/issues/137))
+  - [x] Test idle processor time and certificate renewals after a reload ([#216](https://github.com/sokmo-io/pitu/issues/216))
 - [x] [Settings of a site](rfcs/0004-site-settings.md)
 - [x] Limits ([#11](https://github.com/sokmo-io/pitu/issues/11))
 - [x] One runtime for each CPU core ([#50](https://github.com/sokmo-io/pitu/issues/50))

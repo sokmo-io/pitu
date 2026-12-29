@@ -24,6 +24,7 @@ application_client = "pitu-http"
 visitor_engine = "hyper"
 
 [acme]
+# If Pitu refuses a reload, it keeps renewing certificates with the previous settings.
 # The check flags the example names below. Replace them with public names you control.
 email = "admin@example.com"
 # For tests. Browsers do not trust these certificates. The check reminds you

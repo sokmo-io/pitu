@@ -1,5 +1,7 @@
 //! One Pitu, its application and its issuer.
 
+mod reload;
+
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
