@@ -28,6 +28,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [x] HTTP/1.1 server with a streaming proxy and reload
   - [x] Help at the first start and when checking a file ([#200](https://github.com/sokmo-io/pitu/issues/200))
   - [x] [Preview a reload](configuration.md#previewing-a-reload) with `pitu plan` ([#137](https://github.com/sokmo-io/pitu/issues/137))
+  - [x] [Show the plan as JSON for the panel](configuration.md#the-plan-as-json) ([#137](https://github.com/sokmo-io/pitu/issues/137))
 - [x] [Settings of a site](rfcs/0004-site-settings.md)
 - [x] Limits ([#11](https://github.com/sokmo-io/pitu/issues/11))
 - [x] One runtime for each CPU core ([#50](https://github.com/sokmo-io/pitu/issues/50))
