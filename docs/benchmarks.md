@@ -48,22 +48,16 @@ Each runs its latest stable release, with the closest equivalent configuration: 
 
 These targets are the first step. The goal after that is to pass nginx in proxy throughput, tail latency and new TLS connections ([issue 9](https://github.com/sokmo-io/pitu/issues/9)). On 22 December 2026 the hyper prototype was behind nginx in the first two and ahead in the third: 17% fewer requests per second over HTTP/1.1 and 22% fewer over HTTP/2, a p99 at 5,000 req/s that was 0.07 ms and 0.16 ms higher, and 67% more new TLS connections. [Faster variants](research/engine-prototypes.md#faster-variants-of-hyper) in an experiment were 9% ahead of nginx over HTTP/1.1 at best and 5% over HTTP/2, but no single variant was best in both, and tail latency is not clearly better. Pitu itself [reached 95% of nginx](research/engine-prototypes.md#one-runtime-for-each-core) in requests per second over plain HTTP/1.1 and 85% in new connections. On 23 December 2026 it was compared [over HTTPS on one small server](research/engine-prototypes.md#https-against-nginx-and-apache): 24% to 42% ahead of nginx over HTTP/1.1 with few connections, about 10% ahead over HTTP/2 for small answers, and behind with 1,000 busy HTTP/2 connections. A [second round](research/engine-prototypes.md#quiet-connections-give-their-memory-back) brought a quiet HTTP/1.1 connection from 27.7 to 10.3 KiB (nginx 14.7) and one over HTTP/2 from 34.3 to 29.6 (nginx 20.3). With 1,000 busy HTTP/2 connections Pitu used 69 MiB then and answered fewer requests than nginx. Since 24 December 2026 it has its [own client for applications](research/engine-prototypes.md#the-second-deciding-run), which needs less memory there.
 
-The first [common run of nginx, Pitu, Apache and Caddy](research/engine-prototypes.md#four-servers-in-one-run) over HTTPS, on 23 December 2026 on one small server, says this about the targets:
+The [common run of nginx, Pitu, Apache and Caddy](research/engine-prototypes.md#four-servers-in-one-run) over HTTPS, on 29 December 2026, says this about the targets. The figures are from a small server with Ubuntu 26.04:
 
 | Target | Pitu in the common run | State |
 | --- | --- | --- |
-| At least 90% of nginx in requests per second | 105% to 144% in seven cases, 87% with 1,000 busy HTTP/2 connections and small answers | Missed in one case |
-| At least 130% of Caddy | 224% to 630% | Met there |
-| 50 MB with 1,000 connections, and less than Caddy | 15 MiB quiet over HTTP/1.1, 31 quiet over HTTP/2, 65 busy over HTTP/2 with 1 KB answers, 128 with 100 KB, 215 over HTTP/1.1 with 100 KB. Caddy: 68, 75, 174, 239 and 171 | Missed when they are busy. Over HTTP/1.1 with 100 KB also more than Caddy |
-| No dropped connection on a reload | Pitu closed no connection in 60 reloads under load. The client reopened connections with nginx, Apache and Caddy | Met there |
+| At least 90% of nginx in requests per second | 109% to 170% in the middle of the rounds, 102% in the worst round | Met there |
+| At least 130% of Caddy | 222% to 759% | Met there |
+| 50 MB with 1,000 connections, and less than Caddy | 14 MiB quiet over HTTP/1.1, 31 quiet over HTTP/2. Busy: 28 to 30 over HTTP/1.1, 40 over HTTP/2 with 1 KB answers, 112 with 100 KB. Caddy: 85 and 93 quiet, 188 to 257 busy | Missed for 100 KB over HTTP/2 |
+| No dropped connection on a reload | Pitu closed no connection. The client reopened connections with nginx, Apache and Caddy | Met there |
 
-At a target of 2,000 requests a second, Apache answered 139,639 requests with reloads and 238,756 without. The target was about 240,000 in each group. The raw file [`reload.jsonl`](../bench/results/2026-12-23-common/reload.jsonl) shows no recorded failures. It does not say how many requests were never sent or how many were still open when the runs ended.
-
-These totals add up `done` for Apache over both protocols, grouped by `reloads`. To estimate the target, multiply the rate in `cell` by the duration of each run (`done` divided by `rps`, rounded to the nearest second) and add the results.
-
-The run had one site and no second machine, so it does not replace the test bed. A minute after a load, Pitu holds 10 to 12 MiB, because it [gives memory back](research/engine-prototypes.md#a-minute-after-large-answers) since that day.
-
-New [reload runs](../bench/README.md#https-on-one-small-server) add and remove the same unused site on every server, while the published runs added sites on Pitu and Caddy and changed only comments on nginx and Apache.
+The run had one site and no second machine, so it does not replace the test bed. A minute after a load, Pitu holds 10 to 12 MiB, because it [gives memory back](research/engine-prototypes.md#a-minute-after-large-answers).
 
 nginx, Caddy, Apache and Traefik have no operation that matches S5 (switch a site to a new release and confirm its health check in one step). For them, S5 uses their usual method: update the upstream and reload. Pitu is expected to lead here, because it is built for it.
 

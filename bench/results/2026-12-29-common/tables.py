@@ -4,6 +4,7 @@ With --json it prints the same figures for the website: every figure as the midd
 A run that the host disturbed does not count. A percentage compares two servers in the same round.
 Bold is a server that is better than every other one in every round that counts. For memory, whose rounds are not
 neighbours, its range must not touch another one. Where nothing is bold, the rounds do not agree.
+A question mark is a server without a run that counts. Then nothing in the row is bold.
 """
 import json, statistics, sys
 from collections import defaultdict
@@ -43,6 +44,8 @@ def short(value):
 
 
 def ranged(values, text=short):
+    if not values:
+        return "?"
     return f"{text(statistics.median(values))} ({text(min(values))}–{text(max(values))})"
 
 
@@ -60,7 +63,9 @@ def lead(runs, servers, key, more):
 
 def lowest(values):
     """The one whose range lies below all others."""
-    return next((s for s in values if values[s] and all(max(values[s]) < min(values[o]) for o in values if o != s and values[o])), None)
+    if not all(values.values()):
+        return None
+    return next((s for s in values if all(max(values[s]) < min(values[o]) for o in values if o != s)), None)
 
 
 def mark(text, bold):
@@ -142,7 +147,7 @@ def memory():
             if when == "after" and not case.startswith("full"):
                 continue
             values = {s: [r[when]["pss"] for r in runs[s]] for s in SERVERS}
-            rows.append([name] + [mark(ranged(values[s], lambda n: f"{n:.1f}"), s == lowest(values)) if values[s] else "?" for s in SERVERS])
+            rows.append([name] + [mark(ranged(values[s], lambda n: f"{n:.1f}"), s == lowest(values)) for s in SERVERS])
     table(["Case"] + list(SERVERS.values()), rows)
     print("Runs that count: " + "; ".join(f"{c}: " + ", ".join(str(len(runs[s])) for s in SERVERS) for c, runs in found.items()) + "\n")
 

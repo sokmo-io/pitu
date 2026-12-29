@@ -92,16 +92,16 @@ Run `target/debug/pitu --check pitu.toml` to validate a file without starting th
 
 ## Performance
 
-Pitu and nginx 1.30 were compared on 24 December 2026 as HTTPS proxies for the same application, each on one virtual CPU. Each cell shows Pitu / nginx.
+Pitu and nginx 1.30 were compared on 29 December 2026 as HTTPS proxies for the same small test application, not PHP. Each had one processor of a small server with Ubuntu 26.04. Each cell shows Pitu / nginx, the middle of the rounds.
 
 | Test | Requests per second | p99 latency (ms) | Memory (MiB) |
 | --- | ---: | ---: | ---: |
-| HTTP/1.1, 1 KB, 16 connections | 23,647 / 22,052 | 1.1 / 1.1 | 4 / 12 |
-| HTTP/1.1, 1 KB, 1,000 connections | 13,524 / 12,988 | 83 / 51 | 26 / 26 |
-| HTTP/2, 1 KB, 1,000 connections | 12,052 / 11,728 | 100 / 52 | 35 / 36 |
-| HTTP/2, 100 KB, 1,000 connections | 3,832 / 2,764 | 307 / 117 | 89 / 35 |
+| HTTP/1.1, 1 KB, 16 connections | 15,638 / 13,175 | 1.7 / 1.9 | 8 / 14 |
+| HTTP/1.1, 1 KB, 1,000 connections | 11,778 / 9,352 | 106 / 75 | 26 / 30 |
+| HTTP/2, 1 KB, 1,000 connections | 9,279 / 8,265 | 143 / 86 | 37 / 41 |
+| HTTP/2, 100 KB, 1,000 connections | 2,791 / 2,477 | 401 / 164 | 85 / 32 |
 
-At 1,000 connections, nginx had lower p99 latency and used less memory for large HTTP/2 responses. For uploads of 100 KB, an nginx that keeps them in memory [answered 7% to 26% more requests](docs/research/engine-prototypes.md#uploads-against-three-settings-of-nginx) than Pitu on 26 December 2026. The tests ran on a shared machine with access logs disabled. See the [methodology and full results](docs/research/engine-prototypes.md#the-second-deciding-run).
+Pitu answered more requests in every round of these four cases. On a second server with Ubuntu 24.04, two of eight cases were not clear. With 1,000 connections nginx has the lower p99 latency in three of four cases, and it needs less memory for large HTTP/2 responses. At a steady 1,000 requests a second there is no clear difference in latency. For uploads of 100 KB, an nginx that keeps them in memory [answered 7% to 26% more requests](docs/research/engine-prototypes.md#uploads-against-three-settings-of-nginx) than Pitu on 26 December 2026. The machines were shared and access logs were off. See the [method and all results](docs/research/engine-prototypes.md#four-servers-in-one-run).
 
 ## HTTP libraries
 
