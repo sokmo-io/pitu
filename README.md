@@ -25,8 +25,11 @@ Pitu is developed for [Sokmo](https://github.com/sokmo-io/sokmo), a server panel
 - [Files from the public folder](docs/guides/files.md), sent without the application
 - [PHP sites](docs/guides/php.md) through PHP-FPM, with a queue when every process is busy
 - [WebSockets and event streams](docs/guides/websockets.md)
-- Configuration reloads that keep connections open
-- Size limits and timeouts for each site
+- [Paths](docs/configuration.md#path-rules) with an application and limits of their own, or blocked for every visitor
+- Size limits and timeouts for each site, and limits for one visitor
+- [Trusted proxies](docs/configuration.md#trusted-proxies) for each site, such as a CDN
+- Configuration reloads that keep connections open, with [a preview of what changes](docs/configuration.md#previewing-a-reload)
+- [A check of the server](docs/configuration.md#checking-the-server) before the first start: ports, applications, PHP-FPM and folders
 - Connection retries while an application restarts, for up to 10 seconds by default
 
 ## Limitations

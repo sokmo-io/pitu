@@ -41,6 +41,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] Release switches ([#15](https://github.com/sokmo-io/pitu/issues/15))
 - [x] Trusted proxies ([#16](https://github.com/sokmo-io/pitu/issues/16))
 - [ ] Path routing and WebSockets ([#17](https://github.com/sokmo-io/pitu/issues/17))
+  - [x] [A port, limits or a block for a path](configuration.md#path-rules). A test with a real Reverb server is left
 - [ ] Access logs and metrics ([#18](https://github.com/sokmo-io/pitu/issues/18), [#19](https://github.com/sokmo-io/pitu/issues/19))
 - [ ] Access rules and rate limits ([#20](https://github.com/sokmo-io/pitu/issues/20), [#21](https://github.com/sokmo-io/pitu/issues/21))
 - [ ] Response rules ([#22](https://github.com/sokmo-io/pitu/issues/22))
