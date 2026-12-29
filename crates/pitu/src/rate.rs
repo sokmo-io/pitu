@@ -124,10 +124,10 @@ impl State {
                 return false;
             };
             // The server may have been idle since this place became free.
-            if self.clients.len() == half
-                && let Warning::Sent(sent) = self.warning
-            {
-                self.warning = Warning::RoomSince(at.max(sent));
+            if self.clients.len() == half {
+                if let Warning::Sent(sent) = self.warning {
+                    self.warning = Warning::RoomSince(at.max(sent));
+                }
             }
         }
         true
