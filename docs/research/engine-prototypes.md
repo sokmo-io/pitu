@@ -14,8 +14,8 @@ Phase 0 asked whether Pitu should build on Cloudflare's Pingora or on hyper with
 - With 1,000 busy HTTP/2 connections the hyper prototype used 414 MiB. Pingora used 140 and the target is 50 MB. [The cause is known](#memory-grows-with-busy-http2-connections).
 - With hyper, Pitu writes more proxy code itself and answers for its security.
 - Pitu itself was compared [over HTTPS with nginx and Apache](#https-against-nginx-and-apache) a day later. It is ahead of nginx with few connections, and behind it with 1,000 busy HTTP/2 connections and in memory while many connections are busy. The [latest run](#four-servers-in-one-run) has Caddy too.
-- Pitu's own client for the application [is within all limits](#the-second-deciding-run) against hyper's: clearly more requests in 10 of 14 cases at full load, about level in four, and less memory in all 18. A first run had missed one case.
-- Pitu's own [engine for visitors](#the-engine-for-visitors-against-hyper) misses no limit against hyper over HTTP/1.1. It needs 40% less memory with 1,000 busy connections and is not faster there. For answers of 100 KB, the limit for speed is inside the noise.
+- In the [second deciding run](#the-second-deciding-run), Pitu's own client for the application answered clearly more requests than hyper's in 10 of 14 cases at full load, was about level in four and used less memory in all 18. Four p99 results are undecided under the later rule.
+- Pitu's own [engine for visitors](#the-engine-for-visitors-against-hyper) misses no limit against hyper over HTTP/1.1. It needs 40% less memory with 1,000 busy connections and is not faster there. For answers of 100 KB, two results for speed and one for p99 are undecided.
 
 ## What was built
 
@@ -751,7 +751,9 @@ A request is lost when the client gets no answer although it may send it again. 
 
 Pitu's [own client](../rfcs/0003-pitu-http.md) for the application against hyper's, as step 5 of RFC 0003 asks. Both are the same program with another [`application_client`](../configuration.md#the-client-for-applications). 23 December 2026, on the server of the section above. The [raw output](../../bench/results/2026-12-23-pitu-http) has every run and the [plan](../../bench/results/2026-12-23-pitu-http/plan.md), which was written before the main run and after the trials.
 
-**The first run, below, missed the rule:** with 1,000 busy HTTP/2 connections `pitu-http` answers 27% more requests with 35% less memory, but an upload over HTTP/1.1 is 5% slower with a 15% higher p99, and the rule allows 3% and no higher p99. The upload is [corrected](#why-uploads-over-http11-were-slower) and all cases are [measured again](#the-clients-again-with-nginx).
+The [5% margin for p99](../rfcs/0003-pitu-http.md#how-to-judge-p99) came after these runs. The p99 verdicts below use it for all four client comparisons and the engine for visitors.
+
+**The first run missed the rule.** With 1,000 busy HTTP/2 connections `pitu-http` answers 27% more requests with 35% less memory, but an upload over HTTP/1.1 is 5% slower with a 15% higher p99, and the original plan allowed 3% and no higher p99. The upload is [corrected](#why-uploads-over-http11-were-slower) and all cases are [measured again](#the-clients-again-with-nginx).
 
 `pitu-http` in percent of hyper, the middle of 16 rounds. The brackets hold the middle of 95% of random samples.
 
@@ -779,7 +781,9 @@ At a fixed rate, where p99 is the waiting time of a server that is not full:
 | HTTP/2 | 100 KB | 8 × 8 | 1,000 | 2.7 ms | 2.8 ms | 104.6 (55.5–105.9) | 105.1 (94.5–106.4) |
 | HTTP/1.1 | Upload of 100 KB | 16 | 1,500 | 1.9 ms | 1.8 ms | 84.1 (70.2–120.2) | 94.1 (92.2–96.0) |
 
-The last but one is 0.1 points over the limit for memory. That is 0.2 MiB, and the range goes to both sides.
+The HTTP/1.1 upload at full load and 1 KB over HTTP/2 at a fixed rate **missed** the p99 limit. Three results are **Not decidable**. At full load the range crosses the limit for 100 KB over HTTP/1.1 with 16 connections. At a fixed rate it crosses for 100 KB over HTTP/2 and for the upload.
+
+At 1,000 requests a second, 100 KB over HTTP/2 is 0.1 points over the limit for memory. That is 0.2 MiB, and the range goes to both sides.
 
 Memory of the whole process in MiB (PSS), one run for each number:
 
@@ -852,8 +856,9 @@ After that change, the same evening. All 16 cases with 10 rounds, in percent of 
 | HTTP/2 | The application closes each time | 8 × 8 | 7,500 · 8,526 · 7,453 | 114.7 (108.9–119.7) | 96.0 (91.2–101.1) | 68.7 | 102 |
 
 - **The upload over HTTP/1.1 is within the limits.** A run of 16 rounds before this one had 113.6 (110.5–114.9), with a p99 of 91.8 (85.9–95.2).
-- **One case is not: 1 KB over HTTP/1.1 with 16 connections has 96.4, and the limit is 97.** Its range reaches from 93 to 102. So this one case was measured once more with 40 rounds, which was decided before the run: 101.1 (98.2–103.9), with a p99 of 97.7. The first comparison had 103.3. For a request without a body, the change for uploads adds no more than one comparison. All three numbers count, and the 96.4 is not taken back.
-- At a fixed rate p99 was 90 (1 KB, HTTP/1.1), 89 (1 KB, HTTP/2, range 30–158), 90 (upload) and 106 (100 KB, HTTP/2, range 100.0–125.9). The last one is on the edge. Memory there was 89 to 103.5.
+- **One case missed the limit for speed.** With 1 KB over HTTP/1.1 and 16 connections the result was 96.4, and the limit is 97. Its range reaches from 93 to 102. So this one case was measured once more with 40 rounds, which was decided before the run: 101.1 (98.2–103.9), with a p99 of 97.7. The first comparison had 103.3. For a request without a body, the change for uploads adds no more than one comparison. All three numbers count, and the 96.4 is not taken back.
+- At a fixed rate p99 was 90 (1 KB, HTTP/1.1), 89 (1 KB, HTTP/2, range 30–158), 90 (upload) and 106 (100 KB, HTTP/2, range 100.0–125.9). The last one **missed** the p99 limit. Memory there was 89 to 103.5.
+- Three p99 results are **Not decidable**. The ranges cross the limit for 1 KB and 100 KB over HTTP/1.1 with 16 connections at full load and for 1 KB over HTTP/2 at a fixed rate.
 - nginx answers fewer requests than `pitu-http` in eleven of the twelve cases, and about as many in the other. With 1,000 connections its p99 is lower in three of four cases, for the reason [above](#speed-in-the-common-run). It writes an upload of this size to a file first, which is its default and costs it much here. So the upload rows do not say how Pitu compares with an nginx that keeps an upload in memory. Such an nginx [is faster than Pitu](#uploads-against-three-settings-of-nginx).
 - 0 of 462,077 answers were wrong, with a reload each second, 227,527 of them through `pitu-http`.
 
@@ -986,9 +991,9 @@ At a fixed rate:
 | HTTP/2 | 100 KB | 8 × 8 | 1,000 | 1.4, 2.4 ms | 100.0 (97.7–169.2) | 4.5, 5.3 MiB | **117.4** (113.0–118.7) |
 | HTTP/1.1 | Upload of 100 KB | 16 | 1,500 | 1.4, 1.3 ms | 90.7 (87.4–95.5) | 4.8, 4.5 MiB | 91.9 (89.8–93.8) |
 
-- **17 of 18 cases are within the limits, and one is not.** 100 KB over HTTP/2 at 1,000 requests a second takes 17% more memory, and 5% is the limit. That is 0.8 MiB. **So hyper stays the default.**
+- **One of 18 cases missed the memory limit.** 100 KB over HTTP/2 at 1,000 requests a second takes 17% more memory, and 5% is the limit. That is 0.8 MiB. **So hyper stays the default.**
 - In all three runs `pitu-http` needs about the same there: 4.9 to 5.4 MiB. hyper moves between 4.1 and 5.7 MiB, also within one run, and was mostly low in this one. The two runs before had 105.1% and 103.1%.
-- The p99 of the same case is only just within its limit. Its middle ratio is exactly 100, but the range reaches to 169.
+- The p99 of the same case is **Not decidable**. Its middle ratio is exactly 100, but the range reaches to 169. At full load the p99 range also crosses the limit for the upload without a length over HTTP/2 and for 100 KB over HTTP/1.1 with 16 connections.
 - 1 KB over HTTP/1.1 with 16 connections, which missed the limit before, is 5.4% faster than hyper.
 - At full load `pitu-http` answers more requests than hyper in all 14 cases. Only with 100 KB to 1,000 connections over HTTP/2 does the range contain 100. nginx answers fewer than `pitu-http` in all 14.
 - Three passes of `memory.py` with 1,000 connections at full load say the same about memory (hyper, `pitu-http`, middle of three): 63.9 and 38.4 MiB with 1 KB over HTTP/2, 130.0 and 109.2 MiB with 100 KB over HTTP/2, 57.8 and 28.7 MiB with 1 KB over HTTP/1.1, 220.8 and 31.5 MiB with 100 KB over HTTP/1.1. With 1,000 quiet connections, in one pass, both need about the same: 14.6 and 14.7 MiB over HTTP/1.1, 31.4 and 30.5 MiB over HTTP/2.
@@ -1066,7 +1071,7 @@ At a fixed rate:
 | HTTP/2 | 100 KB | 8 × 8 | 1,000 | 2.1, 1.6 ms | 98.4 (59.4–161.5) | 4.6, 4.3 MiB | 95.5 (92.5–95.7) |
 | HTTP/1.1 | Upload of 100 KB | 16 | 1,500 | 1.4, 1.3 ms | 91.9 (85.2–97.0) | 4.8, 4.5 MiB | 93.6 (91.7–93.8) |
 
-- **All 18 cases are within the limits.**
+- **All 18 cases met the limits of the original plan.** Under the [later rule](../rfcs/0003-pitu-http.md#how-to-judge-p99), p99 is **Not decidable** in four cases. These are both 100 KB answers over HTTP/1.1 at full load and both HTTP/2 cases at a fixed rate.
 - The case that missed the limit in the first run needs less memory than hyper now: 95.5% (92.5–95.7).
 - At full load `pitu-http` answers clearly more requests than hyper in 10 of 14 cases. In four the range contains 100, so they are about level: both uploads over HTTP/2, 1 KB over HTTP/1.1 with 16 connections, and 100 KB over HTTP/1.1 with 16 connections. The last one is the only one with a middle below 100: 99.1% (92.4–110.5), and its p99 is 102.1% (98.5–108.1).
 - The p99 of 100 KB over HTTP/2 at 1,000 requests a second says little. The middle is 98.4%, and the range reaches from 59 to 162.
@@ -1080,7 +1085,7 @@ At a fixed rate:
 
 - One small, shared server without a network between the machines, and one processor for Pitu. Several cores are not measured.
 - 65 of the 603 runs do not count, because other machines took too much of a processor. Each was repeated, but four places in the runs at a fixed rate stayed without a good run.
-- A run lasts three seconds. That shows a difference between neighbours well, and rare waiting times badly: the ranges of p99 at a fixed rate are too wide to say more than "no clear difference".
+- A run lasts three seconds. That shows a difference between neighbours well and rare waiting times badly. At a fixed rate a median can miss the p99 limit even when the range is too wide to show a clear difference.
 - With 100 KB over HTTP/1.1 the load tool was busy for 96% to 100% of its own processor, so the difference there may be larger.
 - The memory table has one run for each number. The memory in the first table comes from 16.
 - nginx did not run in this comparison, to have the time for more rounds. The rule compares Pitu with itself.
@@ -1119,10 +1124,10 @@ Clients that wait or are slow, 9 passes of `memory.py`, 3 with nginx. KiB for ea
 | 5,000 quiet connections | 52.3 MiB, 9.7 KiB each | 51.2 MiB, 9.5 KiB each | 81.8 MiB, 14.7 KiB each | 98.0 (97.5–98.6) |
 | 200 clients that take 4 KB of 1 MB each second | 10.6 MiB, 28.6 KiB each | 9.9 MiB, 25.4 KiB each | 27.3 MiB, 89.1 KiB each | 94.0 (88.7–94.9) |
 
-- **No limit is missed, and two cannot be decided.** With answers of 100 KB the middle is above 100, but the range reaches below 97: 96.9 with 16 connections and 95.5 with 1,000. The processor time for each request says the same: 97.9% (96.4–102.2) and 99.6% (97.0–104.0).
+- **No limit is missed. Two cases are undecided for speed and one for p99.** With answers of 100 KB the middle is above 100, but the range reaches below 97: 96.9 with 16 connections and 95.5 with 1,000. The processor time for each request says the same: 97.9% (96.4–102.2) and 99.6% (97.0–104.0).
 - **Small and large answers are not faster than with hyper.** The gain is in memory: 40% less with 1,000 busy connections and 1 KB, 47% less with 100 KB.
 - **Uploads gain most.** With 1,000 connections 38% more requests with 73% less memory, and without a length 12% more. With 16 connections and a length the range contains 100.
-- p99 is clearly lower in four cases: the three uploads at full load and 1 MB. It is clearly higher in none.
+- p99 is clearly lower in four cases: the three uploads at full load and 1 MB. For 100 KB at 1,000 requests a second the median is 99.0% but the range reaches 111.2%, so the [p99 result](../../bench/results/2026-12-24-visitor-engine/limits.txt) is **Not decidable**. The other 12 cases met the limit.
 - `pitu-http` answers more requests than nginx in all nine cases, from 107% (102.4–109.9) when the application closes each time to 228% (221.3–231.8) for uploads with 1,000 connections. nginx writes those uploads to a file first, which is its default. One that keeps them in memory [is not slower](#uploads-against-three-settings-of-nginx).
 - **With 1,000 busy connections the waiting times of nginx are lower:** a p99 of 43 ms against 82 with 1 KB. nginx serves [some connections more often than others](#latency), and the table leaves out requests that were still waiting at the end.
 - With 1,000 busy connections `pitu-http` needs 18% less memory than nginx with 1 KB, and about the same with 100 KB. With hyper, Pitu needed more in each of the three.
@@ -1142,7 +1147,7 @@ The first change alone gave 13.3 and 13.5 MiB, and both together 9.5 and 9.8. [A
 
 ##### Trust in the comparison of the engines
 
-- **The control shows how much is chance.** With HTTP/2 hyper serves both sides, and the run still gave 97.7% (93.2–100.4) for requests and 102.5% (99.5–105.3) for p99. Differences of 2 or 3 points say nothing here.
+- **The control shows how much is chance.** With HTTP/2 hyper serves both sides, and the run still gave 97.7% (93.2–100.4) for requests and 102.5% (99.5–105.3) for p99. The control's p99 is **Not decidable** and does not count towards the 13 cases.
 - With answers of 100 KB and 1 MB the load tool was busy for 97% to 100% of its own processor. A difference in requests per second would look smaller than it is. The processor time for each request does not have this problem.
 - One small, shared server without a network between the machines, and one processor for Pitu. Several cores are not measured, and neither is HTTP without TLS.
 - One run on one afternoon. The trials before it had the same cases, so the outcome was expected.

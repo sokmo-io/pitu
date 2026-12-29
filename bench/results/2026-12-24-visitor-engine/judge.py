@@ -1,6 +1,7 @@
 """The limits of RFC 0003 for each case: judge.py, beside duel.jsonl and memory.jsonl
 
-The first server of a case is hyper. See plan.md for the words.
+The first server of a case is hyper. The plan gives the original rules.
+RFC 0003 added the p99 margin after the run.
 """
 import json, os, random, statistics
 from collections import defaultdict
@@ -20,10 +21,9 @@ def interval(values):
 
 
 def word(name, middle, low, high):
-    if name == "p99":
-        return "Missed" if low > 100 else "Met"
     if name == "requests":
         return "Missed" if middle < 97 else "Met" if low >= 97 else "Not decidable"
+    # Both memory and p99 allow an increase of at most 5%.
     return "Missed" if middle > 105 else "Met" if high <= 105 else "Not decidable"
 
 

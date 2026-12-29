@@ -312,7 +312,7 @@ What this design takes from them: the shared room for reading and no buffer when
 
 ### On Linux, inside Pitu
 
-[The full comparison](../research/engine-prototypes.md#the-engine-for-visitors-against-hyper) ran on 24 December 2026, over TLS and with nginx beside it. **No limit of RFC 0003 is missed.** Answers are about as fast as with hyper, uploads with 1,000 connections 38% faster, and every case needs less memory. For answers of 100 KB, the range of the speed is too wide to rule out a loss of more than 3%. [The table](0003-pitu-http.md#result-for-part-2) has each limit.
+[The full comparison](../research/engine-prototypes.md#the-engine-for-visitors-against-hyper) ran on 24 December 2026, over TLS and with nginx beside it. **No limit of RFC 0003 is missed.** Answers are about as fast as with hyper, uploads with 1,000 connections 38% faster, and every case needs less memory. For answers of 100 KB, the range of the speed is too wide to rule out a loss of more than 3%. At 1,000 requests a second the p99 range also reaches beyond the later 5% limit. [The table](0003-pitu-http.md#result-for-part-2) has each limit.
 
 ## Safety
 
@@ -323,7 +323,7 @@ RFC 0003 asks for all of this before the part ships, and nothing of it changes: 
 1. This design and the reader with its tests. **Done.**
 2. The connection over any stream, tested with visitors that break the rules, not used by Pitu. **Done.**
 3. A setting [`visitor_engine`](../configuration.md#the-engine-for-visitors), hyper by default. The gateway calls either engine, and every test runs with both, and with both clients for applications. Three expectations differ: [the two above](#what-changes-for-visitors), and a visitor who leaves in the middle of an upload that nobody reads, which only this engine notices at once. **Done.**
-4. The full comparison of [RFC 0003](0003-pitu-http.md#when-a-part-is-kept), on Linux with TLS and nginx beside it. **Done.** No limit missed, two not decidable. See [the result](0003-pitu-http.md#result-for-part-2).
+4. The full comparison of [RFC 0003](0003-pitu-http.md#when-a-part-is-kept), on Linux with TLS and nginx beside it. **Done.** No limit missed. Two cases are undecided for speed and one for p99. See [the result](0003-pitu-http.md#result-for-part-2).
 5. The review from outside, then the default.
 
 ## Alternatives

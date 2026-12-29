@@ -246,7 +246,7 @@ Only [`--check` with `--server`](#checking-the-server) checks this limit. The se
 
 ### The client for applications
 
-Pitu sends the requests to your applications with its [own code](rfcs/0003-pitu-http.md), `"pitu-http"`. `application_client` is **temporary**: it is the way back to the library hyper, which did this before. If something goes wrong with an application, write `application_client = "hyper"` in the `[server]` table and reload. WebSockets do not work with it. Then please [tell us](https://github.com/sokmo-io/pitu/issues). hyper stays for two releases, and the setting goes away with it. [Measured](research/engine-prototypes.md#the-second-deciding-run), `"pitu-http"` answers more requests or as many, and needs less memory. It is the default since it was [within all limits](rfcs/0003-pitu-http.md#result-for-part-1).
+Pitu sends the requests to your applications with its [own code](rfcs/0003-pitu-http.md), `"pitu-http"`. `application_client` is **temporary**: it is the way back to the library hyper, which did this before. If something goes wrong with an application, write `application_client = "hyper"` in the `[server]` table and reload. WebSockets do not work with it. Then please [tell us](https://github.com/sokmo-io/pitu/issues). hyper stays for two releases, and the setting goes away with it. [Measured](research/engine-prototypes.md#the-second-deciding-run), `"pitu-http"` answers more requests or as many, and needs less memory. It became the default under the [original plan](rfcs/0003-pitu-http.md#result-for-part-1). The later p99 rule leaves four cases undecided.
 
 Your sites should work the same with both. These are the differences on purpose:
 

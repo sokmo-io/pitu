@@ -15,7 +15,7 @@ flowchart LR
     route -->|"FastCGI"| php["PHP site<br/>PHP-FPM"]
 ```
 
-The client [`pitu-http`](rfcs/0003-pitu-http.md) is the default, because it is [measured](rfcs/0003-pitu-http.md#result-for-part-1) within all limits. For two releases, [a setting](configuration.md#the-client-for-applications) goes back to hyper. The part of it that reads visitors over HTTP/1.1 and HTTP/2 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
+The client [`pitu-http`](rfcs/0003-pitu-http.md) became the default under the [original plan](rfcs/0003-pitu-http.md#result-for-part-1). The later p99 rule leaves four cases undecided. For two releases, [a setting](configuration.md#the-client-for-applications) goes back to hyper. The part of it that reads visitors over HTTP/1.1 and HTTP/2 has [a setting of its own](configuration.md#the-engine-for-visitors), for tests.
 
 Today, [pitu-config](../crates/pitu-config/src/lib.rs) defines and validates
 the schema. [pitu](../crates/pitu/src/lib.rs) provides a configuration checker,
