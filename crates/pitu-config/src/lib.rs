@@ -101,7 +101,7 @@ pub struct Site {
     /// Paths to block or give their own application port or limits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathRule>,
-    /// Headers and gzip for answers from this site.
+    /// Headers and compression for answers from this site.
     #[serde(default)]
     pub response: Response,
 }

@@ -151,23 +151,23 @@ For a hashed filename below a prefix, Pitu adds `Cache-Control: public, max-age=
 - For files Pitu serves itself, the rule applies to 200, 206 and 304.
 - For an application or PHP-FPM, it applies only to `GET` or `HEAD` with 200 or 206. Pitu skips answers with `Set-Cookie`, `Expires` or `Pragma`. It also skips `text/html` and `application/xhtml+xml`, regardless of case or parameters, and answers without a `Content-Type`. Pitu never adds this policy to an application's 304 because it cannot tell which stored answer it would refresh.
 
-### Gzip
+### Gzip and zstd
 
-`compress = true` lets Pitu use gzip over HTTP/1.1 and HTTP/2 for files, PHP and application answers. Set it to `false` to turn it off for the site. Pitu leaves an application's own encoding alone.
+`compress = true` lets Pitu use gzip or zstd over HTTP/1.1 and HTTP/2 for files, PHP and application answers. Set it to `false` to turn it off for the site. Pitu leaves an application's own encoding alone.
 
 Pitu needs one `Content-Type` and a length of at least 512 bytes or an unknown length. It can compress HTML, plain text, CSS, XML, JavaScript, JSON, JSON-LD, web manifests, RSS, Atom, WebAssembly, SVG and TrueType or OpenType fonts. WebSockets and event streams pass through unchanged.
 
-- The visitor must accept gzip. Pitu reads all `Accept-Encoding` lines together, including weights and the name `x-gzip`. An explicit refusal such as `gzip;Q=0` wins over `*`. A missing, empty, malformed or overlong list (more than 1 KiB) gets the plain answer.
+- Pitu reads all `Accept-Encoding` lines together. It chooses the higher `q` weight and prefers zstd on a tie. The default weight is 1. A weight of 0 rules out that encoding. A name overrides `*`, and `x-gzip` means gzip. If a name appears more than once, the lowest weight counts. For example, `*, gzip;Q=0` accepts zstd and refuses gzip. A missing, empty, malformed or overlong list (more than 1 KiB) gets the plain answer.
 - Pitu skips requests with `Range`, `If-Range` or `If-Match`. It skips 1xx, 204, 205, 206 and 304 answers, and those with `Content-Range`, `Cache-Control: no-transform`, `X-Accel-Buffering: no`, `Content-Digest`, `Repr-Digest`, `Content-MD5` or `Signature-Input`.
-- The server shares 64 compressors across all sites. If all are busy, the plain answer leaves immediately. When Pitu already has a whole answer of up to 64 KiB, it sends the smaller form. A streamed gzip answer has no `Content-Length`. Gzip answers omit `Accept-Ranges`.
+- Both formats share a limit of 64 compressors across all sites. If all are busy or Pitu cannot allocate a compressor, the plain answer leaves immediately. When Pitu already has a whole answer of up to 64 KiB, it sends the smaller form. Compressed answers omit `Accept-Ranges`. A streamed compressed answer also omits `Content-Length`.
 
 When an application or PHP pauses, Pitu flushes the first waiting bytes at once and later ones at most once every 100 milliseconds. For pieces that must always leave at once, send `X-Accel-Buffering: no`. A pause while reading a file never causes a flush.
 
-**Caches.** Pitu adds `Accept-Encoding` to `Vary` on eligible answers even when it sends the original bytes. It keeps `Vary: *`. For requests that allow gzip, a strong `ETag` becomes weak. `Last-Modified` stays the same. A `HEAD` request gets the same cache headers as `GET` and omits the length and encoding when Pitu could use gzip.
+**Caches.** Pitu adds `Accept-Encoding` to `Vary` on eligible answers even when it sends the original bytes. It keeps `Vary: *`. For requests that allow either encoding, a strong `ETag` becomes weak. `Last-Modified` stays the same. A `HEAD` request gets the same cache headers as `GET` and omits the length and encoding when Pitu could compress the answer.
 
 A file's 304 uses the same rules as its 200. For an application or PHP, Pitu adds `Accept-Encoding` to `Vary` on a 304 and weakens a strong tag only if the same weak tag appears in `If-None-Match`.
 
-**BREACH.** Even over HTTPS, the size of a compressed page can reveal a secret if an attacker can put text beside it and observe how the size changes. For a page that mixes a long-lived secret with visitor input, send `Cache-Control: no-transform` and disable compression in the application too. Use `compress = false` to disable Pitu's gzip for the whole site.
+**BREACH.** Even over HTTPS, the size of a compressed page can reveal a secret if an attacker can put text beside it and observe how the size changes. For a page that mixes a long-lived secret with visitor input, send `Cache-Control: no-transform` and disable compression in the application too. Use `compress = false` to disable Pitu's compression for the whole site.
 
 ## Files
 

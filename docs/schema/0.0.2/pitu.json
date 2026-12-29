@@ -293,11 +293,11 @@
           },
           "response": {
             "additionalProperties": false,
-            "description": "Headers and gzip for answers from this site.",
+            "description": "Headers and compression for answers from this site.",
             "properties": {
               "compress": {
                 "default": true,
-                "description": "Use gzip for eligible answers. The default is true.",
+                "description": "Use gzip or zstd for eligible answers. The default is true.",
                 "type": "boolean"
               },
               "hsts_seconds": {

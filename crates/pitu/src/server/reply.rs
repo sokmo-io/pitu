@@ -39,7 +39,7 @@ pub(super) enum Answer {
     Php(Box<FromPhp>),
     /// The same, when all of it came with the head.
     Whole(Whole),
-    Gzip(Box<super::gzip::Gzip<Answer>>),
+    Compressed(Box<super::gzip::Compressed<Answer>>),
 }
 
 impl Body for Answer {
@@ -51,7 +51,7 @@ impl Body for Answer {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         match self.get_mut() {
-            Self::Gzip(body) => Pin::new(body).poll_frame(cx),
+            Self::Compressed(body) => Pin::new(body).poll_frame(cx),
             Self::Text(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
             Self::Incoming(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
             Self::Own(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
@@ -64,7 +64,7 @@ impl Body for Answer {
 
     fn is_end_stream(&self) -> bool {
         match self {
-            Self::Gzip(body) => body.is_end_stream(),
+            Self::Compressed(body) => body.is_end_stream(),
             Self::Text(body) => body.is_end_stream(),
             Self::Incoming(body) => body.is_end_stream(),
             Self::Own(body) => body.is_end_stream(),
@@ -77,7 +77,7 @@ impl Body for Answer {
 
     fn size_hint(&self) -> SizeHint {
         match self {
-            Self::Gzip(body) => body.size_hint(),
+            Self::Compressed(body) => body.size_hint(),
             Self::Text(body) => body.size_hint(),
             Self::Incoming(body) => body.size_hint(),
             Self::Own(body) => body.size_hint(),
@@ -245,7 +245,7 @@ impl Reply {
 
     fn source(&self) -> &Answer {
         match &self.body {
-            Answer::Gzip(body) => &body.source,
+            Answer::Compressed(body) => &body.source,
             body => body,
         }
     }
@@ -291,7 +291,7 @@ impl Reply {
         }
         let body = mem::replace(&mut self.body, Answer::Text(Full::default()));
         let body = match body {
-            Answer::Gzip(gzip) => gzip.source,
+            Answer::Compressed(body) => body.source,
             body => body,
         };
         if let Answer::Own(body) = body {
@@ -302,7 +302,7 @@ impl Reply {
     /// The engine can send this many bytes now, so there is no use in more.
     pub(super) fn tell_room(self: Pin<&mut Self>, bytes: usize) {
         match &mut self.get_mut().body {
-            Answer::Gzip(body) => body.limit_parts(bytes),
+            Answer::Compressed(body) => body.limit_parts(bytes),
             Answer::Own(body) => body.limit_parts(bytes),
             Answer::File(body) => body.limit_parts(bytes),
             Answer::Php(body) => body.limit_parts(bytes),

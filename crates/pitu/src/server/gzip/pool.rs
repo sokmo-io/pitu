@@ -4,8 +4,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::time::{Instant, sleep_until};
-use zlib_rs::{Deflate, DeflateConfig};
 
+use super::encoder::Encoder;
+use crate::compression::Encoding;
 use crate::load::{Gauge, Taken};
 
 const LIMIT: usize = 64;
@@ -25,8 +26,8 @@ struct Idle {
 }
 
 struct Compressor {
-    encoder: Deflate,
-    _place: Taken,
+    encoder: Encoder,
+    place: Taken,
 }
 
 pub(super) struct Loan {
@@ -36,35 +37,45 @@ pub(super) struct Loan {
 }
 
 impl Pool {
-    pub(super) fn take(self: &Arc<Self>, core: usize) -> Option<Loan> {
+    pub(super) fn take(self: &Arc<Self>, core: usize, encoding: Encoding) -> Option<Loan> {
         // A core clearing its idle list must not hold up another visitor.
         let spare = self.idle.try_lock().ok().and_then(|mut idle| {
             let entries = &mut idle.entries;
-            let local = entries.iter().rposition(|(owner, ..)| *owner == core);
-            local
-                .or_else(|| entries.len().checked_sub(1))
-                .map(|i| entries.swap_remove(i).2)
+            let found = entries
+                .iter()
+                .rposition(|(owner, _, c)| *owner == core && c.encoder.encoding() == encoding)
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .rposition(|(_, _, c)| c.encoder.encoding() == encoding)
+                });
+            if let Some(i) = found {
+                return Some(entries.swap_remove(i).2);
+            }
+            // A different format at rest must not block the last place.
+            if self.count.count() == LIMIT {
+                return entries.pop().map(|entry| entry.2);
+            }
+            None
         });
-        let compressor = if let Some(mut spare) = spare {
-            // The last visitor may have left in the middle of a block.
-            spare.encoder.reset();
-            spare
-        } else {
-            let place = self.count.take(LIMIT)?;
-            // The safe constructor asserts success even on allocation failure.
-            let encoder = std::panic::catch_unwind(|| {
-                Deflate::new_with_config(DeflateConfig {
-                    level: 4,
-                    window_bits: 15 + 16, // gzip wrapper
-                    ..DeflateConfig::default()
-                })
-            })
-            .ok()?;
-            Compressor {
-                encoder,
-                _place: place,
+        let mut compressor = match spare {
+            Some(c) if c.encoder.encoding() == encoding => c,
+            other => {
+                let place = match other {
+                    Some(spare) => {
+                        drop(spare.encoder);
+                        spare.place
+                    }
+                    None => self.count.take(LIMIT)?,
+                };
+                Compressor {
+                    encoder: Encoder::new(encoding)?,
+                    place,
+                }
             }
         };
+        // The last visitor may have left in the middle of a block.
+        compressor.encoder.start()?;
         Some(Loan {
             pool: Arc::clone(self),
             core,
@@ -76,16 +87,20 @@ impl Pool {
         let Ok(mut idle) = self.idle.try_lock() else {
             return;
         };
-        if idle
-            .entries
-            .iter()
-            .filter(|(owner, ..)| *owner == core)
-            .count()
-            >= KEEP
-        {
+        let encoding = compressor.encoder.encoding();
+        let entry = (core, Instant::now() + REST, compressor);
+        let own = || {
+            let entries = idle.entries.iter().enumerate();
+            entries.filter(|(_, (owner, ..))| *owner == core)
+        };
+        if own().count() < KEEP {
+            idle.entries.push(entry);
+        } else if own().any(|(_, (.., c))| c.encoder.encoding() == encoding) {
             return;
+        } else if let Some((i, _)) = own().next() {
+            // Two of one format must not make the other start anew for each visitor.
+            idle.entries[i] = entry;
         }
-        idle.entries.push((core, Instant::now() + REST, compressor));
         if !idle.sweeping {
             idle.sweeping = true;
             tokio::spawn(Arc::clone(self).expire());
@@ -110,7 +125,7 @@ impl Pool {
 }
 
 impl Loan {
-    pub(super) fn encoder(&mut self) -> &mut Deflate {
+    pub(super) fn encoder(&mut self) -> &mut Encoder {
         &mut self
             .compressor
             .as_mut()
@@ -132,20 +147,48 @@ mod tests {
     use super::*;
 
     #[tokio::test(start_paused = true)]
+    async fn two_idle_encoders_of_one_format_leave_a_place_for_the_other() {
+        for (first, other) in [
+            (Encoding::Gzip, Encoding::Zstd),
+            (Encoding::Zstd, Encoding::Gzip),
+        ] {
+            let pool = Arc::new(Pool::default());
+            let two = [first, first].map(|encoding| pool.take(0, encoding).unwrap());
+            drop(two);
+            drop(pool.take(0, other).unwrap());
+            let mut kept: Vec<_> = {
+                let idle = pool.idle.lock().unwrap();
+                let entries = idle.entries.iter();
+                entries.map(|(.., c)| c.encoder.encoding().name()).collect()
+            };
+            kept.sort_unstable();
+            assert_eq!(kept, ["gzip", "zstd"]);
+            assert_eq!(pool.count.count(), KEEP);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn all_cores_share_the_limit_including_idle_encoders() {
         let pool = Arc::new(Pool::default());
-        let mut busy: Vec<_> = (0..LIMIT).map(|i| pool.take(i % 2).unwrap()).collect();
-        assert!(pool.take(2).is_none());
+        let mut busy: Vec<_> = Encoding::ALL
+            .into_iter()
+            .cycle()
+            .take(LIMIT)
+            .enumerate()
+            .map(|(i, encoding)| pool.take((i / 2) % 2, encoding).unwrap())
+            .collect();
+        assert!(pool.take(2, Encoding::Gzip).is_none());
         busy.pop();
-        let other = pool.take(2).unwrap();
-        assert!(pool.take(0).is_none());
+        let mut other = pool.take(2, Encoding::Gzip).unwrap();
+        assert_eq!(other.encoder().encoding(), Encoding::Gzip);
+        assert!(pool.take(0, Encoding::Zstd).is_none());
         drop(other);
         drop(busy);
         assert_eq!(pool.count.count(), 5);
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(9_999)).await;
         assert_eq!(pool.count.count(), 5);
-        drop(pool.take(2));
+        drop(pool.take(2, Encoding::Gzip));
         tokio::time::advance(Duration::from_millis(1)).await;
         tokio::task::yield_now().await;
         assert_eq!(pool.count.count(), 1);

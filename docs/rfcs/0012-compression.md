@@ -95,7 +95,7 @@ In one turn it reads at most 64 KiB from the source. Then it lets others work.
 - **None is free: the answer leaves without compression.** It is larger, and nobody waits. A client that holds all 64 with slow downloads makes other answers larger and does nothing else.
 - **An answer that is there as a whole is compressed at once**, up to 64 KiB. That is most pages and all short JSON. The compressor is back before the first byte leaves, so a slow visitor holds only the result. When the result is not smaller, the original leaves. So such an answer never holds more than it does today, except for the moment when both are there. What PHP counts for the original stays counted until the result is gone.
 - **Every other answer holds one until its end**, and beside it one part of the source and one part of up to 16 KiB for the result.
-- **A free compressor is used again.** Each core keeps at most two. After ten seconds without use they go, so a server at rest takes no more memory than today.
+- **A free compressor is used again.** Each core keeps at most two, and one of each format when both are in use. After ten seconds without use they go, so a server at rest takes no more memory than today.
 
 ## Answers that arrive slowly
 
@@ -116,7 +116,7 @@ An attacker who can make a browser ask for a page, put text into that page and s
 | Crate | What it is | Licence |
 | --- | --- | --- |
 | `flate2` with `zlib-rs` | gzip, all of it in Rust | MIT or Apache-2.0, and Zlib |
-| `zstd-safe` with `zstd-sys` | The C library of zstd. Pitu already builds C for TLS | MIT or Apache-2.0, and BSD-3-Clause |
+| `zstd-safe` with `zstd-sys` | The C library of zstd. Pitu already builds C for TLS. Its memory comes from Pitu's allocator | BSD-3-Clause and BSD-2-Clause |
 
 `flate2` has several compressors inside, and Cargo picks one for the whole workspace. The benchmark tools bring another one with them today, so a test must check that Pitu is built, tested and measured with `zlib-rs`. If that cannot be settled in the first step, Pitu uses `zlib-rs` without `flate2`. The first step does that.
 
