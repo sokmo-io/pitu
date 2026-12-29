@@ -173,3 +173,118 @@ fn without_paths_odd_spellings_still_reach_the_application() {
         assert_eq!(answer(&router, request, plain(&Challenges::default())), 200);
     }
 }
+
+#[test]
+fn each_path_setting_comes_from_its_closest_match() {
+    let rules = [
+        "[[sites.paths]]\nexact = '/app/a/b'\nlimits = { body_mib = 4, stream_idle_seconds = 4, restart_wait_seconds = 0 }\n",
+        "[[sites.paths]]\nprefix = '/app'\nport = 8080\nlimits = { body_mib = 2, response_seconds = 30 }\n",
+        "[[sites.paths]]\nprefix = '/app/a'\nlimits = { connect_seconds = 3 }\n",
+        "[[sites.paths]]\nprefix = '/'\nlimits = { stream_idle_seconds = 9 }\n",
+        "[[sites.paths]]\nexact = '/app/c'\nport = 8081\n",
+        "[[sites.paths]]\nprefix = '/app/send'\nport = 8082\nlimits.body_mib = 5\n",
+        "[[sites.paths]]\nprefix = '/x/index.php'\nport = 8083\nlimits.response_seconds = 12\n",
+        "[[sites.paths]]\nexact = '/index.php/app/a/b'\nlimits.connect_seconds = 2\n",
+    ];
+    for entries in [rules.concat(), rules.into_iter().rev().collect()] {
+        let router = router(&format!(
+            "limits = {{ body_mib = 1, restart_wait_seconds = 7 }}\n{entries}"
+        ));
+        for (target, port, limits) in [
+            ("/%61pp%2fa//b/?x=/private", 8080, [4, 3, 30, 4, 0]),
+            ("/app%5Ca/b/more", 8080, [2, 3, 30, 9, 7]),
+            ("/app/c", 8081, [2, 5, 30, 9, 7]),
+            ("/app/send/more", 8082, [5, 5, 30, 9, 7]),
+            ("/app/sender", 8080, [2, 5, 30, 9, 7]),
+            ("/apple", 8001, [1, 5, 300, 9, 7]),
+            ("/index.php/app", 8001, [1, 5, 30, 9, 7]),
+            ("//x/app", 8001, [1, 5, 30, 9, 7]),
+            ("/index.php/app/a", 8001, [1, 3, 30, 9, 7]),
+            ("//x/app/a", 8001, [1, 3, 30, 9, 7]),
+            ("/index.php/app/a/b", 8001, [1, 2, 30, 4, 0]),
+            ("//x/app/a/b", 8001, [1, 3, 30, 4, 0]),
+            ("//x/index.php/app/a/b", 8083, [1, 2, 12, 4, 0]),
+            ("/%2561pp", 8001, [1, 5, 300, 9, 7]),
+            ("*", 8001, [1, 5, 300, 3600, 7]),
+        ] {
+            let mut parts = Request::builder()
+                .method("OPTIONS")
+                .uri(target)
+                .header("host", "example.com")
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0;
+            let peer = Peer {
+                address: [192, 0, 2, 1].into(),
+                names: None,
+                port: 80,
+            };
+            let result = decide(&router, plain(&Challenges::default()), &mut parts, &peer)
+                .1
+                .unwrap();
+            let Action::Proxy(destination) = result else {
+                panic!("{target}")
+            };
+            assert_eq!(destination.upstream().unwrap().port(), port, "{target}");
+            assert_eq!(
+                destination.limits().numbers().map(|(_, value, _)| value),
+                limits,
+                "{target}"
+            );
+            assert_eq!(parts.uri.to_string(), target);
+        }
+    }
+}
+
+#[test]
+fn a_body_limit_applies_behind_a_program_or_host() {
+    let router = router("[[sites.paths]]\nexact = '/login'\nlimits.body_mib = 1");
+    for target in [
+        "/login",
+        "/index.php/login",
+        "//x/login",
+        "//x/index.php/%6Cogin",
+    ] {
+        let request = Request::post(target)
+            .header("host", "example.com")
+            .header("content-length", "2097152")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            answer(&router, request, plain(&Challenges::default())),
+            413,
+            "{target}"
+        );
+    }
+}
+
+#[test]
+fn a_block_on_any_reading_wins_before_the_path_body_limit() {
+    let router = router(
+        "[[sites.paths]]\nprefix = '/private'\nblock = true\n\
+        [[sites.paths]]\nexact = '/private/a'\nport = 8080\n\
+        [[sites.paths]]\nprefix = '/'\nlimits.body_mib = 1\n\
+        [[sites.paths]]\nexact = '/big'\nlimits.body_mib = 3",
+    );
+    for (target, expected) in [
+        ("/private/a", 404),
+        ("//x/private/a", 404),
+        ("/index.php/private/a", 404),
+        ("/big", 200),
+        ("/big/more", 413),
+        ("/index.php/big", 413),
+    ] {
+        let request = Request::builder()
+            .uri(target)
+            .header("host", "example.com")
+            .header("content-length", "2097152")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            answer(&router, request, plain(&Challenges::default())),
+            expected,
+            "{target}"
+        );
+    }
+}

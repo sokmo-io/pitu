@@ -159,7 +159,7 @@ fn answer(router: &Router<'_>, url: &str) -> Option<Answer> {
         challenges: &Challenges::default(),
     };
     match proxy::decide(router, https, &mut parts, &peer).1 {
-        Ok(Action::Proxy(site)) => Some(Answer::Site(site.id().into_owned())),
+        Ok(Action::Proxy(destination)) => Some(Answer::Site(destination.site.id().into_owned())),
         Ok(Action::Redirect(_, target)) => Some(Answer::Redirect(target.to_str().ok()?.into())),
         Err(_) => Some(Answer::Refused),
         Ok(Action::Challenge(_)) => None,

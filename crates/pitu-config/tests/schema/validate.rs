@@ -32,6 +32,16 @@ pub fn accepts(schema: &Value, value: &Value) -> bool {
 }
 
 fn object(rules: &Table, table: &Table) -> bool {
+    let count = i64::try_from(table.len()).unwrap();
+    if rules
+        .get("minProperties")
+        .is_some_and(|n| count < n.as_integer().unwrap())
+        || rules
+            .get("maxProperties")
+            .is_some_and(|n| count > n.as_integer().unwrap())
+    {
+        return false;
+    }
     let present = |keys: &Value| {
         keys.as_array()
             .unwrap()
@@ -57,10 +67,20 @@ fn object(rules: &Table, table: &Table) -> bool {
     }
     if let Some(needs) = rules.get("dependencies") {
         for (key, keys) in needs.as_table().unwrap() {
-            if table.contains_key(key) && !present(keys) {
+            if !table.contains_key(key) {
+                continue;
+            }
+            if let Some(condition) = keys.as_table() {
+                if !object(condition, table) {
+                    return false;
+                }
+            } else if !present(keys) {
                 return false;
             }
         }
+    }
+    if !rules.contains_key("properties") && !rules.contains_key("additionalProperties") {
+        return true;
     }
     table.iter().all(|(key, value)| {
         let field = rules

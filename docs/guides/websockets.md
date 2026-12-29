@@ -4,7 +4,7 @@ WebSockets and event streams work without a setting. Pitu passes each message on
 
 ## WebSockets
 
-The application answers the request for a WebSocket itself, on the port of the site. Pitu then joins both sides:
+The application answers the request for a WebSocket itself, on the port chosen for the path. Pitu then joins both sides:
 
 ```mermaid
 sequenceDiagram
@@ -24,7 +24,7 @@ Browsers use HTTP/1.1 for a WebSocket, also when the rest of the page comes over
 
 ## A WebSocket server on its own port
 
-A separate server for WebSockets, such as Laravel Reverb, needs a name of its own today:
+A separate server for WebSockets can have its own name.
 
 ```toml
 [[sites]]
@@ -36,7 +36,7 @@ host = "ws.example.com"
 port = 8080
 ```
 
-Point the DNS record of `ws.example.com` at the server, and connect the browser to that name on port 443. A path of the same domain, such as `/app`, cannot lead to another port yet ([#17](https://github.com/sokmo-io/pitu/issues/17)).
+Point the DNS record of `ws.example.com` at the server, and connect the browser to that name on port 443. To keep the same name, give the [path its own port](../configuration.md#path-rules).
 
 ## Event streams
 

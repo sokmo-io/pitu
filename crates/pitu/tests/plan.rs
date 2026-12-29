@@ -798,7 +798,7 @@ fn questions_reject_bad_entries_without_showing_values() {
 fn questions_cannot_enable_wildcards_or_path_rules_the_server_rejects() {
     for setting in [
         "aliases = ['*.example.com']",
-        "[[sites.paths]]\nprefix = '/checkout'\nport = 8080",
+        "[[sites.paths]]\nprefix = '/checkout'\nport = 0",
     ] {
         let config = format!("{SHOP}{setting}\n");
         assert!(Config::parse(&config).is_err());
@@ -926,4 +926,61 @@ site = 'shop'
         let output = ask("paths", &config, questions, json);
         assert!(output.status.success(), "{output:?}");
     }
+}
+
+#[test]
+fn path_ports_and_limits_change_the_plan_but_keep_the_site_id() {
+    let config = |port, size| {
+        format!(
+            "{SHOP}[[sites.paths]]\nprefix = '/private'\nport = {port}\nlimits.body_mib = {size}\n"
+        )
+    };
+    let old = file("path-routes-old", &config(8080, 1));
+    for next in [config(8081, 1), config(8080, 2)] {
+        let new = file("path-routes-new", &next);
+        let text = plan(&old, &new);
+        assert!(
+            text.contains("paths changed.") && !text.contains("private"),
+            "{text}"
+        );
+        assert_eq!(
+            json_plan(&old, &new, 0)["changes"][0]["settings"],
+            serde_json::json!([{"field":"paths","before":true,"after":true}])
+        );
+        for json in [false, true] {
+            let output = ask(
+                "path-routes",
+                &next,
+                "[[question]]\nurl = 'https://shop.example.com/pr%69vate/a'\nsite = 'shop'",
+                json,
+            );
+            assert!(output.status.success(), "{output:?}");
+        }
+    }
+}
+
+#[test]
+fn path_port_conflicts_with_a_current_listener_refuse_the_reload_and_the_plan() {
+    let current = file(
+        "path-open",
+        &format!("[server]\nhttps = ['[::]:8443']\n{SHOP}"),
+    );
+    let next = file(
+        "path-conflict",
+        &format!("{SHOP}[[sites.paths]]\nexact = '/private'\nport = 8443"),
+    );
+    let config = Config::load(&current).unwrap();
+    let open = [&config.server.http[..], &config.server.https].concat();
+    let live = Live::new(config).unwrap().with_open_addresses(open);
+    let error = live.reload(&next).unwrap_err().to_string();
+    let text = plan(&current, &next);
+    let reason = text.lines().next().unwrap();
+    assert!(
+        reason.contains("cannot use port 8443") && error.ends_with(reason),
+        "{text} {error}"
+    );
+    assert!(!text.contains("/private"));
+    let report = json_plan(&current, &next, 0);
+    assert_eq!(report["refused"], true);
+    assert_eq!(report["refusal_reason"], reason);
 }

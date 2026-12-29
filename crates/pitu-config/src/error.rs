@@ -105,6 +105,7 @@ fn in_table(section: &str, table: &DeTable<'_>, offset: usize) -> Option<String>
             ("", "networks") => child("[networks]"),
             ("", "sites") => entries("[[sites]]"),
             ("[[sites]]", "paths") => entries("[[sites.paths]]"),
+            ("[[sites.paths]]", "limits") => child("[sites.paths.limits]"),
             ("[[sites]]", "limits") => child("[sites.limits]"),
             ("[[sites]]", "php" | "trusted_proxies") => child(key),
             _ => None,

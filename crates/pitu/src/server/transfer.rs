@@ -11,10 +11,11 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, sleep, sleep_until};
 
 use super::{Answer, CLIENT_CHECK, amount, refuse, seconds, status};
-use crate::config::{Limits, Site};
+use crate::config::Limits;
 use crate::failures::{AnswerFault, Reason};
 use crate::limits::{self, MAX_WAITING};
 use crate::load::{self, Asked, Load, Taken, Visitor};
+use crate::proxy::Destination;
 use crate::turns;
 use crate::watch::{Moment, Watch};
 
@@ -80,21 +81,25 @@ pub(super) struct Wait {
 impl Wait {
     /// Pause before the next attempt. Returns whether there may be one: not when the time is
     /// over, or when too many requests of the site wait.
-    pub(super) async fn pause(&mut self, site: &Site, waiting: &load::Waiting) -> bool {
+    pub(super) async fn pause(
+        &mut self,
+        destination: &Destination<'_>,
+        waiting: &load::Waiting,
+    ) -> bool {
         let now = Instant::now();
         let since = *self.since.get_or_insert(now);
         if self.place.is_none() {
-            self.place = waiting.enter(&site.id(), MAX_WAITING);
+            self.place = waiting.enter(&destination.site.id(), MAX_WAITING);
         }
         let Some(place) = &self.place else {
             return false;
         };
-        let limit = seconds(site.limits.restart_wait_seconds);
+        let limit = seconds(destination.limits().restart_wait_seconds);
         let Some(pause) = limits::retry_pause(now - since, limit, place.number()) else {
             return false;
         };
         sleep(pause).await;
-        self.left(site).is_some_and(|left| !left.is_zero())
+        self.left(destination).is_some_and(|left| !left.is_zero())
     }
 
     /// This much of the time was for something else.
@@ -105,8 +110,8 @@ impl Wait {
     }
 
     /// What is left of the time, once it has begun.
-    pub(super) fn left(&self, site: &Site) -> Option<Duration> {
-        let limit = seconds(site.limits.restart_wait_seconds);
+    pub(super) fn left(&self, destination: &Destination<'_>) -> Option<Duration> {
+        let limit = seconds(destination.limits().restart_wait_seconds);
         self.since
             .map(|since| limit.saturating_sub(since.elapsed()))
     }
@@ -376,7 +381,11 @@ mod tests {
         let mut wait = Wait::default();
         let start = Instant::now();
         let mut attempts = 0;
-        while attempts < 60 && wait.pause(&config.sites[0], &waiting).await {
+        while attempts < 60
+            && wait
+                .pause(&Destination::from(&config.sites[0]), &waiting)
+                .await
+        {
             attempts += 1;
             assert_eq!(waiting.count(), 1);
             assert!(start.elapsed() < SECOND * 10, "an attempt after the time");

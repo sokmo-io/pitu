@@ -212,7 +212,7 @@ async fn only_sixteen_start_and_the_rest_get_no_repair_instructions() {
             line: i + 1,
             column: 1,
         };
-        server::connection(&mut report, at, port, result);
+        server::connection(&mut report, at, port, None, result);
     })
     .await;
     assert_eq!(report.diagnostics.len(), 18);
@@ -234,7 +234,7 @@ fn the_next_step_fits_the_failure() {
         let mut report = Report::default();
         let at = Location { line: 1, column: 1 };
         let failure = server::Failure::Connection(kind.into());
-        server::connection(&mut report, at, port, Err(failure));
+        server::connection(&mut report, at, port, None, Err(failure));
         report.diagnostics.remove(0).message
     };
     let app = Some(8001);
@@ -275,6 +275,7 @@ fn a_socket_permission_denial_only_describes_this_user() {
     server::connection(
         &mut report,
         Location { line: 1, column: 1 },
+        None,
         None,
         Err(server::Failure::Connection(
             io::ErrorKind::PermissionDenied.into(),
@@ -338,12 +339,14 @@ fn json_keeps_file_order_and_never_quotes_a_diagnostic() {
         &mut report,
         at(8),
         None,
+        None,
         Err(server::Failure::Connection(denied)),
     );
     server::connection(
         &mut report,
         at(7),
         Some(8001),
+        None,
         Err(server::Failure::NotChecked),
     );
     report.add(Kind::OpenFiles, Level::Advice, Some(at(1)), "private");

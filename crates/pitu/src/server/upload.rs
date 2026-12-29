@@ -13,7 +13,7 @@ use super::BoxError;
 use super::reply::poll_data;
 use super::transfer::{Cut, Transfer};
 use super::visitor::Arriving;
-use crate::config::Site;
+use crate::config::Limits;
 use crate::limits::Pace;
 use crate::streams::Uploading;
 use crate::watch::{Alarm, Watch};
@@ -117,7 +117,7 @@ impl<B> Drop for Upload<B> {
 /// Prepare a request for the application of a site.
 pub(super) fn upload(
     mut request: Request<Arriving>,
-    site: &Site,
+    limits: &Limits,
     watch: &Arc<Watch>,
     transfer: Arc<Transfer>,
     uploading: Option<Uploading>,
@@ -147,7 +147,7 @@ pub(super) fn upload(
     }
     request.map(|body| Upload {
         body,
-        left: site.limits.body_bytes(),
+        left: limits.body_bytes(),
         pace: Pace::default(),
         alarm: Alarm::default(),
         transfer,

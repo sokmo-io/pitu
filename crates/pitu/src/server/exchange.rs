@@ -27,11 +27,12 @@ use tokio::time::{Instant, sleep_until};
 use super::tunnel::Tunnel;
 use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Owner, Transfer};
 use super::{BoxError, Upload, amount, overdue, rest, seconds};
-use crate::config::{ApplicationClient, Site};
+use crate::config::ApplicationClient;
 use crate::failures::{AnswerFault, Reason as Why};
 use crate::forwarding::{name_websocket, strip_hop_by_hop};
 use crate::live::Revision;
 use crate::load::{Load, Taken};
+use crate::proxy::Destination;
 use crate::room::Room;
 use crate::watch::{Alarm, Watch};
 
@@ -116,7 +117,7 @@ impl Gateway {
     pub(super) fn exchange(
         self: &Arc<Self>,
         mut request: Request<Upload<Arriving>>,
-        site: &Site,
+        destination: &Destination<'_>,
         many: bool,
         settings: Settings,
         agreed: Option<&Agreed>,
@@ -129,7 +130,7 @@ impl Gateway {
         let few = FEW_CLIENTS * self.load.cores.len();
         let takes_turns = !many && self.load.connections.count() <= few;
         let transfer = Arc::clone(&request.body().transfer);
-        let owner = Owner::new(site);
+        let owner = Owner::of(destination);
         async move {
             let (mut exchange, head) = loop {
                 let unused = with_unused(|unused| unused.take(&owner)).flatten();
@@ -137,7 +138,7 @@ impl Gateway {
                 let connection = match unused {
                     Some(connection) => connection,
                     // On the heap, because few requests need a new one.
-                    None => Box::pin(self.dial(site)).await?,
+                    None => Box::pin(self.dial(destination)).await?,
                 };
                 transfer.moved();
                 let exchange = connection.send(request, settings);
@@ -155,7 +156,7 @@ impl Gateway {
                     if let Poll::Ready(head) = head {
                         return Poll::Ready(Ok(head));
                     }
-                    let (limit, failure) = overdue(exchange.stage(), &site.limits);
+                    let (limit, failure) = overdue(exchange.stage(), destination.limits());
                     ready!(alarm.poll(cx, transfer.progress().since + limit));
                     Poll::Ready(Err(transfer.blame(failure, watch)))
                 });
@@ -173,7 +174,6 @@ impl Gateway {
             if takes_turns {
                 others_first().await;
             }
-            let idle = seconds(site.limits.stream_idle_seconds);
             let mut response = head;
             strip_hop_by_hop(response.headers_mut());
             *response.version_mut() = Version::HTTP_11;
@@ -190,6 +190,7 @@ impl Gateway {
                     return Err(Failure::Application(Why::Refused(AnswerFault::Upgrade)));
                 };
                 name_websocket(response.headers_mut());
+                let idle = seconds(destination.limits().stream_idle_seconds);
                 let tunnel = Box::new(Tunnel::new(socket, unread, idle, transfer));
                 *agreed.lock().unwrap_or_else(PoisonError::into_inner) = Some(tunnel);
                 return Ok(response.map(|()| self.empty_answer(&owner)));
@@ -205,7 +206,7 @@ impl Gateway {
                 }));
             }
             let announced = exchange.size_hint();
-            let rest = rest(&site.limits);
+            let rest = rest(destination.limits());
             if exchange.is_end_stream() {
                 tokio::spawn(async move { finish(&mut exchange, &transfer, rest).await });
                 return Ok(response.map(|()| self.empty_answer(&owner)));
@@ -231,8 +232,8 @@ impl Gateway {
     }
 
     /// Open a connection to the application.
-    async fn dial(&self, site: &Site) -> Result<Connection<Socket>, Failure> {
-        let (stream, place) = self.open(site).await?;
+    async fn dial(&self, destination: &Destination<'_>) -> Result<Connection<Socket>, Failure> {
+        let (stream, place) = self.open(destination).await?;
         Ok(Connection::new(Socket::new(stream, place)))
     }
 
@@ -823,7 +824,7 @@ mod tests {
             let gateway = Arc::new(gateway);
             let mut connections = Vec::new();
             for _ in 0..2 {
-                connections.push(gateway.dial(&site).await.ok().unwrap());
+                connections.push(gateway.dial(&Destination::from(&site)).await.ok().unwrap());
             }
             tokio::time::pause();
             // It is asked again when it has another one.

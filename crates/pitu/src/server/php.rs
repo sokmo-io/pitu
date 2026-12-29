@@ -46,6 +46,7 @@ use crate::forwarding::strip_hop_by_hop;
 use crate::limits::lacks_files;
 use crate::live::Revision;
 use crate::load::{Held, Taken};
+use crate::proxy::Destination;
 use crate::turns::{LONGEST_WAIT, Turn, Turns};
 use crate::watch::{Alarm, Watch};
 
@@ -192,7 +193,7 @@ impl Gateway {
         self: &Arc<Self>,
         request: Request<Upload<Arriving>>,
         caller: Box<Caller>,
-        (revision, site): (&Revision, &Site),
+        (revision, destination): (&Revision, &Destination<'_>),
         many: bool,
         watch: &Watch,
     ) -> Result<Response<Answer>, Failure> {
@@ -200,12 +201,12 @@ impl Gateway {
         let settings = settings(many, false);
         let (parts, body) = request.into_parts();
         let transfer = Arc::clone(&body.transfer);
-        let own = Program::of(revision, site);
+        let own = Program::of(revision, destination.site);
         // Nobody should send a large file only to hear that there is no program.
-        let found = self.program(site, own.as_ref(), &AtomicBool::new(false));
+        let found = self.program(destination.site, own.as_ref(), &AtomicBool::new(false));
         found.map_err(Failure::Application)?;
-        let body = self.collect(body, site, watch).await?;
-        let owner = Owner::new(site);
+        let body = self.collect(body, destination.limits(), watch).await?;
+        let owner = Owner::of(destination);
         let asking = Asking {
             parts,
             caller,
@@ -213,7 +214,7 @@ impl Gateway {
             settings,
         };
         let of_request = (&*transfer, &owner, watch);
-        let asked = self.ask(&asking, body, (own, site), of_request);
+        let asked = self.ask(&asking, body, (own, destination), of_request);
         let (mut exchange, turn, mut response) = asked.await?;
         strip_hop_by_hop(response.headers_mut());
         *response.version_mut() = Version::HTTP_11;
@@ -258,10 +259,10 @@ impl Gateway {
             transfer,
             gateway: Arc::clone(self),
             owner,
-            response: seconds(site.limits.response_seconds),
+            response: seconds(destination.limits().response_seconds),
         };
-        let idle = seconds(site.limits.stream_idle_seconds);
-        tokio::spawn(reading.run(rest(&site.limits), idle));
+        let idle = seconds(destination.limits().stream_idle_seconds);
+        tokio::spawn(reading.run(rest(destination.limits()), idle));
         Ok(response.map(|()| Answer::Php(Box::new(answer))))
     }
 
@@ -269,7 +270,7 @@ impl Gateway {
     /// is no turn either if a reload gives the socket to another site meanwhile.
     async fn turn(
         &self,
-        site: &Site,
+        destination: &Destination<'_>,
         program: &Program,
         queueing: &mut Queueing,
         wait: &mut Wait,
@@ -291,7 +292,7 @@ impl Gateway {
         while told.is_none() {
             // Before the look, or a reload in between would wake nobody.
             let published = self.view.live().published();
-            if self.is_lost(site, &program.socket) {
+            if self.is_lost(destination.site, &program.socket) {
                 break;
             }
             told = tokio::select! {
@@ -320,7 +321,7 @@ impl Gateway {
         self: &Arc<Self>,
         asking: &Asking,
         mut body: Collected,
-        (own, site): (Option<Program>, &Site),
+        (own, destination): (Option<Program>, &Destination<'_>),
         (transfer, owner, watch): (&Transfer, &Owner, &Watch),
     ) -> Result<(Box<Exchange>, Option<Turn>, Response<()>), Failure> {
         // Before Pitu connects, because no process has to see that this is too large.
@@ -337,18 +338,20 @@ impl Gateway {
         };
         let mut turn = None;
         loop {
-            let program = || self.program(site, own.as_ref(), &tried.has_failed);
+            let program = || self.program(destination.site, own.as_ref(), &tried.has_failed);
             let next = program().map_err(Failure::Application)?;
             if !next.accepts(turn.as_ref()) {
                 // Whoever waits holds no place somewhere else.
                 drop(turn.take());
-                turn = self.turn(site, &next, &mut queueing, &mut wait).await?;
+                turn = self
+                    .turn(destination, &next, &mut queueing, &mut wait)
+                    .await?;
                 if !next.accepts(turn.as_ref()) {
                     // Only a reload does this, so each round needs another one.
                     continue;
                 }
             }
-            let opened = self.open_php(site, &mut wait, program, &tried, turn.as_ref());
+            let opened = self.open_php(destination, &mut wait, program, &tried, turn.as_ref());
             let (socket, folder) = match opened.await {
                 Ok(opened) => opened,
                 Err(_) if tried.is_elsewhere.swap(false, Ordering::Relaxed) => continue,
@@ -356,7 +359,7 @@ impl Gateway {
                     // Others can try meanwhile, and this one joins them again.
                     turn = None;
                     if tried.passes.swap(false, Ordering::Relaxed)
-                        && wait.pause(site, &self.load.waiting).await
+                        && wait.pause(destination, &self.load.waiting).await
                     {
                         continue;
                     }
@@ -384,9 +387,9 @@ impl Gateway {
                 transfer,
                 gateway: self,
                 owner,
-                limit: seconds(site.limits.response_seconds),
+                limit: seconds(destination.limits().response_seconds),
             };
-            let head = at_php.head(&site.limits, watch).await?;
+            let head = at_php.head(destination.limits(), watch).await?;
             let Some(mut exchange) = at_php.exchange.take() else {
                 return Err(Failure::Application(Reason::NotSent));
             };
@@ -413,7 +416,7 @@ impl Gateway {
             // The connection is closed, so the place is free.
             drop(own_turn);
             tried.has_failed.store(true, Ordering::Relaxed);
-            if !wait.pause(site, &self.load.waiting).await {
+            if !wait.pause(destination, &self.load.waiting).await {
                 return Err(failure);
             }
         }
@@ -454,7 +457,7 @@ impl Gateway {
     /// attempt can help, because it starts again or its queue is full.
     async fn open_php(
         &self,
-        site: &Site,
+        destination: &Destination<'_>,
         wait: &mut Wait,
         program: impl Fn() -> Result<Program, Reason>,
         tried: &Tried,
@@ -469,7 +472,7 @@ impl Gateway {
             }
             let stream = UnixStream::connect(&program.socket).await?;
             // Only now, or this could change between the look and the connection.
-            if self.is_lost(site, &program.socket) {
+            if self.is_lost(destination.site, &program.socket) {
                 return Err(LOST.into());
             }
             Ok((stream, program.folder))
@@ -489,7 +492,7 @@ impl Gateway {
             // Whoever pauses gives its turn back first, and this does not have it.
             (reason, false)
         };
-        let ((stream, folder), place) = self.reach(site, wait, dial, why, gone).await?;
+        let ((stream, folder), place) = self.reach(destination, wait, dial, why, gone).await?;
         Ok((Socket::new(stream, place), folder))
     }
 

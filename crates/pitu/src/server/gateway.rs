@@ -44,7 +44,7 @@ use crate::forwarding::{Peer, is_websocket};
 use crate::live::{Revision, View};
 use crate::load::{Load, Visitor};
 use crate::pool::Pool;
-use crate::proxy::{self, Action, Https};
+use crate::proxy::{self, Action, Destination, Https};
 use crate::room::Room;
 use crate::streams::Uploading;
 use crate::tls::Certificate;
@@ -90,7 +90,7 @@ pub(super) struct Facts<'a> {
 
 /// A request that passed every check of its connection and its headers.
 struct Received<'a> {
-    site: &'a Site,
+    destination: Destination<'a>,
     /// Only for a site with PHP. On the heap, or every request would keep room for it.
     caller: Option<Box<Caller>>,
     /// Counts the request if the visitor drops it.
@@ -108,11 +108,15 @@ pub(super) struct Owner {
 }
 
 impl Owner {
-    pub(super) fn new(site: &Site) -> Self {
+    pub(super) fn of(destination: &Destination<'_>) -> Self {
         Self {
-            port: site.port.unwrap_or_default(),
-            site: site.id().into(),
+            port: destination.port().unwrap_or_default(),
+            site: destination.site.id().into(),
         }
+    }
+
+    pub(super) fn new(site: &Site) -> Self {
+        Self::of(&Destination::from(site))
     }
 }
 
@@ -338,10 +342,8 @@ impl Gateway {
             let server = revision.server();
             watch.asked(!body.is_end_stream(), server);
             let mut place = self.place(server.connections());
-            let mut transfer = None;
-            let mut is_refusal = true;
             // Bounds an answer of Pitu itself that the client does not read.
-            let mut stream_idle = seconds(server.idle_seconds);
+            let refusal = |response| (response, true, server.idle_seconds);
             let mut lease = None;
             let mut pending = Pending::default();
 
@@ -349,54 +351,57 @@ impl Gateway {
             // Without a body, because what follows belongs to the WebSocket.
             let agreed = agreed.filter(|_| own && body.is_end_stream() && for_websocket);
             let receiver = self.receiver(&revision, &mut parts, origin, &mut place);
-            let mut response = match receiver {
-                ControlFlow::Break(response) => response,
+            let mut transfer = None;
+            let (mut response, is_refusal, stream_idle) = match receiver {
+                ControlFlow::Break(response) => refusal(response),
                 ControlFlow::Continue(Received {
-                    site,
+                    destination,
                     caller,
                     pending: counted,
                 }) => 'answered: {
                     pending = counted;
                     let more = for_websocket || !is_empty(&body);
-                    let file = self.file(&revision, site, &parts, more, many).await;
+                    let file = self
+                        .file(&revision, destination.site, &parts, more, many)
+                        .await;
                     if let Some(response) = file {
-                        stream_idle = seconds(site.limits.stream_idle_seconds);
-                        is_refusal = false;
-                        break 'answered response;
+                        break 'answered (
+                            response,
+                            false,
+                            destination.limits().stream_idle_seconds,
+                        );
                     }
                     let request = Request::from_parts(parts, body);
                     let shared = Arc::new(Transfer::new(place.take()));
                     transfer = Some(Arc::clone(&shared));
-                    let request = upload(request, site, &watch, shared, uploading);
+                    let request = upload(request, destination.limits(), &watch, shared, uploading);
                     let forwarded = if let Some(caller) = caller {
-                        let place = (&**revision, site);
+                        let place = (&**revision, &destination);
                         // On the heap, for the same reason as the caller.
                         Box::pin(self.php(request, caller, place, many, &watch)).await
                     } else if own {
                         let settings = settings(many, tells_room);
-                        self.exchange(request, site, many, settings, agreed, &watch)
+                        self.exchange(request, &destination, many, settings, agreed, &watch)
                             .await
                     } else {
                         // On the heap, or every request would keep room for this client.
-                        let forwarded = Box::pin(self.forward(request, site, many, &watch)).await;
+                        let forwarded =
+                            Box::pin(self.forward(request, &destination, many, &watch)).await;
                         forwarded.map(|(response, used)| {
                             lease = Some(Box::new(used));
                             response.map(Answer::Incoming)
                         })
                     };
                     match forwarded {
-                        Ok(response) => {
-                            stream_idle = seconds(site.limits.stream_idle_seconds);
-                            is_refusal = false;
-                            response
+                        Ok(response) => (response, false, destination.limits().stream_idle_seconds),
+                        Err(failure) => {
+                            refusal(self.failed(&destination, failure, mem::take(&mut pending)))
                         }
-                        Err(failure) => self.failed(site, failure, mem::take(&mut pending)),
                     }
                 }
             };
             fit(&mut response, is_head, many);
-            watch.answering(stream_idle);
-            // An answer of Pitu itself has its place in the same way.
+            watch.answering(seconds(stream_idle));
             let own = place.map(|place| Arc::new(Transfer::new(Some(place))));
             dated(response.map(|body| Reply {
                 body,
@@ -418,15 +423,23 @@ impl Gateway {
     }
 
     /// Say why a request failed, in the log and to the visitor.
-    fn failed(&self, site: &Site, failure: Failure, pending: Pending) -> Response<Answer> {
+    fn failed(
+        &self,
+        destination: &Destination<'_>,
+        failure: Failure,
+        pending: Pending,
+    ) -> Response<Answer> {
         // Whoever drops an upload can end it here first.
         if !matches!(failure, Failure::Client(Cut::Unreadable)) {
             pending.let_go();
         }
         match failure {
-            Failure::Application(reason) => self.application_failed(&Owner::new(site), reason),
+            Failure::Application(reason) => {
+                self.application_failed(&Owner::of(destination), reason);
+            }
             Failure::AllBusy(processes) => {
-                self.log.note(Some(&site.id()), Reason::AllBusy, processes);
+                self.log
+                    .note(Some(&destination.site.id()), Reason::AllBusy, processes);
             }
             Failure::Client(_) | Failure::Refused(_) => {}
         }
@@ -485,32 +498,35 @@ impl Gateway {
             return ControlFlow::Break(later(Duration::ZERO));
         }
         let site = match &action {
-            Ok(Action::Proxy(site) | Action::Redirect(site, _)) => Some(site),
+            Ok(Action::Proxy(destination)) => Some(destination.site),
+            Ok(Action::Redirect(site, _)) => Some(*site),
             _ => None,
         };
         if let (Some(site), Some(proxy)) = (site, client.proxy) {
             self.log.arrived(revision, site, proxy);
         }
         ControlFlow::Break(match action {
-            Ok(Action::Proxy(site)) => {
+            Ok(Action::Proxy(destination)) => {
                 let drops = origin.drops.as_ref();
                 let pending = drops.map(|drops| drops.begin(client.address, Instant::now()));
                 match pending.transpose() {
                     Ok(pending) => {
                         let ends = origin.ends;
-                        let caller = site.php.as_ref().map(|_| Caller {
-                            version,
-                            client,
-                            ends,
+                        let caller = destination.port().is_none().then(|| {
+                            Box::new(Caller {
+                                version,
+                                client,
+                                ends,
+                            })
                         });
                         return ControlFlow::Continue(Received {
-                            site,
-                            caller: caller.map(Box::new),
+                            destination,
+                            caller,
                             pending: pending.unwrap_or_default(),
                         });
                     }
                     Err((wait, reason)) => {
-                        self.log.note(Some(&site.id()), reason, 0);
+                        self.log.note(Some(&destination.site.id()), reason, 0);
                         *place = None;
                         later(wait)
                     }

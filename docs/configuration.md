@@ -46,7 +46,7 @@ port = 8002
 | `public` | With `php` | | The folder with the files that Pitu sends itself. See [files](#files) |
 | `storage` | No | | The folder for `/storage/…`, where the uploads are. It needs `public` |
 | `limits` | No | | See [limits of a site](#limits-of-a-site) |
-| `paths` | No | `[]` | [Paths](#blocking-paths) that answer with 404 |
+| `paths` | No | `[]` | [Paths](#path-rules) to block or give their own port or limits |
 | `trusted_proxies` | No | Nobody | Who may state the address of a visitor. See [trusted proxies](#trusted-proxies) |
 
 ### Rules
@@ -57,9 +57,35 @@ port = 8002
 - The application must be on the same machine. There is no setting for another address.
 - An unknown key is an error, so a spelling mistake never goes unnoticed.
 
+## Path rules
+
+Give each path its own `[[sites.paths]]` table with either `prefix` or `exact`. Write the path in normal form, starting with `/` and without a query or fragment. Write each path once per site, even if one rule would use `prefix` and the other `exact`.
+
+Set a `port`, one or more [limits](#limits-of-a-site), or both. To block a path, use `block = true` on its own. Pitu refuses an empty rule, an empty `limits` table and `block = false`.
+
+<!-- pitu: with-site -->
+```toml
+[[sites.paths]]
+prefix = "/reports"
+port = 8080
+limits = { body_mib = 2, response_seconds = 90 }
+
+[[sites.paths]]
+exact = "/reports/import"
+limits = { body_mib = 16 }
+```
+
+**Each setting has its own winner.** An exact match wins for the keys it sets. For every other key Pitu takes the longest matching prefix that sets it, then the site value, then the default. This applies to each limit separately. The order of the tables makes no difference.
+
+Here `/reports/import` goes to port 8080 and accepts 16 MiB. It keeps the 90-second response limit from `/reports` and the site's other limits. A request for `/reports/import/next` gets the 2 MiB limit. A request for `/reports%2Fimport/?a=1` matches the exact rule and reaches the application with that same spelling and query.
+
+**A stricter limit holds for every spelling.** Some applications read `/index.php/reports` or `//name/reports` as `/reports`, as [the table below](#blocking-paths) shows. Pitu works out each limit for every such reading and takes the lowest. So a higher limit counts in full only when no other reading has a lower one: `/index.php/reports/import` gets the lower of 16 MiB and the site’s own limit. The port always comes from the normal form alone. `OPTIONS *` has no path and keeps the site’s port and limits.
+
+A path port uses `127.0.0.1` and must be from 1 to 65535. Pitu refuses a port that would lead back to one of its own listeners, including on reload. Pitu still serves files from the site's public folder first. When a request needs the application, a path port takes the place of the site's port or PHP socket.
+
 ## Blocking paths
 
-Add a table for each path to block on a site.
+A block wins over every matching port and limit, even on a more specific path.
 
 <!-- pitu: with-site -->
 ```toml
@@ -74,13 +100,12 @@ block = true
 
 - A prefix covers whole segments. The first rule blocks `/internal` and `/internal/reports`, but leaves `/internally` alone. A longer rule cannot undo a block. The prefix `/` covers every path, but not `OPTIONS *`, which has none.
 - An exact rule covers one path. The second rule blocks `/preview` and `/preview/`, and leaves `/preview/page` alone. Both kinds respect upper and lower case and ignore the query.
-- Give either `prefix` or `exact` and always write `block = true`. No other path settings are accepted. Write each path once per site, in normal form, starting with `/` and without a query or fragment.
 
 **Only sites with path rules check the spelling.** Pitu answers 400 for a broken percent escape or `%00`. It decodes escapes once, so `%2F` becomes a slash and `%252F` stays `%2F`. It treats `%5C` and a backslash as slashes too, and counts repeated slashes as one. A segment of `.` or `..`, even escaped, gets 400. Pitu drops the final slash except on `/`. A site without rules keeps handling unusual paths as before.
 
 Once the spelling passes, Pitu answers a pending certificate challenge and applies redirects from other names and to HTTPS before checking for a block. A match gets 404 for every method, including an upgrade request. Pitu looks for no file and asks neither PHP nor the application. When the request goes through, the application gets the original path and query.
 
-Some applications read more into a path, so a rule for `/internal` also blocks these:
+Some applications read more into a path, so a block on `/internal` also covers these:
 
 | Path | Why |
 | --- | --- |
@@ -178,7 +203,7 @@ The table belongs to the `[[sites]]` entry above it.
 | `body_mib` | 64 | 1 to 10,240 | Size of a request body | 413. If the request announces its size, the application never sees it. A chunked body is cut off. |
 | `connect_seconds` | 5 | 1 to 60 | Connecting to the application | 502 |
 | `response_seconds` | 300 | 1 to 3,600 | Waiting for the response headers after the whole request was sent | 504 |
-| `stream_idle_seconds` | 3600 | 1 to 86,400 | Time in which no byte moves while a body or an event stream is open | The connection closes. Before a response has started: 504, or 408 when the client is the one that stopped. |
+| `stream_idle_seconds` | 3600 | 1 to 86,400 | Time in which no byte moves while a body, an event stream or a WebSocket is open | The connection closes. Before a response has started: 504, or 408 when the client is the one that stopped. |
 | `restart_wait_seconds` | 10 | 0 to 60 | Waiting for an application that restarts, or for room in the queue of PHP-FPM | 502, or 503 if the queue is still full |
 
 **Waiting for a restart.** When nothing listens on the port of the application, Pitu tries again every 250 ms. It does the same when the system has no free port for the connection. Requests that started to wait together are spread over that time, so the application does not get them all at once. No part of the request was sent, so this is safe for every method. A request that may have reached the application is never sent again. At most 1,000 requests of a site wait at once, and more get 502 immediately. `0` turns waiting off.
@@ -515,7 +540,7 @@ For a setting in the file, the message points to its line and column. For a defa
 - Pitu raises its open file limit as it would at startup. The numbers apply to this shell. Compare the required limit with the service’s `LimitNOFILE`. An explicit `max_connections` that does not fit is an error. A lower default is advice.
 - Pitu opens `public` and `storage` as it would when serving files. On Linux it needs permission to search the folders, even when it cannot list them. If `public/storage` is a link and the site has no `storage`, Pitu advises setting it.
 - Access and ownership checks use the effective user ID (UID) of the command. If the result depends on that user, Pitu gives advice. Run the check as the service user before changing owners, because only then does it look behind such a problem. A missing folder or a socket path writable by other users remains an error.
-- Pitu connects to applications on loopback and to PHP-FPM sockets that passed the path checks. It disconnects without sending data or waiting for a reply. Sites that share a pool share one connection. A connection alone cannot tell whether the application works.
+- Pitu connects over loopback once per application port, including ports set by path rules. It also connects once to each PHP-FPM socket that passed the path checks. It disconnects without sending data or waiting for a reply. A connection alone cannot tell whether the application works.
 
 Up to 16 connections run at once and share two seconds. The report follows file order and identifies applications the check had no time to try. The server checks have ten seconds in total, including reading the configuration from a pipe. They write no files, leave the temporary upload folder alone and never contact a certificate issuer.
 
@@ -566,11 +591,11 @@ www.example.com now redirects to example.com (site shop). In the current file it
 Site shop changed.
 ```
 
-The order of path rules, addresses within a network and names in `trusted_proxies.from` does not matter. A change to the rules shows up as `paths changed.` without the paths themselves. Pitu compares file and folder names as written, including a final slash.
+The order of path rules, addresses within a network and names in `trusted_proxies.from` does not matter. A change to the rules, including a path port or limit, shows up as `paths changed.` without the paths themselves. Pitu compares file and folder names as written, including a final slash.
 
 If a change needs a restart, the first line gives the reason a reload would refuse the whole file. Pitu checks application ports against the current listening addresses before checking for changes to those addresses. A successful comparison exits with code 0 even then. If nothing changes, Pitu says `No changes.` An invalid file gets the same error as with `--check` and exit code 1.
 
-The plan reads only the two plain files. It shows the names of changed settings under `[acme]` and of changed paths and proxy settings, keeping their values private. It uses the listening addresses in the files and cannot see command line overrides, the system's open file limit or the contents of folders and certificates. Run `pitu --check next.toml` as the service user before reloading.
+The plan reads only the two plain files. It shows the names of changed settings under `[acme]` and of changed paths and proxy settings, keeping their values private. An error can name a key that Pitu does not know. It uses the listening addresses in the files and cannot see command line overrides, the system's open file limit or the contents of folders and certificates. Run `pitu --check next.toml` as the service user before reloading.
 
 ### The plan as JSON
 
@@ -658,7 +683,7 @@ Give an HTTP or HTTPS URL with a name, an optional port and a path starting with
 
 Give exactly one expected answer per question.
 
-- `site` is the site's `id`, which defaults to its main host in lower case. A file served by that site counts too.
+- `site` is the site's `id`, which defaults to its main host in lower case. A file served by that site counts too. A path with its own port keeps the same site ID. Questions check the site, redirect or refusal and do not report the application port or limits.
 - `redirect` is the exact URL Pitu should send in `Location`, including the path and any query.
 - `refused = true` means Pitu should refuse the request, for example because no site has that name, the site blocks the path or its spelling gets a 400.
 
@@ -682,7 +707,7 @@ Restoring the original text or reloading successfully before the second check pr
 
 - Connections stay open, and a request that has started keeps its application. One exception: when an address becomes a trusted proxy or stops being one, its HTTP/2 connections finish their requests and close.
 - A request that waits for a restart keeps waiting for the port it started with. If another site gets that port, the request gets 502.
-- A site that keeps its `id` and its `port` keeps its connections to the application.
+- A site that keeps its `id` keeps its connections for each application port it still uses, including path ports. The next request uses the new path rules.
 - A request to PHP-FPM goes to the release where it began, also if its body is still arriving. Only when it cannot connect there, it takes the new socket and the new folder, always both together.
 - New limits apply from the next request on a connection. A request that has begun to arrive keeps its `header_seconds`, also behind one that is still open. Only if its first bytes came together with the request before it, its time starts after that answer, with the new limit. The new `idle_seconds` counts at the latest after the answer to the next one. `header_kib` applies to new connections, and to open ones over HTTP/1.1 at the latest after 250 ms without a request.
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
@@ -690,8 +715,8 @@ Restoring the original text or reloading successfully before the second check pr
 - If Pitu refuses a reload, it still renews certificates on the previous schedule. A reload alone does not start a renewal again that is under way, while Pitu still gets the certificate of that site for the same names, from the same issuer and into the same storage.
 - An open order ends if its site, its issuer or the `[acme]` table is gone. It goes on if they come back in time.
 - If the new files of a site have a problem, Pitu says so and the site keeps the certificate that worked. A certificate that has expired, or is not valid yet, never replaces one that is valid now. For a certificate that Pitu got itself, five minutes are allowed, because the clock of the server can be slow. Send the signal again when the files are right. Pitu keeps the last certificate only in memory, so after a restart the files count.
-- Pitu opens `public` and `storage` again. A download that has started finishes from the old folder. If Pitu cannot open `public`, a site with a `port` keeps the last working folder and port together. The log names the site, the folder that failed, the reason and the port still in use. Other sites get their changes. Fix the folder and reload again.
-- Without a usable previous release, the application on the configured port gets all requests when `public` cannot be opened. This happens at startup, when PHP-FPM ran the site before, or when another site has taken the old port. If only `storage` fails, the site keeps its last working storage folder and the new port takes effect.
+- Pitu opens `public` and `storage` again. A download that has started finishes from the old folder. If Pitu cannot open `public`, a site with a `port` keeps the last working folder and port together. Its path rules, with their ports and limits, come from the new file. The log names the site, the folder that failed, the reason and the port still in use. Other sites get their changes. Fix the folder and reload again.
+- Without a usable previous release, Pitu uses the configured ports and serves no files when `public` cannot be opened. This happens at startup, when PHP-FPM ran the site before, or when the new file gives the old port to another site or to a path. If only `storage` fails, the site keeps its last working storage folder and the new port takes effect.
 - `application_client` counts from the next request on. Unused connections of the other one close within 35 seconds.
 - `visitor_engine` counts for new connections, over HTTP/1.1 and HTTP/2. An open one keeps its engine.
 - The addresses in `http` and `https` cannot change. Pitu refuses such a file and asks for a restart.

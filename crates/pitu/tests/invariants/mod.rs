@@ -145,13 +145,13 @@ pub fn check_request(input: &[u8]) -> Option<bool> {
                 assert_eq!(uri.host(), Some("example.com"));
             }
         }
-        Action::Proxy(site) => {
+        Action::Proxy(ref destination) => {
             if let Some(length) = before.headers.get("content-length") {
                 let length: u64 = length.to_str().unwrap().parse().unwrap();
-                assert!(length <= site.limits.body_bytes());
+                assert!(length <= destination.limits().body_bytes());
             }
             for claim in &claims {
-                assert!(site.hosts().any(|host| host == claim));
+                assert!(destination.site.hosts().any(|host| host == claim));
             }
             let client = Client::direct(&peer);
             check_forwarded(&before.headers, &request.headers, &claims[0], &client);
@@ -226,7 +226,7 @@ pub fn check_visitor(input: &[u8]) -> Option<bool> {
         (stranger, "http", 8080)
     );
     assert_eq!(client.proxy, None);
-    let Ok(Action::Proxy(site)) = expected else {
+    let Ok(Action::Proxy(ref destination)) = expected else {
         // A proxy gets the same answer.
         assert_eq!(ask(&before.headers, proxy).1, expected);
         return None;
@@ -238,7 +238,7 @@ pub fn check_visitor(input: &[u8]) -> Option<bool> {
     assert_eq!(action, expected);
     check_forwarded(&before.headers, &after, &host_of(&after), &client);
     let named = client.proxy.unwrap().names_visitor;
-    let (counts, other) = if site.host == "example.com" {
+    let (counts, other) = if destination.site.host == "example.com" {
         (LIST, ONE)
     } else {
         (ONE, LIST)
@@ -301,8 +301,8 @@ fn names_for(request: &Parts) -> &'static Names {
 fn check_names(request: &Parts) {
     let first = &ROUTER.config().sites[0];
     match decide(&ROUTER, https(), &mut request.clone(), &peer(Some(&FIRST))).1 {
-        Ok(Action::Proxy(site)) => {
-            assert_eq!(site, first);
+        Ok(Action::Proxy(destination)) => {
+            assert_eq!(destination.site, first);
             let claim = request.uri.authority().map(|a| a.as_str().as_bytes());
             let host = request.headers.get("host").map(HeaderValue::as_bytes);
             assert_eq!(simple_host(claim.or(host).unwrap()), "example.com");
@@ -315,7 +315,7 @@ fn check_names(request: &Parts) {
     let mut open = 0;
     for (site, names) in ROUTER.config().sites.iter().zip(&*NAMES) {
         match decide(&ROUTER, https(), &mut request.clone(), &peer(Some(names))).1 {
-            Ok(Action::Proxy(found)) => assert_eq!(found, site),
+            Ok(Action::Proxy(found)) => assert_eq!(found.site, site),
             Ok(Action::Redirect(_, location)) => {
                 let start = format!("https://{}", site.host);
                 assert!(location.as_bytes().starts_with(start.as_bytes()));
@@ -500,7 +500,8 @@ pub fn check_config(input: &str) -> bool {
                 || config
                     .sites
                     .iter()
-                    .all(|site| site.port != Some(address.port()))
+                    .flat_map(Site::ports)
+                    .all(|port| port != address.port())
         );
     }
     true

@@ -76,7 +76,7 @@ A problem with a folder never stops a reload. If Pitu cannot open the new `publi
 Site shop.example.com: the public folder "/srv/shop/current/public" is not used: it does not exist. The site keeps the last release on port 8002.
 ```
 
-Fix the folder and reload again. Pitu then tries the new folder and port together. If there is no previous release or another site has taken the old port, the configured application gets all requests. A [PHP site](php.md#after-each-deploy) also needs its `index.php`. Look for the reason in the log or run `pitu --check`.
+Fix the folder and reload again. Pitu then tries the new folder and port together. If there is no previous release or the new file gives the old port to another site or to a path, the configured applications get all requests. A [PHP site](php.md#after-each-deploy) also needs its `index.php`. Look for the reason in the log or run `pitu --check`.
 
 ```sh
 journalctl -u pitu -n 20
