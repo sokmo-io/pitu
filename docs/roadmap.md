@@ -7,7 +7,7 @@ Sokmo will let you choose between Caddy, nginx and Pitu. It recommends Pitu only
 | [0. Research](#phase-0-research) | Prove the idea | Done |
 | [1. Parity](#phase-1-parity) | Do what Sokmo needs from Caddy | In progress |
 | [2. Sokmo integration](#phase-2-sokmo-integration) | Run behind the panel, with a way back | Planned |
-| [3. Beyond Caddy](#phase-3-beyond-caddy) | Faster than nginx, with numbers and controls for each site | Speed work has started |
+| [3. Beyond Caddy](#phase-3-beyond-caddy) | Aim to pass nginx in speed, with numbers and controls for each site | Speed work has started |
 | [4. Stable](#phase-4-stable) | A full choice beside Caddy and nginx | Planned |
 
 This page gives the order. The issues hold the details and their current state, grouped by [milestone](https://github.com/sokmo-io/pitu/milestones?state=all).
@@ -72,7 +72,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [x] `pitu-http`, an engine of our own that takes over from hyper [one part at a time](rfcs/0003-pitu-http.md). First part: the client that talks to the application ([#71](https://github.com/sokmo-io/pitu/issues/71)). [Measured](rfcs/0003-pitu-http.md#result-for-part-1): less memory in all 18 cases, and clearly more requests in 10 of 14 at full load. It is the default, and hyper stays for two releases as a way back
 - [ ] `pitu-http` for visitors over HTTP/1.1 ([#100](https://github.com/sokmo-io/pitu/issues/100)). It works with [a setting](configuration.md#the-engine-for-visitors) and passes every test of the server. [Measured](rfcs/0003-pitu-http.md#result-for-part-2): no limit missed, 40% less memory with 1,000 busy connections, about the same speed. A review from outside comes before it can be the default
 - [ ] `pitu-http` for visitors over HTTP/2 ([#101](https://github.com/sokmo-io/pitu/issues/101)). It works with the same setting and passes every test of the server. Without WebSockets over HTTP/2, which hyper does not have in Pitu either. A review from outside comes before it can be the default
-- [ ] Apache in the benchmarks, and a Benchmarks page on the website ([#68](https://github.com/sokmo-io/pitu/issues/68)). The [common run](research/engine-prototypes.md#four-servers-in-one-run) of nginx, Pitu, Apache and Caddy is done, the page is not
+- [ ] Apache in the benchmarks, and a Benchmarks page on the website ([#68](https://github.com/sokmo-io/pitu/issues/68)). The [common run](research/engine-prototypes.md#four-servers-in-one-run) of nginx, Pitu, Apache and Caddy and the [page](https://pitu.sokmo.io/benchmarks/) are done. Files, PHP and more than one processor are not measured yet
 - [x] Memory goes back to the system after a load ([#70](https://github.com/sokmo-io/pitu/issues/70))
 - [x] Fuzz targets for TLS handshakes and records ([#73](https://github.com/sokmo-io/pitu/issues/73))
 - [ ] What nginx cannot do, or charges for ([#27](https://github.com/sokmo-io/pitu/issues/27))
