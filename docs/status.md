@@ -10,6 +10,9 @@ What Pitu does today, what it has to do before Sokmo recommends it, and how that
 - HTTPS with automatic certificates over ACME HTTP-01, or with your own from disk. Both are replaced while connections stay open.
 - Request checks that refuse malformed or ambiguous requests, tested with hostile input and fuzzing in CI.
 - A configuration check that names the line and column, and a reload that keeps connections open.
+- [A check of the server](configuration.md#checking-the-server) before the first start, and [a preview of a reload](configuration.md#previewing-a-reload).
+- WebSockets and event streams.
+- [Paths](configuration.md#path-rules) with a port and limits of their own, and paths that no visitor can open.
 - Quiet connections that give their memory back.
 - Limits on size, time and connections, and requests that wait while an application restarts.
 - Trusted proxies for each site, such as a CDN, and limits for one visitor.
