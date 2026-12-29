@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, sleep_until};
 
 use crate::client::{Client, HEADERS, HOST, Slots};
@@ -53,24 +53,26 @@ pub async fn connection(
     let request = request(&client.path, client.upload, client.announced);
     let mut buffer = vec![0; 64 * 1024];
     let retried = || client.seen.borrow_mut().retried += 1;
+    let slot = &mut slots[0];
     loop {
-        let mut since = slots[0];
+        let mut since = slot.due;
         if client.interval.is_some() && since > Instant::now() {
             tokio::select! {
                 () = sleep_until(since) => {}
                 // The server closed an unused connection. That costs no request.
-                _ = stream.read(&mut buffer) => return Ok(()),
+                _ = client.read(&mut stream, &mut buffer) => return Ok(()),
             }
             // A timer can fire late, which is not the fault of the server.
             since = Instant::now();
         }
-        if stream.write_all(&request).await.is_err() || stream.flush().await.is_err() {
+        if client.send(&mut stream, &request).await.is_err() {
             retried();
             return Ok(());
         }
+        slot.flushed(&mut client.seen.borrow_mut());
         let mut filled = 0;
         let head = loop {
-            match stream.read(&mut buffer[filled..]).await {
+            match client.read(&mut stream, &mut buffer[filled..]).await {
                 Ok(0) | Err(_) if filled == 0 => {
                     retried();
                     return Ok(());
@@ -83,7 +85,7 @@ pub async fn connection(
                 break end + END.len();
             }
         };
-        slots[0] = client.next(slots[0]);
+        slot.due = client.next(slot.due);
         if !buffer.starts_with(b"HTTP/1.1 200 ") {
             let line = String::from_utf8_lossy(&buffer[..head]);
             return Err(line.lines().next().unwrap_or_default().to_owned());
@@ -93,14 +95,15 @@ pub async fn connection(
         let closes = parts.any(|part| part.eq_ignore_ascii_case(close));
         let mut left = client.size.checked_sub(filled - head).ok_or("too long")?;
         while left > 0 {
-            match stream.read(&mut buffer).await {
+            match client.read(&mut stream, &mut buffer).await {
                 Ok(0) | Err(_) => return Err("cut off in the body".into()),
                 Ok(read) => left = left.checked_sub(read).ok_or("too long")?,
             }
         }
-        client.seen.borrow_mut().complete(since);
+        let sent = std::mem::take(&mut slot.sent);
+        client.seen.borrow_mut().complete(sent, since);
         if client.interval.is_none() {
-            slots[0] = Instant::now();
+            slot.due = Instant::now();
         }
         if closes {
             return Ok(());

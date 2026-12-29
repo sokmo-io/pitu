@@ -124,6 +124,10 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 | `connect.py` | Processor time of a new connection with one request |
 | `profile.sh` | Processor time by function, and system calls (needs `perf`) |
 
+- `planned` is the fixed rate times the requested seconds after warm-up, rounded to a whole request. Without a fixed rate it is `null`. The client refuses a non-finite product before warm-up. The target does not limit how many requests the client can send.
+- `sent` counts requests first sent after warm-up. The client counts a send when it flushes the request over HTTP/1.1 or the headers over HTTP/2. Retries keep the original send. When the run stops, `sent` equals `answered` (complete answers) plus `failed` plus `open` (still waiting, including retries).
+- `connection_errors` lists errors by reason, including read, write and flush errors even when the client retries. A clean close adds no error. Reports show the total beside `failed` and flag a mix of rows with and without `sent`. Older rows include failures to connect in `failed`.
+- `done` still counts all answers completed during the measurement, including those to requests sent during warm-up. It is the count used for throughput and latency. Older files lack the new counts, so a missing count is unknown.
 - `core_us` is all the time that the server's processor was busy for each request, also with network packets. It is the best measure here, because it does not depend on how fast the load is.
 - `connect.py`, `memory.py` and `waves.py` hold connections open. If the server closes one of them, the load tool ends with an error and the script stops, because the numbers would be those of fewer connections.
 - A run is repeated if the host gave more than 1.5% of the server's processor, or more than 3% of the load tool's, to other machines.

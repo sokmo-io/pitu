@@ -394,7 +394,7 @@ A quiet connection costs this much, in KiB:
 | Connections closed in a run | 1,000 | 0 | **0** | 1,051 to 2,399 |
 | Requests sent again in a run | 115 to 174 | 0 | **0** | 195 to 477 |
 
-No server lost a request for good, because the client sends a request again when its connection closes before the answer. A client that may not do that, for example for an order form, sees an error. The high values without a reload are noise of the shared server: runs with ten reloads came out better.
+No run recorded a failed request, because the client sends a request again when its connection closes before the answer. A client that may not do that, for example for an order form, sees an error. Requests that were never sent were not counted. In [another run](../benchmarks.md) Apache answered 139,639 of about 240,000 requests with reloads. The high values without a reload are noise of the shared server: runs with ten reloads came out better.
 
 ### What was tried
 

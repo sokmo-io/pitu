@@ -5,6 +5,7 @@ Each run takes 20 seconds, once without a reload and once with ten.
 import json, os, signal, sys, threading, time
 
 import run
+from failures import failures
 from run import STATE, WEB, group, save, sh
 
 
@@ -61,7 +62,7 @@ if __name__ == "__main__":
                             file.write(json.dumps(row) + "\n")
                             file.flush()
                             print(f"{cell:16} {server:16} {reloads:2} reloads  {row['rps']}/s  p50 {row['p50'] / 1000:.2f} p99 {row['p99'] / 1000:.2f} p99.9 {row['p999'] / 1000:.2f} ms  "
-                                  f"failed {row['failed']}  sent again {row['retried']}  connections closed {row['reopened']}{'  DISTURBED' if row['disturbed'] else ''}", flush=True)
+                                  f"{failures([row])}  sent again {row['retried']}  connections closed {row['reopened']}{'  DISTURBED' if row['disturbed'] else ''}", flush=True)
                             if not row["disturbed"]:
                                 break
     run.stop()

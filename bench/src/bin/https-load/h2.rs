@@ -3,10 +3,10 @@
 use std::mem;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::{Instant, sleep_until};
 
-use crate::client::{Client, HEADERS, HOST, Slots, plan};
+use crate::client::{Client, HEADERS, HOST, Slot, Slots, plan};
 
 const DATA: u8 = 0;
 const HEAD: u8 = 1;
@@ -93,7 +93,7 @@ pub fn request(path: &str) -> Vec<u8> {
 struct Open {
     stream: u32,
     since: Instant,
-    due: Instant,
+    slot: Slot,
     left: usize,
     /// Bytes of the upload that did not leave yet.
     unsent: usize,
@@ -146,12 +146,16 @@ pub async fn connection(
     let mut buffer = vec![0; 64 * 1024];
     let mut filled = 0;
     let end = loop {
+        let previous = connection.open.len();
         connection.ask();
         connection.upload();
         if !connection.out.is_empty() {
-            let sent = stream.write_all(&connection.out).await;
-            if sent.is_err() || stream.flush().await.is_err() {
+            if client.send(&mut stream, &connection.out).await.is_err() {
                 break Ok(());
+            }
+            let mut seen = client.seen.borrow_mut();
+            for open in &mut connection.open[previous..] {
+                open.slot.flushed(&mut seen);
             }
             connection.out.clear();
         }
@@ -160,7 +164,7 @@ pub async fn connection(
         }
         let timer = connection.timer();
         let read = tokio::select! {
-            read = stream.read(&mut buffer[filled..]) => read,
+            read = client.read(&mut stream, &mut buffer[filled..]) => read,
             () = async { sleep_until(timer.unwrap_or_else(Instant::now)).await }, if timer.is_some() => continue,
         };
         match read {
@@ -185,9 +189,10 @@ impl Connection<'_> {
         let now = Instant::now();
         let paced = self.client.interval.is_some();
         while !self.leaving && self.open.len() < self.client.slots as usize {
-            let Some(due) = self.slots.front().copied() else {
+            let Some(slot) = self.slots.front().copied() else {
                 break;
             };
+            let due = slot.due;
             if paced && due > now {
                 break;
             }
@@ -199,7 +204,7 @@ impl Connection<'_> {
             self.open.push(Open {
                 stream: self.next,
                 since: if late { due } else { now },
-                due,
+                slot,
                 left: self.client.size,
                 unsent: self.client.upload,
                 window: self.first_window,
@@ -241,7 +246,7 @@ impl Connection<'_> {
     fn timer(&self) -> Option<Instant> {
         self.client.interval?;
         let room = !self.leaving && self.open.len() < self.client.slots as usize;
-        self.slots.front().copied().filter(|_| room)
+        self.slots.front().map(|slot| slot.due).filter(|_| room)
     }
 
     fn find(&self, stream: u32) -> Option<usize> {
@@ -260,11 +265,20 @@ impl Connection<'_> {
             }
             if let Some(index) = self.ends.take().and_then(|stream| self.find(stream)) {
                 let open = self.open.swap_remove(index);
-                if open.left > 0 {
-                    return Err(format!("{} bytes are missing", open.left));
+                let missing = open.left > 0;
+                let reason = format!("{} bytes are missing", open.left);
+                {
+                    let mut seen = self.client.seen.borrow_mut();
+                    if missing {
+                        seen.fail(open.slot.sent, &reason);
+                    } else {
+                        seen.complete(open.slot.sent, open.since);
+                    }
                 }
-                self.client.seen.borrow_mut().complete(open.since);
-                plan(self.slots, self.client.next(open.due));
+                plan(self.slots, Slot::new(self.client.next(open.slot.due)));
+                if missing {
+                    return Err(reason);
+                }
             }
             let Some((&head, rest)) = bytes[used..].split_first_chunk::<FRAME>() else {
                 return Ok(used);
@@ -298,13 +312,14 @@ impl Connection<'_> {
                 if status != Some(&0x88) {
                     return Err(format!("the head starts with {status:?}"));
                 }
+                self.ends = last.then_some(stream);
             }
             RESET => {
                 if let Some(index) = self.find(stream) {
                     let open = self.open.swap_remove(index);
-                    plan(self.slots, self.client.next(open.due));
+                    plan(self.slots, Slot::new(self.client.next(open.slot.due)));
                     let reason = format!("reset {:?}", body.last());
-                    self.client.seen.borrow_mut().fail(&reason);
+                    self.client.seen.borrow_mut().fail(open.slot.sent, &reason);
                 }
             }
             SETTINGS if !last => {
@@ -335,7 +350,7 @@ impl Connection<'_> {
                 // The server promises that it did not see the others.
                 let unseen = |open: &Open| open.stream > newest;
                 for open in self.open.iter().filter(|open| unseen(open)) {
-                    plan(self.slots, open.due);
+                    plan(self.slots, open.slot);
                     self.client.seen.borrow_mut().retried += 1;
                 }
                 self.open.retain(|open| !unseen(open));
@@ -349,13 +364,16 @@ impl Connection<'_> {
     fn close(&mut self) {
         let mut seen = self.client.seen.borrow_mut();
         for open in self.open.drain(..) {
-            plan(self.slots, self.client.next(open.due));
+            plan(self.slots, Slot::new(self.client.next(open.slot.due)));
             let nothing = open.left == self.client.size;
-            seen.fail(if nothing {
-                "cut off before the body"
-            } else {
-                "cut off in the body"
-            });
+            seen.fail(
+                open.slot.sent,
+                if nothing {
+                    "cut off before the body"
+                } else {
+                    "cut off in the body"
+                },
+            );
         }
     }
 }
@@ -364,7 +382,7 @@ impl Connection<'_> {
 mod tests {
     use std::cell::RefCell;
 
-    use tokio::io::{DuplexStream, duplex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
     use super::*;
     use crate::client::{Seen, connector};
@@ -412,10 +430,8 @@ mod tests {
         arrivals
     }
 
-    /// When the requests of `slots` arrived, each `interval` milliseconds after its last
-    /// one, and what the client counted.
-    async fn run(slots: u32, interval: u32, times: &[u32]) -> (Vec<u128>, Seen) {
-        let client = Client {
+    fn client(slots: u32, interval: u32) -> Client {
+        Client {
             address: String::new(),
             h2: true,
             slots,
@@ -429,10 +445,16 @@ mod tests {
                 recording: true,
                 ..Seen::default()
             }),
-        };
+        }
+    }
+
+    /// When the requests of `slots` arrived, each `interval` milliseconds after its last
+    /// one, and what the client counted.
+    async fn run(slots: u32, interval: u32, times: &[u32]) -> (Vec<u128>, Seen) {
+        let client = client(slots, interval);
         let start = Instant::now();
         let mut due = (0..slots)
-            .map(|slot| start + MS * (interval * slot / slots))
+            .map(|slot| Slot::new(start + MS * (interval * slot / slots)))
             .collect();
         let (near, far) = duplex(1 << 16);
         let arrivals = tokio::select! {
@@ -440,6 +462,81 @@ mod tests {
             arrivals = serve(far, times) => arrivals,
         };
         (arrivals, client.seen.into_inner())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_frame_settles_the_answer_and_returns_the_slot() {
+        for (last, size) in [(HEAD, 0), (HEAD, 1), (DATA, 1)] {
+            let mut client = client(1, 40);
+            client.size = size;
+            let mut slots = [Slot::new(Instant::now())].into();
+            let (near, mut far) = duplex(4096);
+            let mut frames = Vec::new();
+            let flags = if last == HEAD {
+                END_HEADERS | LAST
+            } else {
+                END_HEADERS
+            };
+            frame(&mut frames, HEAD, flags, 1, &[0x88]);
+            if last == DATA {
+                frame(&mut frames, DATA, LAST, 1, &[]);
+            }
+            far.write_all(&frames).await.unwrap();
+            far.shutdown().await.unwrap();
+            let end = connection(&client, near, &mut slots).await;
+            let seen = client.seen.borrow();
+            assert!(seen.connection_errors.is_empty());
+            assert_eq!((seen.sent, seen.open(), slots.len()), (1, 0, 1));
+            if size == 0 {
+                end.unwrap();
+                assert_eq!((seen.answered, seen.complete), (1, 1));
+            } else {
+                assert_eq!(end.unwrap_err(), "1 bytes are missing");
+                assert_eq!(seen.failed["1 bytes are missing"], 1);
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reset_and_a_goodbye_leave_only_the_retry_open() {
+        let client = client(2, 40);
+        let mut slots = [Slot::new(Instant::now()); 2].into();
+        let (near, mut far) = duplex(4096);
+        let mut frames = Vec::new();
+        frame(&mut frames, RESET, 0, 1, &[0; 4]);
+        frame(&mut frames, GOAWAY, 0, 0, &[0, 0, 0, 1, 0, 0, 0, 0]);
+        far.write_all(&frames).await.unwrap();
+        connection(&client, near, &mut slots).await.unwrap();
+        {
+            let seen = client.seen.borrow();
+            assert_eq!(seen.retried, 1);
+            assert_eq!(seen.failed.values().sum::<u64>(), 1);
+            assert_eq!(seen.sent, 2);
+            assert_eq!(seen.open(), 1);
+        }
+
+        let (near, mut far) = duplex(4096);
+        frames.clear();
+        frame(&mut frames, HEAD, END_HEADERS, 1, &[0x88]);
+        frame(&mut frames, DATA, LAST, 1, &[]);
+        frame(&mut frames, GOAWAY, 0, 0, &[0, 0, 0, 1, 0, 0, 0, 0]);
+        far.write_all(&frames).await.unwrap();
+        connection(&client, near, &mut slots).await.unwrap();
+        let seen = client.seen.borrow();
+        assert_eq!((seen.sent, seen.answered, seen.open()), (2, 1, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_write_sends_no_requests() {
+        let client = client(2, 40);
+        let mut slots = [Slot::new(Instant::now()); 2].into();
+        let (near, far) = duplex(4096);
+        drop(far);
+        connection(&client, near, &mut slots).await.unwrap();
+        let seen = client.seen.borrow();
+        assert_eq!((seen.sent, seen.open()), (0, 0));
+        assert!(seen.failed.is_empty());
+        assert_eq!(seen.connection_errors.values().sum::<u64>(), 1);
     }
 
     #[tokio::test(start_paused = true)]
