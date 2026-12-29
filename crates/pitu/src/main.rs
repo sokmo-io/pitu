@@ -1,4 +1,6 @@
-//! The `pitu` command: check a configuration, list certificates or serve sites.
+//! The `pitu` command: check, compare or serve configurations.
+
+mod plan;
 
 use std::env;
 use std::ffi::OsStr;
@@ -33,14 +35,17 @@ use tokio::task::spawn_blocking;
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 const VERSION: &str = concat!("pitu ", env!("CARGO_PKG_VERSION"));
-const HELP: &str = "Check a configuration, list certificates or serve sites for development.
+const HELP: &str = "Check or compare configurations, list certificates or serve sites.
 
 Usage: pitu --check <config> [--certificates <folder>]
        pitu certs <config> [--certificates <folder>]
+       pitu plan <current> <next>
        pitu --serve <config> [OPTIONS]
 
       --check <config>  Validate a TOML file, look at the certificates and exit
       certs <config>    List certificates and last errors from disk
+      plan <current> <next>
+                        Show what a reload would change, from the two files
       --serve <config>  Serve the sites. Experimental: do not use it in
                         production
       --certificates <folder>
@@ -60,6 +65,7 @@ Usage: pitu --check <config> [--certificates <folder>]
 
 Examples:
   pitu --check examples/pitu.toml
+  pitu plan pitu.toml next.toml
   pitu --serve examples/pitu.toml --listen 127.0.0.1:8080
 
 While serving, SIGHUP reloads the configuration and the certificates. SIGTERM
@@ -79,6 +85,13 @@ fn main() -> ExitCode {
         [] => print(VERSION),
         [flag] if *flag == "--version" || *flag == "-V" => print(VERSION),
         [flag] if *flag == "--help" || *flag == "-h" => print(&format!("{VERSION}\n{HELP}")),
+        [command, rest @ ..] if *command == "plan" => match plan_files(rest) {
+            Ok((current, next)) => plan::show(current, next),
+            Err(message) => {
+                write_now(&message);
+                return ExitCode::from(2);
+            }
+        },
         [flag, rest @ ..] => match Options::read(flag, rest) {
             Ok((path, options)) if *flag == "--check" => check(path, &options),
             Ok((path, options)) if *flag == "certs" => certs(path, &options),
@@ -96,6 +109,15 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(&'a Path, &'a Path), String> {
+    let usage = || "Give two files. Try pitu plan current.toml next.toml".to_owned();
+    let [current, next] = args else {
+        return Err(usage());
+    };
+    let file = |name| value(Some(name), usage).map(Path::new);
+    Ok((file(current)?, file(next)?))
 }
 
 /// What follows the configuration file. Each option may appear once.

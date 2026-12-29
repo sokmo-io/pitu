@@ -547,7 +547,7 @@ pub(super) fn settings(many: bool, tells_room: bool) -> pitu_http::Settings {
 /// Where plain requests are sent once their site has a certificate: to 443, which an
 /// address does not have to name, or else to the first of the addresses in the file.
 /// `open` has the ports on which Pitu really listens, which can come from an option.
-fn redirect_port(file: &[SocketAddr], open: &[u16]) -> Option<u16> {
+pub fn redirect_port(file: &[SocketAddr], open: &[u16]) -> Option<u16> {
     if open.contains(&443) {
         return Some(443);
     }

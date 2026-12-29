@@ -769,6 +769,8 @@ mod tests {
             ("[[sites]]\nhost = 'a'\nport = 70000", 6, 8, "1 and 65535"),
             ("[[sites]]\nhost = 'a'", 4, 1, "port"),
             ("prot = 8001", 4, 1, "prot"),
+            (r#""bad\rkey" = 1"#, 4, 1, "bad"),
+            (r#""bad\u001B[2K\u0085key" = 1"#, 4, 1, "key"),
             ("redirect_from = yes", 4, 17, ""),
             ("redirect_from = ['a', 'EXAMPLE.com']", 4, 23, "site 1"),
             // Columns count characters, so an editor lands on the right one.
@@ -779,7 +781,7 @@ mod tests {
             let error = Config::parse(&input).unwrap_err();
             assert_eq!(error.location(), Some(Location { line, column }), "{error}");
             assert!(error.message().contains(message), "{error}");
-            assert!(!error.message().contains('\n'), "{error}");
+            assert!(!error.message().contains(char::is_control), "{error:?}");
         }
     }
 

@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- [`pitu plan`](docs/configuration.md#previewing-a-reload) compares two configuration files. It shows what a reload would change and when Pitu needs a restart ([#137](https://github.com/sokmo-io/pitu/issues/137)).
 - [`pitu certs`](docs/configuration.md#listing-certificates) shows each site's certificate source, end date, state and last error for its current names, even when Pitu is stopped ([#222](https://github.com/sokmo-io/pitu/issues/222)).
 - The check, startup and reload warn when [your own certificate](docs/configuration.md#https) has less than a third of its lifetime left or has expired ([#222](https://github.com/sokmo-io/pitu/issues/222)).
 - The [configuration check](docs/configuration.md#checking-a-file) points out the Let's Encrypt test issuer. A misspelt option such as `--chek` gets a suggestion ([#215](https://github.com/sokmo-io/pitu/issues/215)).
@@ -89,6 +90,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Control characters in a configuration error can no longer overwrite the line in a terminal.
 - When an option has the wrong kind of value, the [configuration check](docs/configuration.md#checking-a-file) names the option and says what to write. For whole numbers it gives the range ([#263](https://github.com/sokmo-io/pitu/issues/263)).
 - Pitu keeps the pause it chose for a certificate when the clock goes back. If the disk fills up during an order, Pitu tries to save it again about once a minute.
 - Pitu starts even when it cannot write its messages. A bad configuration still gives exit code 1.

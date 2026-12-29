@@ -39,7 +39,11 @@ pub struct ConfigError {
 }
 
 impl ConfigError {
-    pub(crate) fn new(message: String, location: Option<Location>) -> Self {
+    pub(crate) fn new(mut message: String, location: Option<Location>) -> Self {
+        // A quoted key can put terminal controls in the parser's message.
+        if message.contains(char::is_control) {
+            message = message.replace(char::is_control, "?");
+        }
         Self { message, location }
     }
 
