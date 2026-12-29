@@ -14,7 +14,7 @@ use std::time::Duration;
 use pitu::certificates;
 use pitu::files::folder::{Folders, Part};
 use pitu::tls::Certificates;
-use pitu_config::{Config, ConfigError, LoadError, Location, Locations};
+use pitu_config::{Config, ConfigError, LoadError, Location, Locations, paths};
 use serde::Serialize;
 
 use super::{Error, Format, Options, report_problems, write_now};
@@ -33,7 +33,7 @@ pub(super) fn show(path: &Path, options: Options) -> Result<ExitCode, Error> {
                 at.column
             ));
         };
-        let (config, locations) = Config::load_for_check(path, advise)?;
+        let (config, locations) = load(path, |_, at, message| advise(at, message))?;
         acme_names(&config, &locations, None, advise);
         println!("{}: configuration is valid", path.display());
         let (_, problems) = options.folder()?.load(&config, &Certificates::default());
@@ -94,6 +94,8 @@ enum Kind {
     Configuration,
     TestIssuer,
     AcmeName,
+    PublicBlocked,
+    PublicReadings,
     DnsMissing,
     DnsAddress,
     DnsUnknown,
@@ -251,6 +253,61 @@ impl Report {
     }
 }
 
+fn load(
+    path: &Path,
+    mut advise: impl FnMut(Kind, Location, &str),
+) -> Result<(Config, Locations), LoadError> {
+    let (config, locations) =
+        Config::load_for_check(path, |at, message| advise(Kind::TestIssuer, at, message))?;
+    for site in &config.sites {
+        let Some(at) = locations.sites.get(site.id().as_ref()) else {
+            continue;
+        };
+        for (rule, &position) in site.paths.iter().zip(&at.path_public) {
+            let Some(position) = position else { continue };
+            let raw = rule.path().as_bytes();
+            let Some(readings) = paths::readings(raw) else {
+                continue;
+            };
+            // Both end the request before any access rule can apply.
+            let refused = if site.blocks(&readings) {
+                Some(
+                    "A block covers this path or another reading of it, so Pitu answers 404 even with public = true. \
+                     Choose a path outside the block.",
+                )
+            } else if site.is_sensitive(raw, readings.first().map(AsRef::as_ref)) {
+                Some(
+                    "This path or another reading of it is a sensitive path, so Pitu answers 404 even with public = true. \
+                     Choose another path.",
+                )
+            } else {
+                None
+            };
+            if let Some(message) = refused {
+                advise(Kind::PublicBlocked, position, message);
+                continue;
+            }
+            let restricted = site.access.is_some()
+                || (site.paths.iter())
+                    .any(|rule| rule.access().is_some() && rule.matches_any(&readings));
+            let other = readings.iter().find(|path| path.as_ref() != raw);
+            // Without an access rule the exception has nothing to lift.
+            if let Some(other) = other.filter(|_| restricted) {
+                let other = String::from_utf8_lossy(other);
+                advise(
+                    Kind::PublicReadings,
+                    position,
+                    &format!(
+                        "Pitu also reads this path as {other:?}, so the access rules still apply despite public = true. \
+                         Choose a path with only one reading."
+                    ),
+                );
+            }
+        }
+    }
+    Ok((config, locations))
+}
+
 fn acme_names<'a>(
     config: &'a Config,
     locations: &Locations,
@@ -336,8 +393,8 @@ fn inspect(
     dns_deadline: tokio::time::Instant,
 ) -> Result<Report, Diagnostic> {
     let mut report = Report::default();
-    let (config, locations) = Config::load_for_check(path, |at, message| {
-        report.add(Kind::TestIssuer, Level::Advice, Some(at), message);
+    let (config, locations) = load(path, |kind, at, message| {
+        report.add(kind, Level::Advice, Some(at), message);
     })
     .map_err(Diagnostic::file)?;
     server::files(&config, &locations, &mut report, pitu::open_files::raise());

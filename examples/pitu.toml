@@ -109,6 +109,7 @@ exact = "/reports/import"
 limits = { body_mib = 16 }
 
 # Only this spelling of the health check skips the address rules.
+# The check warns if a block covers the path or Pitu reads it another way.
 [[sites.paths]]
 exact = "/up"
 public = true

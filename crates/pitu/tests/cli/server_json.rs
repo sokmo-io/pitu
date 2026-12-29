@@ -77,7 +77,11 @@ fn a_server_report_keeps_advice_and_errors_in_file_order() {
     let busy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let input = format!(
         "[server]\nhttp=['{}']\n[acme]\nstorage='{root}/acme'\n\
-         [[sites]]\nhost='shop.test'\npublic='{root}/missing'\nphp={{socket='/nonexistent/php.sock'}}",
+         [[sites]]\nhost='shop.test'\npublic='{root}/missing'\nphp={{socket='/nonexistent/php.sock'}}\n\
+         access.allow=['192.0.2.1']\n\
+         [[sites.paths]]\nprefix='/private'\nblock=true\n\
+         [[sites.paths]]\nexact='/private/up'\npublic=true\n\
+         [[sites.paths]]\nexact='/index.php/up'\npublic=true",
         busy.local_addr().unwrap()
     );
     let args = [
@@ -100,6 +104,8 @@ fn a_server_report_keeps_advice_and_errors_in_file_order() {
         ("listener", "error", 2),
         ("acme_name", "advice", 6),
         ("public", "error", 7),
+        ("public_blocked", "advice", 15),
+        ("public_readings", "advice", 18),
     ] {
         assert!(
             diagnostics

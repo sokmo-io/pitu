@@ -241,6 +241,100 @@ fn visit(router: &Router<'_>, path: &str) -> u16 {
     status(router, "192.0.2.3", request, plain(&Challenges::default()))
 }
 
+fn check_public(file: &str, path: &str, other: &str, expected: u16, advice: &str) {
+    let input = format!(
+        "{DEFAULT_SITE}access.deny = ['192.0.2.3']\n\
+         [[sites.paths]]\nexact = '{path}'\npublic = true\n{other}"
+    );
+    let router = Router::owned(Config::parse(&input).unwrap()).unwrap();
+    let status = visit(&router, path);
+    assert_eq!(status, expected, "{input}");
+
+    let folder = env!("CARGO_TARGET_TMPDIR");
+    let file = format!("{folder}/{file}.toml");
+    std::fs::write(&file, &input).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pitu"))
+        .args(["--check", &file, "--certificates", folder])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    let lines: Vec<_> = said
+        .lines()
+        .filter(|line| line.contains(": advice:"))
+        .collect();
+    // On this site the denied visitor reaches the application exactly when the exception works.
+    if status == 200 {
+        assert!(lines.is_empty(), "{input}\n{said}");
+    } else {
+        assert_eq!(lines, [format!("{file}:7:10: advice: {advice}")], "{input}");
+    }
+}
+
+#[test]
+fn public_advice_for_a_block_follows_the_whole_path() {
+    for (selector, status) in [
+        ("prefix = '/other'", 200),
+        ("prefix = '/priv'", 200),
+        ("exact = '/private'", 200),
+        ("prefix = '/private'", 404),
+        ("prefix = '/'", 404),
+    ] {
+        let block = format!("[[sites.paths]]\n{selector}\nblock = true");
+        check_public(
+            "public-block",
+            "/private/up",
+            &block,
+            status,
+            "A block covers this path or another reading of it, so Pitu answers 404 even with public = true. \
+             Choose a path outside the block.",
+        );
+    }
+}
+
+#[test]
+fn public_advice_for_a_sensitive_path_follows_the_request() {
+    for (path, other, status) in [
+        ("/health.php", "", 404),
+        ("/index.php", "", 404),
+        (
+            "/health.php",
+            "[[sites]]\nhost = 'other.example.com'\nport = 8002\nsensitive_paths = false",
+            404,
+        ),
+        ("/health.phps", "", 200),
+    ] {
+        check_public(
+            "public-sensitive",
+            path,
+            other,
+            status,
+            "This path or another reading of it is a sensitive path, so Pitu answers 404 even with public = true. \
+             Choose another path.",
+        );
+    }
+}
+
+#[test]
+fn public_advice_for_different_readings_follows_the_request() {
+    for (path, status) in [
+        ("/up", 200),
+        ("/app/index.php/up", 200),
+        ("/INDEX.PHP/up", 200),
+        ("/index.php/up", 403),
+        ("/index.phpup", 403),
+    ] {
+        check_public(
+            "public-readings",
+            path,
+            "",
+            status,
+            "Pitu also reads this path as \"/up\", so the access rules still apply despite public = true. \
+             Choose a path with only one reading.",
+        );
+    }
+}
+
 #[test]
 fn sensitive_paths_apply_to_every_reading() {
     for extra in ["", "[[sites.paths]]\nexact='/elsewhere'\nblock=true"] {

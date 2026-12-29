@@ -7,7 +7,7 @@ use std::path::Path;
 
 use toml::de::DeTable;
 
-use crate::{Acme, Config, ConfigError, Field, Key, LoadError, Location, read};
+use crate::{Acme, Config, ConfigError, Field, Key, LoadError, Location, Site, read};
 
 /// Values in the file that the server checks after validation.
 pub struct Locations {
@@ -31,6 +31,8 @@ pub struct SiteLocations {
     pub upstream: Location,
     /// The port of each path rule, when set, in file order.
     pub path_ports: Vec<Option<Location>>,
+    /// The public exception of each path rule, when set, in file order.
+    pub path_public: Vec<Option<Location>>,
     /// The public folder, when set.
     pub public: Option<Location>,
     /// The storage folder, when set.
@@ -80,6 +82,28 @@ impl Config {
     }
 }
 
+impl SiteLocations {
+    fn new(site: &Site, start: Location) -> Self {
+        Self {
+            host: start,
+            other_names: vec![start; site.aliases.len() + site.redirect_from.len()],
+            upstream: start,
+            path_ports: site
+                .paths
+                .iter()
+                .map(|rule| rule.port().map(|_| start))
+                .collect(),
+            path_public: site
+                .paths
+                .iter()
+                .map(|rule| rule.is_public().then_some(start))
+                .collect(),
+            public: site.public.as_ref().map(|_| start),
+            storage: site.storage.as_ref().map(|_| start),
+        }
+    }
+}
+
 impl Locations {
     fn new(config: &Config, input: &str, document: &DeTable<'_>) -> Self {
         let start = Location { line: 1, column: 1 };
@@ -116,18 +140,7 @@ impl Locations {
         let mut sites: Vec<_> = config
             .sites
             .iter()
-            .map(|site| SiteLocations {
-                host: start,
-                other_names: vec![start; site.aliases.len() + site.redirect_from.len()],
-                upstream: start,
-                path_ports: site
-                    .paths
-                    .iter()
-                    .map(|rule| rule.port().map(|_| start))
-                    .collect(),
-                public: site.public.as_ref().map(|_| start),
-                storage: site.storage.as_ref().map(|_| start),
-            })
+            .map(|site| SiteLocations::new(site, start))
             .collect();
         for (i, (site, at)) in config.sites.iter().zip(&mut sites).enumerate() {
             let value = |field| offset(Key::Site(i, field));
@@ -137,9 +150,14 @@ impl Locations {
                 Field::Port
             };
             places.push((value(upstream), &mut at.upstream));
-            for (index, port) in at.path_ports.iter_mut().enumerate() {
-                if let Some(port) = port {
-                    places.push((value(Field::Path(index, "port")), port));
+            for (key, positions) in [
+                ("port", &mut at.path_ports),
+                ("public", &mut at.path_public),
+            ] {
+                for (index, position) in positions.iter_mut().enumerate() {
+                    if let Some(position) = position {
+                        places.push((value(Field::Path(index, key)), position));
+                    }
                 }
             }
             if let Some(public) = &mut at.public {
