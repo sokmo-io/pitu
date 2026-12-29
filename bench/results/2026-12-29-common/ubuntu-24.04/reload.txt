@@ -1,0 +1,104 @@
+h1:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.34 p99 0.80 p99.9 2.05 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  nginx            10 reloads  1999/s  p50 0.35 p99 66.56 p99.9 100.35 ms  failed 0  connection_errors 0  sent again 169  connections closed 1000  DISTURBED
+h1:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.35 p99 67.58 p99.9 95.23 ms  failed 0  connection_errors 0  sent again 131  connections closed 1000
+h1:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.34 p99 0.80 p99.9 6.08 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.35 p99 6.72 p99.9 21.50 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.36 p99 1.28 p99.9 5.06 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  apache            0 reloads  2000/s  p50 0.68 p99 8.58 p99.9 20.48 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  apache            0 reloads  2000/s  p50 0.92 p99 315.39 p99.9 475.14 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  apache            0 reloads  2000/s  p50 0.69 p99 6.66 p99.9 13.31 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  apache            0 reloads  1998/s  p50 0.71 p99 61.44 p99.9 147.46 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  apache           10 reloads  2000/s  p50 1040.38 p99 3899.39 p99.9 4390.91 ms  failed 0  connection_errors 0  sent again 297  connections closed 1214
+h1:1:100:1:2000  caddy             0 reloads  2001/s  p50 0.74 p99 17.92 p99.9 49.15 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  caddy            10 reloads  1999/s  p50 1.70 p99 458.75 p99.9 520.19 ms  failed 0  connection_errors 0  sent again 267  connections closed 1000  DISTURBED
+h1:1:100:1:2000  caddy            10 reloads  2000/s  p50 0.90 p99 105.47 p99.9 129.02 ms  failed 0  connection_errors 0  sent again 242  connections closed 1000
+h2:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.34 p99 0.94 p99.9 3.65 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.41 p99 96.26 p99.9 147.46 ms  failed 0  connection_errors 0  sent again 236  connections closed 1000  DISTURBED
+h2:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.36 p99 81.92 p99.9 119.81 ms  failed 0  connection_errors 0  sent again 212  connections closed 1000
+h2:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.38 p99 2.88 p99.9 6.66 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.41 p99 3.14 p99.9 7.30 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.43 p99 5.63 p99.9 14.85 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.46 p99 23.81 p99.9 40.96 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.43 p99 3.84 p99.9 10.11 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.43 p99 3.65 p99.9 7.04 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  apache            0 reloads  2000/s  p50 1.20 p99 434.18 p99.9 720.90 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  apache            0 reloads  2000/s  p50 0.90 p99 12.93 p99.9 74.75 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  apache           10 reloads  1161/s  p50 4980.74 p99 9437.18 p99.9 10354.69 ms  failed 0  connection_errors 0  sent again 702  connections closed 1327  DISTURBED
+h2:1:100:1:2000  apache           10 reloads  1081/s  p50 4456.45 p99 10223.62 p99.9 10747.90 ms  failed 0  connection_errors 0  sent again 602  connections closed 1252
+h2:1:100:1:2000  caddy             0 reloads  2000/s  p50 1.90 p99 86.02 p99.9 108.54 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  caddy            10 reloads  1982/s  p50 149.50 p99 745.47 p99.9 827.39 ms  failed 0  connection_errors 0  sent again 342  connections closed 1000  DISTURBED
+h2:1:100:1:2000  caddy            10 reloads  2000/s  p50 22.53 p99 290.82 p99.9 360.45 ms  failed 0  connection_errors 0  sent again 286  connections closed 1000
+h1:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.37 p99 1.49 p99.9 4.22 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.39 p99 4.10 p99.9 10.75 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.35 p99 1.36 p99.9 5.18 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.38 p99 72.70 p99.9 119.81 ms  failed 0  connection_errors 0  sent again 189  connections closed 1000  DISTURBED
+h1:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.43 p99 71.68 p99.9 120.83 ms  failed 0  connection_errors 0  sent again 114  connections closed 1000  DISTURBED
+h1:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.39 p99 72.70 p99.9 124.93 ms  failed 0  connection_errors 0  sent again 192  connections closed 1000  DISTURBED
+h1:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.38 p99 74.75 p99.9 117.76 ms  failed 0  connection_errors 0  sent again 169  connections closed 1000  DISTURBED
+h1:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.36 p99 3.87 p99.9 19.46 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.40 p99 3.52 p99.9 9.47 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.45 p99 12.29 p99.9 26.11 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.36 p99 2.24 p99.9 31.49 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  pitu-main        10 reloads  1999/s  p50 0.40 p99 4.48 p99.9 9.98 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.36 p99 1.44 p99.9 4.42 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  apache            0 reloads  2000/s  p50 0.56 p99 2.11 p99.9 9.34 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  apache           10 reloads  1689/s  p50 1359.87 p99 4784.13 p99.9 5373.95 ms  failed 0  connection_errors 0  sent again 469  connections closed 1904
+h1:1:100:1:2000  caddy             0 reloads  2000/s  p50 0.69 p99 12.42 p99.9 30.98 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  caddy            10 reloads  2000/s  p50 0.96 p99 115.71 p99.9 143.36 ms  failed 0  connection_errors 0  sent again 288  connections closed 1000
+h2:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.64 p99 115.71 p99.9 149.50 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.44 p99 5.50 p99.9 12.29 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.42 p99 6.14 p99.9 14.59 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.44 p99 7.10 p99.9 13.95 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.40 p99 71.68 p99.9 131.07 ms  failed 0  connection_errors 0  sent again 228  connections closed 1000  DISTURBED
+h2:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.43 p99 112.64 p99.9 217.09 ms  failed 0  connection_errors 0  sent again 214  connections closed 1000  DISTURBED
+h2:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.43 p99 103.42 p99.9 167.94 ms  failed 0  connection_errors 0  sent again 220  connections closed 1000  DISTURBED
+h2:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.40 p99 81.92 p99.9 135.17 ms  failed 0  connection_errors 0  sent again 216  connections closed 1000  DISTURBED
+h2:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.44 p99 17.41 p99.9 47.62 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.40 p99 2.46 p99.9 5.50 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.40 p99 2.21 p99.9 11.14 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  apache            0 reloads  2000/s  p50 1.38 p99 109.57 p99.9 227.33 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  apache            0 reloads  2000/s  p50 1.15 p99 266.24 p99.9 380.93 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  apache            0 reloads  1881/s  p50 1.65 p99 1835.01 p99.9 2260.99 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  apache            0 reloads  2000/s  p50 1.47 p99 60.42 p99.9 151.55 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  apache           10 reloads  829/s  p50 7077.89 p99 12582.91 p99.9 12845.06 ms  failed 0  connection_errors 0  sent again 506  connections closed 1148  DISTURBED
+h2:1:100:1:2000  apache           10 reloads  832/s  p50 5701.63 p99 12976.13 p99.9 13631.49 ms  failed 0  connection_errors 0  sent again 546  connections closed 1224  DISTURBED
+h2:1:100:1:2000  apache           10 reloads  1027/s  p50 5963.78 p99 11272.19 p99.9 12058.62 ms  failed 0  connection_errors 0  sent again 505  connections closed 1271  DISTURBED
+h2:1:100:1:2000  apache           10 reloads  837/s  p50 6225.92 p99 12189.70 p99.9 12582.91 ms  failed 0  connection_errors 0  sent again 412  connections closed 1106  DISTURBED
+h2:1:100:1:2000  caddy             0 reloads  2000/s  p50 1.84 p99 93.18 p99.9 122.88 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  caddy            10 reloads  2000/s  p50 19.97 p99 217.09 p99.9 274.43 ms  failed 0  connection_errors 0  sent again 321  connections closed 1000
+h1:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.38 p99 3.39 p99.9 10.11 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.40 p99 2.27 p99.9 5.63 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.36 p99 1.41 p99.9 4.35 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.46 p99 18.69 p99.9 29.18 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.36 p99 67.58 p99.9 102.40 ms  failed 0  connection_errors 0  sent again 158  connections closed 1000  DISTURBED
+h1:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.36 p99 62.46 p99.9 108.54 ms  failed 0  connection_errors 0  sent again 211  connections closed 1000  DISTURBED
+h1:1:100:1:2000  nginx            10 reloads  2007/s  p50 0.40 p99 84.99 p99.9 172.03 ms  failed 0  connection_errors 0  sent again 139  connections closed 1000  DISTURBED
+h1:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.37 p99 74.75 p99.9 113.66 ms  failed 0  connection_errors 0  sent again 179  connections closed 1000
+h1:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.37 p99 4.35 p99.9 14.21 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.32 p99 0.76 p99.9 1.78 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.33 p99 0.84 p99.9 3.04 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  apache            0 reloads  2000/s  p50 0.62 p99 17.15 p99.9 46.08 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h1:1:100:1:2000  apache            0 reloads  2000/s  p50 0.59 p99 21.50 p99.9 55.81 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  apache           10 reloads  2000/s  p50 606.21 p99 2195.46 p99.9 2588.67 ms  failed 0  connection_errors 0  sent again 151  connections closed 1134
+h1:1:100:1:2000  caddy             0 reloads  2000/s  p50 0.70 p99 11.39 p99.9 16.38 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h1:1:100:1:2000  caddy            10 reloads  2000/s  p50 0.79 p99 122.88 p99.9 163.84 ms  failed 0  connection_errors 0  sent again 314  connections closed 1000
+h2:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.34 p99 7.30 p99.9 22.78 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  nginx             0 reloads  2000/s  p50 0.34 p99 0.88 p99.9 3.94 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  nginx            10 reloads  2000/s  p50 0.36 p99 73.73 p99.9 117.76 ms  failed 0  connection_errors 0  sent again 207  connections closed 1000
+h2:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.66 p99 28.42 p99.9 45.06 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main         0 reloads  2000/s  p50 0.50 p99 8.06 p99.9 31.74 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main         0 reloads  1999/s  p50 0.46 p99 6.66 p99.9 15.36 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main         0 reloads  2001/s  p50 0.46 p99 6.91 p99.9 18.43 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.42 p99 4.93 p99.9 13.95 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.48 p99 18.94 p99.9 43.01 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.44 p99 5.18 p99.9 21.50 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  pitu-main        10 reloads  2000/s  p50 0.42 p99 3.78 p99.9 10.50 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  apache            0 reloads  2000/s  p50 1.23 p99 565.25 p99.9 679.94 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  apache            0 reloads  2000/s  p50 1.00 p99 15.23 p99.9 43.01 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  apache           10 reloads  1043/s  p50 4587.52 p99 10616.83 p99.9 11272.19 ms  failed 0  connection_errors 0  sent again 612  connections closed 1263
+h2:1:100:1:2000  caddy             0 reloads  2011/s  p50 7.55 p99 192.51 p99.9 251.90 ms  failed 0  connection_errors 0  sent again 0  connections closed 0  DISTURBED
+h2:1:100:1:2000  caddy             0 reloads  2001/s  p50 2.08 p99 60.93 p99.9 74.75 ms  failed 0  connection_errors 0  sent again 0  connections closed 0
+h2:1:100:1:2000  caddy            10 reloads  1631/s  p50 125.95 p99 3932.16 p99.9 3997.70 ms  failed 0  connection_errors 0  sent again 348  connections closed 1000  DISTURBED
+h2:1:100:1:2000  caddy            10 reloads  1958/s  p50 413.70 p99 884.74 p99.9 991.23 ms  failed 0  connection_errors 0  sent again 365  connections closed 1000  DISTURBED
+h2:1:100:1:2000  caddy            10 reloads  2000/s  p50 28.16 p99 182.27 p99.9 204.80 ms  failed 0  connection_errors 0  sent again 290  connections closed 1000
+DONE

@@ -1,0 +1,12 @@
+h1:1up100:16:1 nginx              1964/s (1860–2067)   506.1 us  p50    6.94  p99   47.36  p99.9   51.71 ms    12.7 MiB  failed 0  connection_errors 0  runs 6
+h1:1up100:16:1 nginx-memory       4463/s (3779–4610)   219.5 us  p50    3.49  p99    6.91  p99.9    8.32 ms    14.2 MiB  failed 0  connection_errors 0  runs 7  rps 228% (188–235)  core_us 44% (42–53)  mem 112% (110–112)
+h1:1up100:16:1 nginx-stream       2624/s (2432–2815)   379.6 us  p50    5.76  p99   12.42  p99.9   13.70 ms    12.7 MiB  failed 0  connection_errors 0  runs 7  rps 132% (126–146)  core_us 76% (69–79)  mem 100% (99–100)
+h1:1up100:16:1 pitu-main          4284/s (3756–4459)   228.7 us  p50    3.55  p99    6.14  p99.9    7.17 ms     9.6 MiB  failed 0  connection_errors 0  runs 7  rps 213% (195–237)  core_us 46% (42–50)  mem 76% (75–77)
+h2:1up100:8:8  nginx              1846/s (1503–1917)   538.2 us  p50   30.34  p99   76.80  p99.9   82.94 ms    14.1 MiB  failed 0  connection_errors 0  runs 6
+h2:1up100:8:8  nginx-memory       4090/s (3825–4219)   242.4 us  p50   15.62  p99   23.55  p99.9   29.95 ms    19.8 MiB  failed 0  connection_errors 0  runs 7  rps 222% (206–266)  core_us 46% (43–48)  mem 140% (139–140)
+h2:1up100:8:8  nginx-stream       3674/s (3484–3784)   271.1 us  p50   17.41  p99   23.81  p99.9   27.90 ms    17.8 MiB  failed 0  connection_errors 0  runs 7  rps 199% (187–234)  core_us 51% (50–53)  mem 125% (124–126)
+h2:1up100:8:8  pitu-main          3777/s (3404–3966)   262.9 us  p50   16.64  p99   23.04  p99.9   28.42 ms    13.0 MiB  failed 0  connection_errors 0  runs 7  rps 209% (197–226)  core_us 50% (46–52)  mem 90% (87–96)
+all cells      nginx-memory     rps 225%  core_us 45%  mem 125%
+all cells      nginx-stream     rps 162%  core_us 62%  mem 112%
+all cells      pitu-main        rps 211%  core_us 48%  mem 83%
+28 runs were repeated because the host was busy

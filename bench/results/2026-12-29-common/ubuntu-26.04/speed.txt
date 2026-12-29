@@ -1,0 +1,36 @@
+h1:1:16:1      nginx             13175/s (8566–14378)    74.2 us  p50    1.18  p99    1.92  p99.9    2.85 ms    13.9 MiB  failed 0  connection_errors 0  runs 7
+h1:1:16:1      apache             4122/s (3732–4344)   237.8 us  p50    3.47  p99    9.73  p99.9   14.59 ms    19.0 MiB  failed 0  connection_errors 0  runs 6  rps 31% (29–51)  core_us 325% (280–343)  mem 137% (136–141)
+h1:1:16:1      caddy              3319/s (3279–3696)   298.2 us  p50    3.97  p99   14.98  p99.9   19.97 ms    51.5 MiB  failed 0  connection_errors 0  runs 7  rps 25% (24–39)  core_us 407% (321–419)  mem 371% (368–381)
+h1:1:16:1      pitu-main         15638/s (14790–16387)    62.2 us  p50    0.98  p99    1.73  p99.9    3.10 ms     7.5 MiB  failed 0  connection_errors 0  runs 7  rps 122% (103–173)  core_us 82% (74–95)  mem 54% (53–56)
+h1:1:1000:1    nginx              9352/s (8025–9987)   106.0 us  p50   52.74  p99   74.75  p99.9 7143.42 ms    29.9 MiB  failed 0  connection_errors 0  runs 7
+h1:1:1000:1    apache             3448/s (2960–3589)   288.1 us  p50   59.90  p99 2031.62  p99.9 7766.02 ms   115.6 MiB  failed 0  connection_errors 0  runs 6  rps 38% (30–45)  core_us 266% (224–332)  mem 383% (341–581)
+h1:1:1000:1    caddy              2993/s (2754–3202)   331.4 us  p50  321.54  p99  454.66  p99.9  464.90 ms   182.9 MiB  failed 0  connection_errors 0  runs 6  rps 33% (28–37)  core_us 302% (272–361)  mem 613% (593–621)
+h1:1:1000:1    pitu-main         11778/s (9815–12285)    84.9 us  p50   81.92  p99  106.50  p99.9  110.59 ms    25.6 MiB  failed 0  connection_errors 0  runs 7  rps 126% (103–149)  core_us 80% (67–97)  mem 86% (84–88)
+h1:100:16:1    nginx              2938/s (2736–3239)   339.2 us  p50    5.31  p99    9.22  p99.9   11.52 ms    15.2 MiB  failed 0  connection_errors 0  runs 7
+h1:100:16:1    apache             1486/s (1462–1611)   669.4 us  p50    7.68  p99   38.40  p99.9   58.37 ms    19.0 MiB  failed 0  connection_errors 0  runs 7  rps 53% (45–57)  core_us 190% (176–219)  mem 125% (122–128)
+h1:100:16:1    caddy              1692/s (1678–1822)   584.1 us  p50    8.58  p99   22.02  p99.9   27.14 ms    51.8 MiB  failed 0  connection_errors 0  runs 7  rps 61% (52–61)  core_us 164% (162–191)  mem 342% (327–350)
+h1:100:16:1    pitu-main          3836/s (3588–4015)   243.3 us  p50    4.03  p99    7.30  p99.9   13.44 ms     8.7 MiB  failed 0  connection_errors 0  runs 7  rps 137% (113–140)  core_us 68% (65–82)  mem 57% (55–59)
+h1:100:1000:1  nginx              2771/s (2582–2938)   360.9 us  p50   95.23  p99  176.13  p99.9 7798.78 ms    30.1 MiB  failed 0  connection_errors 0  runs 7
+h1:100:1000:1  apache             1184/s (1124–1287)   840.1 us  p50   59.39  p99 4587.52  p99.9 7798.78 ms   172.0 MiB  failed 0  connection_errors 0  runs 5  rps 42% (38–50)  core_us 235% (202–258)  mem 518% (355–601)
+h1:100:1000:1  caddy              1660/s (1605–1796)   599.5 us  p50  610.30  p99  745.47  p99.9  753.66 ms   181.3 MiB  failed 0  connection_errors 0  runs 6  rps 61% (55–63)  core_us 165% (160–180)  mem 614% (554–641)
+h1:100:1000:1  pitu-main          3654/s (3183–3784)   273.2 us  p50  274.43  p99  315.39  p99.9  335.87 ms    29.1 MiB  failed 0  connection_errors 0  runs 6  rps 129% (114–142)  core_us 77% (71–88)  mem 97% (88–105)
+h2:1:8:8       nginx             13376/s (11463–14696)    74.0 us  p50    4.67  p99    7.10  p99.9    9.60 ms    14.7 MiB  failed 0  connection_errors 0  runs 7
+h2:1:8:8       apache             3038/s (2717–3285)   326.1 us  p50   19.07  p99   56.58  p99.9   71.17 ms    24.3 MiB  failed 0  connection_errors 0  runs 4  rps 23% (20–26)  core_us 436% (387–498)  mem 165% (163–170)
+h2:1:8:8       caddy              2594/s (2486–2764)   382.2 us  p50   21.76  p99   47.62  p99.9   55.30 ms    55.1 MiB  failed 0  connection_errors 0  runs 5  rps 19% (18–20)  core_us 538% (501–546)  mem 375% (374–379)
+h2:1:8:8       pitu-main         20046/s (19677–20930)    49.5 us  p50    3.10  p99    4.99  p99.9    7.20 ms     7.9 MiB  failed 0  connection_errors 0  runs 6  rps 150% (137–172)  core_us 67% (58–72)  mem 54% (53–55)
+h2:1:1000:1    nginx              8265/s (7526–8893)   120.4 us  p50   56.32  p99   86.02  p99.9   91.14 ms    41.3 MiB  failed 0  connection_errors 0  runs 7
+h2:1:1000:1    apache             2138/s (2097–2156)   464.5 us  p50  116.74  p99 1081.34  p99.9 1392.64 ms   137.3 MiB  failed 0  connection_errors 0  runs 3  rps 25% (24–27)  core_us 404% (374–409)  mem 338% (325–344)
+h2:1:1000:1    caddy              2211/s (2094–2341)   450.0 us  p50  450.56  p99  614.40  p99.9  638.98 ms   188.8 MiB  failed 0  connection_errors 0  runs 5  rps 26% (24–29)  core_us 382% (344–413)  mem 458% (406–471)
+h2:1:1000:1    pitu-main          9279/s (8812–9665)   106.7 us  p50  104.45  p99  143.36  p99.9  145.41 ms    36.7 MiB  failed 0  connection_errors 0  runs 5  rps 109% (103–117)  core_us 91% (85–96)  mem 89% (79–90)
+h2:100:8:8     nginx              2088/s (2009–2228)   478.6 us  p50   30.46  p99   42.50  p99.9   47.10 ms    18.4 MiB  failed 0  connection_errors 0  runs 7
+h2:100:8:8     apache             1044/s (1009–1091)   948.4 us  p50   59.90  p99  105.47  p99.9  134.14 ms    37.0 MiB  failed 0  connection_errors 0  runs 4  rps 49% (47–50)  core_us 204% (197–211)  mem 201% (194–203)
+h2:100:8:8     caddy              1278/s (1217–1323)   778.6 us  p50   49.41  p99   86.02  p99.9  101.89 ms    63.4 MiB  failed 0  connection_errors 0  runs 6  rps 61% (58–63)  core_us 163% (158–173)  mem 344% (327–350)
+h2:100:8:8     pitu-main          3600/s (3360–3878)   276.4 us  p50   17.66  p99   26.11  p99.9   29.18 ms    13.5 MiB  failed 0  connection_errors 0  runs 7  rps 170% (161–184)  core_us 59% (54–61)  mem 73% (71–76)
+h2:100:1000:1  nginx              2477/s (2390–2762)   401.6 us  p50   96.26  p99  163.84  p99.9  182.27 ms    32.5 MiB  failed 0  connection_errors 0  runs 7
+h2:100:1000:1  apache              657/s (558–695)  1507.7 us  p50  270.34  p99 2555.90  p99.9 3637.25 ms   157.6 MiB  failed 0  connection_errors 0  runs 4  rps 26% (21–27)  core_us 384% (365–466)  mem 481% (425–623)
+h2:100:1000:1  caddy              1066/s (832–1083)   931.4 us  p50  917.50  p99 1130.50  p99.9 1196.03 ms   222.8 MiB  failed 0  connection_errors 0  runs 5  rps 41% (34–42)  core_us 242% (234–295)  mem 686% (664–725)
+h2:100:1000:1  pitu-main          2791/s (2651–2952)   354.4 us  p50  352.26  p99  401.41  p99.9  407.55 ms    85.4 MiB  failed 0  connection_errors 0  runs 6  rps 111% (102–120)  core_us 89% (83–98)  mem 265% (238–293)
+all cells      apache           rps 34%  core_us 292%  mem 256%
+all cells      caddy            rps 37%  core_us 268%  mem 458%
+all cells      pitu-main        rps 130%  core_us 76%  mem 84%
+204 runs were repeated because the host was busy
