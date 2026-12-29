@@ -63,6 +63,15 @@ response_seconds = 300
 stream_idle_seconds = 3600
 restart_wait_seconds = 10
 
+# A prefix also blocks everything below it. An exact rule blocks one path.
+[[sites.paths]]
+prefix = "/internal"
+block = true
+
+[[sites.paths]]
+exact = "/preview"
+block = true
+
 [[sites]]
 id = "blog"
 host = "blog.example.com"

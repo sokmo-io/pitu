@@ -147,3 +147,10 @@ bench = false
 
 # Separate from the main workspace, because fuzzing needs a nightly compiler.
 [workspace]
+
+[[bin]]
+name = "path"
+path = "fuzz_targets/path.rs"
+test = false
+doc = false
+bench = false

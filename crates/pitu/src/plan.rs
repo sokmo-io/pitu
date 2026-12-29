@@ -56,6 +56,7 @@ fn load(path: &Path) -> Result<Router<'static>, LoadError> {
         addresses.sort_unstable();
     }
     for site in &mut config.sites {
+        site.paths.sort_unstable();
         if let Some(proxies) = &mut site.trusted_proxies {
             proxies.from.sort_unstable();
         }
@@ -502,6 +503,13 @@ fn site_settings<'a>(old: Option<&'a Site>, new: Option<&'a Site>) -> Vec<SiteSe
         "trusted_proxies",
         old.and_then(|s| s.trusted_proxies.as_ref()),
         new.and_then(|s| s.trusted_proxies.as_ref()),
+    ));
+    private(presence(
+        "paths",
+        old.map(|site| &site.paths)
+            .filter(|rules| !rules.is_empty()),
+        new.map(|site| &site.paths)
+            .filter(|rules| !rules.is_empty()),
     ));
     settings
 }

@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A site can [block a path](docs/configuration.md#blocking-paths) or everything below it with `[[sites.paths]]`. Pitu answers 404 before serving a file or asking the application ([#17](https://github.com/sokmo-io/pitu/issues/17)).
 - The [HTTPS load generator](bench/README.md#https-on-one-small-server) reports requests planned, sent, answered, failed and still open. Reports list connection errors separately, including errors on retries. The [reload comparison](docs/benchmarks.md) gives Apache’s answer totals with and without reloads ([#220](https://github.com/sokmo-io/pitu/issues/220)).
 - The tests check that idle connections use little processor time after [a reload](docs/configuration.md#reloading) and that certificate renewals finish once, even when Pitu refuses the reload ([#216](https://github.com/sokmo-io/pitu/issues/216)).
 - The [server check](docs/configuration.md#the-server-check-as-json) can give the panel advice and errors in JSON, with the line and column when known ([#215](https://github.com/sokmo-io/pitu/issues/215)).
