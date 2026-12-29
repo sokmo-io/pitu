@@ -85,7 +85,7 @@ def prepare_php():
 
 
 def stop():
-    sh(f"systemctl stop {WEB}; systemctl reset-failed {WEB}")
+    sh(f"systemctl stop {WEB}; systemctl reset-failed {WEB}; rm -f {STATE}/extra-* {STATE}/access.log")
 
 
 def configuration(name):
@@ -147,7 +147,6 @@ def command(server, port=8443, pitu="pitu-https.toml"):
 
 def start(server):
     stop()
-    sh(f"rm -f {STATE}/extra-* {STATE}/access.log")
     unit(WEB, 0, command(server))
     opens(8443)
     time.sleep(0.3)
