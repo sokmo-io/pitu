@@ -12,6 +12,7 @@ mod lessons;
 mod limits;
 mod patience;
 mod php;
+mod plan;
 mod proxies;
 mod queue;
 mod quiet;

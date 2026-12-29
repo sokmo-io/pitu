@@ -1,5 +1,6 @@
-//! Compare two files without opening anything they name.
+//! Preview a configuration without opening anything it names.
 
+mod questions;
 mod text;
 
 use std::borrow::Cow;
@@ -26,7 +27,17 @@ pub(super) enum Format {
     Json,
 }
 
-pub(super) fn show(current: &Path, next: &Path, format: Format) -> Result<ExitCode, Error> {
+#[derive(Clone, Copy)]
+pub(super) enum Files<'a> {
+    Compare { current: &'a Path, next: &'a Path },
+    Questions { next: &'a Path, questions: &'a Path },
+}
+
+pub(super) fn show(files: Files<'_>, format: Format) -> Result<ExitCode, Error> {
+    let (current, next) = match files {
+        Files::Compare { current, next } => (current, next),
+        Files::Questions { next, questions } => return questions::show(next, questions, format),
+    };
     let mut out = io::BufWriter::new(io::stdout().lock());
     let old = match load(current) {
         Ok(router) => router,

@@ -529,6 +529,47 @@ Each entry in `changes` has a `kind`, a value `before` and a value `after`. A mi
 
 Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Limits and `php.processes` are numbers. For an added or removed site, the list includes only limits that differ from the defaults. For `php.socket`, `public`, `storage` and `trusted_proxies`, only the presence of a value is shown. As with certificate settings and networks, two `true` values mean the private value changed.
 
+### Checking expected routes
+
+To check individual URLs, give the proposed configuration and a separate file of questions. You can try the [example questions](../examples/questions.toml) with the [example configuration](../examples/pitu.toml).
+
+```sh
+pitu plan next.toml --questions questions.toml
+pitu plan next.toml --questions questions.toml --json
+```
+
+Write one `[[question]]` per URL in the questions file.
+
+```text
+[[question]]
+url = "https://shop.example.com/checkout"
+site = "shop"
+
+[[question]]
+url = "https://www.example.com/about"
+redirect = "https://example.com/about"
+
+[[question]]
+url = "http://unknown.example.com/"
+refused = true
+```
+
+Give an HTTP or HTTPS URL with a name, an optional port and a path starting with `/`. Use `/` for the home page. Leave out user information and fragments. The path and query may contain UTF-8 and together can be at most 65,534 bytes. Pitu prints the URLs, including any query, so keep secrets out of them.
+
+Give exactly one expected answer per question.
+
+- `site` is the site's `id`, which defaults to its main host in lower case. A file served by that site counts too.
+- `redirect` is the exact URL Pitu should send in `Location`, including the path and any query.
+- `refused = true` means Pitu should refuse the request, for example because no site has that name.
+
+Each question assumes the visitor reached Pitu on the port of the URL. Pitu checks a direct GET against the proposed file's `header_kib` limit. It counts bytes as HTTP/1.1 does, including the request line, the `Host` header and the final blank line. HTTP/2 counts fields differently.
+
+For HTTPS, Pitu assumes a certificate is available for the name and refuses names a certificate cannot cover. For HTTP it assumes no certificate is available to trigger an automatic [redirect to HTTPS](#https). The plan opens no listeners, checks no certificates or pending challenges and asks no application for a response. With `header_kib` at 64 or more, the plan does not say that Pitu refuses a URL of almost 64 KiB for a [PHP](#php) site.
+
+Pitu prints every answer in order. If one differs, the line also shows what you expected, for example `https://shop.example.com/checkout -> site shop (expected site store)`. The command exits with 0 if all answers match and 1 if any differ. A bad file also gives 1. Pitu identifies a bad entry by number, starting at 1, and prints no partial list.
+
+With `--json`, the object has `version` 1, a `questions` array and an `error` that is `null` on a completed check. Each entry has `url`, `expected`, `actual` and a boolean `matches`. An answer is `{"site":"shop"}`, `{"redirect":"https://example.com/"}` or `"refused"`. A file error gives an empty array and a message in `error`.
+
 ## Reloading
 
 Send `SIGHUP` to load the file again. Pitu checks the whole file first, then changes all sites in one step.
@@ -563,6 +604,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 | --- | --- |
 | `pitu --check <file>` | Checks a file and the certificates, and exits |
 | `pitu plan <current> <next> [--json]` | [Shows what a reload would change](#previewing-a-reload) and whether it needs a restart |
+| `pitu plan <next> --questions <file> [--json]` | [Checks expected routes](#checking-expected-routes) against the proposed file |
 | `pitu certs <file>` | [Lists the certificates](#listing-certificates) and last errors on disk |
 | `pitu --serve <file>` | Serves the sites on the addresses in `http` and `https`, for development only |
 | `pitu --version` | Shows the version |
@@ -571,6 +613,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 | Option | What it does |
 | --- | --- |
 | `--json` | Prints [the plan as JSON](#the-plan-as-json). Only with `plan`. |
+| `--questions <file>` | Reads URLs and their expected answers. Only with `plan`. |
 | `--certificates <folder>` | Reads your own certificates from this folder instead of `/var/lib/pitu/certs`. Works with `--check`, `certs` and `--serve`. |
 | `--uploads <folder>` | Keeps large bodies for [PHP](#php) in this folder instead of `/var/lib/pitu/uploads`, until all of a body is there. Only with `--serve`. Pitu makes the folder if it is missing, and uses it only if it belongs to the user of Pitu and nobody else can open it. |
 | `--listen <address>` | Serves plain HTTP on this address |
@@ -587,7 +630,7 @@ With `--listen` or `--listen-https`, Pitu uses no address from the file. The sam
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | A problem with the file, the configuration or the network |
+| 1 | A wrong answer to a question or a problem with the file, the configuration or the network |
 | 2 | Wrong arguments |
 
 If Pitu cannot write a message to standard error, the message is lost. This does not stop a site from starting or change the exit code.
