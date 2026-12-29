@@ -21,6 +21,7 @@ email = "admin@example.com"
 # to remove this line before going live.
 directory = "https://acme-staging-v02.api.letsencrypt.org/directory"
 profile = "shortlived"
+# Run pitu certs examples/pitu.toml for end dates and errors for the current names.
 storage = "/var/lib/pitu/acme"
 
 # Names for addresses. A load balancer of your own, for example.

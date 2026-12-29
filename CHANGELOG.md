@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- [`pitu certs`](docs/configuration.md#listing-certificates) shows each site's certificate source, end date, state and last error for its current names, even when Pitu is stopped ([#222](https://github.com/sokmo-io/pitu/issues/222)).
 - The check, startup and reload warn when [your own certificate](docs/configuration.md#https) has less than a third of its lifetime left or has expired ([#222](https://github.com/sokmo-io/pitu/issues/222)).
 - The [configuration check](docs/configuration.md#checking-a-file) points out the Let's Encrypt test issuer. A misspelt option such as `--chek` gets a suggestion ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - A [schema](docs/configuration.md#help-in-the-editor) lets editors suggest keys in `pitu.toml` and flag mistakes such as a port in quotes ([#225](https://github.com/sokmo-io/pitu/issues/225)).

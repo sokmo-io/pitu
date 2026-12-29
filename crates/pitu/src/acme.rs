@@ -15,7 +15,7 @@ mod encoding;
 mod http;
 mod order;
 mod schedule;
-mod status;
+pub(crate) mod status;
 mod store;
 
 use std::collections::{BTreeMap, HashMap};
@@ -148,7 +148,7 @@ impl Drop for Manager {
 
 /// The names of a site that an issuer can check, in a fixed order. Others, such
 /// as `localhost`, get no certificate.
-fn wanted(site: &Site) -> Vec<String> {
+pub(crate) fn wanted(site: &Site) -> Vec<String> {
     let names = site.names().filter(|name| name.contains('.'));
     let mut names: Vec<_> = names.map(str::to_ascii_lowercase).collect();
     names.sort();

@@ -406,6 +406,21 @@ A site with your own files is not in this list. If an issuer refuses a name at a
 
 **Not possible yet:** port 443 for the check ([#14](https://github.com/sokmo-io/pitu/issues/14)), wildcard names ([#31](https://github.com/sokmo-io/pitu/issues/31)), and issuers that need an external account binding.
 
+## Listing certificates
+
+```sh
+pitu certs pitu.toml
+pitu certs pitu.toml --certificates /srv/certs
+```
+
+Run this as the user that runs Pitu, with the same configuration and certificate folder. It works while Pitu is running or stopped. It reads only local files, opens no port and asks no issuer. It skips listener checks so you can use the same file as with `--listen`.
+
+Each row shows the site id and host, the source (`own file` or `ordered`), the end in UTC, the state and the last error. The end comes from the files on disk. When several certificates serve a site, the earliest end counts. When an earlier certificate takes over, the row shows its state and the last column reports the problem with the current file. A running server can still have a different certificate in memory.
+
+For your own files, `expires soon` means less than a third of the lifetime remains. For ordered certificates, Pitu uses the renewal state and error from [`status.json`](#automatic-certificates) only if the site id and names still match. An unreadable file is reported on the affected rows. A dash means there is no date or error to show. Pitu shows up to 300 characters of the saved error on one line.
+
+The command exits with 0 if it could list the sites, even if a certificate needs attention.
+
 ## Checking a file
 
 ```sh
@@ -471,13 +486,14 @@ Write a new version to another file and rename it into place, so Pitu never read
 | Command | What it does |
 | --- | --- |
 | `pitu --check <file>` | Checks a file and the certificates, and exits |
+| `pitu certs <file>` | [Lists the certificates](#listing-certificates) and last errors on disk |
 | `pitu --serve <file>` | Serves the sites on the addresses in `http` and `https`, for development only |
 | `pitu --version` | Shows the version |
 | `pitu --help` | Shows the help |
 
 | Option | What it does |
 | --- | --- |
-| `--certificates <folder>` | Reads your own certificates from this folder instead of `/var/lib/pitu/certs`. Works with both commands. |
+| `--certificates <folder>` | Reads your own certificates from this folder instead of `/var/lib/pitu/certs`. Works with `--check`, `certs` and `--serve`. |
 | `--uploads <folder>` | Keeps large bodies for [PHP](#php) in this folder instead of `/var/lib/pitu/uploads`, until all of a body is there. Only with `--serve`. Pitu makes the folder if it is missing, and uses it only if it belongs to the user of Pitu and nobody else can open it. |
 | `--listen <address>` | Serves plain HTTP on this address |
 | `--listen-https <address>` | Serves HTTPS on this address |

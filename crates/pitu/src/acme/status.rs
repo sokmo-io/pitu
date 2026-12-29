@@ -1,10 +1,15 @@
 //! The file that tells the Sokmo agent how the certificates are.
 
-use serde::Serialize;
+use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
 
 use super::Current;
+use super::client::clean;
 use super::schedule::needs_help;
-use super::store::State;
+use super::store::{STATUS, State};
 
 /// The version of the format. It changes when a reader would misunderstand.
 const VERSION: u32 = 1;
@@ -28,9 +33,9 @@ impl<'a> File<'a> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Health {
+pub(crate) enum Health {
     /// The first certificate is on its way.
     Waiting,
     /// There is nothing to do.
@@ -39,6 +44,91 @@ enum Health {
     Retrying,
     /// A person should look at it.
     Failing,
+}
+
+/// Only the fields that the certificate files cannot tell us.
+#[derive(Deserialize)]
+struct Snapshot {
+    version: u32,
+    sites: Vec<Entry>,
+}
+
+// One broken entry need not cost the other sites their last error.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    Site {
+        id: String,
+        state: Health,
+        names: Vec<String>,
+        missing: Vec<String>,
+        error: Option<String>,
+    },
+    Broken {
+        id: String,
+    },
+    Other(serde::de::IgnoredAny),
+}
+
+type Last = Result<(Vec<String>, Health, Option<String>), &'static str>;
+
+pub(crate) struct Saved(Result<HashMap<String, Last>, &'static str>);
+
+impl Saved {
+    pub(crate) fn read(storage: &Path) -> Self {
+        // Like the configuration, one file holds all sites.
+        let bytes =
+            pitu_config::read_file(&storage.join(STATUS)).map_err(|error| match error.kind() {
+                io::ErrorKind::NotFound => "no status file",
+                _ => "cannot read status file",
+            });
+        Self(bytes.and_then(|(_, bytes)| Self::parse(&bytes)))
+    }
+
+    fn parse(bytes: &[u8]) -> Result<HashMap<String, Last>, &'static str> {
+        let file: Snapshot = serde_json::from_slice(bytes).map_err(|_| "invalid status file")?;
+        if file.version != VERSION {
+            return Err("unknown status version");
+        }
+        let mut sites = HashMap::new();
+        for entry in file.sites {
+            let (id, last) = match entry {
+                Entry::Site {
+                    id,
+                    state,
+                    mut names,
+                    missing,
+                    error,
+                } => {
+                    names.extend(missing);
+                    names.sort_unstable();
+                    (id, Ok((names, state, error.as_deref().map(clean))))
+                }
+                Entry::Broken { id } => (id, Err("invalid status")),
+                Entry::Other(_) => continue,
+            };
+            sites
+                .entry(id)
+                .and_modify(|old| *old = Err("duplicate status"))
+                .or_insert(last);
+        }
+        Ok(sites)
+    }
+
+    pub(crate) fn for_site(
+        &self,
+        id: &str,
+        wanted: &[String],
+        fallback: Health,
+    ) -> Result<(Health, Option<&str>), &'static str> {
+        let sites = self.0.as_ref().map_err(|why| *why)?;
+        let last = sites.get(id).ok_or("no status for site")?;
+        let (names, state, error) = last.as_ref().map_err(|why| *why)?;
+        if names != wanted {
+            return Ok((fallback, None));
+        }
+        Ok((*state, error.as_deref()))
+    }
 }
 
 /// How one site is.
