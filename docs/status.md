@@ -12,7 +12,7 @@ What Pitu does today, what it has to do before Sokmo recommends it, and how that
 - A configuration check that names the line and column, and a reload that keeps connections open.
 - [A check of the server](configuration.md#checking-the-server) before the first start, and [a preview of a reload](configuration.md#previewing-a-reload).
 - WebSockets and event streams.
-- [Gzip](configuration.md#gzip) for files, PHP and application answers, on by default. The published server comparisons ran with compression off.
+- [Gzip and zstd](configuration.md#gzip-and-zstd) for files, PHP and application answers, on by default. The published server comparisons ran with compression off.
 - [Response headers](configuration.md#response-headers) for applications, PHP and public files, including HSTS over HTTPS and one year of caching for hashed assets.
 - [Paths](configuration.md#path-rules) with a port and limits of their own, and paths that no visitor can open.
 - Quiet connections that give their memory back.

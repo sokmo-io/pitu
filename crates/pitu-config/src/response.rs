@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Field, limits, paths};
 
-/// Headers and gzip for answers from the site, including its public folder.
+/// Headers and compression for answers from the site, including its public folder.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Response {
@@ -13,7 +13,7 @@ pub struct Response {
     /// Zero tells them to forget the policy.
     #[serde(deserialize_with = "limits::number")]
     pub hsts_seconds: u32,
-    /// Use gzip for eligible answers. The default is true.
+    /// Use gzip or zstd for eligible answers. The default is true.
     pub compress: bool,
     /// Path prefixes for files with a hash in the name. The default is /build/assets.
     pub immutable: Vec<String>,

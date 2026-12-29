@@ -31,16 +31,57 @@ const TYPES: &[&str] = &[
     "font/otf",
 ];
 
-/// Whether the combined Accept-Encoding fields permit gzip. With a single coding
-/// only zero and nonzero weights differ. A conflicting refusal wins in either order.
+/// A compression format that Pitu can send.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Encoding {
+    /// A gzip member.
+    Gzip,
+    /// A Zstandard frame.
+    Zstd,
+}
+
+impl Encoding {
+    /// All supported formats.
+    pub const ALL: [Self; 2] = [Self::Gzip, Self::Zstd];
+
+    /// The HTTP content coding.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Gzip => "gzip",
+            Self::Zstd => "zstd",
+        }
+    }
+}
+
+/// Whether the combined Accept-Encoding fields permit gzip, even if zstd wins.
 pub fn accepts_gzip<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> bool {
+    weights(lines).is_some_and(|w| w.gzip > 0)
+}
+
+/// The most wanted supported encoding, with zstd first on a tie.
+pub fn preferred<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Option<Encoding> {
+    let Weights { gzip, zstd } = weights(lines)?;
+    if gzip > zstd {
+        Some(Encoding::Gzip)
+    } else {
+        (zstd > 0).then_some(Encoding::Zstd)
+    }
+}
+
+struct Weights {
+    gzip: u16,
+    zstd: u16,
+}
+
+fn weights<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Option<Weights> {
     // One comma between consecutive fields.
     let mut left = 1024 + 1;
-    let mut explicit = None;
+    let mut gzip = None;
+    let mut zstd = None;
     let mut star = None;
     for line in lines {
         if line.len() >= left || line.iter().any(|&b| b < b' ' && b != b'\t') {
-            return false;
+            return None;
         }
         left -= line.len() + 1;
         for item in line.split(|&b| b == b',').map(<[u8]>::trim_ascii) {
@@ -54,30 +95,33 @@ pub fn accepts_gzip<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> bool {
                     .iter()
                     .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(b))
             {
-                return false;
+                return None;
             }
-            let allowed = match parts.next() {
-                None => true,
-                Some(weight) => match quality(weight.trim_ascii_start()) {
-                    Some(positive) => positive,
-                    None => return false,
-                },
+            let weight = match parts.next() {
+                None => 1000,
+                Some(weight) => quality(weight.trim_ascii_start())?,
             };
             let slot = if name.eq_ignore_ascii_case(b"gzip") || name.eq_ignore_ascii_case(b"x-gzip")
             {
-                &mut explicit
+                &mut gzip
+            } else if name.eq_ignore_ascii_case(b"zstd") {
+                &mut zstd
             } else if name == b"*" {
                 &mut star
             } else {
                 continue;
             };
-            *slot = Some(allowed && slot.unwrap_or(true));
+            // Take the most restrictive weight, so a refusal wins in either order.
+            *slot = Some(weight.min(slot.unwrap_or(1000)));
         }
     }
-    explicit.or(star) == Some(true)
+    Some(Weights {
+        gzip: gzip.or(star).unwrap_or(0),
+        zstd: zstd.or(star).unwrap_or(0),
+    })
 }
 
-fn quality(weight: &[u8]) -> Option<bool> {
+fn quality(weight: &[u8]) -> Option<u16> {
     let [b'q' | b'Q', b'=', digit @ (b'0' | b'1'), tail @ ..] = weight else {
         return None;
     };
@@ -88,19 +132,18 @@ fn quality(weight: &[u8]) -> Option<bool> {
         }
         _ => return None,
     };
-    let positive = fraction.iter().any(|&d| d != b'0');
-    if *digit == b'1' {
-        (!positive).then_some(true)
-    } else {
-        Some(positive)
+    let mut value = u16::from(*digit - b'0') * 1000;
+    for (&d, place) in fraction.iter().zip([100, 10, 1]) {
+        value += u16::from(d - b'0') * place;
     }
+    (value <= 1000).then_some(value)
 }
 
 /// An application may omit type and length on a 304. Keep only the request
 /// fields that could identify a weak copy it is refreshing.
 #[derive(Debug)]
 pub(crate) struct Offer {
-    accepts: bool,
+    encoding: Option<Encoding>,
     head: bool,
     validators: Validators,
 }
@@ -118,12 +161,16 @@ impl Offer {
         }
         let headers = &parts.headers;
         let lines = headers.get_all(ACCEPT_ENCODING).iter();
-        let accepts = accepts_gzip(lines.map(HeaderValue::as_bytes))
-            && ![RANGE, IF_RANGE, IF_MATCH]
-                .iter()
-                .any(|name| headers.contains_key(name));
+        let encoding = if [RANGE, IF_RANGE, IF_MATCH]
+            .iter()
+            .any(|name| headers.contains_key(name))
+        {
+            None
+        } else {
+            preferred(lines.map(HeaderValue::as_bytes))
+        };
         Some(Self {
-            accepts,
+            encoding,
             head: parts.method == Method::HEAD,
             validators: Validators::Application(None),
         })
@@ -145,14 +192,18 @@ impl Offer {
     }
 
     /// Apply the cache rules even when this request will get the original bytes.
-    pub(crate) fn prepare<B>(&self, response: &mut Response<B>, exact: Option<u64>) -> bool {
+    pub(crate) fn prepare<B>(
+        &self,
+        response: &mut Response<B>,
+        exact: Option<u64>,
+    ) -> Option<Encoding> {
         let status = response.status();
         let fields = response.headers_mut();
         let cached = status == StatusCode::NOT_MODIFIED;
         let weak = if cached {
             match &self.validators {
-                Validators::File(false) => return false,
-                Validators::File(true) => self.accepts,
+                Validators::File(false) => return None,
+                Validators::File(true) => self.encoding.is_some(),
                 Validators::Application(lines) => lines.as_ref().is_some_and(|lines| {
                     tags(lines.as_bytes()).any(|(weak, tag)| {
                         weak && fields.get(ETAG).is_some_and(|v| v.as_bytes() == tag)
@@ -162,20 +213,20 @@ impl Offer {
         } else {
             let length = if self.head { None } else { exact };
             if !eligible(status, fields, length) {
-                return false;
+                return None;
             }
-            self.accepts
+            self.encoding.is_some()
         };
         vary(fields);
         if !weak {
-            return false;
+            return None;
         }
         weaken(fields);
         if self.head || cached {
             fields.remove(CONTENT_LENGTH);
-            return false;
+            return None;
         }
-        true
+        self.encoding
     }
 }
 
@@ -290,9 +341,9 @@ fn weaken(fields: &mut HeaderMap) {
     }
 }
 
-pub(crate) fn encoded(fields: &mut HeaderMap, size: Option<usize>) {
+pub(crate) fn encoded(fields: &mut HeaderMap, encoding: Encoding, size: Option<usize>) {
     fields.remove(ACCEPT_RANGES);
-    fields.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    fields.insert(CONTENT_ENCODING, HeaderValue::from_static(encoding.name()));
     if let Some(size) = size {
         fields.insert(CONTENT_LENGTH, size.into());
     } else {

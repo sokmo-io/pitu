@@ -1,5 +1,6 @@
-//! Gzip below Reply. Only bytes handed to the engine count as progress.
+//! Compression below Reply. Only bytes handed to the engine count as progress.
 
+mod encoder;
 mod pool;
 
 use std::io;
@@ -9,11 +10,11 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
+use encoder::Action;
 use http::Response;
 use http_body_util::Full;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use tokio::time::Instant;
-use zlib_rs::{DeflateFlush as Flush, Status};
 
 use super::reply::{Part, poll_data};
 use super::{Answer, BoxError, Gateway, php};
@@ -31,21 +32,24 @@ impl Gateway {
     pub(super) fn compress(&self, response: &mut Response<Answer>, offer: Option<&Offer>) {
         let Some(offer) = offer else { return };
         let size = response.body().size_hint().exact();
-        if !offer.prepare(response, size) || response.body().is_end_stream() {
+        let Some(encoding) = offer.prepare(response, size) else {
+            return;
+        };
+        if response.body().is_end_stream() {
             return;
         }
-        let Some(loan) = self.compressors.take(self.core) else {
+        let Some(loan) = self.compressors.take(self.core, encoding) else {
             return;
         };
         let Ok(buffer) = buffer(OUTPUT) else { return };
         let body = mem::replace(response.body_mut(), Answer::Text(Full::default()));
         let flush = !matches!(body, Answer::File(_) | Answer::Text(_));
         let php = matches!(body, Answer::Whole(_) | Answer::Php(_)).then_some(&self.load.passing);
-        let (gzip, changed) = Gzip::start(body, loan, buffer, flush, php);
+        let (compressed, changed) = Compressed::start(body, loan, buffer, flush, php);
         if changed {
-            encoded(response.headers_mut(), gzip.whole());
+            encoded(response.headers_mut(), encoding, compressed.whole());
         }
-        *response.body_mut() = Answer::Gzip(Box::new(gzip));
+        *response.body_mut() = Answer::Compressed(Box::new(compressed));
     }
 }
 
@@ -56,7 +60,7 @@ fn buffer(size: usize) -> Result<Vec<u8>, io::Error> {
     Ok(bytes)
 }
 
-pub(super) struct Gzip<B> {
+pub(super) struct Compressed<B> {
     pub(super) source: B,
     // None for a complete answer, including one that did not get smaller.
     stream: Option<Stream>,
@@ -64,7 +68,7 @@ pub(super) struct Gzip<B> {
     room: usize,
 }
 
-impl<B: Body<Data = Bytes, Error = BoxError> + Unpin> Gzip<B> {
+impl<B: Body<Data = Bytes, Error = BoxError> + Unpin> Compressed<B> {
     fn start(
         mut source: B,
         loan: Loan,
@@ -77,7 +81,7 @@ impl<B: Body<Data = Bytes, Error = BoxError> + Unpin> Gzip<B> {
             buffer,
             input: Bytes::new(),
             stage: Stage::Read,
-            expected: source.size_hint().exact(),
+            remaining: source.size_hint().exact(),
             flush,
             dirty: false,
             next: None,
@@ -85,13 +89,13 @@ impl<B: Body<Data = Bytes, Error = BoxError> + Unpin> Gzip<B> {
         };
         // Look only once. Waiting or gathering a second part would delay the head.
         let mut cx = Context::from_waker(Waker::noop());
-        if stream.expected.is_none_or(|n| n <= TURN as u64) {
+        if stream.remaining.is_none_or(|n| n <= TURN as u64) {
             match poll_data(&mut source, &mut cx) {
                 Poll::Ready(Some(Ok(frame))) => {
                     let input = frame.into_data().unwrap_or_default();
                     if input.len() <= TURN
                         && source.is_end_stream()
-                        && stream.expected.is_none_or(|len| len == input.len() as u64)
+                        && stream.remaining.is_none_or(|len| len == input.len() as u64)
                     {
                         let smaller = stream.whole(&input);
                         let changed = smaller.is_some();
@@ -115,7 +119,7 @@ impl<B: Body<Data = Bytes, Error = BoxError> + Unpin> Gzip<B> {
                     stream.input = input;
                 }
                 Poll::Ready(Some(Err(error))) => stream.stage = Stage::Failed(Some(error)),
-                Poll::Ready(None) if stream.expected.is_some_and(|len| len > 0) => {
+                Poll::Ready(None) if stream.remaining.is_some_and(|len| len > 0) => {
                     stream.stage = Stage::Failed(Some("short source".into()));
                 }
                 Poll::Ready(None) => {
@@ -152,7 +156,7 @@ impl<B: Body<Data = Bytes, Error = BoxError> + Unpin> Gzip<B> {
     }
 }
 
-impl<B: Body<Data = Bytes, Error = BoxError> + Unpin> Body for Gzip<B> {
+impl<B: Body<Data = Bytes, Error = BoxError> + Unpin> Body for Compressed<B> {
     type Data = Bytes;
     type Error = BoxError;
 
@@ -207,7 +211,7 @@ struct Stream {
     input: Bytes,
     buffer: Vec<u8>,
     stage: Stage,
-    expected: Option<u64>,
+    remaining: Option<u64>,
     flush: bool,
     dirty: bool,
     next: Option<Instant>,
@@ -223,12 +227,13 @@ impl Stream {
                 .ok()?;
             self.buffer.resize(input.len(), 0);
         }
-        let encoder = self.loan.encoder();
-        let status = encoder
-            .compress(input, &mut self.buffer, Flush::Finish)
+        let result = self
+            .loan
+            .encoder()
+            .step(input, &mut self.buffer, Action::Finish)
             .ok()?;
-        let size = usize::try_from(encoder.total_out()).ok()?;
-        if status != Status::StreamEnd || size >= input.len() {
+        let size = result.made;
+        if !result.complete || result.used != input.len() || size >= input.len() {
             return None;
         }
         Some(Bytes::copy_from_slice(&self.buffer[..size]))
@@ -245,6 +250,35 @@ impl Stream {
         }
         self.stage = Stage::Flush;
         Poll::Ready(())
+    }
+
+    fn encode(
+        &mut self,
+        left: usize,
+        written: usize,
+        how: Action,
+    ) -> Result<encoder::Progress, BoxError> {
+        if self.buffer.is_empty() {
+            self.buffer = buffer(OUTPUT)?;
+        }
+        let available = left.min(self.input.len());
+        let progress =
+            self.loan
+                .encoder()
+                .step(&self.input[..available], &mut self.buffer[written..], how)?;
+        let used = progress.used;
+        if let Some(remaining) = &mut self.remaining {
+            *remaining = remaining
+                .checked_sub(used as u64)
+                .ok_or("wrong source length")?;
+        }
+        self.input = if used == self.input.len() {
+            Bytes::new()
+        } else {
+            self.input.slice(used..)
+        };
+        self.dirty |= used > 0;
+        Ok(progress)
     }
 
     fn part<B: Body<Data = Bytes, Error = BoxError> + Unpin>(
@@ -270,8 +304,7 @@ impl Stream {
                     }
                     Poll::Ready(Some(Err(error))) => return Poll::Ready(Err(error)),
                     Poll::Ready(None) => {
-                        let actual = self.loan.encoder().total_in();
-                        if self.expected.is_some_and(|len| len != actual) {
+                        if self.remaining.is_some_and(|left| left != 0) {
                             return Poll::Ready(Err("wrong source length".into()));
                         }
                         self.stage = Stage::Finish;
@@ -284,48 +317,38 @@ impl Stream {
                 }
             }
             let how = match self.stage {
-                Stage::Read => Flush::NoFlush,
-                Stage::Finish => Flush::Finish,
-                Stage::Flush => Flush::SyncFlush,
+                Stage::Read => Action::Write,
+                Stage::Finish => Action::Finish,
+                Stage::Flush => Action::Flush,
                 Stage::Done => break,
                 Stage::Failed(ref mut error) => {
-                    return Poll::Ready(Err(error.take().unwrap_or_else(|| "gzip failed".into())));
+                    return Poll::Ready(Err(error
+                        .take()
+                        .unwrap_or_else(|| "compression failed".into())));
                 }
             };
-            if self.buffer.is_empty() {
-                self.buffer = buffer(OUTPUT)?;
-            }
-            let encoder = self.loan.encoder();
-            let (start_in, start_out) = (encoder.total_in(), encoder.total_out());
-            let available = left.min(self.input.len());
-            let status = encoder
-                .compress(&self.input[..available], &mut self.buffer[written..], how)
-                .map_err(|_| io::Error::other("gzip failed"))?;
-            let used = usize::try_from(encoder.total_in() - start_in)?;
-            let made = usize::try_from(encoder.total_out() - start_out)?;
-            self.input = if used == self.input.len() {
-                Bytes::new()
-            } else {
-                self.input.slice(used..)
-            };
+            let encoder::Progress {
+                used,
+                made,
+                complete,
+            } = self.encode(left, written, how)?;
             left -= used;
             written += made;
-            self.dirty |= used > 0;
-            if status == Status::StreamEnd {
+            if complete && how == Action::Finish {
                 self.stage = Stage::Done;
                 break;
             }
-            if written == OUTPUT {
-                break;
-            }
-            if matches!(self.stage, Stage::Flush) {
+            if complete && how == Action::Flush {
                 self.stage = Stage::Read;
                 self.dirty = false;
                 self.next = Some(Instant::now() + INTERVAL);
                 break;
             }
+            if written == OUTPUT {
+                break;
+            }
             if used == 0 && made == 0 {
-                return Poll::Ready(Err("gzip made no progress".into()));
+                return Poll::Ready(Err("compressor made no progress".into()));
             }
             if left == 0 {
                 cx.waker().wake_by_ref();

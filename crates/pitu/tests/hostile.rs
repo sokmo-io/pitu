@@ -370,6 +370,9 @@ fn accept_encoding_never_overrides_a_refusal() {
             .pick(&[
                 "gzip",
                 "*,gzip;q=0",
+                "ZSTD;Q=0, *",
+                "zstd;q=0.999\ngzip;q=1",
+                "gzip;q=0.1, zstd;q=0.100",
                 "br\nx-gzip;Q=1.000",
                 "gzip, *;Q=0",
                 "identity;q=0, *",

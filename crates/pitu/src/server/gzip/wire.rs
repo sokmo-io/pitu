@@ -11,6 +11,7 @@ use tokio::io::{DuplexStream, duplex};
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::compression::Encoding;
 use crate::server::reply::{Reading, Reply};
 use crate::watch::Watch;
 
@@ -39,28 +40,30 @@ impl Body for Late {
     }
 }
 
-fn late(release: oneshot::Receiver<()>) -> Response<Late> {
+fn late(encoding: Encoding, release: oneshot::Receiver<()>) -> Response<Late> {
     let pool = Arc::new(Pool::default());
     let source = Answer::Text(Full::from(vec![0; TURN + 1]));
-    let (mut gzip, changed) = Gzip::start(
+    let (mut compressed, changed) = Compressed::start(
         source,
-        pool.take(0).unwrap(),
+        pool.take(0, encoding).unwrap(),
         buffer(OUTPUT).unwrap(),
         true,
         None,
     );
     assert!(changed);
-    let encoder = gzip.stream.as_mut().unwrap().loan.encoder();
-    assert_eq!(
-        encoder.compress(&[], &mut [0; 128], Flush::Finish),
-        Ok(Status::StreamEnd)
-    );
+    compressed
+        .stream
+        .as_mut()
+        .unwrap()
+        .loan
+        .encoder()
+        .break_stream();
     let settings = crate::config::Server::default();
     let watch = Arc::new(Watch::new(&settings));
     watch.asked(false, &settings);
     watch.answering(Duration::from_secs(20));
     let reply = Reply {
-        body: Answer::Gzip(Box::new(gzip)),
+        body: Answer::Compressed(Box::new(compressed)),
         reading: Reading::Open,
         under_way: false,
         error: None,
@@ -71,7 +74,7 @@ fn late(release: oneshot::Receiver<()>) -> Response<Late> {
         pending: crate::drops::Pending::default(),
     };
     Response::builder()
-        .header("content-encoding", "gzip")
+        .header("content-encoding", encoding.name())
         .body(Late {
             reply,
             release: Some(release),
@@ -79,8 +82,14 @@ fn late(release: oneshot::Receiver<()>) -> Response<Late> {
         .unwrap()
 }
 
-async fn serve(socket: DuplexStream, own: bool, h2: bool, release: oneshot::Receiver<()>) {
-    let answer = Mutex::new(Some(late(release)));
+async fn serve(
+    encoding: Encoding,
+    socket: DuplexStream,
+    own: bool,
+    h2: bool,
+    release: oneshot::Receiver<()>,
+) {
+    let answer = Mutex::new(Some(late(encoding, release)));
     let give = move || answer.lock().unwrap().take().unwrap();
     if own {
         let app = move |_| std::future::ready(give());
@@ -115,43 +124,45 @@ async fn serve(socket: DuplexStream, own: bool, h2: bool, release: oneshot::Rece
 
 #[tokio::test(start_paused = true)]
 async fn both_engines_break_the_message_instead_of_ending_it() {
-    for own in [true, false] {
-        for h2 in [true, false] {
-            let (client, server) = duplex(16384);
-            let (release, wait) = oneshot::channel();
-            let server = tokio::spawn(serve(server, own, h2, wait));
-            let request = Request::get("https://example.com/").header("host", "example.com");
-            let visit = async {
-                if h2 {
-                    let (mut sender, connection) = h2::client::handshake(client).await.unwrap();
-                    tokio::spawn(connection);
-                    let (response, _) = sender
-                        .send_request(request.body(()).unwrap(), true)
-                        .unwrap();
-                    let mut response = response.await.unwrap();
-                    assert_eq!(response.headers()["content-encoding"], "gzip");
-                    release.send(()).unwrap();
-                    let error = response.body_mut().data().await.unwrap().unwrap_err();
-                    assert!(error.is_reset(), "{error}");
-                } else {
-                    let (mut sender, connection) =
-                        hyper::client::conn::http1::handshake(TokioIo::new(client))
+    for encoding in Encoding::ALL {
+        for own in [true, false] {
+            for h2 in [true, false] {
+                let (client, server) = duplex(16384);
+                let (release, wait) = oneshot::channel();
+                let server = tokio::spawn(serve(encoding, server, own, h2, wait));
+                let request = Request::get("https://example.com/").header("host", "example.com");
+                let visit = async {
+                    if h2 {
+                        let (mut sender, connection) = h2::client::handshake(client).await.unwrap();
+                        tokio::spawn(connection);
+                        let (response, _) = sender
+                            .send_request(request.body(()).unwrap(), true)
+                            .unwrap();
+                        let mut response = response.await.unwrap();
+                        assert_eq!(response.headers()["content-encoding"], encoding.name());
+                        release.send(()).unwrap();
+                        let error = response.body_mut().data().await.unwrap().unwrap_err();
+                        assert!(error.is_reset(), "{error}");
+                    } else {
+                        let (mut sender, connection) =
+                            hyper::client::conn::http1::handshake(TokioIo::new(client))
+                                .await
+                                .unwrap();
+                        tokio::spawn(connection);
+                        let response = sender
+                            .send_request(request.body(Empty::<Bytes>::new()).unwrap())
                             .await
                             .unwrap();
-                    tokio::spawn(connection);
-                    let response = sender
-                        .send_request(request.body(Empty::<Bytes>::new()).unwrap())
-                        .await
-                        .unwrap();
-                    assert_eq!(response.headers()["transfer-encoding"], "chunked");
-                    release.send(()).unwrap();
-                    assert!(response.collect().await.is_err());
-                }
-            };
-            tokio::time::timeout(Duration::from_secs(5), visit)
-                .await
-                .unwrap();
-            server.abort();
+                        assert_eq!(response.headers()["transfer-encoding"], "chunked");
+                        release.send(()).unwrap();
+                        assert!(response.collect().await.is_err());
+                    }
+                };
+                tokio::time::timeout(Duration::from_secs(5), visit)
+                    .await
+                    .unwrap();
+                server.abort();
+            }
         }
     }
 }
