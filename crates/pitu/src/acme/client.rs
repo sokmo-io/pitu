@@ -61,7 +61,7 @@ impl Failure {
 }
 
 /// Keep text from outside on one line of a log.
-fn clean(text: &str) -> String {
+pub(super) fn clean(text: &str) -> String {
     let plain = |c: char| {
         if c.is_ascii_graphic() || c == ' ' {
             c

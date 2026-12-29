@@ -29,7 +29,7 @@ const SITES: &str = "sites";
 /// the other one can be the id of a site.
 const EARLIER: &str = "earlier";
 /// The file for the Sokmo agent.
-const STATUS: &str = "status.json";
+pub(super) const STATUS: &str = "status.json";
 pub(super) const KEY: &str = "PRIVATE KEY";
 
 /// The file with the key and the certificate of a site. They are in one file so

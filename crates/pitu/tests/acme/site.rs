@@ -286,3 +286,42 @@ impl Setup {
         Ok((certificate, body))
     }
 }
+
+#[test]
+fn certs_reports_a_refusal_while_the_server_runs_without_asking_the_issuer() {
+    use std::process::Command;
+
+    use crate::authority::Faults;
+
+    let setup = Setup::new("certs-running");
+    fs::write(&setup.config, &*setup.text.borrow()).unwrap();
+    setup.authority.faults(Faults {
+        names: [WWW.to_owned()].into(),
+        ..Faults::default()
+    });
+    let _manager = setup.start();
+    setup.wait_for_certificates(1);
+    let now = setup.clock.now();
+    eventually("Pitu has read the renewal answer", || {
+        crate::history(&setup.storage)["renewal"]["check_at"].as_u64() > Some(now)
+    });
+    let orders = setup.authority.count("/order");
+    let directories = setup.authority.count("/dir");
+    let output = Command::new(env!("CARGO_BIN_EXE_pitu"))
+        .arg("certs")
+        .arg(&setup.config)
+        .arg("--certificates")
+        .arg(setup.certificates.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let table = String::from_utf8(output.stdout).unwrap();
+    assert!(table.contains("retrying"), "{table}");
+    assert!(
+        table.contains(&format!("{WWW}: Nobody?answers.")),
+        "{table}"
+    );
+    assert!(!table.contains("admin@example.com"));
+    assert_eq!(setup.authority.count("/dir"), directories);
+    assert_eq!(setup.authority.count("/order"), orders);
+}

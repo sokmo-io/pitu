@@ -1,4 +1,4 @@
-//! The `pitu` command: check a configuration, or serve it for development.
+//! The `pitu` command: check a configuration, list certificates or serve sites.
 
 use std::env;
 use std::ffi::OsStr;
@@ -33,12 +33,14 @@ use tokio::task::spawn_blocking;
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 const VERSION: &str = concat!("pitu ", env!("CARGO_PKG_VERSION"));
-const HELP: &str = "Check a Pitu site configuration, or serve it for development.
+const HELP: &str = "Check a configuration, list certificates or serve sites for development.
 
 Usage: pitu --check <config> [--certificates <folder>]
+       pitu certs <config> [--certificates <folder>]
        pitu --serve <config> [OPTIONS]
 
       --check <config>  Validate a TOML file, look at the certificates and exit
+      certs <config>    List certificates and last errors from disk
       --serve <config>  Serve the sites. Experimental: do not use it in
                         production
       --certificates <folder>
@@ -79,6 +81,7 @@ fn main() -> ExitCode {
         [flag] if *flag == "--help" || *flag == "-h" => print(&format!("{VERSION}\n{HELP}")),
         [flag, rest @ ..] => match Options::read(flag, rest) {
             Ok((path, options)) if *flag == "--check" => check(path, &options),
+            Ok((path, options)) if *flag == "certs" => certs(path, &options),
             Ok((path, options)) => serve(path, &options),
             Err(message) => {
                 write_now(&message);
@@ -106,7 +109,7 @@ struct Options {
 
 impl Options {
     fn read<'a>(flag: &OsStr, arguments: &[&'a OsStr]) -> Result<(&'a Path, Self), String> {
-        let Some(command @ ("--check" | "--serve")) = flag.to_str() else {
+        let Some(command @ ("--check" | "--serve" | "certs")) = flag.to_str() else {
             return Err(unexpected(flag));
         };
         let mut arguments = arguments.iter().copied();
@@ -122,9 +125,9 @@ impl Options {
                 return Err(format!("Use {name} only once. Try pitu {name} pitu.toml"));
             }
             let (what, example) = option_example(name).ok_or_else(|| unexpected(flag))?;
-            if command == "--check" && name != "--certificates" {
+            if command != "--serve" && name != "--certificates" {
                 return Err(format!(
-                    "{name} only works with --serve. Leave it out to check, as in pitu --check pitu.toml"
+                    "{name} only works with --serve. Leave it out, as in pitu {command} pitu.toml"
                 ));
             }
             let needed = || format!("{name} needs {what}. Try {name} {example}");
@@ -242,6 +245,15 @@ fn unexpected(flag: &OsStr) -> String {
 #[allow(clippy::unnecessary_wraps, reason = "matches the other commands")]
 fn print(text: &str) -> Result<(), Error> {
     println!("{text}");
+    Ok(())
+}
+
+fn certs(path: &Path, options: &Options) -> Result<(), Error> {
+    // A configuration diagnostic can quote a value from the file.
+    let config = Config::load_for(path, &[]).map_err(
+        |_| "Cannot read the configuration. Run pitu --check with the same file to see why",
+    )?;
+    options.folder()?.report(&config, io::stdout().lock())?;
     Ok(())
 }
 

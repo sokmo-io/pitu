@@ -10,6 +10,8 @@
 //! Only the end date may appear in a message. Errors of the PEM reader can
 //! quote a line, so they are never passed on.
 
+mod report;
+
 use std::cmp::Reverse;
 use std::fmt;
 use std::fs;
@@ -100,7 +102,8 @@ impl Folder {
         }
         for site in &config.sites {
             let read = missing.is_none();
-            let certificate = self.site(config, site, last, read, now, &mut problems);
+            let automatic = self.issuer(config, &site.id());
+            let certificate = self.site(automatic, site, last, read, now, &mut problems);
             if let Some((current, earlier)) = certificate {
                 certificates.insert(site.id().into_owned(), current, earlier);
             }
@@ -120,7 +123,8 @@ impl Folder {
         let mut certificates = last.clone();
         let mut problems = Vec::new();
         if let Some(site) = config.sites.iter().find(|site| site.id() == id) {
-            let certificate = self.site(config, site, last, true, now, &mut problems);
+            let automatic = self.issuer(config, id);
+            let certificate = self.site(automatic, site, last, true, now, &mut problems);
             certificates.remove(id);
             if let Some((current, earlier)) = certificate {
                 certificates.insert(id.to_owned(), current, earlier);
@@ -146,9 +150,13 @@ impl Folder {
         })
     }
 
+    fn issuer<'a>(&self, config: &'a Config, id: &str) -> Option<&'a Acme> {
+        config.acme.as_ref().filter(|_| !self.provides(id))
+    }
+
     fn site(
         &self,
-        config: &Config,
+        automatic: Option<&Acme>,
         site: &Site,
         last: &Certificates,
         read: bool,
@@ -158,7 +166,6 @@ impl Folder {
         let id = site.id();
         let last_one = last.of_site(&id);
         let old = last_one.map(|old| Arc::clone(old.key()));
-        let automatic = config.acme.as_ref().filter(|_| !self.provides(&id));
         let source = match automatic {
             Some(acme) => acme::certificate_file(&acme.storage, &id),
             None => self.file(&id, "crt"),
