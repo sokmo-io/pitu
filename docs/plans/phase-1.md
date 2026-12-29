@@ -72,6 +72,7 @@ peer was trusted, and every forwarding header from a client was replaced.
 - [x] [Preview a reload](../configuration.md#previewing-a-reload) with `pitu plan` ([#137](https://github.com/sokmo-io/pitu/issues/137))
 - [x] [Show the plan as JSON for the panel](../configuration.md#the-plan-as-json) ([#137](https://github.com/sokmo-io/pitu/issues/137))
 - [x] [Check expected routes](../configuration.md#checking-expected-routes) before a reload ([#137](https://github.com/sokmo-io/pitu/issues/137))
+- [x] Test [idle processor time](../../crates/pitu/tests/server/command/idle.rs) and [certificate renewals](../../crates/pitu/tests/acme/site/reload.rs) after accepted and refused reloads ([#216](https://github.com/sokmo-io/pitu/issues/216))
 
 [`server`](../../crates/pitu/src/server.rs) is the only module that uses hyper.
 It is off by default. `pitu --serve <config> --listen <address>` starts it, and

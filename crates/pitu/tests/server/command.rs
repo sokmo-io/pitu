@@ -1,5 +1,7 @@
 //! The `pitu --serve` command and its signals.
 
+mod idle;
+
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener};
