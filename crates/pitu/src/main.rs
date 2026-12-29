@@ -130,8 +130,17 @@ enum Format {
 
 fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(plan::Files<'a>, Format), String> {
     let usage = || {
-        "Try pitu plan current.toml next.toml or pitu plan next.toml --questions questions.toml"
-            .to_owned()
+        let message = "Try pitu plan current.toml next.toml or pitu plan next.toml --questions questions.toml";
+        let flag = match args {
+            [_, questions, ..] if *questions == "--questions" => args.get(3),
+            [_, flag, ..] if flag.as_encoded_bytes().starts_with(b"-") => Some(flag),
+            _ => args.get(2),
+        };
+        match flag.and_then(|flag| suggestion(option_name(&flag.to_string_lossy()))) {
+            Some("--questions") => format!("Did you mean --questions? {message}"),
+            Some("--json") => format!("Did you mean --json, as the last argument? {message}"),
+            _ => message.to_owned(),
+        }
     };
     let (args, format) = match args {
         [rest @ .., flag] if *flag == "--json" => (rest, Format::Json),
@@ -281,9 +290,18 @@ fn long_options() -> impl Iterator<Item = &'static str> {
         "--version",
         "--server",
         "--json",
+        "--questions",
     ]
     .into_iter()
     .chain(OPTIONS.iter().map(|entry| entry.0))
+}
+
+// An attached value is invalid syntax, but it is still private.
+fn option_name(argument: &str) -> &str {
+    match argument.split_once('=') {
+        Some((name, _)) if name.starts_with('-') => name,
+        _ => argument,
+    }
 }
 
 fn suggestion(name: &str) -> Option<&'static str> {
@@ -321,13 +339,21 @@ fn unexpected(flag: &OsStr) -> String {
             "Use --json with plan or a server check. Try pitu --check pitu.toml --server --json"
                 .into()
         }
+        "--questions" => {
+            "Use --questions only with plan. Try pitu plan next.toml --questions questions.toml"
+                .into()
+        }
         "--server" => "Use --server only with --check. Try pitu --check pitu.toml --server".into(),
         "--check" | "--serve" => format!("Use {name} on its own. Try pitu {name} pitu.toml"),
         _ => {
+            let name = option_name(&name);
+            if long_options().any(|option| option == name) {
+                return format!("Unexpected = after {name}. Try pitu --help");
+            }
             let mut chars = name.chars();
             let part: String = chars.by_ref().take(80).collect();
             let more = if chars.next().is_some() { "..." } else { "" };
-            let hint = suggestion(&name)
+            let hint = suggestion(name)
                 .map_or_else(String::new, |option| format!(" Did you mean {option}?"));
             format!("Unexpected argument {part:?}{more}.{hint} Try pitu --help")
         }
@@ -601,6 +627,21 @@ mod tests {
     use tokio::time::{resume, sleep};
 
     use super::*;
+
+    #[test]
+    fn changing_an_attached_value_cannot_change_the_diagnostic() {
+        use std::os::unix::ffi::OsStrExt;
+
+        for name in long_options().chain(["--chek", "--unknown", "-x"]) {
+            let flag = format!("{name}=");
+            let expected = unexpected(OsStr::new(&flag));
+            for byte in 0..=u8::MAX {
+                let mut bytes = flag.as_bytes().to_vec();
+                bytes.push(byte);
+                assert_eq!(unexpected(OsStr::from_bytes(&bytes)), expected);
+            }
+        }
+    }
 
     #[test]
     fn any_extra_letter_still_points_to_the_right_option() {
