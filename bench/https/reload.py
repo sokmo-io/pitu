@@ -48,7 +48,7 @@ def site(kind):
     reverse_proxy 127.0.0.1:8001
 }}
 """
-    return "pitu-8443.toml", f'[[sites]]\nhost = "{NAME}"\nport = 8001\n'
+    return "pitu-8443.toml", f'[[sites]]\nhost = "{NAME}"\nport = 8001\nresponse.compress = false\n'
 
 
 def signal_reload(kind):

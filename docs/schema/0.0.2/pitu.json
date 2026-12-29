@@ -293,8 +293,13 @@
           },
           "response": {
             "additionalProperties": false,
-            "description": "Headers for answers from this site.",
+            "description": "Headers and gzip for answers from this site.",
             "properties": {
+              "compress": {
+                "default": true,
+                "description": "Use gzip for eligible answers. The default is true.",
+                "type": "boolean"
+              },
               "hsts_seconds": {
                 "description": "How many seconds browsers should use HTTPS for this host. The default is one year. Zero tells them to forget the policy.",
                 "maximum": 63072000,

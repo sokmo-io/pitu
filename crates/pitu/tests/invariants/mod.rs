@@ -3,6 +3,7 @@
 //! The seeded tests in `hostile.rs` and the fuzz targets in `fuzz/` share
 //! these checks. Each function panics when an invariant is broken.
 
+pub mod encoding;
 pub mod file;
 pub mod paths;
 

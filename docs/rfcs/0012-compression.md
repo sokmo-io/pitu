@@ -118,7 +118,7 @@ An attacker who can make a browser ask for a page, put text into that page and s
 | `flate2` with `zlib-rs` | gzip, all of it in Rust | MIT or Apache-2.0, and Zlib |
 | `zstd-safe` with `zstd-sys` | The C library of zstd. Pitu already builds C for TLS | MIT or Apache-2.0, and BSD-3-Clause |
 
-`flate2` has several compressors inside, and Cargo picks one for the whole workspace. The benchmark tools bring another one with them today, so a test must check that Pitu is built, tested and measured with `zlib-rs`. If that cannot be settled in the first step, Pitu uses `zlib-rs` without `flate2`.
+`flate2` has several compressors inside, and Cargo picks one for the whole workspace. The benchmark tools bring another one with them today, so a test must check that Pitu is built, tested and measured with `zlib-rs`. If that cannot be settled in the first step, Pitu uses `zlib-rs` without `flate2`. The first step does that.
 
 For zstd the level and the window are set as parameters, and the memory is taken with the call that can fail.
 

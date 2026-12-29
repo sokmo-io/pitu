@@ -12,6 +12,7 @@ mod collecting;
 mod exchange;
 mod files;
 mod gateway;
+mod gzip;
 mod php;
 mod reply;
 mod reported;
@@ -176,30 +177,26 @@ impl Server {
         drain: Duration,
     ) -> io::Result<usize> {
         let Self {
-            live,
-            load,
-            patience,
-            log,
-            disk,
-            uploads,
+            live, load, log, ..
         } = self;
-        let Listeners { http, https } = listeners;
-        let plain = http.len();
-        let listeners: Vec<_> = http.into_iter().chain(https).collect();
+        let plain = listeners.http.len();
+        let listeners: Vec<_> = listeners.http.into_iter().chain(listeners.https).collect();
         let ports = prepare(&listeners)?;
         let https: Arc<[_]> = ports[plain..].into();
         let pools: Arc<[_]> = load.cores.iter().map(|_| Pool::default()).collect();
         let room = Arc::new(Room::new(load.cores.len()));
+        let compressors = Arc::new(gzip::Pool::default());
         let mut cores = Cores::start(&load.cores, drain, |core, later| {
             let gateway = Arc::new(Gateway {
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
                 pools: Arc::clone(&pools),
+                compressors: Arc::clone(&compressors),
                 room: Arc::clone(&room),
-                disk: Arc::clone(&disk),
-                uploads: Arc::clone(&uploads),
+                disk: Arc::clone(&self.disk),
+                uploads: Arc::clone(&self.uploads),
                 https: Arc::clone(&https),
-                patience,
+                patience: self.patience,
                 log: log.clone(),
                 later: later.clone(),
                 core,

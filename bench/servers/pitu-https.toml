@@ -10,3 +10,5 @@ max_requests_per_ip = 100000
 [[sites]]
 host = "example.com"
 port = 8001
+# The comparison counts the original bytes on every server.
+response.compress = false

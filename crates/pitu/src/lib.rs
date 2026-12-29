@@ -10,6 +10,7 @@ pub mod authority;
 mod batch;
 pub mod certificates;
 pub mod client;
+pub mod compression;
 pub mod config;
 pub mod cores;
 mod dates;

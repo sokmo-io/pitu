@@ -64,6 +64,8 @@ trusted_proxies = { from = ["front"], header = "x-forwarded-for" }
 # Match the application's HSTS lifetime if it sets one.
 # Over HTTPS, 0 tells browsers to forget the policy for this host.
 hsts_seconds = 31536000
+# Use gzip for eligible answers. Set this to false to turn it off for the site.
+compress = true
 # Only files with a hash in the name. Use [] to turn this off.
 immutable = ["/build/assets"]
 

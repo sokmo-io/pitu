@@ -132,6 +132,7 @@ pub(super) struct Route {
 pub(super) struct Gateway {
     pub(super) view: View,
     pub(super) load: Arc<Load>,
+    pub(super) compressors: Arc<super::gzip::Pool>,
     /// The unused connections of every core. A core uses only its own, but can
     /// close any of them to stay below the cap.
     pub(super) pools: Arc<[Pool<Route, Application>]>,
@@ -326,13 +327,7 @@ impl Gateway {
         facts: Facts<'_>,
         watch: Arc<Watch>,
     ) -> impl Future<Output = Response<Reply>> {
-        let Facts {
-            origin,
-            many,
-            tells_room,
-            agreed,
-            uploading,
-        } = facts;
+        let (origin, many, agreed) = (facts.origin, facts.many, facts.agreed);
         let (mut parts, body) = request.into_parts();
         // Before the headers are prepared, which takes away what says so.
         let for_websocket = is_websocket(&parts);
@@ -370,9 +365,11 @@ impl Gateway {
                         }
                         break 'answered (response, idle(&destination), None);
                     }
-                    let request = Request::from_parts(parts, body);
-                    let shared = Arc::new(Transfer::new(place.take()));
+                    let compress = destination.site.response.compress && !for_websocket;
+                    let shared = Transfer::for_application(place.take(), &parts, compress);
                     transfer = Some(Arc::clone(&shared));
+                    let request = Request::from_parts(parts, body);
+                    let uploading = facts.uploading;
                     let request = upload(request, destination.limits(), &watch, shared, uploading);
                     let forwarded = if let Some(caller) = caller {
                         let place = (&**revision, &destination);
@@ -381,7 +378,7 @@ impl Gateway {
                             .await
                             .map(|response| (response, None))
                     } else if own {
-                        let settings = settings(many, tells_room);
+                        let settings = settings(many, facts.tells_room);
                         self.exchange(request, &destination, many, settings, agreed, &watch)
                             .await
                             .map(|response| (response, None))
@@ -402,11 +399,14 @@ impl Gateway {
                 }
             };
             fit(&mut response, headers, is_head, many);
+            self.compress(
+                &mut response,
+                transfer.as_ref().and_then(|t| t.offer.as_ref()),
+            );
             // Bounds an answer of Pitu itself that the client does not read.
             watch.answering(seconds(
                 stream_idle.unwrap_or_else(|| revision.server().idle_seconds),
             ));
-            let own = place.map(|place| Arc::new(Transfer::new(Some(place))));
             dated(response.map(|body| Reply {
                 body,
                 reading: Reading::Open,
@@ -415,7 +415,7 @@ impl Gateway {
                 lease,
                 watch,
                 is_refusal: stream_idle.is_none(),
-                transfer: transfer.or(own),
+                transfer: transfer.or_else(|| place.map(|p| Arc::new(Transfer::new(Some(p))))),
                 pending,
             }))
         }
@@ -701,6 +701,7 @@ pub(super) mod tests {
         let gateway = Gateway {
             view: View::new(Arc::new(Live::new(config).unwrap())),
             load: Arc::new(Load::new(2)),
+            compressors: Arc::default(),
             pools: [Pool::default(), Pool::default()].into(),
             room: Arc::new(Room::new(2)),
             disk: Arc::new(Disk::new(1)),

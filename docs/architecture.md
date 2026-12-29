@@ -57,6 +57,10 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
    bytes and elapsed time, and write an access log entry. A request keeps
    its chosen upstream even if the agent switches releases mid-response.
 
+[Compression](rfcs/0012-compression.md) is part of the response body inside `Reply`. The watch counts a part when the engine takes it. It never counts the source parts consumed to produce it. Both visitor engines get the compressed length for a whole answer and an unknown length for a stream. Only a clean end of the source lets gzip write its trailer.
+
+Pitu uses `zlib-rs` directly for gzip at level 4. This keeps the benchmark dependencies from selecting a different compressor. The server counts idle and active compressors together. A core can keep two idle compressors for ten seconds. Another core can borrow one.
+
 ### Request checks
 
 [`proxy::decide`](../crates/pitu/src/proxy.rs) takes the parsed request and

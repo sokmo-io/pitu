@@ -165,6 +165,15 @@ fn site_text(
                 (None, Some(n)) => writeln!(out, "  Set {field} to {n}.")?,
                 (None, None) => {}
             },
+            SiteSetting::Switch(Setting {
+                field,
+                before,
+                after,
+            }) => match (before, after) {
+                (Some(a), Some(b)) => writeln!(out, "  {field} changes from {a} to {b}.")?,
+                (Some(n), None) | (None, Some(n)) => writeln!(out, "  {field} = {n}")?,
+                (None, None) => {}
+            },
             SiteSetting::Private(setting) => {
                 let action = if whole { "is set" } else { "changed" };
                 writeln!(out, "  {} {action}.", setting.field)?;

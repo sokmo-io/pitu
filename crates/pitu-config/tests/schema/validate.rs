@@ -27,7 +27,7 @@ pub fn accepts(schema: &Value, value: &Value) -> bool {
                     .get("enum")
                     .is_none_or(|choices| choices.as_array().unwrap().contains(value))
         }
-        "boolean" => value.is_bool() && value == &rules["const"],
+        "boolean" => value.is_bool() && rules.get("const").is_none_or(|expected| value == expected),
         "integer" => value.as_integer().is_some_and(|n| {
             (rules["minimum"].as_integer().unwrap()..=rules["maximum"].as_integer().unwrap())
                 .contains(&n)

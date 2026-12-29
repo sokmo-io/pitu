@@ -45,7 +45,9 @@ fn bad_prefixes_point_to_the_element_and_keep_its_value_private() {
 #[test]
 fn wrong_types_ranges_and_unknown_keys_have_locations() {
     for (field, value) in [
-        ("compress", "true"),
+        ("compression", "true"),
+        ("compress", "1"),
+        ("compress", "'private'"),
         ("hsts_seconds", "-1"),
         ("hsts_seconds", "63072001"),
         ("hsts_seconds", "'private'"),
@@ -57,5 +59,18 @@ fn wrong_types_ranges_and_unknown_keys_have_locations() {
         assert_eq!(error.location().unwrap().line, 5, "{error}");
         assert!(error.message().contains(field), "{error}");
         assert!(!error.message().contains("private"), "{error}");
+    }
+}
+
+#[test]
+fn gzip_is_on_by_default_and_can_be_disabled() {
+    let default = Config::parse(SITE).unwrap();
+    for enabled in [true, false] {
+        let config = Config::parse(&format!("{SITE}{TABLE}compress = {enabled}")).unwrap();
+        assert_eq!(config == default, enabled);
+        assert_eq!(
+            Config::parse(&toml::to_string(&config).unwrap()).unwrap(),
+            config
+        );
     }
 }

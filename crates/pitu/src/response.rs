@@ -114,7 +114,7 @@ fn known_type(headers: &HeaderMap) -> bool {
 }
 
 /// The type without its parameters.
-fn media(value: &[u8]) -> &[u8] {
+pub(crate) fn media(value: &[u8]) -> &[u8] {
     let end = value.iter().position(|&byte| byte == b';');
     value[..end.unwrap_or(value.len())].trim_ascii()
 }

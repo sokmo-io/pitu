@@ -361,3 +361,23 @@ fn no_path_spelling_breaks_a_rule() {
         invariants::paths::check_path(&path);
     }
 }
+
+#[test]
+fn accept_encoding_never_overrides_a_refusal() {
+    let mut random = Random(0xcafe_f00d);
+    for _ in 0..ROUNDS {
+        let mut input = random
+            .pick(&[
+                "gzip",
+                "*,gzip;q=0",
+                "br\nx-gzip;Q=1.000",
+                "gzip, *;Q=0",
+                "identity;q=0, *",
+                "",
+            ])
+            .as_bytes()
+            .to_vec();
+        random.damage(&mut input);
+        invariants::encoding::check(&input);
+    }
+}

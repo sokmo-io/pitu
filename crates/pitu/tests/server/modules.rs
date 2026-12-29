@@ -5,6 +5,7 @@ mod failures;
 mod files;
 mod fpm;
 mod frames;
+mod gzip;
 mod http2;
 #[path = "../issue/mod.rs"]
 mod issue;

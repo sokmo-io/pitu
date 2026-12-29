@@ -397,6 +397,7 @@ impl From<&Site> for Backend {
 enum SiteSetting<'a> {
     Host(Setting<&'a str>),
     Number(Setting<Option<u32>>),
+    Switch(Setting<Option<bool>>),
     Private(Setting<Option<bool>>),
 }
 
@@ -472,13 +473,7 @@ fn site_settings<'a>(old: Option<&'a Site>, new: Option<&'a Site>) -> Vec<SiteSe
     let defaults = pitu::config::Response::default();
     let from = old.map_or(&defaults, |site| &site.response);
     let to = new.map_or(&defaults, |site| &site.response);
-    if from.hsts_seconds != to.hsts_seconds {
-        settings.push(SiteSetting::Number(Setting {
-            field: "response.hsts_seconds",
-            before: old.map(|_| from.hsts_seconds),
-            after: new.map(|_| to.hsts_seconds),
-        }));
-    }
+    response_settings(old, new, from, to, &mut settings);
     let mut private = |setting: Option<Setting<bool>>| {
         if let Some(Setting {
             field,
@@ -528,4 +523,27 @@ fn site_settings<'a>(old: Option<&'a Site>, new: Option<&'a Site>) -> Vec<SiteSe
             .filter(|rules| !rules.is_empty()),
     ));
     settings
+}
+
+fn response_settings<'a>(
+    old: Option<&'a Site>,
+    new: Option<&'a Site>,
+    from: &pitu::config::Response,
+    to: &pitu::config::Response,
+    settings: &mut Vec<SiteSetting<'a>>,
+) {
+    if from.hsts_seconds != to.hsts_seconds {
+        settings.push(SiteSetting::Number(Setting {
+            field: "response.hsts_seconds",
+            before: old.map(|_| from.hsts_seconds),
+            after: new.map(|_| to.hsts_seconds),
+        }));
+    }
+    if from.compress != to.compress {
+        settings.push(SiteSetting::Switch(Setting {
+            field: "response.compress",
+            before: old.map(|_| from.compress),
+            after: new.map(|_| to.compress),
+        }));
+    }
 }

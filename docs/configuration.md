@@ -115,16 +115,17 @@ Some applications read more into a path, so a block on `/internal` also covers t
 
 ## Response headers
 
-These are the defaults for each site. The table is optional. Only these two keys are accepted.
+These are the defaults for each site. The table is optional. Only these three keys are accepted.
 
 <!-- pitu: with-site -->
 ```toml
 [sites.response]
 hsts_seconds = 31536000
+compress = true
 immutable = ["/build/assets"]
 ```
 
-Pitu removes `Server` and fills in missing headers on answers from the application, PHP-FPM and the public folder. An empty header counts as present. If the application sends a header more than once, Pitu keeps all its values.
+Pitu removes `Server` and fills in missing headers on answers from the application, PHP-FPM and the public folder. An empty header counts as present. If the application sends one of the headers below more than once, Pitu keeps all its values.
 
 | Header | Value Pitu adds |
 | --- | --- |
@@ -149,6 +150,24 @@ For a hashed filename below a prefix, Pitu adds `Cache-Control: public, max-age=
 
 - For files Pitu serves itself, the rule applies to 200, 206 and 304.
 - For an application or PHP-FPM, it applies only to `GET` or `HEAD` with 200 or 206. Pitu skips answers with `Set-Cookie`, `Expires` or `Pragma`. It also skips `text/html` and `application/xhtml+xml`, regardless of case or parameters, and answers without a `Content-Type`. Pitu never adds this policy to an application's 304 because it cannot tell which stored answer it would refresh.
+
+### Gzip
+
+`compress = true` lets Pitu use gzip over HTTP/1.1 and HTTP/2 for files, PHP and application answers. Set it to `false` to turn it off for the site. Pitu leaves an application's own encoding alone.
+
+Pitu needs one `Content-Type` and a length of at least 512 bytes or an unknown length. It can compress HTML, plain text, CSS, XML, JavaScript, JSON, JSON-LD, web manifests, RSS, Atom, WebAssembly, SVG and TrueType or OpenType fonts. WebSockets and event streams pass through unchanged.
+
+- The visitor must accept gzip. Pitu reads all `Accept-Encoding` lines together, including weights and the name `x-gzip`. An explicit refusal such as `gzip;Q=0` wins over `*`. A missing, empty, malformed or overlong list (more than 1 KiB) gets the plain answer.
+- Pitu skips requests with `Range`, `If-Range` or `If-Match`. It skips 1xx, 204, 205, 206 and 304 answers, and those with `Content-Range`, `Cache-Control: no-transform`, `X-Accel-Buffering: no`, `Content-Digest`, `Repr-Digest`, `Content-MD5` or `Signature-Input`.
+- The server shares 64 compressors across all sites. If all are busy, the plain answer leaves immediately. When Pitu already has a whole answer of up to 64 KiB, it sends the smaller form. A streamed gzip answer has no `Content-Length`. Gzip answers omit `Accept-Ranges`.
+
+When an application or PHP pauses, Pitu flushes the first waiting bytes at once and later ones at most once every 100 milliseconds. For pieces that must always leave at once, send `X-Accel-Buffering: no`. A pause while reading a file never causes a flush.
+
+**Caches.** Pitu adds `Accept-Encoding` to `Vary` on eligible answers even when it sends the original bytes. It keeps `Vary: *`. For requests that allow gzip, a strong `ETag` becomes weak. `Last-Modified` stays the same. A `HEAD` request gets the same cache headers as `GET` and omits the length and encoding when Pitu could use gzip.
+
+A file's 304 uses the same rules as its 200. For an application or PHP, Pitu adds `Accept-Encoding` to `Vary` on a 304 and weakens a strong tag only if the same weak tag appears in `If-None-Match`.
+
+**BREACH.** Even over HTTPS, the size of a compressed page can reveal a secret if an attacker can put text beside it and observe how the size changes. For a page that mixes a long-lived secret with visitor input, send `Cache-Control: no-transform` and disable compression in the application too. Use `compress = false` to disable Pitu's gzip for the whole site.
 
 ## Files
 
@@ -648,7 +667,7 @@ www.example.com now redirects to example.com (site shop). In the current file it
 Site shop changed.
 ```
 
-The plan shows changes to `response.hsts_seconds` in seconds and names `response.immutable` without showing its prefixes. The order of these prefixes, path rules, addresses within a network and names in `trusted_proxies.from` does not matter. A change to the rules, including a path port or limit, shows up as `paths changed.` without the paths themselves. Pitu compares file and folder names as written, including a final slash.
+The plan shows changes to `response.hsts_seconds` in seconds and `response.compress` as `true` or `false`. It names `response.immutable` without showing its prefixes. The order of these prefixes, path rules, addresses within a network and names in `trusted_proxies.from` does not matter. A change to the rules, including a path port or limit, shows up as `paths changed.` without the paths themselves. Pitu compares file and folder names as written, including a final slash.
 
 If a change needs a restart, the first line gives the reason a reload would refuse the whole file. Pitu checks application ports against the current listening addresses before checking for changes to those addresses. A successful comparison exits with code 0 even then. If nothing changes, Pitu says `No changes.` An invalid file gets the same error as with `--check` and exit code 1.
 
@@ -709,7 +728,7 @@ Each entry in `changes` has a `kind`, a value `before` and a value `after`. A mi
 | `name` | `name` is the lower-case name. Each destination gives the site id in `site` and the redirect host in `redirect`, or `null` for a name that serves the site. |
 | `site` | `site` is the id. Values are the application port or `"php-fpm"`. The `settings` array lists the other changes. A change to names alone leaves it empty. |
 
-Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Limits, `php.processes` and `response.hsts_seconds` are numbers. For an added or removed site, the list includes only limits and response settings that differ from the defaults. For `php.socket`, `public`, `storage`, `paths`, `response.immutable` and `trusted_proxies`, only the presence of a value is shown. An empty list of prefixes counts as absent. As with certificate settings and networks, two `true` values mean the private value changed.
+Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Limits, `php.processes` and `response.hsts_seconds` are numbers. `response.compress` is a boolean. For an added or removed site, the list includes only limits and response settings that differ from the defaults. For `php.socket`, `public`, `storage`, `paths`, `response.immutable` and `trusted_proxies`, only the presence of a value is shown. An empty list of prefixes counts as absent. As with certificate settings and networks, two `true` values mean the private value changed.
 
 ### Checking expected routes
 

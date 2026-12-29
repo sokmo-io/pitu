@@ -98,7 +98,7 @@ def save(name, text):
     return f"{STATE}/{name}"
 
 
-def command(server, port=8443, pitu="pitu-https.toml"):
+def command(server, port=8443, pitu="pitu-https.toml", *, gzip=False):
     """The command that starts a server on a port. pitu-<name>+A=1 sets a variable for Pitu."""
     kind, _, variant = server.partition("-")
     # A name with a mistake would measure the plain server and not say so.
@@ -106,6 +106,8 @@ def command(server, port=8443, pitu="pitu-https.toml"):
         raise SystemExit(f"there is no server {server}")
     if kind == "nginx":
         text = configuration("nginx-https.conf").replace("8443", str(port)).replace("nginx.pid", f"nginx-{port}.pid")
+        if gzip:
+            text = text.replace("gzip off;", "gzip on; gzip_comp_level 4; gzip_min_length 512; gzip_vary on;")
         if variant == "log":
             text = text.replace("access_log off;", f"access_log {STATE}/access.log combined buffer=64k flush=1s;")
         if variant in UPLOADS:
@@ -138,6 +140,8 @@ def command(server, port=8443, pitu="pitu-https.toml"):
     build, _, engine = build.partition(":")
     build, _, client = build.partition("@")
     text = configuration(pitu).replace("8443", str(port)).replace("8080", str(port + 1000))
+    if gzip:
+        text = text.replace("response.compress = false", "response.compress = true")
     for key, value in (("application_client", client), ("visitor_engine", engine)):
         if value:
             text = text.replace("[server]\n", f'[server]\n{key} = "{value}"\n')
