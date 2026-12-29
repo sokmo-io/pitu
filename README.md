@@ -24,6 +24,7 @@ Pitu is developed for [Sokmo](https://github.com/sokmo-io/sokmo), a server panel
 - Automatic TLS certificates through ACME (HTTP-01), or certificates from disk
 - [Files from the public folder](docs/guides/files.md), sent without the application
 - [PHP sites](docs/guides/php.md) through PHP-FPM, with a queue when every process is busy
+- [Gzip and zstd](docs/configuration.md#gzip-and-zstd) for public files, applications and PHP
 - [WebSockets and event streams](docs/guides/websockets.md)
 - [Paths](docs/configuration.md#path-rules) with an application and limits of their own, or blocked for every visitor
 - Size limits and timeouts for each site, and limits for one visitor
@@ -34,7 +35,7 @@ Pitu is developed for [Sokmo](https://github.com/sokmo-io/sokmo), a server panel
 
 ## Limitations
 
-- HTTP/3, access logs, metrics and compression are not supported yet.
+- HTTP/3, access logs and metrics are not supported yet.
 - PHP-FPM is a first step, for applications with one `index.php` such as Laravel and Symfony.
 - Applications must run on the same server. They accept HTTP/1.1 on `127.0.0.1`, or are PHP sites with a PHP-FPM socket.
 

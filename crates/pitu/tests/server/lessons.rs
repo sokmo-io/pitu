@@ -230,7 +230,7 @@ fn a_websocket_goes_on_after_a_head_of_any_size() {
         let path = head.split(' ').nth(1).unwrap();
         let length: usize = path[1..].parse().unwrap();
         let start = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
-                     Connection: Upgrade\r\nSec-WebSocket-Accept: abc\r\nX-Pad: ";
+                     Connection: Upgrade\r\nServer: app\r\nSec-WebSocket-Accept: abc\r\nX-Pad: ";
         let pad = "a".repeat(length - start.len() - 4);
         wire.send(format!("{start}{pad}\r\n\r\n"));
         // The first message comes when the visitor has the head.
@@ -247,7 +247,17 @@ fn a_websocket_goes_on_after_a_head_of_any_size() {
                  Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
                  Sec-WebSocket-Version: 13\r\n\r\n"
             ));
-            assert_eq!(status(&http1.head().unwrap()), 101, "{length}");
+            let head = http1.head().unwrap();
+            assert_eq!(status(&head), 101, "{length}");
+            for name in [
+                "server",
+                "strict-transport-security",
+                "x-frame-options",
+                "x-content-type-options",
+                "referrer-policy",
+            ] {
+                assert_eq!(header(&head, name), None, "{name}");
+            }
             http1.send("?");
             assert_eq!(http1.exactly(4).unwrap(), b"late", "{length}");
         }

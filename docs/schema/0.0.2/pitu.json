@@ -126,6 +126,30 @@
           "required": ["php"]
         }],
         "properties": {
+          "access": {
+            "additionalProperties": false,
+            "description": "Client address rules for the whole site.",
+            "minProperties": 1,
+            "properties": {
+              "allow": {
+                "description": "When present, only these clients can pass.",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "deny": {
+                "description": "Refuse these clients before checking allow.",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
           "aliases": {
             "description": "Additional DNS names that serve the same site directly.",
             "items": {
@@ -179,12 +203,18 @@
             "type": "object"
           },
           "paths": {
-            "description": "Paths to block or give their own application port or limits.",
+            "description": "Paths with their own access rules, blocks, application ports or limits.",
             "items": {
               "additionalProperties": false,
               "dependencies": {
                 "block": {
                   "maxProperties": 2
+                },
+                "public": {
+                  "not": {
+                    "required": ["access"]
+                  },
+                  "required": ["exact"]
                 }
               },
               "minProperties": 2,
@@ -194,6 +224,30 @@
                 "required": ["exact"]
               }],
               "properties": {
+                "access": {
+                  "additionalProperties": false,
+                  "description": "Additional client address rules for this path.",
+                  "minProperties": 1,
+                  "properties": {
+                    "allow": {
+                      "description": "When present, only these clients can pass.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "deny": {
+                      "description": "Refuse these clients before checking allow.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  },
+                  "type": "object"
+                },
                 "block": {
                   "const": true,
                   "description": "Set to true to answer with 404.",
@@ -250,6 +304,37 @@
                 "prefix": {
                   "description": "This path and everything below it.",
                   "type": "string"
+                },
+                "public": {
+                  "const": true,
+                  "description": "Set to true to lift access rules for one exact path as written.",
+                  "type": "boolean"
+                },
+                "rate": {
+                  "additionalProperties": false,
+                  "description": "Additional request rate for each client of this path.",
+                  "properties": {
+                    "burst": {
+                      "description": "Extra requests allowed at once.",
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "per_seconds": {
+                      "description": "Length of the period in seconds.",
+                      "maximum": 3600,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "requests": {
+                      "description": "Requests replenished in each period.",
+                      "maximum": 1000000,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["requests", "per_seconds", "burst"],
+                  "type": "object"
                 }
               },
               "type": "object"
@@ -284,12 +369,69 @@
             "description": "The folder whose files Pitu serves itself. Without it, Pitu serves no files of this site.",
             "type": "string"
           },
+          "rate": {
+            "additionalProperties": false,
+            "description": "Request rate for each client of this site.",
+            "properties": {
+              "burst": {
+                "description": "Extra requests allowed at once.",
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "per_seconds": {
+                "description": "Length of the period in seconds.",
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "requests": {
+                "description": "Requests replenished in each period.",
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["requests", "per_seconds", "burst"],
+            "type": "object"
+          },
           "redirect_from": {
             "description": "DNS names that redirect to the primary name.",
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "response": {
+            "additionalProperties": false,
+            "description": "Headers and compression for answers from this site.",
+            "properties": {
+              "compress": {
+                "default": true,
+                "description": "Use gzip or zstd for eligible answers. The default is true.",
+                "type": "boolean"
+              },
+              "hsts_seconds": {
+                "description": "How many seconds browsers should use HTTPS for this host. The default is one year. Zero tells them to forget the policy.",
+                "maximum": 63072000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "immutable": {
+                "description": "Path prefixes for files with a hash in the name. The default is /build/assets.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "type": "object"
+          },
+          "sensitive_paths": {
+            "default": true,
+            "description": "Answer 404 for sensitive paths such as /.env. The default is true.",
+            "type": "boolean"
           },
           "storage": {
             "description": "Folder for uploads under `/storage`. Requires `public`. A link in that folder would let the site change which files Pitu serves.",

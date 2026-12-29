@@ -4,6 +4,7 @@
 //! [`Config::validate`] for configurations assembled in memory. A configuration
 //! describes the entire server.
 
+mod access;
 mod acme;
 mod check;
 mod error;
@@ -11,6 +12,8 @@ mod limits;
 mod networks;
 pub mod paths;
 pub mod questions;
+mod rate;
+mod response;
 mod rules;
 
 #[cfg(test)]
@@ -30,11 +33,14 @@ use toml::de::DeTable;
 
 use limits::{conflict, optional_number, out_of_range, port, takes_in};
 
+pub use access::{Access, Source};
 pub use acme::Acme;
 pub use check::{Locations, SiteLocations};
 pub use error::{ConfigError, LoadError, Location};
 pub use limits::{ApplicationClient, FileShortage, Limits, Server, VisitorEngine};
 pub use networks::{Network, ProxyHeader, TrustedProxies, counted, is_near};
+pub use rate::Rate;
+pub use response::Response;
 pub use rules::PathRule;
 
 /// Far more than a configuration needs. This only keeps a wrong file out of memory.
@@ -96,9 +102,25 @@ pub struct Site {
     /// Whoever may state the address of a visitor. Without it, nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_proxies: Option<TrustedProxies>,
-    /// Paths to block or give their own application port or limits.
+    /// Answer 404 for sensitive paths such as /.env. The default is true.
+    #[serde(default = "protect_sensitive_paths")]
+    pub sensitive_paths: bool,
+    /// Client address rules for the whole site.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
+    /// Request rate for each client of this site.
+    #[serde(
+        default,
+        deserialize_with = "crate::rate::table",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rate: Option<Rate>,
+    /// Paths with their own access rules, blocks, application ports or limits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathRule>,
+    /// Headers and compression for answers from this site.
+    #[serde(default)]
+    pub response: Response,
 }
 
 /// Where PHP-FPM listens for a site.
@@ -120,6 +142,10 @@ pub struct Php {
 
 /// The most [`processes`](Php::processes) of one pool.
 const MOST_PROCESSES: u32 = 1_000;
+
+fn protect_sensitive_paths() -> bool {
+    true
+}
 
 impl Site {
     /// The `id`, or the host in lower case when the file sets none.
@@ -436,7 +462,19 @@ impl Config {
                 return Err(invalid(Field::Folder("storage"), problem));
             }
             self.check_proxies(index, site)?;
-            site.check_paths()
+            site.response
+                .check()
+                .map_err(|(field, problem)| invalid(field, problem))?;
+            if let Some(access) = &site.access {
+                access
+                    .check(self, None)
+                    .map_err(|(field, problem)| invalid(field, problem))?;
+            }
+            if let Some(rate) = site.rate {
+                rate.check(None)
+                    .map_err(|(field, problem)| invalid(field, problem))?;
+            }
+            site.check_paths(self)
                 .map_err(|(field, problem)| invalid(field, problem))?;
             for (field, host) in site.named_fields() {
                 if !valid_host(host) {
@@ -562,8 +600,12 @@ enum Field {
     Whole,
     Folder(&'static str),
     Limit(&'static str),
+    Hsts,
+    Immutable(usize),
     Path(usize, &'static str),
+    Rate(Option<usize>, &'static str),
     PathLimit(usize, &'static str),
+    Access(Option<usize>, Option<(&'static str, Option<usize>)>),
     TrustedProxies,
     /// A name in `from`.
     TrustedFrom(usize),
@@ -606,12 +648,38 @@ impl Key {
                     Field::Whole => return None,
                     Field::Folder(key) => site.get(key)?,
                     Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
+                    Field::Hsts => site.get("response")?.get_ref().get("hsts_seconds")?,
+                    Field::Immutable(index) => site
+                        .get("response")?
+                        .get_ref()
+                        .get("immutable")?
+                        .get_ref()
+                        .get(index)?,
+                    Field::Rate(path, key) => {
+                        let owner = match path {
+                            Some(i) => site.get("paths")?.get_ref().get(i)?.get_ref(),
+                            None => site,
+                        };
+                        owner.get("rate")?.get_ref().get(key)?
+                    }
                     Field::PathLimit(rule, key) => {
                         let path = site.get("paths")?.get_ref().get(rule)?.get_ref();
                         path.get("limits")?.get_ref().get(key)?
                     }
                     Field::Path(rule, key) => {
                         site.get("paths")?.get_ref().get(rule)?.get_ref().get(key)?
+                    }
+                    Field::Access(path, entry) => {
+                        let owner = match path {
+                            Some(i) => site.get("paths")?.get_ref().get(i)?.get_ref(),
+                            None => site,
+                        };
+                        let access = owner.get("access")?;
+                        match entry {
+                            None => access,
+                            Some((key, None)) => access.get_ref().get(key)?,
+                            Some((key, Some(i))) => access.get_ref().get(key)?.get_ref().get(i)?,
+                        }
                     }
                     Field::TrustedProxies => site.get("trusted_proxies")?,
                     Field::TrustedFrom(name) => {

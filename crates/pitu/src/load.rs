@@ -13,6 +13,7 @@ use crate::config::counted;
 /// Counts for one server. They hold for all its cores together.
 #[derive(Debug)]
 pub struct Load {
+    pub(crate) rates: Arc<crate::rate::Table>,
     /// Client connections, including those without a request.
     pub connections: Arc<Gauge>,
     /// Requests that are open, until the last byte of their response.
@@ -40,6 +41,7 @@ impl Load {
     /// Nothing is open yet on any of `cores`.
     pub fn new(cores: usize) -> Self {
         Self {
+            rates: Arc::default(),
             connections: Arc::default(),
             requests: Arc::default(),
             visitors: Visitors::default(),

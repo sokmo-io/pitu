@@ -51,7 +51,7 @@ def start(server, sites):
     command = run.command(server)
     if server.startswith("pitu"):
         with open(f"{STATE}/pitu-8443.toml", "a") as file:
-            file.writelines(f'[[sites]]\nhost = "{name}"\nport = {8002 + index}\n' for index, name in enumerate(names))
+            file.writelines(f'[[sites]]\nhost = "{name}"\nport = {8002 + index}\nresponse.compress = false\n' for index, name in enumerate(names))
     unit(WEB, 0, command)
     opens(8443)
     time.sleep(3)

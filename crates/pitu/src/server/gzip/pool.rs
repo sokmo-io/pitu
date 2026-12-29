@@ -1,0 +1,199 @@
+//! One limit across the workers of a server, including the compressors at rest.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio::time::{Instant, sleep_until};
+
+use super::encoder::Encoder;
+use crate::compression::Encoding;
+use crate::load::{Gauge, Taken};
+
+const LIMIT: usize = 64;
+const KEEP: usize = 2;
+const REST: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+pub(in crate::server) struct Pool {
+    count: Arc<Gauge>,
+    idle: Mutex<Idle>,
+}
+
+#[derive(Default)]
+struct Idle {
+    entries: Vec<(usize, Instant, Compressor)>,
+    sweeping: bool,
+}
+
+struct Compressor {
+    encoder: Encoder,
+    place: Taken,
+}
+
+pub(super) struct Loan {
+    pool: Arc<Pool>,
+    core: usize,
+    compressor: Option<Compressor>,
+}
+
+impl Pool {
+    pub(super) fn take(self: &Arc<Self>, core: usize, encoding: Encoding) -> Option<Loan> {
+        // A core clearing its idle list must not hold up another visitor.
+        let spare = self.idle.try_lock().ok().and_then(|mut idle| {
+            let entries = &mut idle.entries;
+            let found = entries
+                .iter()
+                .rposition(|(owner, _, c)| *owner == core && c.encoder.encoding() == encoding)
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .rposition(|(_, _, c)| c.encoder.encoding() == encoding)
+                });
+            if let Some(i) = found {
+                return Some(entries.swap_remove(i).2);
+            }
+            // A different format at rest must not block the last place.
+            if self.count.count() == LIMIT {
+                return entries.pop().map(|entry| entry.2);
+            }
+            None
+        });
+        let mut compressor = match spare {
+            Some(c) if c.encoder.encoding() == encoding => c,
+            other => {
+                let place = match other {
+                    Some(spare) => {
+                        drop(spare.encoder);
+                        spare.place
+                    }
+                    None => self.count.take(LIMIT)?,
+                };
+                Compressor {
+                    encoder: Encoder::new(encoding)?,
+                    place,
+                }
+            }
+        };
+        // The last visitor may have left in the middle of a block.
+        compressor.encoder.start()?;
+        Some(Loan {
+            pool: Arc::clone(self),
+            core,
+            compressor: Some(compressor),
+        })
+    }
+
+    fn keep(self: &Arc<Self>, core: usize, compressor: Compressor) {
+        let Ok(mut idle) = self.idle.try_lock() else {
+            return;
+        };
+        let encoding = compressor.encoder.encoding();
+        let entry = (core, Instant::now() + REST, compressor);
+        let own = || {
+            let entries = idle.entries.iter().enumerate();
+            entries.filter(|(_, (owner, ..))| *owner == core)
+        };
+        if own().count() < KEEP {
+            idle.entries.push(entry);
+        } else if own().any(|(_, (.., c))| c.encoder.encoding() == encoding) {
+            return;
+        } else if let Some((i, _)) = own().next() {
+            // Two of one format must not make the other start anew for each visitor.
+            idle.entries[i] = entry;
+        }
+        if !idle.sweeping {
+            idle.sweeping = true;
+            tokio::spawn(Arc::clone(self).expire());
+        }
+    }
+
+    async fn expire(self: Arc<Self>) {
+        loop {
+            let next = {
+                let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+                let now = Instant::now();
+                idle.entries.retain(|(_, until, _)| *until > now);
+                let Some(next) = idle.entries.iter().map(|(_, until, _)| *until).min() else {
+                    idle.sweeping = false;
+                    return;
+                };
+                next
+            };
+            sleep_until(next).await;
+        }
+    }
+}
+
+impl Loan {
+    pub(super) fn encoder(&mut self) -> &mut Encoder {
+        &mut self
+            .compressor
+            .as_mut()
+            .expect("only taken in drop")
+            .encoder
+    }
+}
+
+impl Drop for Loan {
+    fn drop(&mut self) {
+        if let Some(compressor) = self.compressor.take() {
+            self.pool.keep(self.core, compressor);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn two_idle_encoders_of_one_format_leave_a_place_for_the_other() {
+        for (first, other) in [
+            (Encoding::Gzip, Encoding::Zstd),
+            (Encoding::Zstd, Encoding::Gzip),
+        ] {
+            let pool = Arc::new(Pool::default());
+            let two = [first, first].map(|encoding| pool.take(0, encoding).unwrap());
+            drop(two);
+            drop(pool.take(0, other).unwrap());
+            let mut kept: Vec<_> = {
+                let idle = pool.idle.lock().unwrap();
+                let entries = idle.entries.iter();
+                entries.map(|(.., c)| c.encoder.encoding().name()).collect()
+            };
+            kept.sort_unstable();
+            assert_eq!(kept, ["gzip", "zstd"]);
+            assert_eq!(pool.count.count(), KEEP);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn all_cores_share_the_limit_including_idle_encoders() {
+        let pool = Arc::new(Pool::default());
+        let mut busy: Vec<_> = Encoding::ALL
+            .into_iter()
+            .cycle()
+            .take(LIMIT)
+            .enumerate()
+            .map(|(i, encoding)| pool.take((i / 2) % 2, encoding).unwrap())
+            .collect();
+        assert!(pool.take(2, Encoding::Gzip).is_none());
+        busy.pop();
+        let mut other = pool.take(2, Encoding::Gzip).unwrap();
+        assert_eq!(other.encoder().encoding(), Encoding::Gzip);
+        assert!(pool.take(0, Encoding::Zstd).is_none());
+        drop(other);
+        drop(busy);
+        assert_eq!(pool.count.count(), 5);
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_millis(9_999)).await;
+        assert_eq!(pool.count.count(), 5);
+        drop(pool.take(2, Encoding::Gzip));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert_eq!(pool.count.count(), 1);
+        tokio::time::advance(REST).await;
+        tokio::task::yield_now().await;
+        assert_eq!(pool.count.count(), 0);
+    }
+}

@@ -14,6 +14,11 @@ pub fn accepts(schema: &Value, value: &Value) -> bool {
                 && rules
                     .get("maxItems")
                     .is_none_or(|max| count <= max.as_integer().unwrap())
+                && (!rules.contains_key("uniqueItems")
+                    || items
+                        .iter()
+                        .enumerate()
+                        .all(|(i, item)| !items[..i].contains(item)))
                 && items.iter().all(|item| accepts(&rules["items"], item))
         }),
         "string" => {
@@ -22,7 +27,7 @@ pub fn accepts(schema: &Value, value: &Value) -> bool {
                     .get("enum")
                     .is_none_or(|choices| choices.as_array().unwrap().contains(value))
         }
-        "boolean" => value.is_bool() && value == &rules["const"],
+        "boolean" => value.is_bool() && rules.get("const").is_none_or(|expected| value == expected),
         "integer" => value.as_integer().is_some_and(|n| {
             (rules["minimum"].as_integer().unwrap()..=rules["maximum"].as_integer().unwrap())
                 .contains(&n)
@@ -48,6 +53,12 @@ fn object(rules: &Table, table: &Table) -> bool {
             .iter()
             .all(|key| table.contains_key(key.as_str().unwrap()))
     };
+    if rules
+        .get("not")
+        .is_some_and(|excluded| object(excluded.as_table().unwrap(), table))
+    {
+        return false;
+    }
     if let Some(keys) = rules.get("required") {
         if !present(keys) {
             return false;

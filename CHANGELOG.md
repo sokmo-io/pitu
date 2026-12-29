@@ -6,6 +6,11 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Every site now answers 404 for [sensitive paths](docs/configuration.md#sensitive-paths) such as `/.env` and, on a site without `[sites.php]`, every address that ends in `.php`. **An application behind `port` that is PHP itself needs `sensitive_paths = false`** ([#20](https://github.com/sokmo-io/pitu/issues/20)).
+- [Rate limits](docs/configuration.md#rate-limits) on a site or path answer 429 with `Retry-After` when a client runs out of requests ([#21](https://github.com/sokmo-io/pitu/issues/21)).
+- [Access rules](docs/configuration.md#access-rules) can allow or deny client addresses on a site or path. Use `public = true` on an exact path such as `/up` to let everyone reach it ([#20](https://github.com/sokmo-io/pitu/issues/20)).
+- Pitu now offers [zstd alongside gzip](docs/configuration.md#gzip-and-zstd). It chooses the encoding with the higher weight and uses zstd when the weights are equal ([#22](https://github.com/sokmo-io/pitu/issues/22)).
+- [Gzip](docs/configuration.md#gzip-and-zstd) is on by default for eligible files, PHP and application answers. Set `compress = false` under `[sites.response]` to turn it off ([#22](https://github.com/sokmo-io/pitu/issues/22)).
 - The [server check](docs/configuration.md#dns-for-automatic-certificates) gives name and DNS advice only for sites using automatic certificates. It flags missing records, signs of old records and addresses a public issuer cannot reach. Text groups matching findings and JSON keeps each name’s location ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - A [path](docs/configuration.md#path-rules) can have its own application port and limits. Pitu chooses the port from the normal form and takes the lowest value of each limit across all readings of the path. The server check includes path ports ([#17](https://github.com/sokmo-io/pitu/issues/17)).
 - A site can [block a path](docs/configuration.md#blocking-paths) or everything below it with `[[sites.paths]]`. Pitu answers 404 before serving a file or asking the application ([#17](https://github.com/sokmo-io/pitu/issues/17)).
@@ -73,6 +78,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Pitu now [adds missing security headers](docs/configuration.md#response-headers) to site answers and removes `Server`. By default, it sends HSTS for one year over HTTPS and sets `X-Frame-Options: SAMEORIGIN`. It also lets browsers cache eligible hashed assets for a year ([#22](https://github.com/sokmo-io/pitu/issues/22)).
 - The [HTTPS reload test](bench/README.md#https-on-one-small-server) adds and removes the same unused site on every server and checks each change before counting it ([#220](https://github.com/sokmo-io/pitu/issues/220)).
 - After a restart of an application, a request looks at four of its old connections and then opens a new one. Before, it cleared up to 128 of them at once while the other sites on that core waited ([#214](https://github.com/sokmo-io/pitu/issues/214)).
 - Pitu suggests what to do about a wrong argument, a port it cannot open, a port in quotes or a certificate folder it cannot read. The log gives the time and number of sites at startup and after a reload ([#200](https://github.com/sokmo-io/pitu/issues/200)).
@@ -161,6 +167,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Docs
 
+- [RFC 0011](docs/rfcs/0011-access-logs.md), a draft, proposes the access log: one line for each request, what stays private and what happens when the disk is full. The plan no longer says that it follows a format of the Sokmo panel, which reads no such log today ([#18](https://github.com/sokmo-io/pitu/issues/18)).
 - [RFC 0003](docs/rfcs/0003-pitu-http.md#how-to-judge-p99) now gives p99 a 5% margin. The published comparisons say “Not decidable” when the median is within the limit but the range goes above it ([#220](https://github.com/sokmo-io/pitu/issues/220)).
 - [RFC 0008](docs/rfcs/0008-public-files.md) has the reasons behind files from the public folder.
 - [RFC 0009](docs/rfcs/0009-php-fpm.md) says how Pitu talks to PHP-FPM, and what the next two steps are.

@@ -1,3 +1,4 @@
+mod access;
 mod applications;
 mod command;
 mod cores;
@@ -5,6 +6,7 @@ mod failures;
 mod files;
 mod fpm;
 mod frames;
+mod gzip;
 mod http2;
 #[path = "../issue/mod.rs"]
 mod issue;
@@ -17,8 +19,10 @@ mod plan;
 mod proxies;
 mod queue;
 mod quiet;
+mod rate;
 mod raw;
 mod reasons;
+mod response;
 mod saved;
 mod secure;
 mod shutdown;

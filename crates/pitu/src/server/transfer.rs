@@ -132,6 +132,8 @@ pub(super) enum Cut {
 #[derive(Debug)]
 pub(crate) struct Transfer {
     progress: Mutex<Progress>,
+    /// What the answer needs after the application has taken the request headers.
+    pub(super) offer: Option<crate::compression::Offer>,
     /// Tells who waits that the request is over, or that the application took some of it.
     pub(super) done: Notify,
     pub(super) cut: OnceLock<Cut>,
@@ -212,10 +214,22 @@ impl Transfer {
         };
         Self {
             progress: Mutex::new(progress),
+            offer: None,
             done: Notify::new(),
             cut: OnceLock::new(),
             place,
         }
+    }
+
+    pub(super) fn for_application(
+        place: Option<Place>,
+        parts: &http::request::Parts,
+        compress: bool,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            offer: crate::compression::Offer::application(parts, compress),
+            ..Self::new(place)
+        })
     }
 
     /// Who sent the request.

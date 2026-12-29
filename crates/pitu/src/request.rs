@@ -47,6 +47,10 @@ pub enum Refusal {
     UnknownHost,
     /// A path rule of this site blocks the request.
     Blocked,
+    /// A site or path rule refuses this client address.
+    Forbidden,
+    /// Seconds until all matching rate limits allow another request.
+    Rate(u64),
     /// The body is larger than the site allows.
     BodyTooLarge,
 }
@@ -66,6 +70,8 @@ impl Refusal {
             Self::NotSecured | Self::OtherCertificate | Self::UnknownHost => {
                 StatusCode::MISDIRECTED_REQUEST
             }
+            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::Rate(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Blocked => StatusCode::NOT_FOUND,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
@@ -87,6 +93,8 @@ impl fmt::Display for Refusal {
             Self::NotSecured => "the request needs a connection with TLS",
             Self::OtherCertificate => "the connection was opened for another name",
             Self::UnknownHost => "no site uses this host",
+            Self::Forbidden => "the site refuses this client address",
+            Self::Rate(_) => "the client has reached the request rate limit",
             Self::Blocked => "the site blocks this path",
             Self::BodyTooLarge => "the body is larger than the site allows",
         })
@@ -172,16 +180,20 @@ fn check_body(version: Version, headers: &HeaderMap) -> Result<(), Refusal> {
                 Err(Refusal::TransferCoding)
             }
         }
-        (None, Some(length)) if lengths.next().is_none() && is_length(length) => Ok(()),
+        (None, Some(length)) if lengths.next().is_none() && parse_length(length).is_some() => {
+            Ok(())
+        }
         _ => Err(Refusal::AmbiguousBody),
     }
 }
 
-fn is_length(value: &HeaderValue) -> bool {
+pub(crate) fn parse_length(value: &HeaderValue) -> Option<u64> {
     // FromStr also accepts a leading plus sign.
-    value
-        .to_str()
-        .is_ok_and(|text| text.bytes().all(|b| b.is_ascii_digit()) && text.parse::<u64>().is_ok())
+    let text = value.to_str().ok()?;
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
 }
 
 /// The length that a validated request announces. A chunked body has none.

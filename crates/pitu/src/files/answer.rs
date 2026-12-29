@@ -5,9 +5,8 @@ use std::ops::Range;
 use std::time::{Duration, UNIX_EPOCH};
 
 use http::header::{
-    ACCEPT_RANGES, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderName,
-    IF_MATCH, IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, IF_UNMODIFIED_SINCE, LAST_MODIFIED,
-    RANGE, X_CONTENT_TYPE_OPTIONS,
+    ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, ETAG, HeaderName, IF_MATCH,
+    IF_MODIFIED_SINCE, IF_NONE_MATCH, IF_RANGE, IF_UNMODIFIED_SINCE, LAST_MODIFIED, RANGE,
 };
 use http::{HeaderMap, HeaderValue, StatusCode};
 
@@ -23,8 +22,6 @@ pub(super) const ASKED: [HeaderName; 6] = [
     IF_RANGE,
     RANGE,
 ];
-/// For a file whose name changes with its content.
-const FOREVER: &str = "public, max-age=31536000, immutable";
 /// The last second that a header can name, in the year 9999.
 const LAST: u64 = 253_402_300_799;
 
@@ -67,10 +64,12 @@ impl Facts {
 pub struct Head {
     /// 200, 206, 304, 412 or 416.
     pub status: StatusCode,
-    /// Everything but the date.
+    /// File headers, before the site defaults and date.
     pub headers: HeaderMap,
     /// Which bytes follow. It is empty after `HEAD` too.
     pub bytes: Range<u64>,
+    /// Whether the 200 behind this 304 can vary by content coding.
+    pub(crate) varies: bool,
 }
 
 /// Which part of a file a request gets.
@@ -86,8 +85,8 @@ enum Part {
     OutOfRange,
 }
 
-/// Answer a question about a file with these facts.
-pub fn head(wanted: &Wanted, question: &Question, facts: &Facts) -> Head {
+/// The gateway applies the site's cache policy to all answers together.
+pub fn describe(wanted: &Wanted, question: &Question, facts: &Facts) -> Head {
     let part = part(question, facts);
     let length = facts.length;
     let mut headers = HeaderMap::new();
@@ -113,8 +112,6 @@ pub fn head(wanted: &Wanted, question: &Question, facts: &Facts) -> Head {
     };
     if status.is_success() {
         set(CONTENT_TYPE, kind::media_type(wanted.name()));
-        // People upload files, and no browser may take a picture for a page.
-        set(X_CONTENT_TYPE_OPTIONS, "nosniff");
         set(ACCEPT_RANGES, "bytes");
         set(CONTENT_LENGTH, &(bytes.end - bytes.start).to_string());
     }
@@ -123,15 +120,14 @@ pub fn head(wanted: &Wanted, question: &Question, facts: &Facts) -> Head {
         if let Some(date) = facts.date() {
             set(LAST_MODIFIED, &date);
         }
-        if wanted.is_hashed() {
-            set(CACHE_CONTROL, FOREVER);
-        }
     }
     let bytes = if question.is_head { 0..0 } else { bytes };
     Head {
         status,
         headers,
         bytes,
+        varies: status == StatusCode::NOT_MODIFIED
+            && crate::compression::file_varies(kind::media_type(wanted.name()), length),
     }
 }
 
@@ -199,7 +195,7 @@ fn names_tag(headers: &HeaderMap, name: &HeaderName, tag: &str, allows_weak: boo
 
 /// The tags of a list, and whether each is a weak one. A tag of somebody else can have a comma
 /// or a `*` inside. The list ends where it is broken.
-fn tags(mut list: &[u8]) -> impl Iterator<Item = (bool, &[u8])> {
+pub(crate) fn tags(mut list: &[u8]) -> impl Iterator<Item = (bool, &[u8])> {
     std::iter::from_fn(move || {
         while let [b',' | b' ' | b'\t', rest @ ..] = list {
             list = rest;
@@ -259,9 +255,11 @@ fn number(text: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use http::Method;
+    use http::header::CACHE_CONTROL;
 
     use super::*;
     use crate::files::path;
+    use crate::response::FOREVER;
 
     const FACTS: Facts = Facts {
         length: 1000,
@@ -282,7 +280,7 @@ mod tests {
             map.append(name, value.parse().unwrap());
         }
         let wanted = path::find("/a.css", false).unwrap();
-        head(&wanted, &Question::new(method, &map), facts)
+        describe(&wanted, &Question::new(method, &map), facts)
     }
 
     fn get(headers: &[(HeaderName, &str)]) -> (u16, Range<u64>) {
@@ -300,23 +298,41 @@ mod tests {
             (ETAG, TAG),
             (LAST_MODIFIED, DATE),
             (ACCEPT_RANGES, "bytes"),
-            (X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ] {
             assert_eq!(head.headers[&name], value, "{name}");
         }
-        assert_eq!(head.headers.len(), 6, "{:?}", head.headers);
+        assert_eq!(head.headers.len(), 5, "{:?}", head.headers);
     }
 
     #[test]
     fn a_file_with_a_hash_is_kept_for_a_year() {
-        let wanted = path::find("/build/assets/app-BkX3f9aZ.js", false).unwrap();
+        let path = "/build/assets/app-BkX3f9aZ.js";
+        let wanted = path::find(path, false).unwrap();
+        let policy = crate::response::Headers {
+            hsts: None,
+            immutable: crate::response::immutable(
+                &crate::config::Response::default(),
+                &Method::GET,
+                path,
+                None,
+            ),
+            source: crate::response::Source::File,
+        };
         for (tag, status) in [("\"x\"", 200), (TAG, 304)] {
             let mut headers = HeaderMap::new();
             headers.insert(IF_NONE_MATCH, tag.parse().unwrap());
             let question = Question::new(&Method::GET, &headers);
-            let head = head(&wanted, &question, &FACTS);
+            let head = describe(&wanted, &question, &FACTS);
             assert_eq!(head.status.as_u16(), status);
-            assert_eq!(head.headers[CACHE_CONTROL], FOREVER);
+            let mut answer = http::Response::new(());
+            *answer.status_mut() = head.status;
+            *answer.headers_mut() = head.headers;
+            policy.apply(&mut answer);
+            assert_eq!(answer.headers()[CACHE_CONTROL], FOREVER);
+            assert_eq!(
+                answer.headers()[http::header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
         }
     }
 

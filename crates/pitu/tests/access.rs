@@ -1,0 +1,423 @@
+//! The client and all readings of the path take part in the same decision.
+
+use std::fmt::Write as _;
+
+use http::{Request, Version};
+use pitu::acme::Challenges;
+use pitu::config::Config;
+use pitu::forwarding::Peer;
+use pitu::proxy::{Action, Https, decide};
+use pitu::routing::Router;
+
+const SITE: &str = "
+[networks]
+office = ['192.0.2.0/24', '2001:db8::/32']
+front = ['203.0.113.1']
+[[sites]]
+host = 'example.com'
+redirect_from = ['www.example.com']
+port = 8001
+trusted_proxies = {from = ['front'], header = 'x-forwarded-for'}
+access = { allow = ['office'], deny = ['192.0.2.3'] }
+";
+
+fn status(router: &Router<'_>, peer: &str, request: Request<()>, https: Https<'_>) -> u16 {
+    let peer = Peer {
+        address: peer.parse().unwrap(),
+        names: None,
+        port: 80,
+    };
+    match decide(router, https, &mut request.into_parts().0, &peer).1 {
+        Ok(Action::Proxy(_)) => 200,
+        Ok(Action::Redirect(..)) => 308,
+        Ok(Action::Challenge(answer)) => {
+            assert_eq!(&*answer, "proof");
+            200
+        }
+        Err(refusal) => refusal.status().as_u16(),
+    }
+}
+
+fn plain(challenges: &Challenges) -> Https<'_> {
+    Https {
+        port: None,
+        covers: &|_| true,
+        challenges,
+    }
+}
+
+#[test]
+fn every_access_rule_must_accept_the_established_client() {
+    let config = Config::parse(&format!(
+        "{SITE}
+        [[sites.paths]]
+        prefix = '/a'
+        access.deny = ['192.0.2.2']
+        [[sites.paths]]
+        exact = '/a/b'
+        access.allow = ['192.0.2.0/25','198.51.100.1']
+        [[sites.paths]]
+        exact = '/a/up'
+        public = true
+        [[sites.paths]]
+        exact = '/index.php/up'
+        public = true
+        [[sites.paths]]
+        prefix = '/private'
+        block = true
+        [[sites.paths]]
+        exact = '/private/up'
+        public = true"
+    ))
+    .unwrap();
+    let router = Router::owned(config).unwrap();
+    for (peer, stated, path, expected) in [
+        ("192.0.2.1", "192.0.2.3", "/a/b", 200),
+        ("192.0.2.2", "", "/a/b", 403),
+        ("192.0.2.130", "", "/a/b", 403),
+        ("192.0.2.130", "", "/a/b/c", 200),
+        ("192.0.2.3", "", "/", 403),
+        ("192.0.2.3", "", "*", 403),
+        ("198.51.100.1", "192.0.2.1", "/a/b", 403),
+        ("203.0.113.1", "::ffff:192.0.2.1", "/a/b", 200),
+        ("203.0.113.1", "192.0.2.1, 192.0.2.2", "/a/b", 403),
+        ("::ffff:192.0.2.3", "", "/", 403),
+        ("2001:db8::1", "", "/", 200),
+        ("2001:db8::1", "", "/a/b", 403),
+        ("192.0.2.2", "", "/A/b", 200),
+        ("192.0.2.2", "", "/apple", 200),
+        ("192.0.2.2", "", "/a/up?ok", 200),
+        ("192.0.2.3", "", "/a/up", 200),
+        ("192.0.2.3", "", "/private/up", 404),
+        ("192.0.2.3", "", "/index.php/up", 403),
+        ("192.0.2.3", "", "/a/%2e/up", 400),
+        ("192.0.2.3", "", "/%00", 400),
+        ("192.0.2.3", "", "/%", 400),
+    ] {
+        for version in [Version::HTTP_11, Version::HTTP_2] {
+            let request = Request::builder()
+                .uri(path)
+                .method(if path == "*" { "OPTIONS" } else { "GET" })
+                .version(version)
+                .header("host", "example.com")
+                .header("x-forwarded-for", stated)
+                .body(())
+                .unwrap();
+            assert_eq!(
+                status(&router, peer, request, plain(&Challenges::default())),
+                expected,
+                "{peer} {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn site_access_follows_challenges_and_redirects_and_precedes_the_body() {
+    let router = Router::owned(Config::parse(SITE).unwrap()).unwrap();
+    let challenges = Challenges::default();
+    let _waiting = challenges.wait("example.com", "token", "proof").unwrap();
+    for (path, host, port, expected) in [
+        (
+            "/.well-known/acme-challenge/token",
+            "example.com",
+            Some(443),
+            200,
+        ),
+        (
+            "/.well-known/acme-challenge/other",
+            "example.com",
+            None,
+            403,
+        ),
+        ("/", "example.com", Some(443), 308),
+        ("/", "www.example.com", None, 308),
+        ("/", "example.com", None, 403),
+    ] {
+        let request = Request::builder()
+            .uri(path)
+            .header("host", host)
+            .header("content-length", "999999999")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            status(
+                &router,
+                "192.0.2.3",
+                request,
+                Https {
+                    port,
+                    ..plain(&challenges)
+                }
+            ),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn no_spelling_or_order_of_entries_opens_a_protected_path() {
+    let rules = [
+        "prefix = '/a'\naccess.deny = ['192.0.2.1']",
+        "exact = '/a/up'\npublic = true",
+        "prefix = '/'\naccess.allow = ['0.0.0.0/0']",
+    ];
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut config = SITE.to_owned();
+        for i in order {
+            writeln!(config, "[[sites.paths]]\n{}", rules[i]).unwrap();
+        }
+        let router = Router::owned(Config::parse(&config).unwrap()).unwrap();
+        for start in [
+            "/",
+            "//",
+            "//host/",
+            "/index.php/",
+            "//x/index%2ephp/",
+            "/index.php",
+        ] {
+            for a in ["a", "%61"] {
+                for slash in ["/", "//", "%2F", "%5c", r"\"] {
+                    for end in ["up", "up/", "%75p", "up//", "up/more", "b"] {
+                        let path = format!("{start}{a}{slash}{end}");
+                        let request = Request::builder()
+                            .uri(&path)
+                            .header("host", "example.com")
+                            .body(())
+                            .unwrap();
+                        let expected = if path == "/a/up" { 200 } else { 403 };
+                        assert_eq!(
+                            status(&router, "192.0.2.1", request, plain(&Challenges::default())),
+                            expected,
+                            "{path} {order:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_failed_reload_preserves_the_last_network_and_a_good_one_replaces_it() {
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("access-reload.toml");
+    let live = pitu::live::Live::new(Config::parse(SITE).unwrap()).unwrap();
+    for (network, valid, expected) in [("192.0.2.1/24", false, 200), ("192.0.2.2", true, 403)] {
+        std::fs::write(&file, SITE.replace("192.0.2.0/24", network)).unwrap();
+        assert_eq!(live.reload(&file).is_ok(), valid);
+        let request = Request::builder()
+            .uri("/")
+            .header("host", "example.com")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            status(
+                &live.current(),
+                "192.0.2.1",
+                request,
+                plain(&Challenges::default())
+            ),
+            expected
+        );
+    }
+}
+
+const DEFAULT_SITE: &str = "[[sites]]\nhost='example.com'\nport=8001\n";
+
+fn visit(router: &Router<'_>, path: &str) -> u16 {
+    let request = Request::builder()
+        .uri(path)
+        .header("host", "example.com")
+        .body(())
+        .unwrap();
+    status(router, "192.0.2.3", request, plain(&Challenges::default()))
+}
+
+#[test]
+fn sensitive_paths_apply_to_every_reading() {
+    for extra in ["", "[[sites.paths]]\nexact='/elsewhere'\nblock=true"] {
+        let router =
+            Router::owned(Config::parse(&format!("{DEFAULT_SITE}{extra}")).unwrap()).unwrap();
+        for path in [
+            "/.env",
+            "/a/.Env.",
+            "/one/.ENV.local/two",
+            "/.git/config",
+            "/a/.sVn",
+            "/.hg",
+            "/a/.DS_Store/file",
+            "/storage/logs",
+            "/Storage/Logs/file.txt",
+            "/composer.json",
+            "/COMPOSER.LOCK/",
+            "/vendor/foo.PhP",
+            "/index.php",
+            "/index.php/.env",
+            "//host/.env",
+            "/%2eenv",
+            "/%2egit%5cHEAD",
+            "//host/index%2ephp/composer.lock",
+            "//host%2fcomposer.lock",
+            "/%5Chost/%69ndex.php/COMPOSER.json",
+            "/INDEX.PHPstorage%2flogs",
+            "/index.php.env",
+            r"//x\y/composer.json",
+            r"/\x\storage/logs",
+            "/foo%2EPHp//?q=1",
+            "/sTorAge%5c//lOgs%2Fa",
+            "/%ff/.hg",
+            "/a/.env?x",
+            // A Git host can have these. Its site needs the switch.
+            "/user/shop/src/main/.env.example",
+            "/user/shop/src/main/index.php",
+        ] {
+            assert_eq!(visit(&router, path), 404, "{path} {extra}");
+        }
+        for path in [
+            "/environment",
+            "/.environment",
+            "/git",
+            "/composer.json.txt",
+            "/storage/logs-old",
+            "/vendor",
+            "/vendor/package/app.js",
+            "/.well-known/",
+            "/.well-known/acme-challenge/other",
+            "/.env-old",
+            "/.github",
+            "/.svn2",
+            "/.hgtags",
+            "/.DS_Store2",
+            "/x/storage/logs",
+            "/composer.json/a",
+            "/x/composer.lock",
+            "/file.php.txt",
+            "/file.php/more",
+            "/index.php/health",
+            "/%252eenv",
+            "/?next=/.env",
+            "/user/shop.git/info/refs",
+            "/api/files/composer.json",
+            "/storage/photos/logs",
+        ] {
+            assert_eq!(visit(&router, path), 200, "{path} {extra}");
+        }
+    }
+}
+
+#[test]
+fn sensitive_paths_on_a_site_without_strict_path_checks() {
+    let router = Router::owned(Config::parse(DEFAULT_SITE).unwrap()).unwrap();
+    let strict = Router::owned(Config::parse(SITE).unwrap()).unwrap();
+    let deep = "/x/..".repeat(12_000);
+    assert_eq!(visit(&router, &format!("{deep}/composer.lock")), 404);
+    assert_eq!(visit(&router, &format!("{deep}/composer.lock.txt")), 200);
+    for (path, code) in [
+        ("/a/../b", 200),
+        ("/%zz", 200),
+        ("/%00", 200),
+        ("/./vendor", 200),
+        ("/%2e%2e/x", 200),
+        ("/a/../composer.json", 404),
+        ("/./storage/logs/log", 404),
+        ("/.env/../a", 404),
+        ("/a/%2e%2E%5cSTORAGE/foo/../logs", 404),
+        ("/%zz/%2eenv", 404),
+        ("/%00/.gIt", 404),
+        ("/.env%00.txt", 404),
+        ("/f.php%00x", 404),
+        ("/%ff%/a%5c.hg", 404),
+        ("/%zz/file.php", 404),
+        ("//host/../composer.lock", 404),
+        ("//host/index.php/./composer.lock", 404),
+        ("/storage/logs/%", 404),
+        ("/%2fhost/./composer.json", 404),
+        ("/a/%zz/../../storage/logs", 404),
+        ("/%zz%2f.env", 404),
+        ("/.e%00nv", 404),
+        // Applications resolve these in different orders.
+        ("/a%5Cb/../composer.json", 404),
+        ("/a%2Fb/../composer.json", 404),
+        ("/storage//../logs/laravel.log", 404),
+        ("/storage/%5C/../logs/laravel.log", 404),
+        ("/a%2Fb/../index.phpcomposer.lock", 404),
+        ("/x.php/a/%2e%2e", 404),
+        ("/logs/../storage", 200),
+        ("/storage/../logs-old", 200),
+        ("/composer/../json", 200),
+    ] {
+        assert_eq!(visit(&router, path), code, "{path}");
+        assert_eq!(visit(&strict, path), 400, "{path}");
+    }
+}
+
+#[test]
+fn sensitive_paths_precede_access_and_public_but_follow_redirects() {
+    let config = format!("{SITE}[[sites.paths]]\nexact='/.env'\npublic=true\nport=8002");
+    let router = Router::owned(Config::parse(&config).unwrap()).unwrap();
+    let challenges = Challenges::default();
+    for (host, port, path, expected) in [
+        ("example.com", None, "/.env", 404),
+        ("example.com", None, "/composer.json", 404),
+        ("example.com", Some(443), "/.git", 308),
+        ("www.example.com", None, "/.env", 308),
+        ("example.com", None, "/other", 403),
+    ] {
+        let request = Request::builder()
+            .uri(path)
+            .header("host", host)
+            .header("content-length", "999999999")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            status(
+                &router,
+                "192.0.2.3",
+                request,
+                Https {
+                    port,
+                    ..plain(&challenges)
+                }
+            ),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn sensitive_paths_distinguish_php_sites_and_respect_the_site_switch() {
+    let php = DEFAULT_SITE.replace(
+        "port=8001",
+        "public='/srv/public'\nphp.socket='/run/example.sock'",
+    );
+    let router = Router::owned(
+        Config::parse(&format!("{php}[[sites.paths]]\nprefix='/app'\nport=8002")).unwrap(),
+    )
+    .unwrap();
+    for path in ["/index.php", "/app/file.PHP", "/vendor/a%2ephp"] {
+        assert_eq!(visit(&router, path), 200, "{path}");
+    }
+    assert_eq!(visit(&router, "/index.php/composer.lock"), 404);
+    for site in [DEFAULT_SITE, &php] {
+        let router = Router::owned(
+            Config::parse(&format!(
+                "{site}sensitive_paths=false\n[[sites.paths]]\nexact='/.hg'\nblock=true"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        for path in ["/.env", "/storage/logs", "/composer.lock", "/a.php"] {
+            assert_eq!(visit(&router, path), 200, "{path}");
+        }
+        assert_eq!(visit(&router, "/.hg"), 404);
+    }
+}

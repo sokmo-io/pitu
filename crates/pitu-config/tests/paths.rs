@@ -65,7 +65,7 @@ fn only_normal_paths_can_be_written() {
 
 #[test]
 fn other_path_settings_are_unknown() {
-    for key in ["access", "rate", "public", "websockets", "sensitive_paths"] {
+    for key in ["users", "websockets", "sensitive_paths"] {
         let input = format!("{SITE}prefix = '/a'\nblock = true\n{key} = true");
         let error = Config::parse(&input).unwrap_err();
         assert!(
@@ -79,6 +79,7 @@ fn other_path_settings_are_unknown() {
 #[test]
 fn wrong_kinds_do_not_repeat_path_values() {
     for (entry, key) in [
+        ("exact = '/a'\nrate = true", "rate"),
         ("exact = '/a'\nport = true", "port"),
         ("prefix = '/a'\nlimits = true", "limits"),
         ("prefix = 1\nblock = true", "prefix"),
@@ -157,4 +158,28 @@ fn path_ports_are_checked_against_the_actual_listeners_too() {
             .check_open(&["192.0.2.1:8080".parse().unwrap()])
             .is_ok()
     );
+}
+
+#[test]
+fn sensitive_paths_round_trips_and_reports_wrong_values() {
+    let site = "[[sites]]\nhost='example.com'\nport=8001\n";
+    let config = Config::parse(site).unwrap();
+    for value in [true, false] {
+        let settings = Config::parse(&format!("{site}sensitive_paths = {value}")).unwrap();
+        assert_eq!(config == settings, value);
+        assert_eq!(
+            Config::parse(&toml::to_string(&settings).unwrap()).unwrap(),
+            settings
+        );
+    }
+    let error = Config::parse(&format!("{site}sensitive_paths = 'private'")).unwrap_err();
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 4,
+            column: 19
+        })
+    );
+    assert!(error.message().contains("true or false"), "{error}");
+    assert!(!error.message().contains("private"));
 }

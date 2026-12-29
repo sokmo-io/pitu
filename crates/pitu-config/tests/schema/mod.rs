@@ -55,10 +55,33 @@ fn every_example_fits_the_schema_before_defaults_are_filled_in() {
 }
 
 #[test]
-fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
-    let schema = generate();
-    for (settings, valid) in [
+fn rate_mistakes_are_visible_in_the_editor_and_at_check_time() {
+    agree(&[
         ("port = 8001", true),
+        ("port = 8001\nrate={requests=1,per_seconds=1,burst=0}", true),
+        ("port = 8001\nrate={requests=1,per_seconds=1}", false),
+        (
+            "port = 8001\n[[sites.paths]]\nexact='/'\npublic=true\nrate={requests=1,per_seconds=1,burst=0}",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact='/'\nrate={requests=1,per_seconds=3601,burst=0}",
+            false,
+        ),
+    ]);
+}
+
+#[test]
+fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
+    agree(&[
+        ("port = 8001", true),
+        ("port = 8001\nresponse.hsts_seconds = 0", true),
+        ("port = 8001\nresponse.hsts_seconds = 63072001", false),
+        ("port = 8001\nresponse.immutable = ['/a','/a']", false),
+        ("port = 8001\nresponse.compress = true", true),
+        ("port = 8001\nresponse.compress = false", true),
+        ("port = 8001\nresponse.compress = 1", false),
+        ("port = 8001\nresponse.compression = true", false),
         (
             "port = 8001\n[[sites.paths]]\nprefix = '/a'\nblock = true",
             true,
@@ -106,6 +129,12 @@ fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
             "port = 8001\n[[sites.paths]]\nexact = '/a'\nport = 0",
             false,
         ),
+    ]);
+}
+
+#[test]
+fn backend_mistakes_are_visible_in_the_editor_and_at_check_time() {
+    agree(&[
         ("port = 0", false),
         ("port = 65536", false),
         ("ports = 8001", false),
@@ -127,7 +156,56 @@ fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
         ),
         ("public = '/srv/public'\nphp = { processes = 8 }", false),
         ("", false),
-    ] {
+    ]);
+}
+
+#[test]
+fn sensitive_paths_is_a_site_switch_only() {
+    agree(&[
+        ("port = 8001\nsensitive_paths = false", true),
+        ("port = 8001\nsensitive_paths = true", true),
+        ("port = 8001\nsensitive_paths = 'false'", false),
+        ("port = 8001\nsensitive_paths = 0", false),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/'\npublic = true\nsensitive_paths = false",
+            false,
+        ),
+    ]);
+}
+
+#[test]
+fn access_mistakes_are_visible_in_the_editor_and_at_check_time() {
+    agree(&[
+        ("port = 8001\naccess.allow = ['192.0.2.0/24']", true),
+        ("port = 8001\naccess.allow = []", false),
+        ("port = 8001\naccess.users = ['admin']", false),
+        (
+            "port = 8001\n[[sites.paths]]\nprefix = '/'\naccess.deny = ['::/0']",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/up'\npublic = true",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nprefix = '/'\npublic = true",
+            false,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/'\npublic = false",
+            false,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/'\npublic = true\naccess.deny = ['::/0']",
+            false,
+        ),
+    ]);
+}
+
+/// Compare the schema and the check of the file for the settings of one site.
+fn agree(cases: &[(&str, bool)]) {
+    let schema = generate();
+    for &(settings, valid) in cases {
         let input = format!("[[sites]]\nhost = 'example.com'\n{settings}");
         assert_eq!(Config::parse(&input).is_ok(), valid, "{input}");
         assert_eq!(

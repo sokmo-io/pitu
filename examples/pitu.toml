@@ -39,6 +39,7 @@ storage = "/var/lib/pitu/acme"
 # Names for addresses. The order of addresses in each list does not matter.
 [networks]
 front = ["10.0.0.5", "2001:db8:f::/48"]
+office = ["192.0.2.0/24", "2001:db8:1::/48"]
 
 [[sites]]
 host = "example.com"
@@ -46,6 +47,10 @@ aliases = ["example.org"]
 redirect_from = ["www.example.com"]
 # Write the port of the application without quotes.
 port = 8001
+# Every site blocks sensitive paths by default, such as /.env. A site without PHP settings
+# also blocks addresses ending in .php. Set this to false if the application needs one of them,
+# for example because it is PHP itself.
+sensitive_paths = true
 
 [[sites]]
 id = "shop"
@@ -58,6 +63,22 @@ public = "/srv/shop/current/public"
 storage = "/srv/shop/shared/storage/app/public"
 # Only these addresses can say who the visitor is.
 trusted_proxies = { from = ["front"], header = "x-forwarded-for" }
+
+# Deny this address even on paths that allow the office. Only /up is exempt.
+access = { deny = ["192.0.2.7"] }
+
+# Each client can use 700 requests at once and earns back 10 each second.
+rate = { requests = 600, per_seconds = 60, burst = 100 }
+
+# These defaults apply to answers from the application, PHP and public files.
+[sites.response]
+# Match the application's HSTS lifetime if it sets one.
+# Over HTTPS, 0 tells browsers to forget the policy for this host.
+hsts_seconds = 31536000
+# Use gzip or zstd for eligible answers. Set this to false to turn it off for the site.
+compress = true
+# Only files with a hash in the name. Use [] to turn this off.
+immutable = ["/build/assets"]
 
 [sites.limits]
 body_mib = 64
@@ -72,11 +93,23 @@ restart_wait_seconds = 10
 prefix = "/reports"
 port = 8080
 limits = { body_mib = 2, response_seconds = 90 }
+# Reports and everything below them also require an office address.
+access = { allow = ["office"] }
+
+# A login uses both this allowance and the site's.
+[[sites.paths]]
+prefix = "/login"
+rate = { requests = 10, per_seconds = 60, burst = 5 }
 
 # Raise only the body limit for this exact path.
 [[sites.paths]]
 exact = "/reports/import"
 limits = { body_mib = 16 }
+
+# Only this spelling of the health check skips the address rules.
+[[sites.paths]]
+exact = "/up"
+public = true
 
 # A prefix also blocks everything below it. An exact rule blocks one path.
 [[sites.paths]]

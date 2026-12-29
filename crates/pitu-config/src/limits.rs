@@ -352,6 +352,10 @@ impl Config {
 pub(crate) fn number_range(key: &str) -> Option<RangeInclusive<u32>> {
     match key {
         "port" => Some(1..=u32::from(u16::MAX)),
+        "requests" => Some(crate::Rate::REQUESTS),
+        "per_seconds" => Some(crate::Rate::PER_SECONDS),
+        "burst" => Some(crate::Rate::BURST),
+        "hsts_seconds" => Some(crate::Response::HSTS_RANGE),
         "processes" => Some(1..=crate::MOST_PROCESSES),
         _ => Server::default()
             .numbers()
@@ -373,7 +377,7 @@ pub(crate) fn out_of_range(numbers: &[Number]) -> Option<(&'static str, String)>
 
 /// Read any integer. One that does not fit becomes `u32::MAX`, which is
 /// outside every range, so the error names the range and not a Rust type.
-fn number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+pub(crate) fn number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
     let value = i64::deserialize(deserializer)?;
     Ok(u32::try_from(value).unwrap_or(u32::MAX))
 }

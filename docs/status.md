@@ -12,7 +12,12 @@ What Pitu does today, what it has to do before Sokmo recommends it, and how that
 - A configuration check that names the line and column, and a reload that keeps connections open.
 - [A check of the server](configuration.md#checking-the-server) before the first start, and [a preview of a reload](configuration.md#previewing-a-reload).
 - WebSockets and event streams.
+- [Gzip and zstd](configuration.md#gzip-and-zstd) for files, PHP and application answers, on by default. The published server comparisons ran with compression off.
+- [Response headers](configuration.md#response-headers) for applications, PHP and public files, including HSTS over HTTPS and one year of caching for hashed assets.
 - [Paths](configuration.md#path-rules) with a port and limits of their own, and paths that no visitor can open.
+- [Sensitive paths](configuration.md#sensitive-paths) such as `/.env` and `/storage/logs` get 404 by default on every site.
+- [Access rules](configuration.md#access-rules) by client address for sites and paths, with exact public paths for health checks.
+- [Rate limits](configuration.md#rate-limits) by client address for sites and paths, answered with 429 and `Retry-After`.
 - Quiet connections that give their memory back.
 - Limits on size, time and connections, and requests that wait while an application restarts.
 - Trusted proxies for each site, such as a CDN, and limits for one visitor.
@@ -37,7 +42,7 @@ Sokmo lets you choose between nginx and Caddy today. Pitu will be the third choi
 - [ ] PHP sites through PHP-FPM, with a PHP version for each site.
 - [ ] Trusted proxies per site, including Cloudflare ranges, with untrusted forwarding headers replaced.
 - [ ] gzip and zstd, request size limits, and timeouts per site.
-- [ ] Access logs in the format the Sokmo panel reads today.
+- [ ] Access logs that the Sokmo panel can read.
 - [ ] Configuration reload without dropping open connections.
 
 ### Performance against nginx and Caddy

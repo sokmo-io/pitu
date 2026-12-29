@@ -208,7 +208,26 @@ fn request_for_a_file(random: &mut Random) -> Vec<u8> {
         "a.phar",
         "",
     ]);
-    let mut text = format!("{size} 784111777\n{method} /{path} HTTP/1.1");
+    // Exercise the exclusions often enough on a path that would otherwise qualify.
+    let path = if random.below(4) == 0 {
+        "build/assets/app-BkX3f9aZ.js"
+    } else {
+        &path
+    };
+    let status = random.pick(&["200", "200", "206", "304", "404", "101"]);
+    let mut text = format!("{size} 784111777 {status}\n{method} /{path} HTTP/1.1");
+    for _ in 0..random.below(3) {
+        text += random.pick(&[
+            "\nCache-Control:private",
+            "\nCache-Control:",
+            "\nSet-Cookie:a=1",
+            "\nExpires:0",
+            "\nPragma:",
+            "\nContent-Type:Text/HTML ; charset=utf-8",
+            "\nContent-Type:APPLICATION/XHTML+XML",
+            "\nContent-Type:text/javascript",
+        ]);
+    }
     for _ in 0..random.below(4) {
         text += "\n";
         text += random.pick(&[
@@ -230,6 +249,12 @@ fn request_for_a_file(random: &mut Random) -> Vec<u8> {
         ]);
     }
     text.into_bytes()
+}
+
+#[test]
+fn a_hashed_file_in_the_fuzz_seeds_reaches_the_invariants() {
+    let seed = include_bytes!("../../../fuzz/seeds/file/range");
+    assert_eq!(check_file(seed), Some(true));
 }
 
 #[test]
@@ -322,7 +347,17 @@ fn no_path_spelling_breaks_a_rule() {
     let mut random = Random(0x17);
     for _ in 0..ROUNDS {
         let mut path = random
-            .pick(&["/a", "/%61", "/a/", "/", "//", "/a%5c"])
+            .pick(&[
+                "/a",
+                "/%61",
+                "/a/",
+                "/",
+                "//",
+                "/a%5c",
+                "/a/up",
+                "/index.php/a/up",
+                "//x/a/up",
+            ])
             .as_bytes()
             .to_vec();
         for _ in 0..random.below(6) {
@@ -334,5 +369,110 @@ fn no_path_spelling_breaks_a_rule() {
         }
         random.damage(&mut path);
         invariants::paths::check_path(&path);
+    }
+}
+
+#[test]
+fn accept_encoding_never_overrides_a_refusal() {
+    let mut random = Random(0xcafe_f00d);
+    for _ in 0..ROUNDS {
+        let mut input = random
+            .pick(&[
+                "gzip",
+                "*,gzip;q=0",
+                "ZSTD;Q=0, *",
+                "zstd;q=0.999\ngzip;q=1",
+                "gzip;q=0.1, zstd;q=0.100",
+                "br\nx-gzip;Q=1.000",
+                "gzip, *;Q=0",
+                "identity;q=0, *",
+                "",
+            ])
+            .as_bytes()
+            .to_vec();
+        random.damage(&mut input);
+        invariants::encoding::check(&input);
+    }
+}
+
+#[test]
+fn sensitive_paths_keep_the_plain_refusal_under_random_spellings() {
+    use http::Request;
+    use pitu::proxy::decide;
+    use pitu::request::Refusal;
+    use std::fmt::Write as _;
+
+    let mut random = Random(0x20b);
+    let challenges = pitu::acme::Challenges::default();
+    let https = pitu::proxy::Https {
+        port: None,
+        covers: &|_| false,
+        challenges: &challenges,
+    };
+    let peer = pitu::forwarding::Peer {
+        address: "192.0.2.1".parse().unwrap(),
+        names: None,
+        port: 80,
+    };
+    let config = pitu::config::Config::parse("[[sites]]\nhost='example.com'\nport=8001").unwrap();
+    let router = pitu::routing::Router::owned(config).unwrap();
+    let refused = |path: &str| {
+        let mut request = Request::builder()
+            .uri(path)
+            .header("host", "example.com")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        matches!(
+            decide(&router, https, &mut request, &peer).1,
+            Err(Refusal::Blocked)
+        )
+    };
+    for plain in [
+        ".env",
+        "a/.env.local",
+        ".git/config",
+        "a/.svn",
+        ".hg",
+        "a/.DS_Store",
+        "storage/logs",
+        "storage/logs/a.log",
+        "composer.json",
+        "composer.lock",
+        "vendor/test.php",
+    ] {
+        let expected = refused(&format!("/{plain}"));
+        assert!(expected, "{plain}");
+        for _ in 0..256 {
+            let mut path = random
+                .pick(&[
+                    "/",
+                    "//host/",
+                    r"/\host\",
+                    "//host/x/../",
+                    "/./",
+                    "/%2fhost%5c",
+                    "//host%2f",
+                ])
+                .to_owned();
+            let program = random.pick(&["", "index.php/", "index.php"]);
+            for byte in program.bytes().chain(plain.bytes()) {
+                let byte = if random.below(2) == 0 {
+                    byte.to_ascii_uppercase()
+                } else {
+                    byte
+                };
+                if byte == b'/' {
+                    path.push_str(random.pick(&["/", "//", "\\", "%2f", "%5C", "/%2F"]));
+                } else if random.below(2) == 0 {
+                    write!(path, "%{byte:02x}").unwrap();
+                } else {
+                    path.push(char::from(byte));
+                }
+            }
+            path.push_str(random.pick(&["", "/", "//", "%5c", "?a=1"]));
+            assert_eq!(refused(&path), expected, "{path} for /{plain}");
+        }
     }
 }

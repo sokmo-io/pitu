@@ -37,13 +37,23 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
    or the HTTP/2 or HTTP/3 `:authority`. The [router](../crates/pitu/src/routing.rs)
    ignores ASCII case, an optional final dot and a valid port. An unknown
    host never falls through to the first site. The [request checks](#request-checks)
-   refuse malformed or conflicting authorities first. Only on a site with
-   [path rules](configuration.md#path-rules), check that the path has a
+   refuse malformed or conflicting authorities first. On a site with
+   [path rules](configuration.md#path-rules) or an address rule, check that the path has a
    [normal form](../crates/pitu-config/src/paths.rs). Keep the request URI as it came.
 3. **Redirect or proxy.** Answer the [check of an issuer](#automatic-certificates)
    first. Send plain HTTP to HTTPS if the name has a certificate. For a name in
    `redirect_from`, use the configured primary name and retain the path and query. An alias serves the site
-   directly. A block on any reading of the path answers 404. Choose the port from
+   directly. An explicit block or a [sensitive path](configuration.md#sensitive-paths)
+   on any reading answers 404, even on a public path. The built-in list ignores
+   ASCII case and checks for a host before and after decoding. On sites without
+   path or address rules, a path without a normal form gets a separate check
+   for sensitive names. Its spelling never changes for the application.
+   The site and every
+   [access rule](configuration.md#access-rules) matching any reading must accept
+   the visitor address or Pitu answers 403. Only an exact public path that
+   agrees with the original spelling and every reading skips these rules.
+   Apply every matching [rate limit](#rate-limits), including on a public path.
+   Choose the port from
    the normal form alone. Resolve each limit for every reading using the most
    specific match that sets it or the site value, then keep the lowest value.
    Check the announced body size before looking
@@ -56,6 +66,10 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
 4. **Finish the request.** Stream the response, account for the status,
    bytes and elapsed time, and write an access log entry. A request keeps
    its chosen upstream even if the agent switches releases mid-response.
+
+[Compression](rfcs/0012-compression.md) is part of the response body inside `Reply`. The watch counts a part when the engine takes it. It never counts the source parts consumed to produce it. Both visitor engines get the compressed length for a whole answer and an unknown length for a stream. Pitu finishes a gzip member or a zstd frame only after the source ends cleanly.
+
+Pitu uses `zlib-rs` directly for gzip at level 4. This keeps the benchmark dependencies from selecting a different compressor. For zstd it sets level 1 and a 32 KiB window. Pitu takes all the memory of a compressor before it sends the headers, so the original bytes can still leave when there is none. Both formats share a limit of 64 compressors, including idle ones. A core can keep two idle compressors for ten seconds, and one of each format when both are in use. Another core can borrow one.
 
 ### Request checks
 
@@ -77,8 +91,9 @@ does no input or output and does not depend on the engine.
 | A well-formed host that no site uses | 421 |
 | A host that does not belong on [this TLS connection](#names-on-a-tls-connection) | 421 |
 | More than 100 headers. The parts of a split `Cookie` header count as one. | 431 |
-| A path with no normal form on a site with path rules | 400 |
-| A blocked path after challenges and redirects | 404 |
+| A path with no normal form on a site with path or access rules | 400 |
+| A blocked or sensitive path after challenges and redirects | 404 |
+| An address refused by the site or any matching path | 403 |
 | A `Content-Length` above the limit of the site | 413 |
 
 Over HTTP/1.1 the connection closes after a refused request. Over HTTP/2 it stays
@@ -102,8 +117,8 @@ which some application servers take for facts about the connection.
 ### Who the visitor is
 
 [`Client::of`](../crates/pitu/src/client.rs) decides it once for each request, and
-everything else uses that one answer: the headers for the application, the redirect to
-HTTPS and the count of open requests. The [reference](configuration.md#trusted-proxies)
+the redirect to HTTPS, access rules, rate limits, the count of open requests and the headers
+for the application all use that address. The [reference](configuration.md#trusted-proxies)
 has the rules.
 
 - **The connection comes first.** Only if its address is a proxy of this site, Pitu
@@ -122,6 +137,14 @@ has the rules.
 open, and the entry goes with the last of it. So the table is never larger than the number
 of open connections and requests, whatever addresses a proxy states. A connection keeps its
 entry, so a request without a proxy adds one to a number and takes no lock.
+
+### Rate limits
+
+The [counter](../crates/pitu/src/rate.rs) represents a token bucket by the time it will be full again. Keeping a balance and the time of the last refill would require updating two numbers. One deadline gives the same answer and the wait for the next request. Multiplying nanoseconds by `requests` makes each charge exactly one period, even at three requests a second. Under one lock the cores check all matches at the same instant, then charge all or none. A site without a rate on it or its paths skips matching rates, reading the clock and taking the lock.
+
+One [priority search tree](../crates/pitu/src/rate/clients.rs) serves every rule and core. The earliest expiry is at the root and each level chooses one more bit of the key. A request can reclaim at most one entry per matching rule. Every five seconds a background task releases expired entries in batches of 64, yielding between batches. A slot stays at least until its allowance is full. A rule that refuses a client keeps its slot through the promised retry. A full table never evicts an active client. For clients without a slot each rule has 256 [shared deadlines](../crates/pitu/src/rate/shared.rs), chosen by a random hash of the wider network. With a single deadline, one IPv6 /48 could refuse all other new clients, at any site. Many separate networks can still use up all 256. Copying the debt into a newly available slot prevents a second burst.
+
+The [layout test](../bench/results/2026-12-30-rate/README.md) measured 64 bytes per client and rule on 64-bit macOS, including the key, deadline, expiry and both links. Pitu allocates one node on demand, up to 65,536 nodes (4 MiB of node storage) across all revisions. A rule that ever met a full table keeps 4 KiB more for its shared deadlines. This excludes allocator overhead and the configuration itself.
 
 ### Dropped requests
 

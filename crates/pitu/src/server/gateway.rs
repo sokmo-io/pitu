@@ -132,6 +132,7 @@ pub(super) struct Route {
 pub(super) struct Gateway {
     pub(super) view: View,
     pub(super) load: Arc<Load>,
+    pub(super) compressors: Arc<super::gzip::Pool>,
     /// The unused connections of every core. A core uses only its own, but can
     /// close any of them to stay below the cap.
     pub(super) pools: Arc<[Pool<Route, Application>]>,
@@ -326,13 +327,7 @@ impl Gateway {
         facts: Facts<'_>,
         watch: Arc<Watch>,
     ) -> impl Future<Output = Response<Reply>> {
-        let Facts {
-            origin,
-            many,
-            tells_room,
-            agreed,
-            uploading,
-        } = facts;
+        let (origin, many, agreed) = (facts.origin, facts.many, facts.agreed);
         let (mut parts, body) = request.into_parts();
         // Before the headers are prepared, which takes away what says so.
         let for_websocket = is_websocket(&parts);
@@ -342,17 +337,17 @@ impl Gateway {
             let server = revision.server();
             watch.asked(!body.is_end_stream(), server);
             let mut place = self.place(server.connections());
-            // Bounds an answer of Pitu itself that the client does not read.
-            let refusal = |response| (response, true, server.idle_seconds);
-            let mut lease = None;
+            let refusal = |response| (response, None, None);
+            let idle = |site: &Destination<'_>| Some(site.limits().stream_idle_seconds);
             let mut pending = Pending::default();
 
             let own = server.application_client == ApplicationClient::PituHttp;
             // Without a body, because what follows belongs to the WebSocket.
             let agreed = agreed.filter(|_| own && body.is_end_stream() && for_websocket);
-            let receiver = self.receiver(&revision, &mut parts, origin, &mut place);
+            let mut headers = None;
+            let receiver = self.receiver(&revision, &mut parts, origin, &mut place, &mut headers);
             let mut transfer = None;
-            let (mut response, is_refusal, stream_idle) = match receiver {
+            let (mut response, stream_idle, lease) = match receiver {
                 ControlFlow::Break(response) => refusal(response),
                 ControlFlow::Continue(Received {
                     destination,
@@ -365,44 +360,53 @@ impl Gateway {
                         .file(&revision, destination.site, &parts, more, many)
                         .await;
                     if let Some(response) = file {
-                        break 'answered (
-                            response,
-                            false,
-                            destination.limits().stream_idle_seconds,
-                        );
+                        if let Some(policy) = &mut headers {
+                            policy.source = crate::response::Source::File;
+                        }
+                        break 'answered (response, idle(&destination), None);
                     }
-                    let request = Request::from_parts(parts, body);
-                    let shared = Arc::new(Transfer::new(place.take()));
+                    let compress = destination.site.response.compress && !for_websocket;
+                    let shared = Transfer::for_application(place.take(), &parts, compress);
                     transfer = Some(Arc::clone(&shared));
+                    let request = Request::from_parts(parts, body);
+                    let uploading = facts.uploading;
                     let request = upload(request, destination.limits(), &watch, shared, uploading);
                     let forwarded = if let Some(caller) = caller {
                         let place = (&**revision, &destination);
                         // On the heap, for the same reason as the caller.
-                        Box::pin(self.php(request, caller, place, many, &watch)).await
+                        Box::pin(self.php(request, caller, place, many, &watch))
+                            .await
+                            .map(|response| (response, None))
                     } else if own {
-                        let settings = settings(many, tells_room);
+                        let settings = settings(many, facts.tells_room);
                         self.exchange(request, &destination, many, settings, agreed, &watch)
                             .await
+                            .map(|response| (response, None))
                     } else {
                         // On the heap, or every request would keep room for this client.
                         let forwarded =
                             Box::pin(self.forward(request, &destination, many, &watch)).await;
                         forwarded.map(|(response, used)| {
-                            lease = Some(Box::new(used));
-                            response.map(Answer::Incoming)
+                            (response.map(Answer::Incoming), Some(Box::new(used)))
                         })
                     };
                     match forwarded {
-                        Ok(response) => (response, false, destination.limits().stream_idle_seconds),
+                        Ok((response, lease)) => (response, idle(&destination), lease),
                         Err(failure) => {
                             refusal(self.failed(&destination, failure, mem::take(&mut pending)))
                         }
                     }
                 }
             };
-            fit(&mut response, is_head, many);
-            watch.answering(seconds(stream_idle));
-            let own = place.map(|place| Arc::new(Transfer::new(Some(place))));
+            fit(&mut response, headers, is_head, many);
+            self.compress(
+                &mut response,
+                transfer.as_ref().and_then(|t| t.offer.as_ref()),
+            );
+            // Bounds an answer of Pitu itself that the client does not read.
+            watch.answering(seconds(
+                stream_idle.unwrap_or_else(|| revision.server().idle_seconds),
+            ));
             dated(response.map(|body| Reply {
                 body,
                 reading: Reading::Open,
@@ -410,8 +414,8 @@ impl Gateway {
                 error: None,
                 lease,
                 watch,
-                is_refusal,
-                transfer: transfer.or(own),
+                is_refusal: stream_idle.is_none(),
+                transfer: transfer.or_else(|| place.map(|p| Arc::new(Transfer::new(Some(p))))),
                 pending,
             }))
         }
@@ -476,6 +480,7 @@ impl Gateway {
         parts: &mut Parts,
         origin: &Origin,
         place: &mut Option<Place>,
+        headers: &mut Option<crate::response::Headers<'a>>,
     ) -> ControlFlow<Response<Answer>, Received<'a>> {
         let server = revision.server();
         let Some(taken) = place else {
@@ -489,22 +494,36 @@ impl Gateway {
             covers: &|host| certificates.find(host).is_some(),
             challenges: self.view.live().challenges(),
         };
-        let (client, action) = proxy::decide(revision, https, parts, &origin.peer());
+        let (client, site, action) = proxy::decide_with_headers(
+            revision,
+            https,
+            parts,
+            &origin.peer(),
+            headers,
+            |rules, address| {
+                let table = &self.load.rates;
+                table.take(rules, address, || table.now(), || self.log.rates_full())
+            },
+        );
+        let arrived = || {
+            if let (Some(site), Some(proxy)) = (site, client.proxy) {
+                self.log.arrived(revision, site, proxy);
+            }
+        };
+        if let Err(crate::request::Refusal::Rate(seconds)) = action {
+            // Without the visitor, a rule can refuse everybody behind a proxy.
+            arrived();
+            // Or whoever does not read these answers would fill all places.
+            *place = None;
+            return ControlFlow::Break(super::reply::retry_after(seconds));
+        }
         let limit = server.max_requests_per_ip;
         if !taken.count(&self.load, &origin.visitor, client.address, limit) {
             self.log.note(None, Reason::ManyRequests, limit);
-            // Or whoever does not read these answers would fill all places.
             *place = None;
             return ControlFlow::Break(later(Duration::ZERO));
         }
-        let site = match &action {
-            Ok(Action::Proxy(destination)) => Some(destination.site),
-            Ok(Action::Redirect(site, _)) => Some(*site),
-            _ => None,
-        };
-        if let (Some(site), Some(proxy)) = (site, client.proxy) {
-            self.log.arrived(revision, site, proxy);
-        }
+        arrived();
         ControlFlow::Break(match action {
             Ok(Action::Proxy(destination)) => {
                 let drops = origin.drops.as_ref();
@@ -695,6 +714,7 @@ pub(super) mod tests {
         let gateway = Gateway {
             view: View::new(Arc::new(Live::new(config).unwrap())),
             load: Arc::new(Load::new(2)),
+            compressors: Arc::default(),
             pools: [Pool::default(), Pool::default()].into(),
             room: Arc::new(Room::new(2)),
             disk: Arc::new(Disk::new(1)),
@@ -763,3 +783,6 @@ pub(super) mod tests {
         assert!(answer.starts_with("HTTP/1.0 200"), "{answer}");
     }
 }
+
+#[cfg(test)]
+mod rate_tests;

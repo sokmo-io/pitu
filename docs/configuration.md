@@ -1,6 +1,6 @@
 # Configuration
 
-Pitu reads one [TOML](https://toml.io) file that describes every site on the server. This page covers what works today. [RFC 0004](rfcs/0004-site-settings.md) describes the settings that are planned, such as access rules and rate limits. Each one is added here when it works.
+Pitu reads one [TOML](https://toml.io) file that describes every site on the server. This page covers what works today. [RFC 0004](rfcs/0004-site-settings.md) describes the settings that are planned, such as sign-in. Each one is added here when it works.
 
 On a Sokmo server the agent will write this file. You can write it by hand to try Pitu.
 
@@ -46,7 +46,11 @@ port = 8002
 | `public` | With `php` | | The folder with the files that Pitu sends itself. See [files](#files) |
 | `storage` | No | | The folder for `/storage/…`, where the uploads are. It needs `public` |
 | `limits` | No | | See [limits of a site](#limits-of-a-site) |
-| `paths` | No | `[]` | [Paths](#path-rules) to block or give their own port or limits |
+| `response` | No | | [Security headers and caching of hashed files](#response-headers) |
+| `sensitive_paths` | No | `true` | Answer 404 for [sensitive paths](#sensitive-paths) |
+| `access` | No | | [Client addresses](#access-rules) to allow or deny on this site |
+| `rate` | No | None | [Requests allowed per client](#rate-limits) |
+| `paths` | No | `[]` | [Paths](#path-rules) to block or give their own port, limits, access rules or rate |
 | `trusted_proxies` | No | Nobody | Who may state the address of a visitor. See [trusted proxies](#trusted-proxies) |
 
 ### Rules
@@ -61,7 +65,7 @@ port = 8002
 
 Give each path its own `[[sites.paths]]` table with either `prefix` or `exact`. Write the path in normal form, starting with `/` and without a query or fragment. Write each path once per site, even if one rule would use `prefix` and the other `exact`.
 
-Set a `port`, one or more [limits](#limits-of-a-site), or both. To block a path, use `block = true` on its own. Pitu refuses an empty rule, an empty `limits` table and `block = false`.
+A rule can set a `port`, [limits](#limits-of-a-site), [access](#access-rules) and [rate](#rate-limits), together or separately. An exact rule can use `public = true` in place of `access`. To block a path, use `block = true` on its own. Pitu refuses an empty rule, an empty `limits` table and `block = false`.
 
 <!-- pitu: with-site -->
 ```toml
@@ -75,7 +79,7 @@ exact = "/reports/import"
 limits = { body_mib = 16 }
 ```
 
-**Each setting has its own winner.** An exact match wins for the keys it sets. For every other key Pitu takes the longest matching prefix that sets it, then the site value, then the default. This applies to each limit separately. The order of the tables makes no difference.
+**The port and each key in `limits` have their own winner.** An exact match wins for the keys it sets. For every other key Pitu takes the longest matching prefix that sets it, then the site value, then the default. This applies to each limit separately. The order of the tables makes no difference.
 
 Here `/reports/import` goes to port 8080 and accepts 16 MiB. It keeps the 90-second response limit from `/reports` and the site's other limits. A request for `/reports/import/next` gets the 2 MiB limit. A request for `/reports%2Fimport/?a=1` matches the exact rule and reaches the application with that same spelling and query.
 
@@ -101,7 +105,7 @@ block = true
 - A prefix covers whole segments. The first rule blocks `/internal` and `/internal/reports`, but leaves `/internally` alone. A longer rule cannot undo a block. The prefix `/` covers every path, but not `OPTIONS *`, which has none.
 - An exact rule covers one path. The second rule blocks `/preview` and `/preview/`, and leaves `/preview/page` alone. Both kinds respect upper and lower case and ignore the query.
 
-**Only sites with path rules check the spelling.** Pitu answers 400 for a broken percent escape or `%00`. It decodes escapes once, so `%2F` becomes a slash and `%252F` stays `%2F`. It treats `%5C` and a backslash as slashes too, and counts repeated slashes as one. A segment of `.` or `..`, even escaped, gets 400. Pitu drops the final slash except on `/`. A site without rules keeps handling unusual paths as before.
+**Sites with path rules or site access rules check the spelling.** Pitu answers 400 for a broken percent escape or `%00`. It decodes escapes once, so `%2F` becomes a slash and `%252F` stays `%2F`. It treats `%5C` and a backslash as slashes too, and counts repeated slashes as one. A segment of `.` or `..`, even escaped, gets 400. Pitu drops the final slash except on `/`. On other sites the [sensitive path check](#sensitive-paths) does not add a 400.
 
 Once the spelling passes, Pitu answers a pending certificate challenge and applies redirects from other names and to HTTPS before checking for a block. A match gets 404 for every method, including an upgrade request. Pitu looks for no file and asks neither PHP nor the application. When the request goes through, the application gets the original path and query.
 
@@ -111,6 +115,135 @@ Some applications read more into a path, so a block on `/internal` also covers t
 | --- | --- |
 | `/index.php/internal` | Laravel leaves out the program in front. `/index.phpinternal` is blocked too, to be safe |
 | `//name/internal`, `/\name/internal` | A URL parser takes `name` for a host |
+
+## Sensitive paths
+
+Every site answers 404 for these paths by default.
+
+- At any depth, a whole segment named `.env`, `.git`, `.svn`, `.hg` or `.DS_Store`, or one that starts with `.env.`, such as `.env.local`.
+- At the root, `/composer.json`, `/composer.lock`, `/storage/logs` and everything below `/storage/logs`.
+- On a site without [`[sites.php]`](#php), any path ending in `.php`. A site with it keeps its usual handling of PHP files, even on a path with its own port.
+
+**If the application behind `port` is PHP itself**, for example in a container, and uses addresses such as `/index.php` or `/wp-login.php`, set `sensitive_paths = false`. A Git host or a file manager can need it too, because its addresses can end in `/.env.example` or `/index.php`. This also opens `/.env` and the rest of the list for that site, so the application has to refuse them.
+
+Pitu checks every [reading of the path](#blocking-paths) in normal form and ignores ASCII case. For example, `/index.php/%2eENV` and `//host/composer.lock` get 404. The list leaves `/.well-known/`, `/vendor`, `/.environment` and `/storage/logs-old` open.
+
+Pending certificate challenges and redirects come first. The list applies alongside blocks, before address rules, rate limits, files, PHP and the application. No path rule, even `public = true`, can lift it. `sensitive_paths = false` stands under `[[sites]]` and turns off the whole list for that site. Explicit blocks still apply.
+
+**Unusual paths.** Without path or address rules, the application still receives `/a/../b` and `/%zz` as written. When a path has no normal form, Pitu decodes valid escapes once and leaves broken escapes in place. Applications resolve `.` and `..` in different orders, so a path with one of them is refused when `composer.json`, `composer.lock` or a name ending in `.php` stands anywhere in it, or `storage` with `logs` somewhere after it. For a zero byte it checks the part before the first zero and the path with zeros removed. A match such as `/a/../composer.json` or `/%zz/.git` gets 404. Pitu uses these spellings only for this check.
+
+Some spellings mean a sensitive file only to certain applications, and Pitu lets them through: `/.env;x` for one that cuts off everything after a semicolon, `/%252eenv` for one that decodes twice, and `/.env%3Fx` for one that decodes before it cuts off the query. Keep such files out of the folder that the application serves.
+
+## Access rules
+
+Use `access` on a site, on a path or on both. Anyone can check `/up` in this example. The rest of the site is open only to the office, except for one excluded address. Only `192.0.2.8` can open the reports.
+
+```toml
+[networks]
+office = ["192.0.2.0/24", "2001:db8:1::/48"]
+
+[[sites]]
+host = "example.com"
+port = 8001
+access = { allow = ["office"], deny = ["192.0.2.7"] }
+
+[[sites.paths]]
+prefix = "/reports"
+access = { allow = ["192.0.2.8"] }
+
+[[sites.paths]]
+exact = "/up"
+public = true
+```
+
+- Give `deny`, `allow` or both. Each list needs at least one address, range or name from [`[networks]`](#trusted-proxies). An unknown name is an error. An access rule cannot use a list whose name reads like an address or a range.
+- Pitu checks `deny` first. A match gets 403 even if it also matches `allow`. When `allow` is present, everyone outside it gets 403. Pitu uses the visitor address established by [trusted proxies](#trusted-proxies) or the connection itself. IPv4 inside IPv6 counts as IPv4. An unspecified address such as `0.0.0.0` never passes `allow`.
+- **Every matching rule must let the visitor through.** The site rule and all matching path rules apply in any order. A match on any [reading of the path](#blocking-paths) counts, so `/index.php/reports` and `//host/%72eports` also require `192.0.2.8`. Case matters. Only the site rule applies to `OPTIONS *`.
+- **Only the exact spelling lifts access rules.** In the example, `/up?probe=1` is open. The rules still apply to `/up/`, `/%75p`, `//host/up` and `/index.php/up`. Every reading must agree with the path as written. Use `public = true` only with `exact`, without `access` on that entry. Blocks, sensitive paths, rate limits and body limits still apply. The site's own `public` setting still names a folder.
+
+Pitu answers pending certificate challenges, redirects and blocks first. A refused visitor gets 403 with the site's security headers before Pitu waits for a body, handles an upgrade, looks for a file or contacts PHP or an application. The [server check](#checking-the-server) probes applications directly. It needs no public path.
+
+A reload applies the new rules and named networks together to the next request, including on an open connection. If the file fails validation, the previous rules stay in effect.
+
+## Rate limits
+
+Use `rate` to limit requests from one client. Without a rule there is no rate limit.
+
+```toml
+[[sites]]
+host = "example.com"
+port = 8001
+rate = { requests = 600, per_seconds = 60, burst = 100 }
+
+[[sites.paths]]
+prefix = "/login"
+rate = { requests = 10, per_seconds = 60, burst = 5 }
+```
+
+Give all three numbers. Set `requests` from 1 to 1,000,000, `per_seconds` from 1 to 3,600 and `burst` from 0 to 1,000,000. A client starts with `requests` plus `burst` and earns back `requests` evenly over `per_seconds`, up to that starting amount. In the example a client can make 15 login requests at once. After that it earns one more every six seconds.
+
+- Pitu uses the same [client address](#trusted-proxies) as access rules. An IPv6 network of size /64 shares one allowance. Mapped IPv4 addresses count as IPv4. A proxy that gives no visitor address counts as the client itself. A connection with no known IP shares one allowance with all other unknown clients.
+- The site and each matching path have separate allowances. A match on any [reading](#blocking-paths) counts once, so `/login`, `/%6cogin/` and `/index.php/login` use the same login allowance. Only the site rate applies to `OPTIONS *`. Even an exact path with `public = true` keeps all matching rates.
+- Pending certificate challenges, redirects, blocks and access refusals use no allowance. Pitu checks rates before the body size, files, PHP or the application. A rate refusal spends nothing on any rule. It gives 429 with `Retry-After` in whole seconds, rounded up to cover every rule. Another request using the same allowance can extend the wait. A request that `max_requests_per_ip` refuses afterwards has used its allowance.
+- A reload keeps the count for the same site `id`, selector and three numbers, even after reordering paths. Changing a rule starts that rule full. Clients of the old rule keep their places until their allowance would have been full. Restarting the server clears the counts.
+
+The [address table](architecture.md#rate-limits) holds 65,536 client and rule pairs across the server. All sites use the same table, and a client keeps its place only until its allowance is full again. When no place is free, each rule sorts new clients into 256 shared allowances by network: /24 for IPv4 and /48 for IPv6. Somebody with very many addresses in one network then mostly uses up their own share. A client that finds a place later starts with what is left of the shared allowance. The log says once when the last place fills, and again only after half of the table was free.
+
+## Response headers
+
+These are the defaults for each site. The table is optional. Only these three keys are accepted.
+
+<!-- pitu: with-site -->
+```toml
+[sites.response]
+hsts_seconds = 31536000
+compress = true
+immutable = ["/build/assets"]
+```
+
+Pitu removes `Server` and fills in missing headers on answers from the application, PHP-FPM and the public folder. An empty header counts as present. If the application sends one of the headers below more than once, Pitu keeps all its values.
+
+| Header | Value Pitu adds |
+| --- | --- |
+| `Strict-Transport-Security` | `max-age=31536000` by default, only over HTTPS |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `SAMEORIGIN` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+
+**HTTPS.** Pitu uses the visitor's connection or the scheme stated by a [trusted proxy](#trusted-proxies). On plain HTTP it removes even an application's `Strict-Transport-Security` header (RFC 6797 section 7.2). The redirect from HTTP to HTTPS never carries HSTS. A redirect from one HTTPS name to another carries the policy for the name the visitor asked for.
+
+HSTS covers every port of the host name. A browser keeps the last HSTS policy it received. If the application sends its own policy, Pitu still sends its policy on files and other answers without one. Keep HSTS in one place if you can. If the application sets it, set `hsts_seconds` to the same value. Pitu's policy has no `includeSubDomains`, so a browser forgets that part of the application's policy after the next file, even with the same number.
+
+Set `hsts_seconds` from 0 to 63072000 (two years). Zero sends `max-age=0` over HTTPS so browsers forget the policy. Pitu leaves out `includeSubDomains` because other sites below this name may still need HTTP. It leaves out `preload` because putting a domain on a browser's built-in list is a separate decision that a reload cannot undo.
+
+**Frames.** `X-Frame-Options: SAMEORIGIN` keeps other sites from showing pages and files in a frame. An application can send its own value or an empty header. A file served by Pitu cannot override this header yet.
+
+**Which answers get the headers.** The defaults apply to final answers once Pitu knows the site and visitor, including errors, redirects, replies to `HEAD`, 206, 304 and pending ACME challenges. A 304 can update the headers of a stored answer. A challenge gets no immutable policy. An error before site selection, such as an unknown host, has no site policy. Pitu adds none of these headers to informational answers (1xx), including a 101 that switches protocols.
+
+**Hashed files.** List only paths whose files are public and change name when their content changes. Each prefix must start with `/`, be in [normal form](#blocking-paths) and appear only once. The list replaces the default. Use `[]` to turn the rule off. Pitu compares whole path segments in normal form, respecting case and ignoring the query. A path with no normal form gets no cache policy from Pitu.
+
+For a hashed filename below a prefix, Pitu adds `Cache-Control: public, max-age=31536000, immutable` only when `Cache-Control` is absent. The rule covers `/build/assets/app-BkX3f9aZ.js` and its source map. It skips plain names like `app.js` and the Vite manifest `/build/manifest.json`, even with `immutable = ["/build"]`.
+
+- For files Pitu serves itself, the rule applies to 200, 206 and 304.
+- For an application or PHP-FPM, it applies only to `GET` or `HEAD` with 200 or 206. Pitu skips answers with `Set-Cookie`, `Expires` or `Pragma`. It also skips `text/html` and `application/xhtml+xml`, regardless of case or parameters, and answers without a `Content-Type`. Pitu never adds this policy to an application's 304 because it cannot tell which stored answer it would refresh.
+
+### Gzip and zstd
+
+`compress = true` lets Pitu use gzip or zstd over HTTP/1.1 and HTTP/2 for files, PHP and application answers. Set it to `false` to turn it off for the site. Pitu leaves an application's own encoding alone.
+
+Pitu needs one `Content-Type` and a length of at least 512 bytes or an unknown length. It can compress HTML, plain text, CSS, XML, JavaScript, JSON, JSON-LD, web manifests, RSS, Atom, WebAssembly, SVG and TrueType or OpenType fonts. WebSockets and event streams pass through unchanged.
+
+- Pitu reads all `Accept-Encoding` lines together. It chooses the higher `q` weight and prefers zstd on a tie. The default weight is 1. A weight of 0 rules out that encoding. A name overrides `*`, and `x-gzip` means gzip. If a name appears more than once, the lowest weight counts. For example, `*, gzip;Q=0` accepts zstd and refuses gzip. A missing, empty, malformed or overlong list (more than 1 KiB) gets the plain answer.
+- Pitu skips requests with `Range`, `If-Range` or `If-Match`. It skips 1xx, 204, 205, 206 and 304 answers, and those with `Content-Range`, `Cache-Control: no-transform`, `X-Accel-Buffering: no`, `Content-Digest`, `Repr-Digest`, `Content-MD5` or `Signature-Input`.
+- Both formats share a limit of 64 compressors across all sites. If all are busy or Pitu cannot allocate a compressor, the plain answer leaves immediately. When Pitu already has a whole answer of up to 64 KiB, it sends the smaller form. Compressed answers omit `Accept-Ranges`. A streamed compressed answer also omits `Content-Length`.
+
+When an application or PHP pauses, Pitu flushes the first waiting bytes at once and later ones at most once every 100 milliseconds. For pieces that must always leave at once, send `X-Accel-Buffering: no`. A pause while reading a file never causes a flush.
+
+**Caches.** Pitu adds `Accept-Encoding` to `Vary` on eligible answers even when it sends the original bytes. It keeps `Vary: *`. For requests that allow either encoding, a strong `ETag` becomes weak. `Last-Modified` stays the same. A `HEAD` request gets the same cache headers as `GET` and omits the length and encoding when Pitu could compress the answer.
+
+A file's 304 uses the same rules as its 200. For an application or PHP, Pitu adds `Accept-Encoding` to `Vary` on a 304 and weakens a strong tag only if the same weak tag appears in `If-None-Match`.
+
+**BREACH.** Even over HTTPS, the size of a compressed page can reveal a secret if an attacker can put text beside it and observe how the size changes. For a page that mixes a long-lived secret with visitor input, send `Cache-Control: no-transform` and disable compression in the application too. Use `compress = false` to disable Pitu's compression for the whole site.
 
 ## Files
 
@@ -122,13 +255,13 @@ public = "/srv/shop/current/public"
 storage = "/srv/shop/shared/storage/app/public"
 ```
 
-With `public`, Pitu sends the files in this folder itself. [The guide](guides/files.md) shows how to turn it on and what a deploy has to do.
+With `public`, Pitu sends the files in this folder itself after checking [sensitive paths](#sensitive-paths) and other site rules. [The guide](guides/files.md) shows how to turn it on and what a deploy has to do.
 
 - Both are whole paths without `..`. `/storage/…` comes from `storage`, and never from `public/storage`. Without `storage`, the application gets these requests.
 - Only `GET` and `HEAD` without a body can get a file, and never a WebSocket. A file wins against the application. If there is none, the application gets the request like any other.
 - The name needs an ending, such as `.css`. Below `/storage/` and `/.well-known/` it does not. So a file such as `public/LICENSE` is left to the application.
 - Pitu never sends a PHP file, a name that begins with a dot, or anything behind a link inside the folder. It lists no folder and looks for no `index.html`. An address that can be read in two ways, such as one with `%2f`, is no file.
-- `ETag`, `Last-Modified`, the four conditions and one range for each request work as in RFC 9110. A file below `/build/assets/` with a hash in its name gets `Cache-Control: public, max-age=31536000, immutable`. Every file has `X-Content-Type-Options: nosniff`.
+- `ETag`, `Last-Modified`, the four conditions and one range for each request work as in RFC 9110. The site’s [response headers](#response-headers) also apply to files.
 - Pitu opens the folders at the start and at a reload. After a deploy, [reload it](#reloading).
 - Links on the way to the folder are followed, such as `current`. The first place on the way that belongs neither to root nor to the user of Pitu decides: the folder must have the same owner. A folder with `artisan` or `.env` in it is refused, because it is the whole application.
 - A file that needs more than one part counts for `max_connections` in the same way as a connection to an application.
@@ -610,9 +743,13 @@ www.example.com now redirects to example.com (site shop). In the current file it
 Site shop changed.
 ```
 
-The order of path rules, addresses within a network and names in `trusted_proxies.from` does not matter. A change to the rules, including a path port or limit, shows up as `paths changed.` without the paths themselves. Pitu compares file and folder names as written, including a final slash.
+The plan shows changes to `response.hsts_seconds` in seconds and both `sensitive_paths` and `response.compress` as `true` or `false`. It names `response.immutable` without showing its prefixes. The order of these prefixes, path rules, addresses within a network and names in `trusted_proxies.from` does not matter. A change to the rules, including a path port or limit, shows up as `paths changed.` without the paths themselves. Pitu compares file and folder names as written, including a final slash.
 
 If a change needs a restart, the first line gives the reason a reload would refuse the whole file. Pitu checks application ports against the current listening addresses before checking for changes to those addresses. A successful comparison exits with code 0 even then. If nothing changes, Pitu says `No changes.` An invalid file gets the same error as with `--check` and exit code 1.
+
+The plan shows changes to `rate.requests`, `rate.per_seconds` and `rate.burst` as numbers. It reports a change to a path rate as `paths.rate` without naming the path. URL questions have no request history and spend no allowance.
+
+Check `access`, `paths.access` and `paths.public` before reloading. The plan names additions, removals and changes without printing client addresses, list names or paths. A change to a named network also marks the rules that use it. Reordering an address list changes nothing. Review the file to see who gains or loses access.
 
 The plan reads only the two plain files. It shows the names of changed settings under `[acme]` and of changed paths and proxy settings, keeping their values private. An error can name a key that Pitu does not know. It uses the listening addresses in the files and cannot see command line overrides, the system's open file limit or the contents of folders and certificates. Run `pitu --check next.toml` as the service user before reloading.
 
@@ -671,7 +808,7 @@ Each entry in `changes` has a `kind`, a value `before` and a value `after`. A mi
 | `name` | `name` is the lower-case name. Each destination gives the site id in `site` and the redirect host in `redirect`, or `null` for a name that serves the site. |
 | `site` | `site` is the id. Values are the application port or `"php-fpm"`. The `settings` array lists the other changes. A change to names alone leaves it empty. |
 
-Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Limits and `php.processes` are numbers. For an added or removed site, the list includes only limits that differ from the defaults. For `php.socket`, `public`, `storage`, `paths` and `trusted_proxies`, only the presence of a value is shown. As with certificate settings and networks, two `true` values mean the private value changed.
+Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Site limits, rate values, `php.processes` and `response.hsts_seconds` are numbers. `sensitive_paths` and `response.compress` are booleans. For an added or removed site, the plan shows `sensitive_paths` only when it is `false` and omits limits and response settings that match the defaults. For `php.socket`, `public`, `storage`, `paths`, `access`, `paths.access`, `paths.public`, `paths.rate`, `response.immutable` and `trusted_proxies`, only the presence of a value is shown. An empty list of prefixes counts as absent. As with certificate settings and networks, two `true` values mean the private value changed.
 
 ### Checking expected routes
 
@@ -694,6 +831,10 @@ url = "https://www.example.com/about"
 redirect = "https://example.com/about"
 
 [[question]]
+url = "https://shop.example.com/%2eenv"
+refused = true
+
+[[question]]
 url = "http://unknown.example.com/"
 refused = true
 ```
@@ -704,9 +845,9 @@ Give exactly one expected answer per question.
 
 - `site` is the site's `id`, which defaults to its main host in lower case. A file served by that site counts too. A path with its own port keeps the same site ID. Questions check the site, redirect or refusal and do not report the application port or limits.
 - `redirect` is the exact URL Pitu should send in `Location`, including the path and any query.
-- `refused = true` means Pitu should refuse the request, for example because no site has that name, the site blocks the path or its spelling gets a 400.
+- `refused = true` means Pitu should refuse the request, for example because no site has that name, the site blocks the path, the [sensitive path list](#sensitive-paths) applies or the spelling gets a 400.
 
-Each question assumes the visitor reached Pitu on the port of the URL. Pitu checks a direct GET against the proposed file's `header_kib` limit. It counts bytes as HTTP/1.1 does, including the request line, the `Host` header and the final blank line. HTTP/2 counts fields differently.
+Each question assumes a direct visitor from `192.0.2.1` on the port of the URL. Use `refused = true` when an [access rule](#access-rules) excludes that address. Pitu checks a direct GET against the proposed file's `header_kib` limit. It counts bytes as HTTP/1.1 does, including the request line, the `Host` header and the final blank line. HTTP/2 counts fields differently.
 
 For HTTPS, Pitu assumes a certificate is available for the name and refuses names a certificate cannot cover. For HTTP it assumes no certificate is available to trigger an automatic [redirect to HTTPS](#https). The plan opens no listeners, checks no certificates or pending challenges and asks no application for a response. With `header_kib` at 64 or more, the plan does not say that Pitu refuses a URL of almost 64 KiB for a [PHP](#php) site.
 
@@ -790,18 +931,19 @@ If Pitu cannot write a message to standard error, the message is lost. This does
 | 200 | A check by the issuer of certificates, only for a token that Pitu waits for at that moment |
 | 308 | The request used a name in `redirect_from`, or plain HTTP for a name that [has a certificate](#https) |
 | 400 | The request is malformed, or could be read in two ways |
-| 404 | The site [blocks this path](#blocking-paths). A 404 for any other path comes from the application |
+| 403 | A site or path [access rule](#access-rules) refuses the visitor address |
+| 404 | The site [blocks this path](#blocking-paths) or it is a [sensitive path](#sensitive-paths). A 404 for any other path comes from the application |
 | 408 | The client sent its body too slowly |
 | 413 | The body is larger than `body_mib` |
 | 421 | No site has this name, or it does not belong on [this TLS connection](architecture.md#names-on-a-tls-connection) |
-| 429 | The visitor has `max_requests_per_ip` open requests already, or [dropped too many](architecture.md#dropped-requests) behind a trusted proxy. `Retry-After` says when to come back |
+| 429 | The visitor reached a [rate limit](#rate-limits), has `max_requests_per_ip` open requests already, or [dropped too many](architecture.md#dropped-requests) behind a trusted proxy. `Retry-After` says when to come back |
 | 431 | The headers are larger than `header_kib`, or there are more than 100, or one is too large for [PHP](#php) |
 | 501 | Pitu does not support the method `CONNECT` or this transfer coding |
 | 502 | The application did not accept the connection, or broke it before it answered. [The log](#when-a-request-fails) has the reason |
 | 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address, or there is no room for the body of a request for [PHP](#php), or all its processes are busy. Only the last one has `Retry-After: 10` |
 | 504 | The application did not answer within `response_seconds`, or did not get the whole body in time. [The log](#when-a-request-fails) says which |
 
-Over HTTP/1.1, the connection closes after 400, 404, 408, 413, 421, 429, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
+Over HTTP/1.1, the connection closes after 400, 403, 404, 408, 413, 421, 429, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
 
 The [request checks](architecture.md#request-checks) list every case.
 
@@ -871,7 +1013,7 @@ With PHP-FPM, the same lines say `PHP-FPM` in place of `the application on port 
 | No room for another request of one visitor: max_requests_per_ip is … | Somebody sends very many requests at once, or a trusted proxy does not say who the visitors are, and then there is a line about that too. Or many people share one address, such as an office. Then raise the number. |
 | a visitor behind a proxy dropped too many requests, so Pitu refuses new ones of this visitor for some seconds | Somebody opens requests and drops them at once, again and again, which is work for the application and none for them. Everybody else goes on. If you see it all the time, look for a page or a program that cancels most of what it asks for. |
 | the visitors on one connection of a proxy dropped too many requests together, so Pitu refuses new ones on this connection for a moment | Very many visitors drop requests at the same time, or the proxy itself does. This also refuses visitors who dropped nothing. Look at what the proxy gives up, such as requests that take longer than it waits. |
-| a trusted proxy did not say who the visitor is | The header in `trusted_proxies` was not there, or had no address. Compare it with what the proxy sends. The request went on, and the application got the address of the proxy. |
+| a trusted proxy did not say who the visitor is | The header in `trusted_proxies` was not there, or had no address. Compare it with what the proxy sends. Pitu used the address of the proxy instead, also for access rules. |
 | visitors use HTTPS, but a trusted proxy asks for their pages over plain HTTP across the internet | Everybody on that way can read the pages and the passwords. Let the proxy use HTTPS to this server. In Cloudflare, that is "Full (strict)". This line comes once for each site until Pitu starts again, however often it reloads, and not for a proxy on this machine or in a private network. |
 | More requests failed than the log can tell apart | Thousands of sites fail at the same time, so look for what they share, such as a database or the memory of the server. Or nobody read the log for a long time while reloads changed very many sites. Then look at the service that reads it. There is room for 10,000 pairs of a site and a reason. |
 | Pitu cannot accept new connections now, because it has no file descriptor left | The same as for the files above. Visitors who came before still get their answers. New ones wait, or their connection closes. |

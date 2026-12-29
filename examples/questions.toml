@@ -7,5 +7,9 @@ url = "https://www.example.com/about"
 redirect = "https://example.com/about"
 
 [[question]]
+url = "https://shop.example.com/%2eenv"
+refused = true
+
+[[question]]
 url = "http://unknown.example.com/"
 refused = true

@@ -46,7 +46,7 @@ A request gets a file if it is a `GET` or `HEAD` and the file is there. The appl
 | `/login`, `/` or anything without an ending such as `.css` | The application. Pitu does not even look. |
 | `/storage/photo` or `/.well-known/…`, with or without an ending | Pitu, if the file is there |
 | `/folder/` | The application. Pitu looks for no `index.html` and never lists a folder. |
-| A name that begins with a dot, such as `/.env`, or a PHP file | The application. Pitu never sends one. |
+| A name that begins with a dot, or a PHP file | Pitu never sends one. It answers 404 for [sensitive paths](../configuration.md#sensitive-paths) such as `/.env`, and the application gets the others. |
 
 **A file wins against a route of the application.** If your application makes `/sitemap.xml` itself, there must be no old `sitemap.xml` in `public`.
 

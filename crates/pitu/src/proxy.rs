@@ -3,7 +3,7 @@
 //! Only the port comes from the site. The request cannot select an address.
 
 use std::borrow::Cow;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
 
 use http::Method;
@@ -15,7 +15,9 @@ use crate::acme::Challenges;
 use crate::client::Client;
 use crate::config::{Limits, Site, paths};
 use crate::forwarding::{self, Peer};
+use crate::rate::Rule;
 use crate::request::{Refusal, announced_length, validate};
+use crate::response::{self, Headers};
 use crate::routing::{Route, Router};
 
 /// What a visitor without HTTPS can be told about it.
@@ -91,9 +93,24 @@ pub fn decide<'a>(
     request: &mut Parts,
     peer: &Peer<'_>,
 ) -> (Client, Result<Action<'a>, Refusal>) {
-    let mut client = Client::direct(peer);
-    let action = act(router, https, request, peer, &mut client);
+    // A route preview has no history of requests.
+    let (client, _, action) =
+        decide_with_headers(router, https, request, peer, &mut None, |_, _| Ok(()));
     (client, action)
+}
+
+/// The site still owns a refusal after its host and visitor have been established.
+pub(crate) fn decide_with_headers<'a>(
+    router: &'a Router<'_>,
+    https: Https<'_>,
+    request: &mut Parts,
+    peer: &Peer<'_>,
+    headers: &mut Option<Headers<'a>>,
+    admit: impl FnOnce(&[&Rule], IpAddr) -> Result<(), u64>,
+) -> (Client, Option<&'a Site>, Result<Action<'a>, Refusal>) {
+    let mut from = (Client::direct(peer), None);
+    let action = act(router, https, request, peer, &mut from, headers, admit);
+    (from.0, from.1, action)
 }
 
 fn act<'a>(
@@ -101,7 +118,9 @@ fn act<'a>(
     https: Https<'_>,
     request: &mut Parts,
     peer: &Peer<'_>,
-    client: &mut Client,
+    (client, owner): &mut (Client, Option<&'a Site>),
+    headers: &mut Option<Headers<'a>>,
+    admit: impl FnOnce(&[&Rule], IpAddr) -> Result<(), u64>,
 ) -> Result<Action<'a>, Refusal> {
     let authority = validate(request)?;
     match peer.names {
@@ -110,7 +129,7 @@ fn act<'a>(
         None if request.uri.scheme() == Some(&Scheme::HTTPS) => return Err(Refusal::NotSecured),
         _ => {}
     }
-    let route = router.route(&authority).ok_or(Refusal::UnknownHost)?;
+    let (route, hsts, rates) = router.with_rules(&authority).ok_or(Refusal::UnknownHost)?;
     let (Route::Proxy(site) | Route::Redirect(site)) = route;
     // Since the handshake, a reload can have given the name to another site.
     if peer.names.is_some_and(|names| !names.are_of(site)) {
@@ -118,11 +137,18 @@ fn act<'a>(
     }
     // All checks before this are about the connection, whoever is behind it.
     *client = Client::of(router.config(), site, &authority, &request.headers, peer);
+    *owner = Some(site);
+    *headers = Some(Headers {
+        hsts: client.is_secure.then_some(hsts),
+        immutable: false,
+        source: response::Source::Application,
+    });
     // Validate before redirects, but compare only after them. OPTIONS * has no path.
-    let readings = if site.paths.is_empty() || request.uri.path() == "*" {
-        None
+    let raw = request.uri.path().as_bytes();
+    let readings = if raw == b"*" || (site.paths.is_empty() && site.access.is_none()) {
+        Vec::new()
     } else {
-        Some(paths::readings(request.uri.path().as_bytes()).ok_or(Refusal::InvalidTarget)?)
+        paths::readings(raw).ok_or(Refusal::InvalidTarget)?
     };
     if matches!(request.method, Method::GET | Method::HEAD) {
         let answer = https.challenges.find(authority.host(), request.uri.path());
@@ -146,18 +172,25 @@ fn act<'a>(
     }
     match route {
         Route::Proxy(site) => {
-            let destination = if let Some(readings) = readings {
-                if site.blocks(&readings) {
-                    return Err(Refusal::Blocked);
-                }
+            let normal = readings.first().map(AsRef::as_ref);
+            if site.blocks(&readings) || site.is_sensitive(raw, normal) {
+                return Err(Refusal::Blocked);
+            }
+            if !site.permits(router.config(), client.address, raw, &readings) {
+                return Err(Refusal::Forbidden);
+            }
+            rates
+                .admit(site, &readings, |rules| admit(rules, client.address))
+                .map_err(Refusal::Rate)?;
+            let destination = if readings.is_empty() {
+                site.into()
+            } else {
                 let (port, limits) = site
                     .settings_for_readings(&readings)
                     .ok_or(Refusal::InvalidTarget)?;
                 let path = (port != site.port || limits != site.limits)
                     .then(|| Box::new(Settings { port, limits }));
                 Destination { site, path }
-            } else {
-                site.into()
             };
             let host = authority.to_string();
             forwarding::prepare(&mut request.headers, &host, client)?;
@@ -165,6 +198,14 @@ fn act<'a>(
             // announced length.
             if announced_length(&request.headers) > Some(destination.limits().body_bytes()) {
                 return Err(Refusal::BodyTooLarge);
+            }
+            if let Some(headers) = headers {
+                headers.immutable = response::immutable(
+                    &site.response,
+                    &request.method,
+                    request.uri.path(),
+                    normal,
+                );
             }
             Ok(Action::Proxy(destination))
         }

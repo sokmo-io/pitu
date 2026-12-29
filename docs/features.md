@@ -8,7 +8,7 @@ these Laravel defaults together. Pitu will provide them per site.
 - Serve a maintenance page even when the app is down. A secret URL sets a bypass cookie.
 - Enable Reverb WebSockets with one switch for `/app` and `/apps`.
 - Protect `/horizon`, `/telescope` and `/pulse` with an IP allowlist or basic authentication.
-- Send immutable cache headers for fingerprinted Vite files under `/build/assets/` and revalidate the manifest.
+- Send immutable cache headers for fingerprinted Vite files under `/build/assets/` and leave the manifest out of that policy.
 - Check `/up` before sending traffic to a release and again before retiring the old one.
 - Trust known proxies, with Cloudflare ranges that the agent keeps current in the configuration.
 - Block probes for `.env`, `.git` and other common scanner targets before they reach Laravel.
@@ -42,7 +42,7 @@ assuming a fixed renewal date.
 | TLS defaults | Negotiate TLS 1.2 or 1.3. Prefer X25519, and offer the hybrid X25519MLKEM768 to clients without it. Share session tickets between cores. | Must | 1 | Pingora offers several TLS back ends, including rustls. |
 | ACME DNS-01 | Issue wildcard certificates through Cloudflare DNS first, then add a provider hook. | Should | 2 | Pingap supports DNS-01. Caddy uses plugins. HAProxy support is unconfirmed [U]. |
 | Uploaded certificates | Accept a matching certificate and key from the panel for a site. | Should | 2 | HAProxy updates certificates through its Runtime API [K]. |
-| HSTS | Send a one-year policy without preload over HTTPS, as Sokmo does today, and let a site turn it off. | Must | 1 | Traefik sets HSTS through header middleware. |
+| HSTS | Send [HSTS](configuration.md#response-headers) over HTTPS when absent. Use one year by default and send `max-age=0` to clear it. | Must | 1 | Traefik sets HSTS through header middleware. |
 | Issuer fallback | Try a second configured issuer if Let's Encrypt fails, with external account binding where required. | Should | 3 | Caddy can fall back to ZeroSSL [K]. |
 | On-demand TLS | Issue at handshake time only with agent approval and rate limits. Leave off by default. | Could | 4 | Caddy checks an `ask` endpoint or permission module. |
 | Mutual TLS | Require a trusted client certificate for selected services. | Could | 4 | nginx, HAProxy and Envoy can verify client certificates. |
@@ -106,8 +106,8 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 
 | Feature | What Pitu will do | Priority | Phase | Other servers |
 | --- | --- | --- | --- | --- |
-| Compression | Compress text above a minimum size with gzip, zstd or Brotli. Skip compressed content and responses marked `no-transform`. | Must | 1 | Caddy's `encode` supports zstd and gzip [K]. |
-| Immutable assets | Send `Cache-Control: public, max-age=31536000, immutable` for fingerprinted Vite files, including proxied assets. | Must | 1 | Other servers need an explicit header rule. |
+| Compression | [Gzip and zstd](configuration.md#gzip-and-zstd) for selected types from 512 bytes or with unknown length. Skip event streams, encoded answers, ranges and `no-transform`. | Must | 1 | Caddy's `encode` supports zstd and gzip [K]. |
+| Immutable assets | Send `Cache-Control: public, max-age=31536000, immutable` when absent for hashed files under the configured prefixes: on 200, 206 and 304 answers for files that Pitu serves, and on 200 and 206 answers of an application that are not HTML. | Must | 1 | Other servers need an explicit header rule. |
 | Files of earlier releases | Look up a hashed build file that the current release no longer has in the earlier releases on the server, so a page that was open during a deploy keeps working. | Should | 2 | Other servers answer 404 unless the files are copied along. |
 | Conditional and range requests | Honour `ETag`, `Last-Modified` and byte ranges for assets, including resumable downloads. | Must | 1 | nginx and Apache handle these for static files. |
 | Public directory | Optionally serve existing files from `public/` and the configured `storage` link. Proxy misses to the app. | Must | 1 | Caddy has `file_server` [K]. Pingap has a static file plugin. |
@@ -121,7 +121,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 
 | Feature | What Pitu will do | Priority | Phase | Other servers |
 | --- | --- | --- | --- | --- |
-| Security headers | Supply `nosniff`, `strict-origin-when-cross-origin`, `SAMEORIGIN` and a baseline `Permissions-Policy` where absent. Hide the server version. | Must | 1 | Traefik has headers middleware. |
+| Security headers | Supply `nosniff`, `strict-origin-when-cross-origin` and `SAMEORIGIN` where absent. Remove `Server`. | Must | 1 | Traefik has headers middleware. |
 | Rate limits | Limit requests per site and IP and allow short bursts. Offer stricter rules for `/login`, `/register`, `/password/*` and `/api`. Return 429 with `Retry-After`. | Must | 1 | nginx has `limit_req` [K]. Caddy needs a plugin [K]. |
 | IP rules | Allow or deny CIDR ranges per site or path. | Must | 1 | Traefik provides `ipAllowList`. |
 | Staging authentication | Protect a site with basic authentication and Argon2 or bcrypt hashes. Exempt ACME challenges and the health probe. | Must | 1 | Caddy, nginx and Apache support basic authentication. |
@@ -144,7 +144,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | --- | --- | --- | --- | --- |
 | Maintenance mode | Serve custom HTML with 503 and `Retry-After` independently of the app. Allow a secret URL to set a bypass cookie or allow selected IPs. | Must | 1 | Laravel PHP handles `artisan down --secret` inside the application. |
 | Reverb | Route `/app` and `/apps` to Reverb's port with WebSocket upgrades and long timeouts on the site or a `ws.` subdomain. | Must | 1 | nginx needs separate path and upgrade rules. |
-| Vite | Apply the immutable policy only to hashed files under `/build/assets/`. Set `no-cache` for `/build/manifest.json`. | Must | 1 | Other servers need separate rules for the manifest and assets. |
+| Vite | Default to hashed files under `/build/assets/`. Leave `/build/manifest.json` out of the immutable policy. | Must | 1 | Other servers need separate rules for the manifest and assets. |
 | Release health check | Probe `/up` with the site's host before and after switching. Exempt the probe from authentication and rate limits. Allow a different path per site. | Must | 1 | Laravel PHP 11 introduced `/up`. The Rust and Go defaults are unconfirmed [U]. |
 | Laravel trusted proxies | Document how to trust Pitu on `127.0.0.1` so `request()->ip()` and `isSecure()` reflect the original request. | Must | 1 | Laravel's `TrustProxies` must agree with the proxy's forwarding rules. |
 | Dashboard protection | Add IP rules or basic authentication to `/horizon`, `/telescope`, `/pulse` and `/log-viewer` alongside Laravel's own authorisation. | Should | 2 | Other proxies need explicit path matchers. |
@@ -160,7 +160,7 @@ agent uses it in phase 2 and the panel exposes it to operators in phase 3.
 | Configuration on disk | Persist the complete set of sites and active ports in one TOML revision so a restart restores the same routes. | Must | 1 | Pingap supports TOML and revision history. |
 | Live reload | Validate the full revision before swapping routes. Keep the last good revision on error and let existing requests finish. | Must | 1 | Caddy reloads through its API. Pingap can update routes in place. |
 | Local admin API | Accept versioned JSON from the agent over a Unix socket with restricted file permissions. Validate changes and make repeated site updates idempotent. | Must | 1 | Sozu changes routes and certificates over a Unix socket. |
-| Access logs | Write panel-compatible JSON per site with host, method, path, status, bytes, total and upstream time, client IP, user agent, TLS version, protocol and request ID when present. | Must | 1 | Caddy emits JSON and nginx offers `escape=json` [K]. |
+| Access logs | Write JSON lines that the panel can read, with host, method, path, status, bytes, total and upstream time, client IP, user agent, TLS version, protocol and request ID when present. | Must | 1 | Caddy emits JSON and nginx offers `escape=json` [K]. |
 | Failure log | Say why a request failed, with the site and a reason from a [fixed list](configuration.md#when-a-request-fails). A burst becomes a few lines and a count, and nothing of the request is in them. | Must | 1 | nginx writes a line with the address of the visitor for each request [K]. |
 | Log rotation | Cap disk use with size or time limits, or use journald retention. | Must | 1 | Caddy rotates files [K]. Other servers often use logrotate. |
 | Prometheus metrics | Expose `/metrics` locally. Label series by configured site and keep unknown host names out of labels. | Must | 1 | Caddy offers per-host labels. HAProxy has a built-in exporter. |

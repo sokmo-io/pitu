@@ -87,8 +87,11 @@ fn field_schema(ty: &str, key: &str) -> Table {
     if let Some(inner) = ty.strip_prefix("Vec<").and_then(|s| s.strip_suffix('>')) {
         let mut array = toml::toml! { type = "array" };
         array.insert("items".into(), field_schema(inner, key).into());
-        if matches!(inner, "Site" | "Network" | "SocketAddr") || key == "from" {
+        if matches!(inner, "Site" | "Network" | "SocketAddr" | "Source") || key == "from" {
             array.insert("minItems".into(), 1.into());
+        }
+        if key == "immutable" {
+            array.insert("uniqueItems".into(), true.into());
         }
         if inner == "SocketAddr" {
             array.insert("maxItems".into(), 16.into());
@@ -98,8 +101,15 @@ fn field_schema(ty: &str, key: &str) -> Table {
     match ty {
         "Server" => object::<Server>(LIMITS, ty),
         "Acme" => object::<Acme>(include_str!("../../src/acme.rs"), ty),
+        "Response" => object::<crate::Response>(include_str!("../../src/response.rs"), ty),
         "Limits" => object::<Limits>(LIMITS, ty),
         "TrustedProxies" => object::<TrustedProxies>(NETWORKS, ty),
+        "Rate" => object::<crate::Rate>(include_str!("../../src/rate.rs"), ty),
+        "Access" => {
+            let mut access = object::<crate::Access>(include_str!("../../src/access.rs"), ty);
+            access.insert("minProperties".into(), 1.into());
+            access
+        }
         "PathLimits" => {
             let mut limits =
                 object::<crate::rules::PathLimits>(include_str!("../../src/rules.rs"), ty);
@@ -112,12 +122,18 @@ fn field_schema(ty: &str, key: &str) -> Table {
             rule.extend(toml::toml! {
                 oneOf = [{ required = ["prefix"] }, { required = ["exact"] }]
                 minProperties = 2
-                dependencies = { block = { maxProperties = 2 } }
+                dependencies = {
+                    block = { maxProperties = 2 },
+                    public = { required = ["exact"], not = { required = ["access"] } }
+                }
             });
             rule
         }
-        "bool" if key == "block" => toml::toml! { type = "boolean"
+        "bool" if matches!(key, "block" | "public") => toml::toml! { type = "boolean"
             const = true
+        },
+        "bool" if matches!(key, "compress" | "sensitive_paths") => toml::toml! { type = "boolean"
+            default = true
         },
         "Php" => object::<Php>(ROOT, ty),
         "Site" => {
@@ -139,7 +155,9 @@ fn field_schema(ty: &str, key: &str) -> Table {
         "VisitorEngine" => choices::<VisitorEngine>(),
         "ApplicationClient" => choices::<ApplicationClient>(),
         "ProxyHeader" => choices::<ProxyHeader>(),
-        "String" | "PathBuf" | "Network" | "SocketAddr" => toml::toml! { type = "string" },
+        "Source" | "String" | "PathBuf" | "Network" | "SocketAddr" => {
+            toml::toml! { type = "string" }
+        }
         "u16" | "u32" => integer(key),
         _ => panic!("no editor schema for {key} of type {ty}"),
     }
