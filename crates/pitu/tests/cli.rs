@@ -353,6 +353,65 @@ fn a_misspelt_option_is_suggested_but_never_used() {
 }
 
 #[test]
+fn an_attached_value_never_appears_in_an_option_error() {
+    for (prefix, name, hint) in [
+        (&[][..], "--chek", " Did you mean --check?"),
+        (&["--serve", "a"], "--litsen", " Did you mean --listen?"),
+        (&["--check", "a"], "--unknown", ""),
+    ] {
+        let flag = format!("{name}=private=one\ntwo");
+        let output = run(&[prefix, &[&flag]].concat());
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout, b"");
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("Unexpected argument {name:?}.{hint} Try pitu --help\n")
+        );
+    }
+    for (prefix, name) in [
+        (&[][..], "--serve"),
+        (&[], "--help"),
+        (&["--serve", "a"], "--listen"),
+    ] {
+        let flag = format!("{name}=private");
+        let output = run(&[prefix, &[&flag]].concat());
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap(),
+            format!("Unexpected = after {name}. Try pitu --help\n")
+        );
+    }
+}
+
+#[test]
+fn plan_suggests_only_close_spellings_of_its_options() {
+    for (args, expected) in [
+        (&["plan", "a", "--question", "b"][..], "--questions?"),
+        (
+            &["plan", "a", "b", "--jsno"],
+            "--json, as the last argument?",
+        ),
+        (
+            &["plan", "a", "--questions", "b", "--jsn=private"],
+            "--json, as the last argument?",
+        ),
+    ] {
+        let output = run(args);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout, b"");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains(&format!("Did you mean {expected}")),
+            "{error}"
+        );
+        assert!(!error.contains("private"));
+    }
+    let output = run(&["plan", "a", "b", "--unknown=private"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(output.stderr, run(&["plan"]).stderr);
+}
+
+#[test]
 fn misplaced_and_unknown_arguments_have_a_next_step() {
     for (args, name, example) in [
         (
@@ -380,6 +439,11 @@ fn misplaced_and_unknown_arguments_have_a_next_step() {
             &["--serve", "a", "--check", "b"],
             "--check",
             "--check pitu.toml",
+        ),
+        (
+            &["--check", "a", "--questions", "b"],
+            "--questions",
+            "pitu plan next.toml --questions questions.toml",
         ),
         (&["--help", "extra"], "--help", "pitu --help"),
         (&["--version", "--version"], "--version", "pitu --version"),

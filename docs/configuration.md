@@ -746,9 +746,9 @@ Write a new version to another file and rename it into place, so Pitu never read
 | `--listen <address>` | Serves plain HTTP on this address |
 | `--listen-https <address>` | Serves HTTPS on this address |
 
-Give each option at most once, after the file. If a file or folder name starts with a dash, put `./` before it.
+Give each option at most once, after the file. Separate an option from its value with a space. If you use `=`, Pitu rejects the argument and leaves the value out of the message. If a file or folder name starts with a dash, put `./` before it.
 
-If one letter of a long option is wrong, missing or too many, Pitu names the option you probably meant: for `--chek` it suggests `--check`. It still exits with code 2. Run the command again with the right spelling.
+When one letter of a long option is wrong, missing or too many, or two letters are swapped, Pitu names the option you probably meant if it can. For `--chek` it suggests `--check`, and for `pitu plan next.toml --question` it suggests `--questions`. It still exits with code 2. Run the command again with the right spelling.
 
 Use an IP address and a port, for example `--listen 127.0.0.1:8080` or `--listen-https 127.0.0.1:8443`. If another program uses the port, choose a free one. For ports below 1024, the [service](guides/server.md) gives Pitu the right to listen.
 
