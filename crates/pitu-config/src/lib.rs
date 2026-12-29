@@ -5,6 +5,7 @@
 //! describes the entire server.
 
 mod acme;
+mod check;
 mod error;
 mod limits;
 mod networks;
@@ -28,8 +29,9 @@ use toml::de::DeTable;
 use limits::{conflict, optional_number, out_of_range, port, takes_in};
 
 pub use acme::Acme;
+pub use check::{Locations, SiteLocations};
 pub use error::{ConfigError, LoadError, Location};
-pub use limits::{ApplicationClient, Limits, Server, VisitorEngine};
+pub use limits::{ApplicationClient, FileShortage, Limits, Server, VisitorEngine};
 pub use networks::{Network, ProxyHeader, TrustedProxies, counted, is_near};
 
 /// Far more than a configuration needs. This only keeps a wrong file out of memory.
@@ -168,6 +170,14 @@ impl Site {
         }
     }
 
+    fn named_fields(&self) -> impl Iterator<Item = (Field, &String)> {
+        let aliases = self.aliases.iter().enumerate();
+        let redirects = self.redirect_from.iter().enumerate();
+        std::iter::once((Field::Host, &self.host))
+            .chain(aliases.map(|(index, name)| (Field::Alias(index), name)))
+            .chain(redirects.map(|(index, name)| (Field::RedirectFrom(index), name)))
+    }
+
     /// Names that route directly to the application.
     pub fn hosts(&self) -> impl Iterator<Item = &str> {
         std::iter::once(self.host.as_str()).chain(self.aliases.iter().map(String::as_str))
@@ -228,20 +238,8 @@ impl Config {
         path: &Path,
         advise: impl FnOnce(Location, &str),
     ) -> Result<Self, LoadError> {
-        let bytes = File::open(path)
-            .and_then(read)
-            .map_err(|error| LoadError::read(path, error))?;
-        let (config, input) = Self::from_bytes(path, &bytes, None)?;
-        if config.acme.as_ref().is_some_and(Acme::uses_test_issuer) {
-            if let Some(location) = Key::Acme("directory").locate(input) {
-                advise(
-                    location,
-                    "Browsers do not trust certificates from the Let's Encrypt test issuer. \
-                     Remove directory from [acme] before going live.",
-                );
-            }
-        }
-        Ok(config)
+        let bytes = check::read_input(path)?;
+        Self::checked(path, &bytes, advise).map(|(config, _)| config)
     }
 
     fn from_bytes<'a>(
@@ -427,12 +425,7 @@ impl Config {
                 return Err(invalid(Field::Folder("storage"), problem));
             }
             self.check_proxies(index, site)?;
-            let aliases = site.aliases.iter().enumerate();
-            let redirects = site.redirect_from.iter().enumerate();
-            let hosts = std::iter::once((Field::Host, &site.host))
-                .chain(aliases.map(|(index, name)| (Field::Alias(index), name)))
-                .chain(redirects.map(|(index, name)| (Field::RedirectFrom(index), name)));
-            for (field, host) in hosts {
+            for (field, host) in site.named_fields() {
                 if !valid_host(host) {
                     let problem = format!(
                         "{host:?} is not a valid DNS name. Use a name such as example.com."
@@ -565,7 +558,10 @@ impl Key {
     /// Read the document again only when a message needs a location.
     fn locate(&self, input: &str) -> Option<Location> {
         let document = DeTable::parse(input).ok()?;
-        let document = document.get_ref();
+        Location::of(input, &self.span(document.get_ref())?)
+    }
+
+    fn span(&self, document: &DeTable<'_>) -> Option<std::ops::Range<usize>> {
         let site = |index: usize| Some(document.get("sites")?.get_ref().get(index)?.get_ref());
         let value = match *self {
             Self::Server(key) => document.get("server")?.get_ref().get(key)?,
@@ -603,7 +599,7 @@ impl Key {
                 }
             }
         };
-        Location::of(input, &value.span())
+        Some(value.span())
     }
 }
 

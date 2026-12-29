@@ -246,24 +246,18 @@ impl Limits {
     }
 }
 
+/// How the connection limit exceeds this process's open file allowance.
+pub struct FileShortage {
+    /// Files needed to keep the configured or default number of connections.
+    pub needed: u64,
+    /// The lower default used at startup, or none if startup would fail.
+    pub lowered: Option<u32>,
+    room: u64,
+}
+
 impl Config {
-    /// Make sure that `open_files` is enough for every client connection, one
-    /// connection to an application for each, a file with the body of each request if a site
-    /// has PHP, the connections [kept for PHP](Self::kept_for_php), and a server on `cores`
-    /// cores.
-    ///
-    /// Returns the lower number of connections if the default did not fit. A
-    /// number that the file states is never changed.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the stated number does not fit, or if there is no
-    /// room for even one connection.
-    pub fn fit_open_files(
-        &mut self,
-        open_files: u64,
-        cores: usize,
-    ) -> Result<Option<u32>, ConfigError> {
+    /// Check the same limit as [`Self::fit_open_files`] without changing the configuration.
+    pub fn file_shortage(&self, open_files: u64, cores: usize) -> Option<FileShortage> {
         let cores = u64::try_from(cores.max(LEAST_CORES)).unwrap_or(u64::MAX);
         let listeners = self.server.http.len() + self.server.https.len();
         let sites = self.sites.iter();
@@ -287,13 +281,51 @@ impl Config {
         let each = if has_php { 3 } else { 2 };
         let room = open_files.saturating_sub(other) / each;
         if u64::from(wanted) <= room {
-            return Ok(None);
+            return None;
         }
-        if self.server.max_connections.is_none() && room > 0 {
-            self.server.max_connections = u32::try_from(room).ok();
-            return Ok(self.server.max_connections);
-        }
+        let lowered = if self.server.max_connections.is_none() && room > 0 {
+            u32::try_from(room).ok()
+        } else {
+            None
+        };
         let needed = (u64::from(wanted) * each).saturating_add(other);
+        Some(FileShortage {
+            needed,
+            lowered,
+            room,
+        })
+    }
+
+    /// Make sure that `open_files` is enough for every client connection, one
+    /// connection to an application for each, a file with the body of each request if a site
+    /// has PHP, the connections [kept for PHP](Self::kept_for_php), and a server on `cores`
+    /// cores.
+    ///
+    /// Returns the lower number of connections if the default did not fit. A
+    /// number that the file states is never changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the stated number does not fit, or if there is no
+    /// room for even one connection.
+    pub fn fit_open_files(
+        &mut self,
+        open_files: u64,
+        cores: usize,
+    ) -> Result<Option<u32>, ConfigError> {
+        let Some(FileShortage {
+            needed,
+            lowered,
+            room,
+        }) = self.file_shortage(open_files, cores)
+        else {
+            return Ok(None);
+        };
+        if lowered.is_some() {
+            self.server.max_connections = lowered;
+            return Ok(lowered);
+        }
+        let wanted = self.server.connections();
         let message = format!(
             "[server]: max_connections = {wanted} needs {needed} open files, and the system \
              allows {open_files}. Raise that limit (LimitNOFILE in systemd, ulimit -n in a \

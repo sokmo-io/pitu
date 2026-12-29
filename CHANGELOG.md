@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- [`pitu --check <file> --server`](docs/configuration.md#checking-the-server) checks listening addresses, the open file limit, applications, PHP-FPM sockets, site folders and the link at `public/storage` before startup. It flags running Pitu listeners and reports access and file limits for the user and shell running the check ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - The [reload preview](docs/configuration.md#checking-expected-routes) checks which site or redirect a URL would reach, including UTF-8 paths. It accounts for the HTTP/1.1 request head limit and refuses HTTPS names a certificate cannot cover ([#137](https://github.com/sokmo-io/pitu/issues/137)).
 - The [reload preview](docs/configuration.md#the-plan-as-json) can give the panel the changes in JSON, including why a reload would fail ([#137](https://github.com/sokmo-io/pitu/issues/137)).
 - [`pitu plan`](docs/configuration.md#previewing-a-reload) compares two configuration files. It shows what a reload would change and when Pitu needs a restart ([#137](https://github.com/sokmo-io/pitu/issues/137)).

@@ -27,6 +27,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
   - [x] [Say what kind of value an option takes](configuration.md#checking-a-file) ([#263](https://github.com/sokmo-io/pitu/issues/263))
 - [x] HTTP/1.1 server with a streaming proxy and reload
   - [x] Help at the first start and when checking a file ([#200](https://github.com/sokmo-io/pitu/issues/200))
+  - [x] [Check the server before the first start](configuration.md#checking-the-server) ([#215](https://github.com/sokmo-io/pitu/issues/215))
   - [x] [Preview a reload](configuration.md#previewing-a-reload) with `pitu plan` ([#137](https://github.com/sokmo-io/pitu/issues/137))
   - [x] [Show the plan as JSON for the panel](configuration.md#the-plan-as-json) ([#137](https://github.com/sokmo-io/pitu/issues/137))
   - [x] [Check expected routes](configuration.md#checking-expected-routes) before a reload ([#137](https://github.com/sokmo-io/pitu/issues/137))

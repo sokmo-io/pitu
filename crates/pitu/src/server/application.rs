@@ -368,13 +368,23 @@ impl Gateway {
 /// Connect to the application once.
 pub(super) async fn dial(site: &Site) -> io::Result<TcpStream> {
     let address = upstream(site).ok_or(ErrorKind::AddrNotAvailable)?;
+    let stream = connect(address.into()).await?;
+    stream.set_nodelay(true)?;
+    Ok(stream)
+}
+
+/// Connect to an address of this machine, but never to this end of the connection itself.
+///
+/// # Errors
+///
+/// Fails when nothing there takes the connection.
+pub async fn connect(address: std::net::SocketAddr) -> io::Result<TcpStream> {
     let stream = TcpStream::connect(address).await?;
     // When nothing listens, the system can pick the same port for this end and
     // connect the socket to itself. That would also block the application.
     if stream.local_addr()? == stream.peer_addr()? {
         return Err(ErrorKind::ConnectionRefused.into());
     }
-    stream.set_nodelay(true)?;
     Ok(stream)
 }
 

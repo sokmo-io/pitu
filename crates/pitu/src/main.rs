@@ -1,5 +1,6 @@
 //! The `pitu` command: check, compare or serve configurations.
 
+mod check;
 mod plan;
 
 use std::env;
@@ -17,11 +18,9 @@ use pitu::certificates::{self, Folder};
 use pitu::config::{Config, LoadError, check_overlap};
 use pitu::cores;
 use pitu::failures::{Failures, Writer, timed};
-use pitu::files::folder::Folders;
 use pitu::live::{ConfigFile, Live, Reloaded};
 use pitu::open_files;
 use pitu::server::{Listeners, Server};
-use pitu::tls::Certificates;
 use pitu::uploads::{self, Store};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::runtime;
@@ -37,13 +36,14 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 const VERSION: &str = concat!("pitu ", env!("CARGO_PKG_VERSION"));
 const HELP: &str = "Check or compare configurations, list certificates or serve sites.
 
-Usage: pitu --check <config> [--certificates <folder>]
+Usage: pitu --check <config> [--server] [--certificates <folder>]
        pitu certs <config> [--certificates <folder>]
        pitu plan <current> <next> [--json]
        pitu plan <next> --questions <file> [--json]
        pitu --serve <config> [OPTIONS]
 
       --check <config>  Validate a TOML file, look at the certificates and exit
+      --server          Check ports, open files, applications, PHP-FPM and folders
       certs <config>    List certificates and last errors from disk
       plan <current> <next> [--json]
                         Show what a reload would change, from the two files
@@ -101,7 +101,10 @@ fn main() -> ExitCode {
             }
         },
         [flag, rest @ ..] => match Options::read(flag, rest) {
-            Ok((path, options)) if *flag == "--check" => check(path, &options),
+            Ok((path, options)) if *flag == "--check" => match check::show(path, options) {
+                Ok(code) => return code,
+                Err(error) => Err(error),
+            },
             Ok((path, options)) if *flag == "certs" => certs(path, &options),
             Ok((path, options)) => serve(path, &options),
             Err(message) => {
@@ -146,6 +149,7 @@ fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(plan::Files<'a>, plan::Format),
 /// What follows the configuration file. Each option may appear once.
 #[derive(Debug, Default)]
 struct Options {
+    server: bool,
     certificates: Option<PathBuf>,
     uploads: Option<PathBuf>,
     http: Option<SocketAddr>,
@@ -168,6 +172,15 @@ impl Options {
             };
             if name == command {
                 return Err(format!("Use {name} only once. Try pitu {name} pitu.toml"));
+            }
+            if name == "--server" && command == "--check" {
+                if options.server {
+                    return Err(
+                        "Use --server only once. Try pitu --check pitu.toml --server".into(),
+                    );
+                }
+                options.server = true;
+                continue;
             }
             let (what, example) = option_example(name).ok_or_else(|| unexpected(flag))?;
             if command != "--serve" && name != "--certificates" {
@@ -239,7 +252,7 @@ fn option_example(name: &str) -> Option<(&'static str, &'static str)> {
 }
 
 fn long_options() -> impl Iterator<Item = &'static str> {
-    ["--check", "--serve", "--help", "--version"]
+    ["--check", "--serve", "--help", "--version", "--server"]
         .into_iter()
         .chain(OPTIONS.iter().map(|entry| entry.0))
 }
@@ -275,6 +288,7 @@ fn unexpected(flag: &OsStr) -> String {
         "--help" | "-h" | "--version" | "-V" => {
             format!("{name} takes no other arguments. Try pitu {name}")
         }
+        "--server" => "Use --server only with --check. Try pitu --check pitu.toml --server".into(),
         "--check" | "--serve" => format!("Use {name} on its own. Try pitu {name} pitu.toml"),
         _ => {
             let mut chars = name.chars();
@@ -299,33 +313,6 @@ fn certs(path: &Path, options: &Options) -> Result<(), Error> {
         |_| "Cannot read the configuration. Run pitu --check with the same file to see why",
     )?;
     options.folder()?.report(&config, io::stdout().lock())?;
-    Ok(())
-}
-
-/// A certificate that cannot be used is no error, because the other sites work.
-fn check(path: &Path, options: &Options) -> Result<(), Error> {
-    // This command ends, so it can wait for a pipe.
-    let config = Config::load_with_advice(path, |location, message| {
-        write_now(&format!(
-            "{}:{}:{}: advice: {message}",
-            path.display(),
-            location.line,
-            location.column
-        ));
-    })?;
-    println!("{}: configuration is valid", path.display());
-    let (_, problems) = options.folder()?.load(&config, &Certificates::default());
-    report_problems(&problems, write_now);
-    if problems
-        .iter()
-        .any(certificates::Problem::permission_denied)
-    {
-        write_now(
-            "Check as the user that runs Pitu, with the same file and folder, for example with sudo -u pitu. If that user has no access either, make it the owner of the files",
-        );
-    }
-    let folders = Folders::open(&config, &Folders::default());
-    report_problems(folders.problems(), write_now);
     Ok(())
 }
 
@@ -516,6 +503,10 @@ fn bind_error(address: SocketAddr, error: &io::Error) -> String {
 }
 
 fn listen(address: SocketAddr) -> io::Result<TcpListener> {
+    bound(address)?.listen(WAITING)
+}
+
+fn bound(address: SocketAddr) -> io::Result<TcpSocket> {
     let socket = match address {
         SocketAddr::V4(_) => TcpSocket::new_v4()?,
         SocketAddr::V6(_) => TcpSocket::new_v6()?,
@@ -523,7 +514,7 @@ fn listen(address: SocketAddr) -> io::Result<TcpListener> {
     // A restart can take the port while old connections still end.
     socket.set_reuseaddr(true)?;
     socket.bind(address)?;
-    socket.listen(WAITING)
+    Ok(socket)
 }
 
 /// Load the file again on every signal. A mistake in it changes nothing.

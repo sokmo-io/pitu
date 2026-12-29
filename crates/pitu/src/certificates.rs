@@ -689,6 +689,21 @@ impl Problem {
         matches!(self.fault, Fault::Expiring(_))
     }
 
+    /// The setting to inspect, if it comes from the file.
+    pub fn location(&self, locations: &pitu_config::Locations) -> Option<pitu_config::Location> {
+        let id = match &self.subject {
+            Subject::AllSites => return None,
+            Subject::Directory => return locations.directory_ca,
+            Subject::Site(id)
+            | Subject::NoHttps(id)
+            | Subject::KeepsLast(id)
+            | Subject::OutOfDate(id)
+            | Subject::KeepsEarlier(id, _)
+            | Subject::Names(id, _) => id,
+        };
+        Some(locations.sites.get(id)?.host)
+    }
+
     /// Whether checking the certificates as the service user may help.
     pub fn permission_denied(&self) -> bool {
         self.fault == Fault::Unreadable(io::ErrorKind::PermissionDenied)

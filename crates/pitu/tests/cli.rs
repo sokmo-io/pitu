@@ -531,3 +531,257 @@ fn unwritable_stderr_still_serves_the_site() {
     }
     panic!("{others:?}");
 }
+
+#[test]
+fn plain_check_accepts_local_names_without_extra_advice() {
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-names");
+    std::fs::create_dir_all(folder).unwrap();
+    let input = "[acme]\n[[sites]]\nhost = 'localhost'\nport = 8001\n\
+                 aliases = ['shop.TEST']\nredirect_from = ['old.123']\n";
+    let output = run_with(&["--check", "/dev/stdin", "--certificates", folder], input);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"/dev/stdin: configuration is valid\n");
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
+#[test]
+fn server_check_validates_before_looking_at_the_machine() {
+    let output = run_with(
+        &["--check", "/dev/stdin", "--server"],
+        "[[sites]]\nhost='example.com'\nport=0",
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("/dev/stdin:3:6:")
+    );
+    for args in [
+        &["--serve", "missing", "--server"][..],
+        &["certs", "missing", "--server"],
+        &["--check", "missing", "--server", "--server"],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn server_check_reports_a_missing_folder_without_creating_it() {
+    let root = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-missing");
+    std::fs::create_dir_all(root).unwrap();
+    let input = format!(
+        "[acme]\nstorage = '{root}/acme'\n[[sites]]\nhost = 'example.com'\n\
+         public = '{root}/public'\nphp = {{ socket = '{root}/php.sock' }}\n"
+    );
+    let args = ["--check", "/dev/stdin", "--certificates", root, "--server"];
+    let plain = run_with(&args[..4], &input);
+    assert_eq!(plain.status.code(), Some(0), "{plain:?}");
+    let server = run_with(&args, &input);
+    assert_eq!(server.status.code(), Some(1), "{server:?}");
+    assert_eq!(plain.stdout, server.stdout);
+    let said = String::from_utf8(server.stderr).unwrap();
+    assert!(
+        said.lines().any(|line| {
+            line.starts_with("/dev/stdin:5:10: error:")
+                && line.contains("it does not exist")
+                && line.contains("Check the public folder")
+        }),
+        "{said}"
+    );
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+}
+
+#[test]
+fn server_check_connects_without_sending_a_request_or_ordering_a_certificate() {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    let root = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-running");
+    std::fs::create_dir_all(root).unwrap();
+    let app = TcpListener::bind("127.0.0.1:0").unwrap();
+    let issuer = TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let second = TcpListener::bind("127.0.0.1:0").unwrap();
+    // Reserve the port without listening so another test cannot take it.
+    let down = tokio::net::TcpSocket::new_v4().unwrap();
+    down.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let file = format!("{root}/pitu.toml");
+    let input = format!(
+        "[server]\nhttp = ['{}']\nhttps = ['{}']\n\
+        [acme]\ndirectory = 'https://{}/directory'\nstorage = '{root}/acme'\n\
+        [[sites]]\nhost = 'app.test'\nport = {}\n\
+        [[sites]]\nhost = 'down.test'\nport = {}\n",
+        busy.local_addr().unwrap(),
+        second.local_addr().unwrap(),
+        issuer.local_addr().unwrap(),
+        app.local_addr().unwrap().port(),
+        down.local_addr().unwrap().port()
+    );
+    std::fs::write(&file, &input).unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_pitu"))
+        .args(["--check", &file, "--server", "--certificates", root])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(child.wait_with_output().unwrap());
+    });
+    let output = finished
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the application never answers");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        format!("{file}: configuration is valid\n").as_bytes()
+    );
+    let said = String::from_utf8(output.stderr).unwrap();
+    let errors: Vec<_> = said
+        .lines()
+        .filter(|line| line.contains(": error:"))
+        .collect();
+    assert_eq!(errors.len(), 3, "{said}");
+    // macOS does not answer for a port that nobody listens on, Linux refuses.
+    let down = if cfg!(target_os = "linux") {
+        "Start the application"
+    } else {
+        "its port"
+    };
+    for (message, (line, problem, step)) in errors.iter().zip([
+        (2, "Cannot bind", "choose another port"),
+        (3, "Cannot bind", "choose another port"),
+        (12, "127.0.0.1:", down),
+    ]) {
+        assert!(message.starts_with(&format!("{file}:{line}:")), "{message}");
+        assert!(
+            message.contains(problem) && message.contains(step),
+            "{message}"
+        );
+    }
+    app.set_nonblocking(true).unwrap();
+    let (mut stream, _) = app.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    issuer.set_nonblocking(true).unwrap();
+    assert_eq!(
+        issuer.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert!(!std::path::Path::new(&format!("{root}/acme")).exists());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), input);
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[test]
+fn plain_check_prints_validation_between_advice_and_disk_problems() {
+    use std::fs::{self, File};
+
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-order");
+    fs::create_dir_all(folder).unwrap();
+    let file = format!("{folder}/pitu.toml");
+    let output = format!("{folder}/output");
+    fs::write(format!("{folder}/example.com.crt"), "broken").unwrap();
+    fs::write(
+        &file,
+        format!(
+            "[acme]\ndirectory = 'https://acme-staging-v02.api.letsencrypt.org/directory'\n\
+             [[sites]]\nhost = 'example.com'\nport = 8001\npublic = '{folder}/missing'\n"
+        ),
+    )
+    .unwrap();
+    let both = File::create(&output).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_pitu"))
+        .args(["--check", &file, "--certificates", folder])
+        .stdout(both.try_clone().unwrap())
+        .stderr(both)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        fs::read_to_string(output).unwrap(),
+        format!(
+            "{file}:2:13: advice: Browsers do not trust certificates from the Let's Encrypt \
+             test issuer. Remove directory from [acme] before going live.\n\
+             {file}: configuration is valid\n\
+             Site example.com has no HTTPS: {folder}/example.com.crt: there is no valid PEM certificate in it\n\
+             Site example.com: the public folder \"{folder}/missing\" is not used: it does not exist. \
+             The application gets these requests.\n"
+        )
+    );
+}
+
+#[test]
+fn server_check_reports_access_as_the_checking_user() {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    let user = rustix::process::geteuid();
+    if user.is_root() {
+        return;
+    }
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-denied");
+    fs::create_dir_all(folder).unwrap();
+    let input = format!("[[sites]]\nhost='example.com'\nport=1\npublic='{folder}'");
+    fs::set_permissions(folder, Permissions::from_mode(0o000)).unwrap();
+    let output = run_with(
+        &[
+            "--check",
+            "/dev/stdin",
+            "--server",
+            "--certificates",
+            folder,
+        ],
+        &input,
+    );
+    fs::set_permissions(folder, Permissions::from_mode(0o700)).unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    for line in [2, 4] {
+        let message = said
+            .lines()
+            .find(|s| s.starts_with(&format!("/dev/stdin:{line}:")))
+            .unwrap();
+        assert!(
+            message.contains("advice:") && message.contains(&format!("UID {}", user.as_raw())),
+            "{message}"
+        );
+        assert!(
+            message.contains("service user before changing owners"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("the user of Pitu has no right"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn server_check_names_the_user_who_could_not_read_the_file() {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    let user = rustix::process::geteuid();
+    if user.is_root() {
+        return;
+    }
+    let file = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-private.toml");
+    fs::write(file, "").unwrap();
+    fs::set_permissions(file, Permissions::from_mode(0o000)).unwrap();
+    let output = run(&["--check", file, "--server"]);
+    fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        message.contains(&format!("UID {}", user.as_raw())),
+        "{message}"
+    );
+    assert!(
+        message.contains("service user before changing owners"),
+        "{message}"
+    );
+}

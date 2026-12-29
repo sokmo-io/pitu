@@ -351,14 +351,56 @@ impl Instead {
     }
 }
 
+/// Which path in a site needs attention.
+#[derive(Debug, Clone, Copy)]
+pub enum Part {
+    /// The public folder.
+    Public,
+    /// The folder for uploads.
+    Storage,
+    /// The PHP socket.
+    Socket,
+}
+
 /// A folder or a socket of a site that Pitu does not use as the configuration says.
 #[derive(Debug)]
 pub struct Problem {
     site: String,
-    what: &'static str,
+    what: Part,
     path: PathBuf,
     fault: Fault,
     instead: Instead,
+}
+
+impl Problem {
+    /// What failed for the checking user, when the service user may get another answer.
+    pub fn access_problem(&self) -> Option<String> {
+        match &self.fault {
+            Fault::Unreadable(error) if error.kind() == ErrorKind::PermissionDenied => {
+                Some(format!("Permission denied opening {}", quoted(&self.path)))
+            }
+            Fault::Owned(place, owner) => Some(format!(
+                "Socket path {} belongs to UID {owner}",
+                quoted(place)
+            )),
+            Fault::OtherOwner {
+                real,
+                last,
+                place,
+                owner,
+            } => Some(format!(
+                "{} belongs to UID {last} and {} to UID {owner}",
+                quoted(real),
+                quoted(place)
+            )),
+            _ => None,
+        }
+    }
+
+    /// The site and the setting that led to this problem.
+    pub fn setting(&self) -> (&str, Part) {
+        (&self.site, self.what)
+    }
 }
 
 /// A path as one line, whatever is in it. The user of a site can choose where a link points.
@@ -371,6 +413,11 @@ impl Display for Problem {
         let Self {
             site, what, path, ..
         } = self;
+        let what = match what {
+            Part::Public => "public folder",
+            Part::Storage => "storage folder",
+            Part::Socket => "socket",
+        };
         let path = quoted(path);
         if let Fault::OtherNumber(first) = &self.fault {
             write!(
@@ -556,7 +603,7 @@ impl Pools {
             (php.processes != *processes).then_some(())?;
             Some(Problem {
                 site: site.id().into_owned(),
-                what: "socket",
+                what: Part::Socket,
                 path: php.socket.clone(),
                 fault: Fault::OtherNumber(first.clone()),
                 instead: Instead::Processes(pool.smallest?),
@@ -594,6 +641,19 @@ pub struct OfSite {
 }
 
 impl OfSite {
+    /// Whether the public folder contains a link for uploads, even a broken one.
+    ///
+    /// # Errors
+    ///
+    /// Returns the system error if the name cannot be checked.
+    pub fn storage_link(&self) -> io::Result<bool> {
+        match statat(&self.public.handle, "storage", AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(facts) => Ok(FileType::from_raw_mode(facts.st_mode) == FileType::Symlink),
+            Err(Errno::NOENT) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// The folder with the program and the socket of its PHP-FPM. They come from the same
     /// configuration, also when a later one has a problem.
     pub fn program(&self) -> Option<(&Arc<Folder>, &Path)> {
@@ -748,10 +808,10 @@ impl Folders {
                     });
                     let instead = Instead::for_public(site, before, last.as_deref(), &ports);
                     if let Err(fault) = folder {
-                        problem("public folder", path, fault, instead);
+                        problem(Part::Public, path, fault, instead);
                     }
                     if let (Err(fault), Some(php)) = (socket, &site.php) {
-                        problem("socket", &php.socket, fault, instead);
+                        problem(Part::Socket, &php.socket, fault, instead);
                     }
                     let Some(public) = public else { continue };
                     let port = match instead {
@@ -767,7 +827,7 @@ impl Folders {
                 folder(path, false, last).map_or_else(
                     |fault| {
                         let instead = last.map_or(Instead::Application, |_| Instead::LastFolder);
-                        problem("storage folder", path, fault, instead);
+                        problem(Part::Storage, path, fault, instead);
                         last.cloned()
                     },
                     Some,
@@ -1082,7 +1142,7 @@ mod tests {
     fn the_guide_has_the_line_about_another_owner() {
         let problem = Problem {
             site: "shop".into(),
-            what: "public folder",
+            what: Part::Public,
             path: "/home/deploy/shop/current/public".into(),
             fault: Fault::OtherOwner {
                 real: "/home/deploy/shop/releases/7/public".into(),
@@ -1092,15 +1152,20 @@ mod tests {
             },
             instead: Instead::Application,
         };
+        let reason = problem.access_problem().unwrap();
+        assert!(reason.contains("UID 1001") && reason.contains("UID 0"));
+        assert!(!reason.contains("Give both the same owner"));
         let guide = include_str!("../../../../docs/guides/files.md");
         assert!(guide.contains(&format!("\n{problem}\n")), "{problem}");
         let problem = Problem {
             site: "shop".into(),
-            what: "socket",
+            what: Part::Socket,
             path: "/run/php/shop.sock".into(),
             fault: Fault::Owned("/run/php".into(), 33),
             instead: Instead::Nothing,
         };
+        let reason = problem.access_problem().unwrap();
+        assert!(reason.contains("/run/php") && reason.contains("UID 33"));
         let guide = include_str!("../../../../docs/guides/php.md");
         assert!(guide.contains(&format!("\n{problem}\n")), "{problem}");
     }
@@ -1120,7 +1185,7 @@ mod tests {
         let first = way.owner.as_ref().unwrap().0.display().to_string();
         let problem = Problem {
             site: "shop".into(),
-            what: "public folder",
+            what: Part::Public,
             path: "/srv/shop/public".into(),
             fault,
             instead: Instead::Application,
