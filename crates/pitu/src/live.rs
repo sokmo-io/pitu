@@ -46,6 +46,17 @@ struct Notices {
     exposed: Arc<AtomicBool>,
     port: Option<u16>,
     failed: Arc<AtomicBool>,
+    paths: HashMap<u16, Arc<AtomicBool>>,
+}
+
+impl Notices {
+    fn failure(&self, port: u16) -> Option<&Arc<AtomicBool>> {
+        if self.port == Some(port) {
+            Some(&self.failed)
+        } else {
+            self.paths.get(&port)
+        }
+    }
 }
 
 impl Told {
@@ -53,13 +64,23 @@ impl Told {
         let marks = config.sites.iter().map(|site| {
             let id = site.id();
             let before = last.0.get(&*id);
-            let same = before.filter(|old| old.port == site.port);
+            let kept = |port| {
+                before
+                    .and_then(|old| old.failure(port))
+                    .cloned()
+                    .unwrap_or_default()
+            };
+            let mut paths = HashMap::new();
+            for port in site.ports().filter(|&port| Some(port) != site.port) {
+                paths.entry(port).or_insert_with(|| kept(port));
+            }
             let notices = Notices {
                 exposed: before
                     .map(|old| Arc::clone(&old.exposed))
                     .unwrap_or_default(),
                 port: site.port,
-                failed: same.map(|old| Arc::clone(&old.failed)).unwrap_or_default(),
+                failed: site.port.map(kept).unwrap_or_default(),
+                paths,
             };
             (id.into(), notices)
         });
@@ -73,7 +94,7 @@ impl Revision {
         self.told
             .0
             .get(id)
-            .is_some_and(|site| site.port == Some(port))
+            .is_some_and(|site| site.failure(port).is_some())
     }
 
     /// Say something about a site that is worth a single line. `say` returns whether it
@@ -289,13 +310,13 @@ impl Live {
         keep: impl FnOnce() -> bool,
     ) {
         let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(site) = current.told.0.get(id) else {
+        let Some(mark) = current.told.0.get(id).and_then(|site| site.failure(port)) else {
             return;
         };
-        if site.port != Some(port) || site.failed.load(Ordering::Relaxed) == failed || !keep() {
+        if mark.load(Ordering::Relaxed) == failed || !keep() {
             return;
         }
-        if site.failed.swap(failed, Ordering::Relaxed) == failed {
+        if mark.swap(failed, Ordering::Relaxed) == failed {
             return;
         }
         if failed {
@@ -404,7 +425,8 @@ impl Live {
         if self.awaits_answer() {
             let sites = revision.told.0.values();
             let failed = sites
-                .filter(|site| site.failed.load(Ordering::Relaxed))
+                .flat_map(|site| std::iter::once(&site.failed).chain(site.paths.values()))
+                .filter(|mark| mark.load(Ordering::Relaxed))
                 .count();
             self.failed.store(failed, Ordering::Release);
         }
@@ -515,7 +537,8 @@ impl View {
                 .told
                 .0
                 .get(id)
-                .is_some_and(|site| site.port == Some(port) && site.failed.load(Ordering::Relaxed))
+                .and_then(|site| site.failure(port))
+                .is_some_and(|mark| mark.load(Ordering::Relaxed))
     }
 
     /// The same as [`Live::current`]. A finished reload is always seen.
@@ -538,6 +561,40 @@ mod tests {
         let file = std::env::temp_dir().join(name);
         fs::write(&file, text).unwrap();
         file
+    }
+
+    #[test]
+    fn path_ports_belong_to_the_site_until_a_reload_gives_them_away() {
+        let text = |port| {
+            format!(
+                "[[sites]]\nhost = 'example.com'\nport = 8001\n\
+            [[sites.paths]]\nprefix = '/a'\nport = {port}\n\
+            [[sites.paths]]\nexact = '/b'\nport = {port}\n"
+            )
+        };
+        let live = Live::new(Config::parse(&text(8002)).unwrap()).unwrap();
+        let old = live.current();
+        let id = "example.com";
+        assert!(old.has_port(id, 8002));
+        assert!(old.folders().has_port(&old.config().sites[0], Some(8002)));
+        live.set_failed_if(id, 8002, true, || true);
+        live.set_failed_if(id, 8001, false, || true);
+        assert!(live.awaits_answer());
+        let path = file("paths", &text(8002));
+        live.reload(&path).unwrap();
+        live.set_failed_if(id, 8002, false, || true);
+        assert!(!live.awaits_answer());
+        live.set_failed_if(id, 8002, true, || true);
+        fs::write(&path, text(443)).unwrap();
+        assert!(live.reload(&path).is_err());
+        assert!(live.current().has_port(id, 8002));
+        fs::write(&path, text(8003)).unwrap();
+        live.reload(&path).unwrap();
+        assert!(!live.awaits_answer());
+        assert!(old.has_port(id, 8002));
+        assert!(!live.current().has_port(id, 8002));
+        assert!(live.current().has_port(id, 8003));
+        fs::remove_file(path).unwrap();
     }
 
     /// The part of Pitu that gets certificates has one thread. While that waited for the

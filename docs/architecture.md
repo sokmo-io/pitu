@@ -38,17 +38,19 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
    ignores ASCII case, an optional final dot and a valid port. An unknown
    host never falls through to the first site. The [request checks](#request-checks)
    refuse malformed or conflicting authorities first. Only on a site with
-   [path rules](configuration.md#blocking-paths), check that the path has a
+   [path rules](configuration.md#path-rules), check that the path has a
    [normal form](../crates/pitu-config/src/paths.rs). Keep the request URI as it came.
 3. **Redirect or proxy.** Answer the [check of an issuer](#automatic-certificates)
    first. Send plain HTTP to HTTPS if the name has a certificate. For a name in
    `redirect_from`, use the configured primary name and retain the path and query. An alias serves the site
-   directly. If any path rule matches the normal form, or another way an application may read the path, answer 404 before
-   checking the body size or asking for a file. If the site has a public folder, look for a
-   [file](rfcs/0008-public-files.md) there and send it. If there is none,
-   apply the site's size limits and timeouts, then forward to
-   `127.0.0.1` on the active release's port, or to the
-   [socket of PHP-FPM](rfcs/0009-php-fpm.md).
+   directly. A block on any reading of the path answers 404. Choose the port from
+   the normal form alone. Resolve each limit for every reading using the most
+   specific match that sets it or the site value, then keep the lowest value.
+   Check the announced body size before looking
+   for a [file](rfcs/0008-public-files.md). If there is none, forward to the
+   selected port on `127.0.0.1` or to the [socket of PHP-FPM](rfcs/0009-php-fpm.md).
+   Both clients use the selected limits throughout the exchange. The site ID and
+   selected port together identify the connections that can be reused after a reload.
    [Who the visitor is](#who-the-visitor-is) comes from the connection, or from
    a proxy that the site trusts.
 4. **Finish the request.** Stream the response, account for the status,

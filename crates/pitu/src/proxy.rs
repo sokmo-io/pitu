@@ -13,16 +13,10 @@ use http::uri::Scheme;
 
 use crate::acme::Challenges;
 use crate::client::Client;
-use crate::config::{Site, paths};
+use crate::config::{Limits, Site, paths};
 use crate::forwarding::{self, Peer};
 use crate::request::{Refusal, announced_length, validate};
 use crate::routing::{Route, Router};
-
-/// Resolve a validated site to its local application server, unless PHP-FPM serves it.
-pub fn upstream(site: &Site) -> Option<SocketAddrV4> {
-    let port = site.port?;
-    Some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
-}
 
 /// What a visitor without HTTPS can be told about it.
 #[derive(Clone, Copy)]
@@ -35,11 +29,52 @@ pub struct Https<'a> {
     pub challenges: &'a Challenges,
 }
 
+/// Where this request goes and which limits follow it through the whole exchange.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Destination<'a> {
+    /// The site still owns the request, also on another port.
+    pub site: &'a Site,
+    // A request without overrides keeps no copy of the site limits.
+    path: Option<Box<Settings>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Settings {
+    port: Option<u16>,
+    limits: Limits,
+}
+
+impl<'a> From<&'a Site> for Destination<'a> {
+    fn from(site: &'a Site) -> Self {
+        Self { site, path: None }
+    }
+}
+
+impl Destination<'_> {
+    /// None for PHP-FPM.
+    pub fn port(&self) -> Option<u16> {
+        self.path.as_ref().map_or(self.site.port, |path| path.port)
+    }
+
+    /// Each limit includes any override for this path.
+    pub fn limits(&self) -> &Limits {
+        self.path
+            .as_ref()
+            .map_or(&self.site.limits, |path| &path.limits)
+    }
+
+    /// The application on loopback, unless PHP-FPM serves this path.
+    pub fn upstream(&self) -> Option<SocketAddrV4> {
+        let port = self.port()?;
+        Some(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
+    }
+}
+
 /// The outcome for a request that passed every check.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Action<'a> {
     /// Send the request to this site. Its headers are ready to forward.
-    Proxy(&'a Site),
+    Proxy(Destination<'a>),
     /// Answer with a permanent redirect to this URL.
     Redirect(&'a Site, HeaderValue),
     /// Answer an issuer that checks who controls the name.
@@ -111,17 +146,27 @@ fn act<'a>(
     }
     match route {
         Route::Proxy(site) => {
-            if readings.is_some_and(|readings| site.blocks(&readings)) {
-                return Err(Refusal::Blocked);
-            }
+            let destination = if let Some(readings) = readings {
+                if site.blocks(&readings) {
+                    return Err(Refusal::Blocked);
+                }
+                let (port, limits) = site
+                    .settings_for_readings(&readings)
+                    .ok_or(Refusal::InvalidTarget)?;
+                let path = (port != site.port || limits != site.limits)
+                    .then(|| Box::new(Settings { port, limits }));
+                Destination { site, path }
+            } else {
+                site.into()
+            };
             let host = authority.to_string();
             forwarding::prepare(&mut request.headers, &host, client)?;
             // The server counts the bytes too, because a chunked body has no
             // announced length.
-            if announced_length(&request.headers) > Some(site.limits.body_bytes()) {
+            if announced_length(&request.headers) > Some(destination.limits().body_bytes()) {
                 return Err(Refusal::BodyTooLarge);
             }
-            Ok(Action::Proxy(site))
+            Ok(Action::Proxy(destination))
         }
         Route::Redirect(site) => location(site, client.scheme(), host, authority.port(), request),
     }
@@ -220,7 +265,7 @@ mod tests {
             Action::Proxy(site) => {
                 assert_eq!(request.headers["x-forwarded-for"], "192.0.2.1");
                 let host = request.headers["host"].to_str().unwrap();
-                format!("{} for {host}", upstream(site).unwrap())
+                format!("{} for {host}", site.upstream().unwrap())
             }
         })
     }

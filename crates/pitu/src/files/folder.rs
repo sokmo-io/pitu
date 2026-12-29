@@ -336,7 +336,7 @@ impl Instead {
     ) -> Self {
         match (before, site.php.is_some()) {
             (Some(before), false) => match before.port {
-                // A port given to another site cannot serve the old release any more.
+                // A port given to another site or to a path cannot serve the old release any more.
                 Some(port) if site.port != Some(port) && ports.contains(&port) => Self::Application,
                 Some(port) => Self::LastRelease(port),
                 // PHP-FPM ran the last release, and the new application cannot go with its files.
@@ -768,7 +768,7 @@ impl Folders {
         let place = |site: &Site| site.php.as_ref().map(|php| place_of(&php.socket));
         let places: Vec<_> = config.sites.iter().map(place).collect();
         let owners = Owners::new(config, &places);
-        let ports = config.sites.iter().filter_map(|site| site.port).collect();
+        let ports = config.sites.iter().flat_map(Site::ports).collect();
         let pools = Pools::new(config, &places);
         folders.problems = pools.problems(config, &places);
         between();
@@ -872,7 +872,9 @@ impl Folders {
     pub(crate) fn has_port(&self, site: &Site, port: Option<u16>) -> bool {
         let gets = |of_site: &OfSite| of_site.configured_port == port;
         // Every new connection asks this about all sites, and most of them need no look.
-        site.port == port || (site.public.is_some() && self.of(site).is_some_and(gets))
+        site.port == port
+            || (site.public.is_some() && self.of(site).is_some_and(gets))
+            || port.is_some_and(|port| site.paths.iter().any(|rule| rule.port() == Some(port)))
     }
 
     /// Whether this configuration gives a socket that `site` had to other sites only. One that
@@ -1259,6 +1261,24 @@ mod tests {
         assert!(of_site.storage.is_none());
         let plain = config(&place, &[]);
         assert!(Folders::open(&plain, &first).of(&plain.sites[0]).is_none());
+    }
+
+    #[test]
+    fn a_path_port_of_another_site_cannot_keep_serving_an_old_folder() {
+        let place = Place::new("path-port");
+        place.folder("one");
+        let initial = config(&place, &[("public", "one")]);
+        let first = Folders::open(&initial, &Folders::default());
+        assert!(first.of(&initial.sites[0]).is_some());
+        let next = Config::parse(&format!(
+            "[[sites]]\nhost = 'example.com'\nport = 8002\npublic = {:?}\n\
+             [[sites]]\nhost = 'other.example.com'\nport = 8003\n\
+             [[sites.paths]]\nprefix = '/app'\nport = 8001",
+            place.0.join("missing")
+        ))
+        .unwrap();
+        let folders = Folders::open(&next, &first);
+        assert!(folders.of(&next.sites[0]).is_none());
     }
 
     #[test]

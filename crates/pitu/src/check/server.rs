@@ -162,37 +162,59 @@ enum Application {
     Php(PathBuf),
 }
 
+fn targets<'a>(
+    config: &'a Config,
+    locations: &Locations,
+    folders: &Folders,
+) -> impl Iterator<Item = (Location, Application, Option<&'a str>)> {
+    let mut targets = Vec::new();
+    for site in &config.sites {
+        let Some(at) = locations.sites.get(site.id().as_ref()) else {
+            continue;
+        };
+        if let Some(port) = site.port {
+            targets.push((at.upstream, Application::Port(port), None));
+        } else if let Some((_, socket)) = folders.of(site).and_then(|open| open.program()) {
+            // Only connect through a socket that passed the same checks as a request.
+            targets.push((at.upstream, Application::Php(socket.to_owned()), None));
+        }
+        for (rule, &location) in site.paths.iter().zip(&at.path_ports) {
+            if let (Some(port), Some(location)) = (rule.port(), location) {
+                targets.push((location, Application::Port(port), Some(rule.path())));
+            }
+        }
+    }
+    // Inline path rules can precede the site's port. Keep the first mention of
+    // each application, including shared pools whose queues a check could fill.
+    targets.sort_by_key(|(at, _, _)| (at.line, at.column));
+    let mut seen = HashSet::new();
+    targets
+        .into_iter()
+        .filter(move |(_, target, _)| seen.insert(target.clone()))
+}
+
 pub(super) async fn applications(
     config: &Config,
     locations: &Locations,
     folders: &Folders,
     report: &mut Report,
 ) {
-    // Sites can share a pool. One connection for each could fill its queue.
-    let mut seen = HashSet::new();
-    let checks = config.sites.iter().filter_map(|site| {
-        let at = locations.sites.get(site.id().as_ref())?.upstream;
-        let target = if let Some(port) = site.port {
-            Application::Port(port)
-        } else {
-            // Only connect through a path that passed the same checks as a request.
-            let (_, socket) = folders.of(site)?.program()?;
-            Application::Php(socket.to_owned())
+    let checks = targets(config, locations, folders).map(|(at, target, path)| {
+        let port = match target {
+            Application::Port(port) => Some(port),
+            Application::Php(_) => None,
         };
-        if !seen.insert(target.clone()) {
-            return None;
-        }
-        Some(((at, site.port), async move {
+        ((at, port, path), async move {
             match target {
                 Application::Port(port) => {
                     connect((Ipv4Addr::LOCALHOST, port).into()).await.map(drop)
                 }
                 Application::Php(socket) => php(&socket).await,
             }
-        }))
+        })
     });
-    together(checks, |(at, port), result| {
-        connection(report, at, port, result);
+    together(checks, |(at, port, path), result| {
+        connection(report, at, port, path, result);
     })
     .await;
 }
@@ -201,6 +223,7 @@ pub(super) fn connection(
     report: &mut Report,
     at: Location,
     port: Option<u16>,
+    path: Option<&str>,
     result: Result<(), Failure>,
 ) {
     let Err(failure) = result else { return };
@@ -209,7 +232,11 @@ pub(super) fn connection(
     } else {
         Kind::PhpFpm
     };
-    let target = port.map_or_else(|| "PHP-FPM".to_owned(), |port| format!("127.0.0.1:{port}"));
+    let target = match (port, path) {
+        (Some(port), Some(path)) => format!("127.0.0.1:{port} for path {path:?}"),
+        (Some(port), None) => format!("127.0.0.1:{port}"),
+        (None, _) => "PHP-FPM".to_owned(),
+    };
     let message = match failure {
         Failure::NotChecked => format!("{target} was not checked in time. Run the check again."),
         Failure::Connection(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -240,4 +267,53 @@ pub(super) fn connection(
         }
     };
     report.add(kind, Level::Error, Some(at), message);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::file;
+    use super::*;
+
+    #[test]
+    fn a_shared_port_belongs_to_the_first_setting_in_file_order() {
+        let input = r#"[[sites]]
+host = "example.com"
+paths = [{ exact = "/first", port = 8001 }]
+port = 8001
+[[sites]]
+host = "other.example.com"
+port = 8002
+[[sites.paths]]
+prefix = "/shared"
+port = 8002
+[[sites.paths]]
+exact = "/other\npath"
+port = 8003
+"#;
+        let (config, locations) = file("check-path-order", input);
+        let mut report = Report::default();
+        for (at, target, path) in targets(&config, &locations, &Folders::default()) {
+            let Application::Port(port) = target else {
+                panic!("unexpected PHP socket");
+            };
+            let error = io::ErrorKind::ConnectionRefused.into();
+            connection(
+                &mut report,
+                at,
+                Some(port),
+                path,
+                Err(Failure::Connection(error)),
+            );
+        }
+        let messages = &report.diagnostics;
+        assert_eq!(messages.len(), 3);
+        for (message, (line, port)) in messages.iter().zip([(3, 8001), (7, 8002), (13, 8003)]) {
+            assert_eq!(message.at.unwrap().line, line);
+            assert!(message.message.contains(&format!("127.0.0.1:{port}")));
+            assert!(message.message.contains("Start the application"));
+        }
+        assert!(messages[0].message.contains("/first"));
+        assert!(!messages[1].message.contains("/shared"));
+        assert!(messages[2].message.contains(r"/other\npath"));
+    }
 }

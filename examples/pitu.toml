@@ -51,6 +51,7 @@ host = "shop.example.com"
 port = 8002
 # Pitu sends these files itself. Reload it after each deploy.
 # If the new public folder cannot be opened, the site keeps its last folder and port.
+# Its path rules still come from the new file.
 public = "/srv/shop/current/public"
 storage = "/srv/shop/shared/storage/app/public"
 # Only these addresses can say who the visitor is.
@@ -62,6 +63,18 @@ connect_seconds = 5
 response_seconds = 300
 stream_idle_seconds = 3600
 restart_wait_seconds = 10
+
+# Both paths use port 8080 and wait up to 90 seconds for an answer.
+# /index.php/reports keeps the site's port and the stricter limits below.
+[[sites.paths]]
+prefix = "/reports"
+port = 8080
+limits = { body_mib = 2, response_seconds = 90 }
+
+# Raise only the body limit for this exact path.
+[[sites.paths]]
+exact = "/reports/import"
+limits = { body_mib = 16 }
 
 # A prefix also blocks everything below it. An exact rule blocks one path.
 [[sites.paths]]

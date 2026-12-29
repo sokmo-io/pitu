@@ -30,7 +30,7 @@ use crate::forwarding::strip_hop_by_hop;
 use crate::limits;
 use crate::load::Taken;
 use crate::pool::Pool;
-use crate::proxy::upstream;
+use crate::proxy::Destination;
 use crate::room;
 use crate::watch::Watch;
 
@@ -165,28 +165,28 @@ impl Gateway {
     pub(super) async fn forward(
         self: &Arc<Self>,
         mut request: Request<Upload<Arriving>>,
-        site: &Site,
+        destination: &Destination<'_>,
         many: bool,
         watch: &Watch,
     ) -> Result<(Response<Incoming>, Lease), Failure> {
         let route = Route {
-            owner: Owner::new(site),
+            owner: Owner::of(destination),
             many,
         };
         let is_head = request.method() == Method::HEAD;
         let transfer = Arc::clone(&request.body().transfer);
         name_chunks(&mut request);
         loop {
-            let (mut connection, reused) = match self.reuse(site, &route).await {
+            let (mut connection, reused) = match self.reuse(destination, &route).await {
                 Some(connection) => (connection, true),
-                None => (self.connect(site, many).await?, false),
+                None => (self.connect(destination, many).await?, false),
             };
             connection.current.set(&transfer);
             transfer.moved();
             let sent = connection.sender.try_send_request(request);
             let answer = tokio::select! {
                 answer = sent => answer,
-                failure = transfer.overdue(&site.limits, watch) => return Err(failure),
+                failure = transfer.overdue(destination.limits(), watch) => return Err(failure),
             };
             match answer {
                 Ok(mut response) => {
@@ -203,7 +203,7 @@ impl Gateway {
                         ends,
                         transfer,
                         gateway: Arc::clone(self),
-                        rest: rest(&site.limits),
+                        rest: rest(destination.limits()),
                     };
                     return Ok((response, lease));
                 }
@@ -218,14 +218,18 @@ impl Gateway {
     }
 
     /// A connection that an earlier request left behind, if it still works.
-    pub(super) async fn reuse(&self, site: &Site, route: &Route) -> Option<Application> {
+    pub(super) async fn reuse(
+        &self,
+        destination: &Destination<'_>,
+        route: &Route,
+    ) -> Option<Application> {
         while let Some(mut connection) = self.pools[self.core].take(route) {
             if connection.sender.is_ready() {
                 return Some(connection);
             }
             // It becomes ready as soon as hyper has cleaned up.
             let ready = timeout(
-                seconds(site.limits.connect_seconds),
+                seconds(destination.limits().connect_seconds),
                 connection.sender.ready(),
             );
             if let Ok(Ok(())) = ready.await {
@@ -238,19 +242,23 @@ impl Gateway {
     /// Open a connection to the application, and wait for a while if nothing
     /// listens on its port or the server has no free port left for this end. The
     /// request was not sent yet, so waiting is safe for every method.
-    pub(super) async fn open(&self, site: &Site) -> Result<(TcpStream, Taken), Failure> {
+    pub(super) async fn open(
+        &self,
+        destination: &Destination<'_>,
+    ) -> Result<(TcpStream, Taken), Failure> {
         let why = |error: &io::Error| (Reason::of_dial(error), limits::passes(error.kind()));
         // Another site can have the port since a reload.
-        let gone = || self.is_given_away(site).then_some(Reason::PortMoved);
+        let gone = || self.is_given_away(destination).then_some(Reason::PortMoved);
         let mut wait = Wait::default();
-        self.reach(site, &mut wait, || dial(site), why, gone).await
+        self.reach(destination, &mut wait, || dial(destination), why, gone)
+            .await
     }
 
     /// Connect with `dial`, again and again for as long as `why` says that its error passes.
     /// `gone` says after each try why nothing may reach the site this way any more.
     pub(super) async fn reach<T, D: Future<Output = io::Result<T>>>(
         &self,
-        site: &Site,
+        destination: &Destination<'_>,
         wait: &mut Wait,
         dial: impl Fn() -> D,
         why: impl Fn(&io::Error) -> (Reason, bool),
@@ -264,9 +272,9 @@ impl Gateway {
             let place = place.ok_or(failed(Reason::Unreachable))?;
             // Unused connections must not push the open files over the limit.
             let is_full = self.is_full();
-            let time = seconds(site.limits.connect_seconds);
+            let time = seconds(destination.limits().connect_seconds);
             // Another attempt may not go on for longer than the request may wait.
-            let time = wait.left(site).map_or(time, |left| left.min(time));
+            let time = wait.left(destination).map_or(time, |left| left.min(time));
             // On the heap, so that other requests do not keep room for it.
             let make_room = || Box::pin(self.make_room());
             let open = || async {
@@ -297,7 +305,7 @@ impl Gateway {
                 Err(_) => return Err(failed(Reason::NotAccepted)),
             };
             drop(place);
-            if !wait.pause(site, &self.load.waiting).await {
+            if !wait.pause(destination, &self.load.waiting).await {
                 return Err(failed(reason));
             }
         }
@@ -305,13 +313,14 @@ impl Gateway {
 
     /// Whether a reload gave the port of this site to another one in the meantime. A port
     /// that nobody else has is fine, because its application can still finish requests.
-    pub(super) fn is_given_away(&self, site: &Site) -> bool {
+    pub(super) fn is_given_away(&self, destination: &Destination<'_>) -> bool {
         let revision = self.view.current();
         let sites = revision.config().sites.iter();
-        let has_port = |other: &&Site| revision.folders().has_port(other, site.port);
+        let port = destination.port();
+        let has_port = |other: &&Site| revision.folders().has_port(other, port);
         let mut owners = sites.filter(has_port).peekable();
         owners.peek().is_some() && {
-            let id = site.id();
+            let id = destination.site.id();
             owners.all(|other| !other.has_id(&id))
         }
     }
@@ -337,8 +346,12 @@ impl Gateway {
     }
 
     /// Open a connection for hyper.
-    pub(super) async fn connect(&self, site: &Site, many: bool) -> Result<Application, Failure> {
-        let (stream, place) = self.open(site).await?;
+    pub(super) async fn connect(
+        &self,
+        destination: &Destination<'_>,
+        many: bool,
+    ) -> Result<Application, Failure> {
+        let (stream, place) = self.open(destination).await?;
         // A reload can have lowered the limit in the meantime.
         if self.is_full() {
             drop(Pool::evict(&self.pools));
@@ -366,8 +379,8 @@ impl Gateway {
 }
 
 /// Connect to the application once.
-pub(super) async fn dial(site: &Site) -> io::Result<TcpStream> {
-    let address = upstream(site).ok_or(ErrorKind::AddrNotAvailable)?;
+pub(super) async fn dial(destination: &Destination<'_>) -> io::Result<TcpStream> {
+    let address = destination.upstream().ok_or(ErrorKind::AddrNotAvailable)?;
     let stream = connect(address.into()).await?;
     stream.set_nodelay(true)?;
     Ok(stream)
@@ -678,7 +691,9 @@ mod tests {
             let why = |error: &io::Error| (Reason::of_dial(error), limits::passes(error.kind()));
             let start = Instant::now();
             let mut waits = Wait::default();
-            let failure = gateway.reach(&site, &mut waits, dial, why, || None).await;
+            let failure = gateway
+                .reach(&Destination::from(&site), &mut waits, dial, why, || None)
+                .await;
             assert!(matches!(
                 failure.unwrap_err(),
                 Failure::Application(Reason::NotAccepted)
@@ -697,7 +712,10 @@ mod tests {
     async fn a_connection_that_comes_back_during_the_wait_makes_room() {
         let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let (gateway, site, route) = gateway("", &app);
-        let used = gateway.connect(&site, false).await.unwrap();
+        let used = gateway
+            .connect(&Destination::from(&site), false)
+            .await
+            .unwrap();
         // The other core never answers.
         gateway.room.keeps(1);
         let mut room = pin!(gateway.make_room());
@@ -713,9 +731,13 @@ mod tests {
         let app = TcpListener::bind("127.0.0.1:0").await.unwrap();
         for most in [2, 1] {
             let (gateway, site, route) = gateway("max_connections = 2", &app);
-            let unused = gateway.connect(&site, false).await.unwrap();
+            let unused = gateway
+                .connect(&Destination::from(&site), false)
+                .await
+                .unwrap();
             gateway.pools[0].put(route.clone(), Instant::now(), unused);
-            let mut connecting = pin!(gateway.connect(&site, false));
+            let destination = Destination::from(&site);
+            let mut connecting = pin!(gateway.connect(&destination, false));
             assert!(is_pending(connecting.as_mut()));
             let file = std::env::temp_dir().join(format!("pitu-lower-{}", std::process::id()));
             let port = site.port.unwrap();

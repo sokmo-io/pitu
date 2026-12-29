@@ -96,7 +96,7 @@ pub struct Site {
     /// Whoever may state the address of a visitor. Without it, nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_proxies: Option<TrustedProxies>,
-    /// Paths that Pitu blocks before serving files or asking the application.
+    /// Paths to block or give their own application port or limits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathRule>,
 }
@@ -350,18 +350,23 @@ impl Config {
     /// until no connection is left for the other sites.
     fn check_ports(&self, open: &[SocketAddr]) -> Result<(), Invalid> {
         for (index, site) in self.sites.iter().enumerate() {
-            let Some(port) = site.port else { continue };
-            let application = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-            let mut open = open.iter();
-            if let Some(address) = open.find(|address| takes_in(**address, application)) {
-                let (number, host) = (index + 1, &site.host);
-                return Err(Invalid {
-                    key: Key::Site(index, Field::Port),
-                    message: format!(
-                        "Site {number}: {host:?} cannot use port {port}, because Pitu itself \
-                         listens on {address}. Write the port of the application."
-                    ),
-                });
+            for (field, port) in site.port_fields() {
+                let application = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+                let mut open = open.iter();
+                if let Some(address) = open.find(|address| takes_in(**address, application)) {
+                    let (number, host) = (index + 1, &site.host);
+                    let of = match field {
+                        Field::Path(..) => " for a path",
+                        _ => "",
+                    };
+                    return Err(Invalid {
+                        key: Key::Site(index, field),
+                        message: format!(
+                            "Site {number}: {host:?} cannot use port {port}{of}, because Pitu itself \
+                             listens on {address}. Write the port of the application."
+                        ),
+                    });
+                }
             }
         }
         Ok(())
@@ -432,7 +437,7 @@ impl Config {
             }
             self.check_proxies(index, site)?;
             site.check_paths()
-                .map_err(|(field, problem)| invalid(field, problem.into()))?;
+                .map_err(|(field, problem)| invalid(field, problem))?;
             for (field, host) in site.named_fields() {
                 if !valid_host(host) {
                     let problem = format!(
@@ -558,6 +563,7 @@ enum Field {
     Folder(&'static str),
     Limit(&'static str),
     Path(usize, &'static str),
+    PathLimit(usize, &'static str),
     TrustedProxies,
     /// A name in `from`.
     TrustedFrom(usize),
@@ -600,6 +606,10 @@ impl Key {
                     Field::Whole => return None,
                     Field::Folder(key) => site.get(key)?,
                     Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
+                    Field::PathLimit(rule, key) => {
+                        let path = site.get("paths")?.get_ref().get(rule)?.get_ref();
+                        path.get("limits")?.get_ref().get(key)?
+                    }
                     Field::Path(rule, key) => {
                         site.get("paths")?.get_ref().get(rule)?.get_ref().get(key)?
                     }

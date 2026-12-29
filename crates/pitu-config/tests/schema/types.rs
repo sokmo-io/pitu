@@ -100,11 +100,19 @@ fn field_schema(ty: &str, key: &str) -> Table {
         "Acme" => object::<Acme>(include_str!("../../src/acme.rs"), ty),
         "Limits" => object::<Limits>(LIMITS, ty),
         "TrustedProxies" => object::<TrustedProxies>(NETWORKS, ty),
+        "PathLimits" => {
+            let mut limits =
+                object::<crate::rules::PathLimits>(include_str!("../../src/rules.rs"), ty);
+            limits.insert("minProperties".into(), 1.into());
+            limits
+        }
         "PathRule" => {
             let mut rule =
                 object::<crate::rules::Entry>(include_str!("../../src/rules.rs"), "Entry");
             rule.extend(toml::toml! {
                 oneOf = [{ required = ["prefix"] }, { required = ["exact"] }]
+                minProperties = 2
+                dependencies = { block = { maxProperties = 2 } }
             });
             rule
         }

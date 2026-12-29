@@ -1,10 +1,55 @@
-//! Escaping a byte cannot change the segments a block protects.
+//! A spelling cannot escape a block or a stricter limit.
 
-use pitu::config::{PathRule, paths::normal, paths::readings};
+use std::sync::LazyLock;
+
+use pitu::config::{Config, paths::normal, paths::readings};
+
+static RULES: LazyLock<Config> = LazyLock::new(|| {
+    Config::parse(
+        "
+        [[sites]]
+        host = 'example.com'
+        port = 8001
+        paths = [{prefix = '/a', block = true}]
+        [[sites]]
+        host = 'exact.example.com'
+        port = 8001
+        paths = [{exact = '/a', block = true}]
+        [[sites]]
+        host = 'routes.example.com'
+        port = 8001
+        [[sites.paths]]
+        exact = '/a/b'
+        limits.body_mib = 4
+        [[sites.paths]]
+        prefix = '/a'
+        port = 8002
+        limits.body_mib = 2
+        [[sites.paths]]
+        prefix = '/'
+        limits.connect_seconds = 1
+    ",
+    )
+    .unwrap()
+});
 
 pub fn check_path(input: &[u8]) {
     let all = readings(input);
     assert_eq!(all.as_ref().map(|all| &all[0]), normal(input).as_ref());
+    if let Some(readings) = &all {
+        let site = &RULES.sites[2];
+        let (port, limits) = site.settings_for_readings(readings).unwrap();
+        let resolved: Vec<_> = readings.iter().map(|path| site.settings(path)).collect();
+        assert_eq!(port, resolved[0].0);
+        for (key, value, _) in limits.numbers() {
+            let lowest = resolved
+                .iter()
+                .flat_map(|(_, limits)| limits.numbers())
+                .filter_map(|(name, number, _)| (name == key).then_some(number))
+                .min();
+            assert_eq!(Some(value), lowest);
+        }
+    }
     for path in all.iter().flatten() {
         assert!(path.starts_with(b"/") && path.len() <= input.len());
         assert!(!path.contains(&b'\\') && !path.windows(2).any(|pair| pair == b"//"));
@@ -18,13 +63,26 @@ pub fn check_path(input: &[u8]) {
                 assert!(!matches!(part, b"" | b"." | b".."));
             }
         }
-        let prefix = PathRule::Prefix("/a".into());
-        let exact = PathRule::Exact("/a".into());
+        let prefix = &RULES.sites[0].paths[0];
+        let exact = &RULES.sites[1].paths[0];
         assert_eq!(
             prefix.blocks(&path),
             path == &b"/a"[..] || path.starts_with(b"/a/")
         );
         assert_eq!(exact.blocks(&path), path == &b"/a"[..]);
+
+        let (port, limits) = RULES.sites[2].settings(&path);
+        let under_a = path[1..].split(|&byte| byte == b'/').next() == Some(&b"a"[..]);
+        assert_eq!(port, Some(if under_a { 8002 } else { 8001 }));
+        let body = if path == &b"/a/b"[..] {
+            4
+        } else if under_a {
+            2
+        } else {
+            64
+        };
+        assert_eq!(limits.body_mib, body);
+        assert_eq!(limits.connect_seconds, 1);
     }
 
     // Start with decoded bytes, including literal percent signs. Quoting them all

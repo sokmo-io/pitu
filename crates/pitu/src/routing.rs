@@ -107,7 +107,7 @@ impl Router<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::proxy::upstream;
+    use crate::proxy::Destination;
 
     #[test]
     fn routes_primary_names_and_aliases_to_the_configured_port() {
@@ -119,7 +119,10 @@ mod tests {
         let Some(Route::Proxy(site)) = router.resolve("shop.example.com") else {
             panic!("expected the shop site");
         };
-        assert_eq!(upstream(site).unwrap().to_string(), "127.0.0.1:8002");
+        assert_eq!(
+            Destination::from(site).upstream().unwrap().to_string(),
+            "127.0.0.1:8002"
+        );
     }
 
     #[test]

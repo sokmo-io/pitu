@@ -179,9 +179,15 @@
             "type": "object"
           },
           "paths": {
-            "description": "Paths that Pitu blocks before serving files or asking the application.",
+            "description": "Paths to block or give their own application port or limits.",
             "items": {
               "additionalProperties": false,
+              "dependencies": {
+                "block": {
+                  "maxProperties": 2
+                }
+              },
+              "minProperties": 2,
               "oneOf": [{
                 "required": ["prefix"]
               }, {
@@ -194,15 +200,58 @@
                   "type": "boolean"
                 },
                 "exact": {
-                  "description": "Block only this path.",
+                  "description": "Only this path.",
                   "type": "string"
                 },
+                "limits": {
+                  "additionalProperties": false,
+                  "description": "Override only the limits given here.",
+                  "minProperties": 1,
+                  "properties": {
+                    "body_mib": {
+                      "description": "Size of a request body.",
+                      "maximum": 10240,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "connect_seconds": {
+                      "description": "Time to connect to the application.",
+                      "maximum": 60,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "response_seconds": {
+                      "description": "Time to wait for the response headers after the request was sent.",
+                      "maximum": 3600,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "restart_wait_seconds": {
+                      "description": "Time to wait for an application that refuses connections.",
+                      "maximum": 60,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "stream_idle_seconds": {
+                      "description": "Time without a byte in any direction while a body is open.",
+                      "maximum": 86400,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "type": "object"
+                },
+                "port": {
+                  "description": "TCP port of the application on 127.0.0.1.",
+                  "maximum": 65535,
+                  "minimum": 1,
+                  "type": "integer"
+                },
                 "prefix": {
-                  "description": "Block this path and everything below it.",
+                  "description": "This path and everything below it.",
                   "type": "string"
                 }
               },
-              "required": ["block"],
               "type": "object"
             },
             "type": "array"

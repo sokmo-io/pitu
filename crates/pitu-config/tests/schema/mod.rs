@@ -78,6 +78,34 @@ fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
         ),
         ("port = 8001\n[[sites.paths]]\nexact = '/a'", false),
         ("port = \"8001\"", false),
+        (
+            "port = 8001\n[[sites.paths]]\nprefix = '/a'\nport = 8002",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/a'\nlimits.body_mib = 2",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/a'\nport = 8002\nlimits.connect_seconds = 4",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/a'\nblock = true\nport = 8002",
+            false,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/a'\nlimits = {}",
+            false,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/a'\nlimits.body_mib = 0",
+            false,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/a'\nport = 0",
+            false,
+        ),
         ("port = 0", false),
         ("port = 65536", false),
         ("ports = 8001", false),

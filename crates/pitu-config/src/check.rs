@@ -29,6 +29,8 @@ pub struct SiteLocations {
     pub other_names: Vec<Location>,
     /// The application port or PHP socket.
     pub upstream: Location,
+    /// The port of each path rule, when set, in file order.
+    pub path_ports: Vec<Option<Location>>,
     /// The public folder, when set.
     pub public: Option<Location>,
     /// The storage folder, when set.
@@ -118,6 +120,11 @@ impl Locations {
                 host: start,
                 other_names: vec![start; site.aliases.len() + site.redirect_from.len()],
                 upstream: start,
+                path_ports: site
+                    .paths
+                    .iter()
+                    .map(|rule| rule.port().map(|_| start))
+                    .collect(),
                 public: site.public.as_ref().map(|_| start),
                 storage: site.storage.as_ref().map(|_| start),
             })
@@ -130,6 +137,11 @@ impl Locations {
                 Field::Port
             };
             places.push((value(upstream), &mut at.upstream));
+            for (index, port) in at.path_ports.iter_mut().enumerate() {
+                if let Some(port) = port {
+                    places.push((value(Field::Path(index, "port")), port));
+                }
+            }
             if let Some(public) = &mut at.public {
                 places.push((value(Field::Folder("public")), public));
             }

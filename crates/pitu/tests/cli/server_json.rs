@@ -111,3 +111,61 @@ fn a_server_report_keeps_advice_and_errors_in_file_order() {
     assert!(!result.to_string().contains(root));
     assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
 }
+
+#[test]
+fn a_path_port_is_checked_once_at_its_first_use_even_if_php_is_unavailable() {
+    let root = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-path-ports");
+    std::fs::create_dir_all(root).unwrap();
+    let app = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let live = app.local_addr().unwrap().port();
+    let down = tokio::net::TcpSocket::new_v4().unwrap();
+    down.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = down.local_addr().unwrap().port();
+    let input = format!(
+        "[[sites]]\nhost='example.com'\nphp={{socket='{root}/missing.sock'}}\npublic='{root}/missing'\n\
+         [[sites.paths]]\nexact='/small'\nlimits.body_mib=1\n\
+         [[sites.paths]]\nprefix='/reports'\nport = {port}\n\
+         [[sites.paths]]\nexact='/again'\nport={port}\n\
+         [[sites.paths]]\nexact='/live'\nport={live}\n\
+         [[sites.paths]]\nprefix='/live-too'\nport={live}\n\
+         [[sites]]\nhost='other.example.com'\nport={port}\n"
+    );
+    let args = [
+        "--check",
+        "/dev/stdin",
+        "--server",
+        "--certificates",
+        root,
+        "--json",
+    ];
+    let output = run_with(&args[..5], &input);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let text = String::from_utf8(output.stderr).unwrap();
+    let address = format!("127.0.0.1:{port}");
+    let failures: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains(&address))
+        .collect();
+    assert_eq!(failures.len(), 1, "{text}");
+    assert!(failures[0].starts_with("/dev/stdin:10:8: error:"), "{text}");
+    assert!(failures[0].contains("/reports"), "{text}");
+    assert!(!text.contains("/again"), "{text}");
+    app.set_nonblocking(true).unwrap();
+    app.accept().unwrap();
+    assert_eq!(
+        app.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    let result = report(&run_with(&args, &input), 1);
+    let applications: Vec<_> = result["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["kind"] == "application")
+        .collect();
+    assert_eq!(
+        applications,
+        [&json!({"kind":"application","result":"error","line":10,"column":8})]
+    );
+}

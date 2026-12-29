@@ -17,7 +17,7 @@ use tokio::time::{Timeout, timeout};
 
 use super::php::{TOGETHER, counted, length};
 use super::{Arriving, BoxError, Failure, Gateway, Upload, seconds};
-use crate::config::{Limits, Site};
+use crate::config::Limits;
 use crate::disk::Work;
 use crate::failures::Reason;
 use crate::limits::lacks_files;
@@ -136,7 +136,7 @@ impl Gateway {
     pub(super) async fn collect(
         &self,
         mut body: Upload<Arriving>,
-        site: &Site,
+        limits: &Limits,
         watch: &Watch,
     ) -> Result<Collected, Failure> {
         let announced = body.size_hint().exact();
@@ -150,7 +150,7 @@ impl Gateway {
             if ready.len() > IN_MEMORY || (is_full && is_large) {
                 // On the heap, because few requests need this.
                 let first = (ready, held);
-                return Box::pin(self.save(body, first, announced, site, watch)).await;
+                return Box::pin(self.save(body, first, announced, limits, watch)).await;
             }
             let transfer = Arc::clone(&body.transfer);
             // A slow visitor has a limit in the body. This one is for a visitor who may not send.
@@ -161,7 +161,7 @@ impl Gateway {
                 () = tokio::task::yield_now(), if is_full => {
                     return Err(Failure::Application(Reason::NoRoom));
                 }
-                failure = transfer.overdue(&site.limits, watch) => return Err(failure),
+                failure = transfer.overdue(limits, watch) => return Err(failure),
             };
             let part = match frame.transpose() {
                 Ok(Some(frame)) => frame.into_data().unwrap_or_default(),
@@ -203,11 +203,11 @@ impl Gateway {
         mut body: Upload<Arriving>,
         (first, held): (Bytes, Option<Held>),
         announced: Option<u64>,
-        site: &Site,
+        limits: &Limits,
         watch: &Watch,
     ) -> Result<Collected, Failure> {
         let transfer = Arc::clone(&body.transfer);
-        let limit = for_disk(&site.limits);
+        let limit = for_disk(limits);
         let waiting = &self.load.for_php;
         let mut part = Part {
             bytes: first.into(),
@@ -249,7 +249,7 @@ impl Gateway {
                 let frame = tokio::select! {
                     biased;
                     frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)) => frame,
-                    failure = transfer.overdue(&site.limits, watch) => return Err(failure),
+                    failure = transfer.overdue(limits, watch) => return Err(failure),
                 };
                 match frame.transpose() {
                     Ok(Some(frame)) => part.add(&frame.into_data().unwrap_or_default()),
