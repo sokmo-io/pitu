@@ -14,7 +14,7 @@ use tokio::net::TcpStream;
 use tokio::time::{Instant, Sleep, sleep_until};
 
 use crate::config::Server;
-use crate::limits::{Activity, Hold, LONG_HOLD};
+use crate::limits::{Activity, LONG_HOLD, Pace, Shared};
 use crate::parts::{Waiting, earlier};
 use crate::streams::Streams;
 
@@ -30,18 +30,74 @@ pub struct Watch {
     waiting: Option<Waiting>,
 }
 
-/// The time of all uploads of one HTTP/2 connection. See [`Hold`].
+/// The time of all uploads of one HTTP/2 connection. See [`crate::limits::Hold`].
 #[derive(Debug, Default)]
-pub struct Uploads(Mutex<Hold>);
+pub struct Uploads(Mutex<Shared>);
 
 impl Uploads {
-    fn hold(&self) -> MutexGuard<'_, Hold> {
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> u32 {
+        self.shared().waiting()
+    }
+
+    fn shared(&self) -> MutexGuard<'_, Shared> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn begin(&self) -> Moment {
+        let mut shared = self.shared();
+        let now = Instant::now();
+        let upload = shared.window.read(now);
+        shared.begin(upload);
+        Moment { now, upload }
     }
 
     /// The window that they share is used up, or open again.
     pub fn set_held(&self, is_held: bool) {
-        self.hold().set(Instant::now(), is_held);
+        self.shared().window.set(Instant::now(), is_held);
+    }
+}
+
+/// One pending read. Releasing it also covers cancellation and application backpressure.
+#[derive(Debug)]
+pub(crate) struct Read {
+    pub since: Moment,
+    uploads: Option<Arc<Uploads>>,
+    counted: bool,
+}
+
+impl Read {
+    /// The earliest end if no more bytes arrive on the connection.
+    pub(crate) fn pace_ends(&self, pace: &Pace) -> Instant {
+        let since = self.since.upload;
+        let Some(uploads) = &self.uploads else {
+            return since + pace.credit();
+        };
+        let shared = uploads.shared();
+        let end = if self.counted {
+            shared.deadline(since, pace)
+        } else {
+            since + pace.credit()
+        };
+        shared.window.reaches(Instant::now(), end)
+    }
+
+    /// A read ahead of a blocked write only counts once the application takes more.
+    pub fn wanted(&mut self) {
+        if let Some(uploads) = self.uploads.as_ref().filter(|_| !self.counted) {
+            self.since = uploads.begin();
+            self.counted = true;
+        }
+    }
+}
+
+impl Drop for Read {
+    fn drop(&mut self) {
+        if let Some(uploads) = self.uploads.as_ref().filter(|_| self.counted) {
+            let mut shared = uploads.shared();
+            let now = shared.window.read(Instant::now());
+            shared.leave(now);
+        }
     }
 }
 
@@ -49,7 +105,7 @@ impl Uploads {
 #[derive(Debug, Clone, Copy)]
 pub struct Moment {
     now: Instant,
-    /// By the clock for the pace of uploads. See [`Hold`].
+    /// By the clock for the pace of uploads. See [`crate::limits::Hold`].
     pub upload: Instant,
 }
 
@@ -110,14 +166,37 @@ impl Watch {
         let uploads = self.uploads.as_ref();
         Moment {
             now,
-            upload: uploads.map_or(now, |uploads| uploads.hold().read(now)),
+            upload: uploads.map_or(now, |uploads| uploads.shared().window.read(now)),
         }
     }
 
-    /// When that clock can show `end` at the earliest.
-    pub fn upload_ends(&self, end: Instant) -> Instant {
-        let uploads = self.uploads.as_ref();
-        uploads.map_or(end, |uploads| uploads.hold().reaches(Instant::now(), end))
+    pub(crate) fn read(&self, collects: bool) -> Read {
+        let wanted = self.uploads.as_ref().filter(|_| !collects);
+        Read {
+            since: wanted.map_or_else(|| self.upload_time(), |uploads| uploads.begin()),
+            uploads: self.uploads.clone(),
+            counted: wanted.is_some(),
+        }
+    }
+
+    /// Charge only the part of this wait that the other uploads did not cover.
+    pub(crate) fn arrived(&self, mut read: Option<Read>, pace: &mut Pace, bytes: usize) {
+        let Some(uploads) = &self.uploads else {
+            let waited = read.map_or(Duration::ZERO, |read| read.since.upload.elapsed());
+            pace.arrived(waited, bytes);
+            return;
+        };
+        let mut shared = uploads.shared();
+        let now = shared.window.read(Instant::now());
+        match read.as_mut() {
+            Some(read) if !read.counted => pace.arrived(now - read.since.upload, bytes),
+            Some(read) => {
+                shared.arrived(now, Some(read.since.upload), pace, bytes);
+                shared.leave(now);
+                read.counted = false;
+            }
+            None => shared.arrived(now, None, pace, bytes),
+        }
     }
 
     /// A part of the request body arrived.
@@ -181,11 +260,17 @@ impl Watch {
 
     /// See [`Activity::upload_began`].
     pub fn upload_began(&self) -> u32 {
+        if let Some(uploads) = &self.uploads {
+            uploads.shared().opened();
+        }
         self.activity().upload_began()
     }
 
     /// See [`Activity::upload_ended`].
     pub fn upload_ended(&self, request: u32, is_whole: bool) {
+        if let Some(uploads) = &self.uploads {
+            uploads.shared().closed();
+        }
         self.activity()
             .upload_ended(request, is_whole, Instant::now);
     }
@@ -690,7 +775,7 @@ mod tests {
     #[tokio::test]
     async fn an_alarm_rings_while_a_slow_clock_is_held() {
         let start = Instant::now();
-        let mut hold = Hold::slower(10);
+        let mut hold = crate::limits::Hold::slower(10);
         hold.set(start, true);
         let end = start + Duration::from_nanos(2_345_678);
         let (mut alarm, mut looks) = (Alarm::default(), 0);

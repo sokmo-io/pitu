@@ -187,10 +187,37 @@ They work at three places:
   how long a connection may stay unused, send its headers or leave a response
   unread.
 - **The request body** is counted on its way to the application. It is cut off
-  when it is too large or slower than 500 bytes per second. The application then
+  when it is too large or runs out of time. The application then
   sees a broken connection, never a body that looks complete.
 - **The way to the application** has a limit to connect, to take the request and to
   start its answer.
+
+**Uploads that take turns over HTTP/2.** Both engines measure the body when
+the application asks for it. Each upload starts with 20 seconds to spare.
+Its own bytes earn time back at 500 bytes per second, as over HTTP/1.1.
+[Buffered bytes](configuration.md#limits-of-a-site) can earn that time later.
+
+The connection also counts how many reads wait for the visitor. Before that
+number changes, charge the elapsed time at 500 bytes per second for each of
+those reads. Thus 90 waiting uploads need 45 KB per second. Use the clock
+that already stops while the connection window is full.
+
+Subtract arriving body bytes from what is due. Only when they cover all of
+it does the connection mark the time paid through, never beyond now. A read
+waiting since before that mark counts only the time after it, both when its
+alarm rings and when its next part arrives. If a small part comes before
+the part that pays for both, keep the earlier allowance so that wait can
+also be covered. A trickle earns time only for its own upload. Joining or
+leaving changes future cost and gives no time back. A read that hyper
+only collects while a write is blocked uses its own pace alone.
+
+When nobody waits, the next group starts with a fresh time mark. Any
+shortfall stays until the connection catches up or the last upload closes.
+An upload always has at least as much time as its own pace allows.
+
+The count, amount due and times live beside the window clock under its
+existing lock. No part needs to visit the other requests. The separate
+limit on time without a byte still applies to each exchange.
 
 When the application refuses the connection, or the server has no free local port
 for it, the request waits and Pitu tries again every 250 ms, spread so that

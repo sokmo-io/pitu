@@ -675,7 +675,7 @@ pub(super) mod tests {
             (
                 "request",
                 size(|| Gateway::answer(some(), some(), some(), some())),
-                1_024,
+                1_056,
             ),
         ] {
             assert!(size <= most, "{name}: {size} bytes");

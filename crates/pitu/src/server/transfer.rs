@@ -13,11 +13,11 @@ use tokio::time::{Instant, sleep, sleep_until};
 use super::{Answer, CLIENT_CHECK, amount, refuse, seconds, status};
 use crate::config::Limits;
 use crate::failures::{AnswerFault, Reason};
-use crate::limits::{self, MAX_WAITING};
+use crate::limits::{self, MAX_WAITING, Pace};
 use crate::load::{self, Asked, Load, Taken, Visitor};
 use crate::proxy::Destination;
 use crate::turns;
-use crate::watch::{Moment, Watch};
+use crate::watch::{Moment, Read, Watch};
 
 /// Why a request got no response from the application.
 #[derive(Debug, Clone, Copy)]
@@ -177,12 +177,12 @@ impl Place {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(super) struct Progress {
     pub(super) since: Instant,
     pub(super) stage: Stage,
     /// Since when Pitu waits for the client.
-    pub(super) waiting: Option<Moment>,
+    pub(super) waiting: Option<Read>,
     /// hyper goes on to collect parts while the application takes nothing.
     pub(super) collects: bool,
 }
@@ -241,7 +241,10 @@ impl Transfer {
     /// The same way without the place, for work that goes on when the visitor has everything.
     pub(super) fn without_place(&self) -> Self {
         Self {
-            progress: Mutex::new(*self.progress()),
+            progress: Mutex::new(Progress {
+                waiting: None,
+                ..*self.progress()
+            }),
             ..Self::new(None)
         }
     }
@@ -261,12 +264,16 @@ impl Transfer {
         progress.waiting = None;
     }
 
-    /// The application would take more, and the client has not sent it. Returns since
-    /// when.
-    pub(super) fn starved(&self, now: impl FnOnce() -> Moment) -> Moment {
+    /// The application would take more, and the client has not sent it. Returns the earliest
+    /// time the read can expire.
+    pub(super) fn starved(&self, watch: &Watch, pace: &Pace) -> Instant {
         let mut progress = self.progress();
         progress.stage = Stage::Receiving;
-        *progress.waiting.get_or_insert_with(now)
+        let collects = progress.collects;
+        progress
+            .waiting
+            .get_or_insert_with(|| watch.read(collects))
+            .pace_ends(pace)
     }
 
     /// The application does not take what is there, so nobody waits for the client.
@@ -283,7 +290,12 @@ impl Transfer {
     pub(super) fn took(&self) {
         let mut progress = self.progress();
         progress.since = Instant::now();
-        progress.collects = false;
+        if progress.collects {
+            if let Some(read) = &mut progress.waiting {
+                read.wanted();
+            }
+            progress.collects = false;
+        }
         drop(progress);
         self.done.notify_one();
     }
@@ -337,16 +349,18 @@ impl Transfer {
     /// Whether the client could have made the request go on until `now`: the application
     /// would take more of it, and the client was allowed to send that.
     pub(crate) fn waits_for_client(&self, now: Moment) -> bool {
-        let Progress {
-            waiting, collects, ..
-        } = *self.progress();
-        !collects && waiting.is_some_and(|since| !now.was_held_since(since))
+        let progress = self.progress();
+        !progress.collects
+            && progress
+                .waiting
+                .as_ref()
+                .is_some_and(|read| !now.was_held_since(read.since))
     }
 
     /// Whose fault a `failure` is when no byte moved for too long. It is not the fault of
     /// a client that was not allowed to send.
     pub(super) fn blame(&self, failure: Failure, watch: &Watch) -> Failure {
-        let waiting = self.progress().waiting;
+        let waiting = self.progress().waiting.as_ref().map(|read| read.since);
         if waiting.is_some_and(|since| watch.upload_time().was_held_since(since)) {
             return Failure::Application(Reason::NotRead);
         }
@@ -456,7 +470,7 @@ mod tests {
             let start = Instant::now();
             let transfer = Transfer::new(None);
             if starved {
-                transfer.starved(|| watch.upload_time());
+                transfer.starved(&watch, &Pace::default());
             }
             let failure = transfer.overdue(&limits, &watch).await;
             assert_eq!(start.elapsed().as_secs(), 60);
@@ -472,7 +486,7 @@ mod tests {
         let time = || watch.upload_time();
         let transfer = Transfer::new(None);
         assert!(!transfer.waits_for_client(time()), "nobody asked for more");
-        transfer.starved(time);
+        transfer.starved(&watch, &Pace::default());
         sleep(SECOND * 5).await;
         assert!(transfer.waits_for_client(time()));
         // The own client has parts that the application does not take.
@@ -480,7 +494,7 @@ mod tests {
         assert!(!transfer.waits_for_client(time()), "it takes nothing");
         // hyper asks for more all the same.
         transfer.progress().collects = true;
-        transfer.starved(time);
+        transfer.starved(&watch, &Pace::default());
         assert!(!transfer.waits_for_client(time()), "hyper only collects");
         transfer.took();
         assert!(transfer.waits_for_client(time()));
@@ -493,7 +507,7 @@ mod tests {
         assert!(!transfer.waits_for_client(time()), "it could not send");
         // Another part arrived, and from then on it may send.
         transfer.moved();
-        transfer.starved(time);
+        transfer.starved(&watch, &Pace::default());
         sleep(SECOND).await;
         assert!(transfer.waits_for_client(time()));
         transfer.finish();
