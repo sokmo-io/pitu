@@ -124,6 +124,10 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 | `connect.py` | Processor time of a new connection with one request |
 | `profile.sh` | Processor time by function, and system calls (needs `perf`) |
 
+`reload.py` and `check.py` add `change.example.com` before the first reload and remove it before the next, then repeat. It has its own certificate and points to the application on port 8001. All HTTP load stays on `example.com`.
+
+After each reload the scripts check that `example.com` still presents its certificate. For the extra name, fresh TLS connections to Pitu, nginx and Apache must get the extra certificate after an addition. After removal, Pitu and nginx must refuse the name and Apache must return the original certificate. For Caddy the scripts read the active host names from its admin socket. A run stops without a result if the server does not confirm the change.
+
 - `planned` is the fixed rate times the requested seconds after warm-up, rounded to a whole request. Without a fixed rate it is `null`. The client refuses a non-finite product before warm-up. The target does not limit how many requests the client can send.
 - `sent` counts requests first sent after warm-up. The client counts a send when it flushes the request over HTTP/1.1 or the headers over HTTP/2. Retries keep the original send. When the run stops, `sent` equals `answered` (complete answers) plus `failed` plus `open` (still waiting, including retries).
 - `connection_errors` lists errors by reason, including read, write and flush errors even when the client retries. A clean close adds no error. Reports show the total beside `failed` and flag a mix of rows with and without `sent`. Older rows include failures to connect in `failed`.

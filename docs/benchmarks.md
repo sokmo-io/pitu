@@ -63,6 +63,8 @@ These totals add up `done` for Apache over both protocols, grouped by `reloads`.
 
 The run had one site and no second machine, so it does not replace the test bed. A minute after a load, Pitu holds 10 to 12 MiB, because it [gives memory back](research/engine-prototypes.md#a-minute-after-large-answers) since that day.
 
+New [reload runs](../bench/README.md#https-on-one-small-server) add and remove the same unused site on every server, while the published runs added sites on Pitu and Caddy and changed only comments on nginx and Apache.
+
 nginx, Caddy, Apache and Traefik have no operation that matches S5 (switch a site to a new release and confirm its health check in one step). For them, S5 uses their usual method: update the upstream and reload. Pitu is expected to lead here, because it is built for it.
 
 ## Features

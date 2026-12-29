@@ -70,6 +70,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- The [HTTPS reload test](bench/README.md#https-on-one-small-server) adds and removes the same unused site on every server and checks each change before counting it ([#220](https://github.com/sokmo-io/pitu/issues/220)).
 - After a restart of an application, a request looks at four of its old connections and then opens a new one. Before, it cleared up to 128 of them at once while the other sites on that core waited ([#214](https://github.com/sokmo-io/pitu/issues/214)).
 - Pitu suggests what to do about a wrong argument, a port it cannot open, a port in quotes or a certificate folder it cannot read. The log gives the time and number of sites at startup and after a reload ([#200](https://github.com/sokmo-io/pitu/issues/200)).
 - In the crate `pitu-config`, `port` of a site can be missing, because a site has either `port` or `php`. `Php` has the socket and, if the file says so, the `processes`. `Config::kept_for_php` says how many connections to PHP-FPM may stay open without a visitor.

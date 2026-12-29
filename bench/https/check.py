@@ -5,16 +5,39 @@ that number. The application checks what arrives there, and the client checks wh
 comes back. The configuration changes once a second, and some clients leave in the
 middle of an answer. The answers have a length, chunks, or end with the connection.
 """
-import json, subprocess, sys, threading
+import json, subprocess, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import run
-from reload import reload
+from reload import prepare, reload
 from run import APP, HERE, STATE, WEB, sh
+
+
+def change(server, done):
+    count = 0
+    start = time.monotonic()
+    while not done.wait(start + count + 1 - time.monotonic()):
+        reload(server, count)
+        count += 1
+    return count
+
+
+def check(server, command):
+    done = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        changes = worker.submit(change, server, done)
+        try:
+            client = subprocess.run(command, shell=True, capture_output=True, text=True)
+        finally:
+            done.set()
+        # A failed reload must fail the check even when every byte was right.
+        return client, changes.result()
+
 
 if __name__ == "__main__":
     seconds, servers, cells = sys.argv[1:]
-    run.prepare()
+    prepare()
     broken = 0
     for cell in cells.split(","):
         proto, connections, streams = cell.split(":")
@@ -22,24 +45,12 @@ if __name__ == "__main__":
             run.start(server)
             log = Path(STATE, APP + ".log")
             seen = log.read_text()
-            done, reloads = threading.Event(), [0]
-
-            def change():
-                while not done.wait(1):
-                    reloads[0] += 1
-                    reload(server, reloads[0])
-
-            changes = threading.Thread(target=change)
-            changes.start()
-            client = subprocess.run(
-                f"ulimit -n 65536; exec taskset -c 1 {HERE}/https-load check to=127.0.0.1:8443 proto={proto} c={connections} m={streams} for={seconds}",
-                shell=True, capture_output=True, text=True)
-            done.set()
-            changes.join()
+            client, reloads = check(server, f"ulimit -n 65536; exec taskset -c 1 {HERE}/https-load check "
+                                    f"to=127.0.0.1:8443 proto={proto} c={connections} m={streams} for={seconds}")
             assert client.returncode == 0, client.stderr[-500:]
             row = json.loads(client.stdout)
             broken += row["failed"]
-            print(json.dumps({"server": server, "cell": cell, "reloads": reloads[0], **row}))
+            print(json.dumps({"server": server, "cell": cell, "reloads": reloads, **row}))
             print(client.stderr[-2000:], end="")
             # An upload that broke after its answer is only seen there.
             complaints = log.read_text()[len(seen):]
@@ -47,7 +58,6 @@ if __name__ == "__main__":
             print(complaints, end="", flush=True)
             state = sh(f"systemctl is-active {WEB}").stdout.strip()
             assert state == "active", f"the server is {state}"
-    run.stop()
     print("DONE" if broken == 0 else f"{broken} BROKEN")
     if broken:
         sys.exit(1)
