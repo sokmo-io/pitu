@@ -19,6 +19,7 @@ mod plan;
 mod proxies;
 mod queue;
 mod quiet;
+mod rate;
 mod raw;
 mod reasons;
 mod response;

@@ -65,7 +65,7 @@ fn only_normal_paths_can_be_written() {
 
 #[test]
 fn other_path_settings_are_unknown() {
-    for key in ["users", "rate", "websockets", "sensitive_paths"] {
+    for key in ["users", "websockets", "sensitive_paths"] {
         let input = format!("{SITE}prefix = '/a'\nblock = true\n{key} = true");
         let error = Config::parse(&input).unwrap_err();
         assert!(
@@ -79,6 +79,7 @@ fn other_path_settings_are_unknown() {
 #[test]
 fn wrong_kinds_do_not_repeat_path_values() {
     for (entry, key) in [
+        ("exact = '/a'\nrate = true", "rate"),
         ("exact = '/a'\nport = true", "port"),
         ("prefix = '/a'\nlimits = true", "limits"),
         ("prefix = 1\nblock = true", "prefix"),

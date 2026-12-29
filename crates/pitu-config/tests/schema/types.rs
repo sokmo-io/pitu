@@ -104,6 +104,7 @@ fn field_schema(ty: &str, key: &str) -> Table {
         "Response" => object::<crate::Response>(include_str!("../../src/response.rs"), ty),
         "Limits" => object::<Limits>(LIMITS, ty),
         "TrustedProxies" => object::<TrustedProxies>(NETWORKS, ty),
+        "Rate" => object::<crate::Rate>(include_str!("../../src/rate.rs"), ty),
         "Access" => {
             let mut access = object::<crate::Access>(include_str!("../../src/access.rs"), ty);
             access.insert("minProperties".into(), 1.into());

@@ -47,6 +47,7 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
    [access rule](configuration.md#access-rules) matching any reading must accept
    the visitor address or Pitu answers 403. Only an exact public path that
    agrees with the original spelling and every reading skips these rules.
+   Apply every matching [rate limit](#rate-limits), including on a public path.
    Choose the port from
    the normal form alone. Resolve each limit for every reading using the most
    specific match that sets it or the site value, then keep the lowest value.
@@ -111,7 +112,7 @@ which some application servers take for facts about the connection.
 ### Who the visitor is
 
 [`Client::of`](../crates/pitu/src/client.rs) decides it once for each request, and
-the redirect to HTTPS, access rules, the count of open requests and the headers
+the redirect to HTTPS, access rules, rate limits, the count of open requests and the headers
 for the application all use that address. The [reference](configuration.md#trusted-proxies)
 has the rules.
 
@@ -131,6 +132,14 @@ has the rules.
 open, and the entry goes with the last of it. So the table is never larger than the number
 of open connections and requests, whatever addresses a proxy states. A connection keeps its
 entry, so a request without a proxy adds one to a number and takes no lock.
+
+### Rate limits
+
+The [counter](../crates/pitu/src/rate.rs) represents a token bucket by the time it will be full again. Keeping a balance and the time of the last refill would require updating two numbers. One deadline gives the same answer and the wait for the next request. Multiplying nanoseconds by `requests` makes each charge exactly one period, even at three requests a second. Under one lock the cores check all matches at the same instant, then charge all or none. A site without a rate on it or its paths skips matching rates, reading the clock and taking the lock.
+
+One [priority search tree](../crates/pitu/src/rate/clients.rs) serves every rule and core. The earliest expiry is at the root and each level chooses one more bit of the key. A request can reclaim at most one entry per matching rule. Every five seconds a background task releases expired entries in batches of 64, yielding between batches. A slot stays at least until its allowance is full. A rule that refuses a client keeps its slot through the promised retry. A full table never evicts an active client. For clients without a slot each rule has 256 [shared deadlines](../crates/pitu/src/rate/shared.rs), chosen by a random hash of the wider network. With a single deadline, one IPv6 /48 could refuse all other new clients, at any site. Many separate networks can still use up all 256. Copying the debt into a newly available slot prevents a second burst.
+
+The [layout test](../bench/results/2026-12-30-rate/README.md) measured 64 bytes per client and rule on 64-bit macOS, including the key, deadline, expiry and both links. Pitu allocates one node on demand, up to 65,536 nodes (4 MiB of node storage) across all revisions. A rule that ever met a full table keeps 4 KiB more for its shared deadlines. This excludes allocator overhead and the configuration itself.
 
 ### Dropped requests
 

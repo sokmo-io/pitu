@@ -55,6 +55,23 @@ fn every_example_fits_the_schema_before_defaults_are_filled_in() {
 }
 
 #[test]
+fn rate_mistakes_are_visible_in_the_editor_and_at_check_time() {
+    agree(&[
+        ("port = 8001", true),
+        ("port = 8001\nrate={requests=1,per_seconds=1,burst=0}", true),
+        ("port = 8001\nrate={requests=1,per_seconds=1}", false),
+        (
+            "port = 8001\n[[sites.paths]]\nexact='/'\npublic=true\nrate={requests=1,per_seconds=1,burst=0}",
+            true,
+        ),
+        (
+            "port = 8001\n[[sites.paths]]\nexact='/'\nrate={requests=1,per_seconds=3601,burst=0}",
+            false,
+        ),
+    ]);
+}
+
+#[test]
 fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
     agree(&[
         ("port = 8001", true),
@@ -112,6 +129,12 @@ fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
             "port = 8001\n[[sites.paths]]\nexact = '/a'\nport = 0",
             false,
         ),
+    ]);
+}
+
+#[test]
+fn backend_mistakes_are_visible_in_the_editor_and_at_check_time() {
+    agree(&[
         ("port = 0", false),
         ("port = 65536", false),
         ("ports = 8001", false),

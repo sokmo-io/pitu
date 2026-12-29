@@ -352,6 +352,9 @@ impl Config {
 pub(crate) fn number_range(key: &str) -> Option<RangeInclusive<u32>> {
     match key {
         "port" => Some(1..=u32::from(u16::MAX)),
+        "requests" => Some(crate::Rate::REQUESTS),
+        "per_seconds" => Some(crate::Rate::PER_SECONDS),
+        "burst" => Some(crate::Rate::BURST),
         "hsts_seconds" => Some(crate::Response::HSTS_RANGE),
         "processes" => Some(1..=crate::MOST_PROCESSES),
         _ => Server::default()

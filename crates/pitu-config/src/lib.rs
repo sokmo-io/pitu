@@ -12,6 +12,7 @@ mod limits;
 mod networks;
 pub mod paths;
 pub mod questions;
+mod rate;
 mod response;
 mod rules;
 
@@ -38,6 +39,7 @@ pub use check::{Locations, SiteLocations};
 pub use error::{ConfigError, LoadError, Location};
 pub use limits::{ApplicationClient, FileShortage, Limits, Server, VisitorEngine};
 pub use networks::{Network, ProxyHeader, TrustedProxies, counted, is_near};
+pub use rate::Rate;
 pub use response::Response;
 pub use rules::PathRule;
 
@@ -103,6 +105,13 @@ pub struct Site {
     /// Client address rules for the whole site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<Access>,
+    /// Request rate for each client of this site.
+    #[serde(
+        default,
+        deserialize_with = "crate::rate::table",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rate: Option<Rate>,
     /// Paths with their own access rules, blocks, application ports or limits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathRule>,
@@ -454,6 +463,10 @@ impl Config {
                     .check(self, None)
                     .map_err(|(field, problem)| invalid(field, problem))?;
             }
+            if let Some(rate) = site.rate {
+                rate.check(None)
+                    .map_err(|(field, problem)| invalid(field, problem))?;
+            }
             site.check_paths(self)
                 .map_err(|(field, problem)| invalid(field, problem))?;
             for (field, host) in site.named_fields() {
@@ -583,6 +596,7 @@ enum Field {
     Hsts,
     Immutable(usize),
     Path(usize, &'static str),
+    Rate(Option<usize>, &'static str),
     PathLimit(usize, &'static str),
     Access(Option<usize>, Option<(&'static str, Option<usize>)>),
     TrustedProxies,
@@ -634,6 +648,13 @@ impl Key {
                         .get("immutable")?
                         .get_ref()
                         .get(index)?,
+                    Field::Rate(path, key) => {
+                        let owner = match path {
+                            Some(i) => site.get("paths")?.get_ref().get(i)?.get_ref(),
+                            None => site,
+                        };
+                        owner.get("rate")?.get_ref().get(key)?
+                    }
                     Field::PathLimit(rule, key) => {
                         let path = site.get("paths")?.get_ref().get(rule)?.get_ref();
                         path.get("limits")?.get_ref().get(key)?

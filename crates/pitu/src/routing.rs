@@ -8,6 +8,7 @@ use http::HeaderValue;
 
 use crate::authority::Authority;
 use crate::config::{Config, ConfigError, Network, Server, Site};
+use crate::rate::Rules;
 
 /// A decision for a recognised HTTP authority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ pub struct Router<'a> {
     /// The trusted proxies of every site.
     proxies: Vec<Network>,
     hsts: Vec<HeaderValue>,
+    rates: Vec<Rules>,
 }
 
 /// What a name selects, by position in the configuration.
@@ -42,10 +44,10 @@ impl<'a> Router<'a> {
     ///
     /// Returns the validation error if a site is invalid or names overlap.
     pub fn new(config: &'a Config) -> Result<Self, ConfigError> {
-        Self::index(Cow::Borrowed(config))
+        Self::index(Cow::Borrowed(config), None)
     }
 
-    fn index(config: Cow<'a, Config>) -> Result<Self, ConfigError> {
+    fn index(config: Cow<'a, Config>, last: Option<&Router<'_>>) -> Result<Self, ConfigError> {
         config.validate()?;
         let mut names = HashMap::new();
         for (index, site) in config.sites.iter().enumerate() {
@@ -62,11 +64,13 @@ impl<'a> Router<'a> {
             .iter()
             .map(|site| crate::response::hsts(site.response.hsts_seconds))
             .collect();
+        let rates = Rules::index(&config, last.map(|r| (r.config(), r.rates.as_slice())));
         Ok(Self {
             config,
             names,
             proxies,
             hsts,
+            rates,
         })
     }
 
@@ -94,10 +98,13 @@ impl<'a> Router<'a> {
 
     /// Resolve an authority that was already parsed. Its port is ignored.
     pub fn route(&self, authority: &Authority<'_>) -> Option<Route<'_>> {
-        self.with_hsts(authority).map(|(route, _)| route)
+        self.with_rules(authority).map(|(route, ..)| route)
     }
 
-    pub(crate) fn with_hsts(&self, authority: &Authority<'_>) -> Option<(Route<'_>, &HeaderValue)> {
+    pub(crate) fn with_rules(
+        &self,
+        authority: &Authority<'_>,
+    ) -> Option<(Route<'_>, &HeaderValue, &Rules)> {
         let target = *self.names.get(authority.host())?;
         let (Target::Site(index) | Target::Redirect(index)) = target;
         let site = self.config.sites.get(index)?;
@@ -105,7 +112,7 @@ impl<'a> Router<'a> {
             Target::Site(_) => Route::Proxy(site),
             Target::Redirect(_) => Route::Redirect(site),
         };
-        Some((route, self.hsts.get(index)?))
+        Some((route, self.hsts.get(index)?, self.rates.get(index)?))
     }
 }
 
@@ -116,7 +123,11 @@ impl Router<'static> {
     ///
     /// Returns the validation error if a site is invalid or names overlap.
     pub fn owned(config: Config) -> Result<Self, ConfigError> {
-        Self::index(Cow::Owned(config))
+        Self::index(Cow::Owned(config), None)
+    }
+
+    pub(crate) fn replacing(config: Config, last: &Self) -> Result<Self, ConfigError> {
+        Self::index(Cow::Owned(config), Some(last))
     }
 }
 

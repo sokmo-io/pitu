@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 use crate::limits::{optional_number, out_of_range, port};
-use crate::{Access, Config, Field, Limits, Site, paths};
+use crate::{Access, Config, Field, Limits, Rate, Site, paths};
 
 /// One path and what to do when it matches.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -16,6 +16,7 @@ pub struct PathRule {
     selector: Selector,
     action: Action,
     access: Option<Access>,
+    rate: Option<Rate>,
     public: Option<bool>,
 }
 
@@ -49,6 +50,13 @@ pub struct Entry {
     /// Additional client address rules for this path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub access: Option<Access>,
+    /// Additional request rate for each client of this path.
+    #[serde(
+        default,
+        deserialize_with = "crate::rate::table",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rate: Option<Rate>,
     /// Set to true to lift access rules for one exact path as written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public: Option<bool>,
@@ -108,19 +116,18 @@ impl TryFrom<Entry> for PathRule {
             (None, Some(path)) => Selector::Exact(path),
             _ => return Err("in [[sites.paths]], give exactly one of prefix or exact."),
         };
+        let alone = entry.access.is_none() && entry.public.is_none() && entry.rate.is_none();
         let action = match (entry.block, entry.port, entry.limits) {
             (Some(false), ..) => return Err("in [[sites.paths]], write block = true."),
-            (Some(true), None, None) if entry.access.is_none() && entry.public.is_none() => {
-                Action::Block
-            }
+            (Some(true), None, None) if alone => Action::Block,
             (Some(true), ..) => {
                 return Err(
-                    "write block = true on its own, without port, limits, access or public.",
+                    "write block = true on its own, without port, limits, access, rate or public.",
                 );
             }
-            (None, None, None) if entry.access.is_none() && entry.public.is_none() => {
+            (None, None, None) if alone => {
                 return Err(
-                    "in [[sites.paths]], give port, limits, access, public = true or block = true.",
+                    "in [[sites.paths]], give port, limits, access, rate, public = true or block = true.",
                 );
             }
             (None, _, Some(limits)) if limits == PathLimits::default() => {
@@ -135,6 +142,7 @@ impl TryFrom<Entry> for PathRule {
             selector,
             action,
             access: entry.access,
+            rate: entry.rate,
             public: entry.public,
         })
     }
@@ -159,6 +167,7 @@ impl From<PathRule> for Entry {
             exact,
             block,
             access: rule.access,
+            rate: rule.rate,
             public: rule.public,
             port,
             limits,
@@ -199,6 +208,17 @@ impl PathRule {
     pub fn access(&self) -> Option<(&str, &str, &Access)> {
         let (kind, path) = self.selector.field();
         Some((kind, path, self.access.as_ref()?))
+    }
+
+    /// The selector and rate, for comparing rules across revisions.
+    pub fn rate(&self) -> Option<(&str, &str, Rate)> {
+        let (kind, path) = self.selector.field();
+        Some((kind, path, self.rate?))
+    }
+
+    /// Test a rule once, even if several readings match it.
+    pub fn matches_any(&self, readings: &[Cow<'_, [u8]>]) -> bool {
+        readings.iter().any(|path| self.selector.matches(path))
     }
 
     /// The application port explicitly set by this rule.
@@ -402,6 +422,9 @@ impl Site {
                 if rule.access.is_some() {
                     return Err((field, "choose either public or access on this path.".into()));
                 }
+            }
+            if let Some(rate) = rule.rate {
+                rate.check(Some(index))?;
             }
             if let Some(access) = &rule.access {
                 access.check(config, Some(index))?;

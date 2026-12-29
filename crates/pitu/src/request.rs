@@ -49,6 +49,8 @@ pub enum Refusal {
     Blocked,
     /// A site or path rule refuses this client address.
     Forbidden,
+    /// Seconds until all matching rate limits allow another request.
+    Rate(u64),
     /// The body is larger than the site allows.
     BodyTooLarge,
 }
@@ -69,6 +71,7 @@ impl Refusal {
                 StatusCode::MISDIRECTED_REQUEST
             }
             Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::Rate(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Blocked => StatusCode::NOT_FOUND,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
@@ -91,6 +94,7 @@ impl fmt::Display for Refusal {
             Self::OtherCertificate => "the connection was opened for another name",
             Self::UnknownHost => "no site uses this host",
             Self::Forbidden => "the site refuses this client address",
+            Self::Rate(_) => "the client has reached the request rate limit",
             Self::Blocked => "the site blocks this path",
             Self::BodyTooLarge => "the body is larger than the site allows",
         })

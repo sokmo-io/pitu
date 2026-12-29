@@ -2,6 +2,7 @@
 
 mod access;
 mod questions;
+mod rate;
 mod text;
 
 use std::borrow::Cow;
@@ -462,6 +463,7 @@ fn site_settings<'a>(
             }));
         }
     }
+    rate::compare(old, new, &mut settings);
     let processes = |site: &Site| site.php.as_ref().and_then(|php| php.processes);
     let before = old.and_then(processes);
     let after = new.and_then(processes);

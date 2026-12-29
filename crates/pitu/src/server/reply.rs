@@ -342,8 +342,12 @@ pub(super) fn own(headers: &mut HeaderMap) {
 
 /// Refuse a request of a visitor who has to wait so long.
 pub(super) fn later(wait: Duration) -> Response<Answer> {
+    retry_after(wait.as_secs() + 1)
+}
+
+pub(super) fn retry_after(seconds: u64) -> Response<Answer> {
     let mut response = refuse(StatusCode::TOO_MANY_REQUESTS);
-    let seconds = HeaderValue::from(wait.as_secs() + 1);
+    let seconds = HeaderValue::from(seconds);
     response.headers_mut().insert(header::RETRY_AFTER, seconds);
     response
 }

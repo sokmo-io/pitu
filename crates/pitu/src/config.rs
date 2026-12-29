@@ -4,6 +4,6 @@
 
 pub use pitu_config::{
     Access, Acme, ApplicationClient, Config, ConfigError, Limits, LoadError, Location, Network,
-    PathRule, Php, ProxyHeader, Response, Server, Site, Source, TrustedProxies, VisitorEngine,
-    check_overlap, counted, is_near, open_without_waiting, paths,
+    PathRule, Php, ProxyHeader, Rate, Response, Server, Site, Source, TrustedProxies,
+    VisitorEngine, check_overlap, counted, is_near, open_without_waiting, paths,
 };
