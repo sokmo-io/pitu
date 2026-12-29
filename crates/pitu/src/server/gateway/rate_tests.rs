@@ -220,7 +220,7 @@ async fn a_second_site_still_counts_clients_apart_over_tcp() {
     for i in 0..=u16::MAX {
         let ip = std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, i, 0, 0, 0, 1);
         let _ = rules.admit(&revision.config().sites[0], &[], |matched| {
-            table.take(matched, ip.into(), || table.now(), || {})
+            table.take(matched, ip.into(), || table.now(), |_| {})
         });
     }
     assert_eq!(ask(&g, "new.example.com", "/", "192.0.2.2"), (413, None));
@@ -253,4 +253,36 @@ async fn a_second_site_still_counts_clients_apart_over_tcp() {
         assert!(status.starts_with("HTTP/1.1 413 "), "{status}");
     };
     tokio::join!(g.http1(socket, &origin, stopping), request);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_full_rate_table_names_the_rule_that_took_the_last_place() {
+    use crate::failures::Writer;
+    use std::sync::mpsc;
+
+    let mut g = gateway(&format!(
+        "id='shop'\n{ONE}\n[[sites.paths]]\nprefix='/login'\n{ONE}"
+    ));
+    Arc::get_mut(&mut g.load).unwrap().rates = Arc::new(crate::rate::Table::new(2));
+    let (send, lines) = mpsc::channel();
+    let writer = Writer::start(move |line| send.send(line.to_owned()).unwrap()).unwrap();
+    g.log = Log::new(Some(writer.failures()));
+    for (path, ip) in [("/login/form", "192.0.2.2"), ("/", "192.0.2.3")] {
+        assert_eq!(ask(&g, "example.com", path, ip).0, 413);
+    }
+    assert_eq!(g.load.rate_table_full(), 1);
+    tokio::time::advance(Duration::from_secs(8)).await;
+    for ip in ["192.0.2.4", "192.0.2.5"] {
+        assert_eq!(ask(&g, "example.com", "/", ip).0, 413);
+    }
+    assert_eq!(g.load.rate_table_full(), 2);
+    drop(writer);
+    let lines: Vec<_> = lines.into_iter().collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[1].contains("shop (whole site)"), "{lines:?}");
+    let line = &lines[0];
+    for part in ["shop", "prefix", "/login", "no room", "2 of 2"] {
+        assert!(line.contains(part), "{line}");
+    }
+    assert!(!line.contains("/login/form"));
 }

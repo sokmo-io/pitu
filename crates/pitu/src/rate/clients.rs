@@ -114,17 +114,16 @@ impl Clients {
         *next = Some(slot);
     }
 
-    pub(super) fn expire_one(&mut self, now: u128) -> bool {
-        if self
-            .root
-            .as_ref()
-            .is_none_or(|node| node.entry.expires > now)
-        {
-            return false;
+    // Most requests only check the root. Keep that check in the caller.
+    #[inline]
+    pub(super) fn expire_one(&mut self, now: u128) -> Option<u128> {
+        let expires = self.root.as_ref()?.entry.expires;
+        if expires > now {
+            return None;
         }
         remove(&mut self.root);
         self.len -= 1;
-        true
+        Some(expires)
     }
 }
 
@@ -173,13 +172,13 @@ mod tests {
             clients.set(&rule, key, time, expiry);
             model.insert(key, (time, expiry));
             model.retain(|_, (_, expiry)| *expiry > time);
-            while clients.expire_one(time) {}
+            while clients.expire_one(time).is_some() {}
             assert_eq!(clients.len(), model.len());
             for (&key, &(finish, _)) in &model {
                 assert_eq!(clients.get(&rule, key), Some(finish));
             }
         }
-        while clients.expire_one(u128::MAX) {}
+        while clients.expire_one(u128::MAX).is_some() {}
         assert!(clients.root.is_none());
     }
 }

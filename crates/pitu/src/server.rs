@@ -280,11 +280,17 @@ impl Log {
         Self { failures }
     }
 
-    fn rates_full(&self) {
+    fn rates_full(&self, site: &Site, rates: &crate::rate::Rules, full: &crate::rate::Full<'_>) {
         if let Some(log) = &self.failures {
-            log.say(crate::failures::timed(
-                "At least one rate limit has no places left. New clients there share allowances by network.",
-            ));
+            let id = site.id();
+            let selector = match rates.selector(site, full.rule) {
+                Some((kind, path)) => format!("{kind} {path:?}"),
+                None => "whole site".to_owned(),
+            };
+            log.say(crate::failures::timed(format_args!(
+                "The rate table has no room for new clients of site {id} ({selector}). {} of {} places are in use. They share allowances by network.",
+                full.used, full.capacity
+            )));
         }
     }
 

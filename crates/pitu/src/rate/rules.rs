@@ -59,6 +59,16 @@ impl Rules {
             .collect()
     }
 
+    // Look up the selector only on a warning, in the revision that matched.
+    pub(crate) fn selector<'a>(&self, site: &'a Site, rule: &Rule) -> Option<(&'a str, &'a str)> {
+        let (i, _) = self
+            .paths
+            .iter()
+            .find(|(_, path)| path.0.number == rule.0.number)?;
+        let (kind, path, _) = site.paths[*i].rate()?;
+        Some((kind, path))
+    }
+
     pub(crate) fn admit(
         &self,
         site: &Site,

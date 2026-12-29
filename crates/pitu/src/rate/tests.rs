@@ -76,7 +76,7 @@ fn overflow_does_not_reset_when_a_place_opens() {
     let rule = Rule::new(rate(1, 10, 0));
     let table = Table::new(2);
     let mut messages = 0;
-    let mut ask = |i, second| table.take(&[&rule], ip(i), || second * SECOND, || messages += 1);
+    let mut ask = |i, second| table.take(&[&rule], ip(i), || second * SECOND, |_| messages += 1);
     assert_eq!(ask(1, 0), Ok(()));
     assert_eq!(ask(2, 2), Ok(()));
     assert_eq!(ask(3, 3), Ok(()));
@@ -90,7 +90,7 @@ fn overflow_does_not_reset_when_a_place_opens() {
     assert_eq!(ask(4, 13), Ok(()));
     assert_eq!(messages, 2);
     table.expire(23 * SECOND);
-    assert_eq!(table.lock().len(), 0);
+    assert_eq!(table.lock().clients.len(), 0);
 }
 
 #[test]
@@ -103,7 +103,7 @@ fn a_simultaneous_first_burst_has_one_allowance() {
             .map(|_| {
                 scope.spawn(|| {
                     ready.wait();
-                    table.take(&[&rule], ip(1), || 0, || panic!())
+                    table.take(&[&rule], ip(1), || 0, |_| panic!())
                 })
             })
             .collect();
@@ -118,7 +118,7 @@ fn a_simultaneous_first_burst_has_one_allowance() {
 fn a_steady_client_can_return_at_the_promised_second_even_under_pressure() {
     let rule = Rule::new(rate(1, 10, 0));
     let table = Table::new(1);
-    let ask = |i, t| table.take(&[&rule], ip(i), || t * SECOND, || {});
+    let ask = |i, t| table.take(&[&rule], ip(i), || t * SECOND, |_| {});
     assert_eq!(ask(1, 0), Ok(()));
     for t in [0, 10, 20, 30] {
         assert_eq!(ask(1, t + 1), Err(9));
@@ -133,7 +133,7 @@ fn a_steady_client_can_return_at_the_promised_second_even_under_pressure() {
 fn unspecified_clients_share_one_allowance() {
     let table = Table::new(4);
     let rule = Rule::new(rate(1, 5, 0));
-    let ask = |ip: &str| table.take(&[&rule], ip.parse().unwrap(), || 0, || panic!());
+    let ask = |ip: &str| table.take(&[&rule], ip.parse().unwrap(), || 0, |_| panic!());
     assert_eq!(ask("0.0.0.0"), Ok(()));
     assert_eq!(ask("::"), Err(5));
     assert_eq!(ask("::ffff:0.0.0.0"), Err(5));
@@ -154,17 +154,17 @@ async fn one_budget_for_every_rule_and_idle_memory_returns_in_batches() {
             &[&first, &second],
             ip.into(),
             || table.now(),
-            || warnings += 1,
+            |_| warnings += 1,
         );
         assert_eq!(result.is_ok(), i <= 28_087);
     }
-    assert_eq!(table.lock().len(), 56_174);
+    assert_eq!(table.lock().clients.len(), 56_174);
     // Other rules can still fill the rest of the same budget.
     for _ in 0..7 {
         let rule = Rule::new(rate(1, 1, 0));
         for i in 0..CAPACITY as u128 {
             if table
-                .take(&[&rule], network(i), || table.now(), || warnings += 1)
+                .take(&[&rule], network(i), || table.now(), |_| warnings += 1)
                 .is_err()
             {
                 break;
@@ -172,15 +172,15 @@ async fn one_budget_for_every_rule_and_idle_memory_returns_in_batches() {
         }
     }
     assert_eq!(warnings, 1);
-    assert_eq!(table.lock().len(), CAPACITY);
+    assert_eq!(table.lock().clients.len(), CAPACITY);
     tokio::time::advance(Duration::from_secs(5)).await;
     for _ in 0..CAPACITY {
         tokio::task::yield_now().await;
-        if table.lock().len() == 0 {
+        if table.lock().clients.len() == 0 {
             break;
         }
     }
-    assert_eq!(table.lock().len(), 0);
+    assert_eq!(table.lock().clients.len(), 0);
     reaper.abort();
 }
 
@@ -194,7 +194,7 @@ fn the_last_free_slot_reports_full_once_until_there_is_room() {
             &[&rule],
             ip(i),
             || t * SECOND,
-            || messages.set(messages.get() + 1),
+            |_| messages.set(messages.get() + 1),
         )
     };
     assert_eq!(ask(1, 0), Ok(()));
@@ -220,7 +220,7 @@ fn a_crowd_at_one_rule_leaves_the_others_and_other_networks_alone() {
     let table = Table::new(500);
     let strict = Rule::new(rate(5, 3600, 0));
     let other = Rule::new(rate(50, 60, 50));
-    let ask = |rule: &Rule, who| table.take(&[rule], who, || 0, || {}).is_ok();
+    let ask = |rule: &Rule, who| table.take(&[rule], who, || 0, |_| {}).is_ok();
     let served = (0..20_000).filter(|&i| ask(&strict, network(i))).count();
     assert_eq!(served, 380, "the places, and one shared allowance");
     // About four visitors fall together in each part.
@@ -237,7 +237,7 @@ fn a_place_that_is_used_again_and_again_is_reported_once() {
     let quick = Rule::new(rate(10, 1, 10));
     let lines = std::cell::Cell::new(0);
     let ask = |rule: &Rule, who, now| {
-        let warn = || lines.set(lines.get() + 1);
+        let warn = |_: Full<'_>| lines.set(lines.get() + 1);
         table.take(&[rule], who, || now, warn).unwrap();
     };
     for count in [75, 19, 5] {
@@ -246,7 +246,7 @@ fn a_place_that_is_used_again_and_again_is_reported_once() {
             ask(&strict, network(i), 0);
         }
     }
-    assert_eq!(table.lock().len(), 99);
+    assert_eq!(table.lock().clients.len(), 99);
     for i in 0..1_000 {
         ask(&quick, ip(1), i * SECOND);
     }
@@ -258,12 +258,12 @@ fn a_refusal_holds_no_place_of_a_rule_that_agreed() {
     let table = Table::new(10);
     let site = Rule::new(rate(10, 1, 0));
     let login = Rule::new(rate(1, 3600, 0));
-    let ask = |now| table.take(&[&site, &login], ip(1), || now, || {});
+    let ask = |now| table.take(&[&site, &login], ip(1), || now, |_| {});
     assert_eq!(ask(0), Ok(()));
     assert_eq!(ask(0), Err(3600));
-    assert_eq!(table.lock().len(), 2);
+    assert_eq!(table.lock().clients.len(), 2);
     table.expire(SECOND);
-    assert_eq!(table.lock().len(), 1);
+    assert_eq!(table.lock().clients.len(), 1);
 }
 
 mod crowds;

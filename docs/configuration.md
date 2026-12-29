@@ -191,7 +191,9 @@ The [address table](architecture.md#rate-limits) has 65,536 places across all si
 
 When a rule cannot take a place, it sorts new clients into 256 shared allowances by network (/24 for IPv4 and /48 for IPv6). A client that gets a place later starts with what is left of the shared allowance. Changing places never gives a fresh burst.
 
-Pitu logs one warning when a rule first uses a shared allowance or the last place fills, whichever comes first. It can warn again after at least half the table has been free.
+All cores use the same table. Even if the first requests arrive on several cores at once, the client gets one burst.
+
+When a rule first uses a shared allowance or takes the last place, Pitu logs the site ID, the rule and how many places are in use. For a path rule it gives the configured `prefix` or `exact` selector. The warning covers the whole table. Pitu can warn again only after at least half the places have been free for one continuous second.
 
 ## Response headers
 
