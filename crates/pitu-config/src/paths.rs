@@ -1,6 +1,10 @@
 //! One spelling for path rules, independent of the HTTP engine and the file system.
 
+mod sensitive;
+
 use std::borrow::Cow;
+
+const PROGRAM: &[u8] = b"/index.php";
 
 pub(super) fn check(path: &str) -> Result<(), &'static str> {
     if path.contains(['?', '#']) || normal(path.as_bytes()).as_deref() != Some(path.as_bytes()) {
@@ -20,7 +24,7 @@ pub fn normal(path: &[u8]) -> Option<Cow<'_, [u8]>> {
             .windows(2)
             .any(|pair| matches!(pair, b"//" | [_, b'%' | b'\\']));
     let path = if rewrite {
-        Cow::Owned(decode(path)?)
+        Cow::Owned(decode(path, None)?)
     } else {
         Cow::Borrowed(path)
     };
@@ -38,17 +42,8 @@ pub fn normal(path: &[u8]) -> Option<Cow<'_, [u8]>> {
 /// `None` when it has none.
 pub fn readings(path: &[u8]) -> Option<Vec<Cow<'_, [u8]>>> {
     let mut readings = vec![normal(path)?];
-    let slash = |byte: &u8| matches!(byte, b'/' | b'\\');
-    // `//x/internal` is a URL without a scheme, so a URL parser takes `x` for the host and `/internal` for the path.
-    if path.get(1).is_some_and(slash) {
-        let host = path.iter().position(|b| !slash(b)).unwrap_or(path.len());
-        let host = &path[host..];
-        // Browsers and Node.js end the host at a backslash too, and PHP does not.
-        for end in [
-            host.iter().position(|&b| b == b'/'),
-            host.iter().position(slash),
-        ] {
-            let rest = end.map_or(&b"/"[..], |end| &host[end..]);
+    if let Some(rests) = behind_host(path) {
+        for rest in rests {
             readings.push(if rest.starts_with(b"/") {
                 normal(rest)?
             } else {
@@ -64,10 +59,27 @@ pub fn readings(path: &[u8]) -> Option<Vec<Cow<'_, [u8]>>> {
     Some(readings)
 }
 
+// A URL parser takes the first name in //name/path for a host.
+// Browsers and Node.js end the host at a backslash too, and PHP does not.
+fn behind_host(path: &[u8]) -> Option<[&[u8]; 2]> {
+    let slash = |byte: &u8| matches!(byte, b'/' | b'\\');
+    if !path.get(1).is_some_and(slash) {
+        return None;
+    }
+    let host = &path[path.iter().position(|b| !slash(b)).unwrap_or(path.len())..];
+    Some(
+        [
+            host.iter().position(|&b| b == b'/'),
+            host.iter().position(slash),
+        ]
+        .map(|end| end.map_or(&b"/"[..], |end| &host[end..])),
+    )
+}
+
 /// What a PHP framework takes for the path when it starts with the program that runs. Symfony, and so
 /// Laravel, reads `/index.php/internal` as `/internal`.
 fn behind_program(path: &[u8]) -> Option<Cow<'_, [u8]>> {
-    let rest = path.strip_prefix(b"/index.php")?;
+    let rest = path.strip_prefix(PROGRAM)?;
     Some(if rest.starts_with(b"/") {
         Cow::Borrowed(rest)
     } else {
@@ -76,16 +88,23 @@ fn behind_program(path: &[u8]) -> Option<Cow<'_, [u8]>> {
     })
 }
 
-fn decode(path: &[u8]) -> Option<Vec<u8>> {
+fn escape(bytes: &[u8]) -> Option<u8> {
+    let [high, low, ..] = bytes else { return None };
     let digit = |byte: u8| char::from(byte).to_digit(16);
+    u8::try_from(digit(*high)? * 16 + digit(*low)?).ok()
+}
+
+fn decode(path: &[u8], broken: Option<u8>) -> Option<Vec<u8>> {
     let mut result = Vec::with_capacity(path.len());
-    let mut bytes = path.iter().copied();
-    while let Some(byte) = bytes.next() {
-        let byte = if byte == b'%' {
-            let (high, low) = (digit(bytes.next()?)?, digit(bytes.next()?)?);
-            u8::try_from(high * 16 + low).ok()?
-        } else {
+    let mut bytes = path.iter();
+    while let Some(&byte) = bytes.next() {
+        let byte = if byte != b'%' {
             byte
+        } else if let Some(value) = escape(bytes.as_slice()) {
+            bytes.nth(1);
+            value
+        } else {
+            broken?
         };
         if matches!(byte, b'/' | b'\\') {
             if result.last() != Some(&b'/') {

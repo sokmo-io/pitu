@@ -47,6 +47,10 @@ aliases = ["example.org"]
 redirect_from = ["www.example.com"]
 # Write the port of the application without quotes.
 port = 8001
+# Every site blocks sensitive paths by default, such as /.env. A site without PHP settings
+# also blocks addresses ending in .php. Set this to false if the application needs one of them,
+# for example because it is PHP itself.
+sensitive_paths = true
 
 [[sites]]
 id = "shop"

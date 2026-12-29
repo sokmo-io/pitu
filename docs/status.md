@@ -15,6 +15,7 @@ What Pitu does today, what it has to do before Sokmo recommends it, and how that
 - [Gzip and zstd](configuration.md#gzip-and-zstd) for files, PHP and application answers, on by default. The published server comparisons ran with compression off.
 - [Response headers](configuration.md#response-headers) for applications, PHP and public files, including HSTS over HTTPS and one year of caching for hashed assets.
 - [Paths](configuration.md#path-rules) with a port and limits of their own, and paths that no visitor can open.
+- [Sensitive paths](configuration.md#sensitive-paths) such as `/.env` and `/storage/logs` get 404 by default on every site.
 - [Access rules](configuration.md#access-rules) by client address for sites and paths, with exact public paths for health checks.
 - [Rate limits](configuration.md#rate-limits) by client address for sites and paths, answered with 429 and `Retry-After`.
 - Quiet connections that give their memory back.

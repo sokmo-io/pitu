@@ -85,3 +85,71 @@ fn access_on_an_open_http2_connection_follows_reload_without_waiting_for_data() 
     assert_eq!(http2.status(&fields("GET", "/up")), Some(200));
     assert_eq!(app.heads().len(), 2);
 }
+
+#[test]
+fn sensitive_paths_precede_public_files_php_and_uploads() {
+    let place = Place::new();
+    place.write("public/composer.json", "{}");
+    let fpm = Fpm::page(1, "page");
+    let proxy = place.serve(&fpm);
+    for head in [
+        get("/composer.json"),
+        get("/index.php/storage/logs/app.log"),
+        "POST /%2eENV HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2097152\r\nExpect: 100-continue\r\n\r\n".into(),
+    ] {
+        let mut client = proxy.connect();
+        client.send(head);
+        assert_eq!(status(&client.head().unwrap()), 404);
+    }
+    assert_eq!(fpm.connections(), 0);
+    assert_eq!(proxy.connect().ask(get("/index.php")), (200, "page".into()));
+}
+
+#[test]
+fn sensitive_paths_leave_unrelated_odd_requests_with_the_application() {
+    let app = App::echo("");
+    let proxy = Proxy::serve(&site(app.port, ""), PATIENCE);
+    for path in [
+        "/index.php",
+        "/index%2ephp",
+        "//host/.env",
+        "/%zz/.git",
+        "/a/../composer.lock",
+    ] {
+        let mut client = proxy.connect();
+        client.send(get(path));
+        assert_eq!(status(&client.head().unwrap()), 404, "{path}");
+    }
+    let mut client = proxy.connect();
+    client.send("GET /.git/chat HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n");
+    assert_eq!(status(&client.head().unwrap()), 404);
+    assert_eq!(app.connections(), 0);
+    for path in ["/a/../b", "/%zz"] {
+        assert_eq!(proxy.connect().ask(get(path)).0, 200);
+        assert!(
+            app.heads()
+                .last()
+                .unwrap()
+                .starts_with(&format!("GET {path} HTTP/1.1\r\n"))
+        );
+    }
+}
+
+#[test]
+fn sensitive_paths_use_no_rate_allowance_and_follow_reload_on_http2() {
+    let app = App::echo("");
+    let certificates = Certificates::new("sensitive-paths");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let config = site(app.port, "");
+    let rate = "rate={requests=1,per_seconds=3600,burst=0}\n";
+    let proxy = Proxy::secured(&(config.clone() + rate), certificates.path(), PATIENCE);
+    let mut http2 = Http2::open(&client, &proxy);
+    assert_eq!(http2.status(&fields("GET", "/.env")), Some(404));
+    assert_eq!(http2.status(&fields("GET", "/up")), Some(200));
+    assert_eq!(http2.status(&fields("GET", "/.env")), Some(404));
+    let next = file("sensitive-paths-reload.toml");
+    write_config(&next, &(config + "sensitive_paths=false\n"));
+    proxy.live.reload(&next).unwrap();
+    assert_eq!(http2.status(&fields("GET", "/.env")), Some(200));
+    assert_eq!(app.heads().len(), 2);
+}

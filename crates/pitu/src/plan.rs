@@ -464,6 +464,7 @@ fn site_settings<'a>(
         }
     }
     rate::compare(old, new, &mut settings);
+    sensitive_paths(old, new, &mut settings);
     let processes = |site: &Site| site.php.as_ref().and_then(|php| php.processes);
     let before = old.and_then(processes);
     let after = new.and_then(processes);
@@ -554,6 +555,18 @@ fn response_settings<'a>(
             field: "response.compress",
             before: old.map(|_| from.compress),
             after: new.map(|_| to.compress),
+        }));
+    }
+}
+
+fn sensitive_paths(old: Option<&Site>, new: Option<&Site>, settings: &mut Vec<SiteSetting<'_>>) {
+    let before = old.map(|site| site.sensitive_paths);
+    let after = new.map(|site| site.sensitive_paths);
+    if before.unwrap_or(true) != after.unwrap_or(true) {
+        settings.push(SiteSetting::Switch(Setting {
+            field: "sensitive_paths",
+            before,
+            after,
         }));
     }
 }

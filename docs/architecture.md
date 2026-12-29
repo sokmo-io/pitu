@@ -43,7 +43,12 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
 3. **Redirect or proxy.** Answer the [check of an issuer](#automatic-certificates)
    first. Send plain HTTP to HTTPS if the name has a certificate. For a name in
    `redirect_from`, use the configured primary name and retain the path and query. An alias serves the site
-   directly. A block on any reading of the path answers 404. The site and every
+   directly. An explicit block or a [sensitive path](configuration.md#sensitive-paths)
+   on any reading answers 404, even on a public path. The built-in list ignores
+   ASCII case and checks for a host before and after decoding. On sites without
+   path or address rules, a path without a normal form gets a separate check
+   for sensitive names. Its spelling never changes for the application.
+   The site and every
    [access rule](configuration.md#access-rules) matching any reading must accept
    the visitor address or Pitu answers 403. Only an exact public path that
    agrees with the original spelling and every reading skips these rules.
@@ -87,7 +92,7 @@ does no input or output and does not depend on the engine.
 | A host that does not belong on [this TLS connection](#names-on-a-tls-connection) | 421 |
 | More than 100 headers. The parts of a split `Cookie` header count as one. | 431 |
 | A path with no normal form on a site with path or access rules | 400 |
-| A blocked path after challenges and redirects | 404 |
+| A blocked or sensitive path after challenges and redirects | 404 |
 | An address refused by the site or any matching path | 403 |
 | A `Content-Length` above the limit of the site | 413 |
 

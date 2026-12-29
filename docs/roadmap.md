@@ -44,7 +44,8 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
   - [x] [A port, limits or a block for a path](configuration.md#path-rules). A test with a real Reverb server is left
 - [ ] Access logs and metrics ([#18](https://github.com/sokmo-io/pitu/issues/18), [#19](https://github.com/sokmo-io/pitu/issues/19))
 - [x] [Address rules and exact public paths](configuration.md#access-rules) ([#20](https://github.com/sokmo-io/pitu/issues/20), step 1)
-- [ ] Staging sign-in, sensitive paths and rate limits ([#20](https://github.com/sokmo-io/pitu/issues/20), [#21](https://github.com/sokmo-io/pitu/issues/21))
+- [x] Sensitive paths and rate limits ([#20](https://github.com/sokmo-io/pitu/issues/20), [#21](https://github.com/sokmo-io/pitu/issues/21))
+- [ ] Staging sign-in ([#20](https://github.com/sokmo-io/pitu/issues/20))
 - [ ] Response rules ([#22](https://github.com/sokmo-io/pitu/issues/22))
   - [x] [Gzip and zstd](configuration.md#gzip-and-zstd) with a shared limit and cache validators
 - [ ] Maintenance mode ([#23](https://github.com/sokmo-io/pitu/issues/23))

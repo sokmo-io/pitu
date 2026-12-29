@@ -394,3 +394,85 @@ fn accept_encoding_never_overrides_a_refusal() {
         invariants::encoding::check(&input);
     }
 }
+
+#[test]
+fn sensitive_paths_keep_the_plain_refusal_under_random_spellings() {
+    use http::Request;
+    use pitu::proxy::decide;
+    use pitu::request::Refusal;
+    use std::fmt::Write as _;
+
+    let mut random = Random(0x20b);
+    let challenges = pitu::acme::Challenges::default();
+    let https = pitu::proxy::Https {
+        port: None,
+        covers: &|_| false,
+        challenges: &challenges,
+    };
+    let peer = pitu::forwarding::Peer {
+        address: "192.0.2.1".parse().unwrap(),
+        names: None,
+        port: 80,
+    };
+    let config = pitu::config::Config::parse("[[sites]]\nhost='example.com'\nport=8001").unwrap();
+    let router = pitu::routing::Router::owned(config).unwrap();
+    let refused = |path: &str| {
+        let mut request = Request::builder()
+            .uri(path)
+            .header("host", "example.com")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        matches!(
+            decide(&router, https, &mut request, &peer).1,
+            Err(Refusal::Blocked)
+        )
+    };
+    for plain in [
+        ".env",
+        "a/.env.local",
+        ".git/config",
+        "a/.svn",
+        ".hg",
+        "a/.DS_Store",
+        "storage/logs",
+        "storage/logs/a.log",
+        "composer.json",
+        "composer.lock",
+        "vendor/test.php",
+    ] {
+        let expected = refused(&format!("/{plain}"));
+        assert!(expected, "{plain}");
+        for _ in 0..256 {
+            let mut path = random
+                .pick(&[
+                    "/",
+                    "//host/",
+                    r"/\host\",
+                    "//host/x/../",
+                    "/./",
+                    "/%2fhost%5c",
+                    "//host%2f",
+                ])
+                .to_owned();
+            let program = random.pick(&["", "index.php/", "index.php"]);
+            for byte in program.bytes().chain(plain.bytes()) {
+                let byte = if random.below(2) == 0 {
+                    byte.to_ascii_uppercase()
+                } else {
+                    byte
+                };
+                if byte == b'/' {
+                    path.push_str(random.pick(&["/", "//", "\\", "%2f", "%5C", "/%2F"]));
+                } else if random.below(2) == 0 {
+                    write!(path, "%{byte:02x}").unwrap();
+                } else {
+                    path.push(char::from(byte));
+                }
+            }
+            path.push_str(random.pick(&["", "/", "//", "%5c", "?a=1"]));
+            assert_eq!(refused(&path), expected, "{path} for /{plain}");
+        }
+    }
+}
