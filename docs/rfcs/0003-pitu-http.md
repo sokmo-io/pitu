@@ -67,13 +67,25 @@ A part ships only with all of these:
 
 ## When a part is kept
 
-The limits are set before measuring and are not moved afterwards. Pitu before, Pitu after and nginx run in turn on the same machines, three times each.
+The plan sets the limits before measuring. The decision for that run stands under its plan. Pitu before, Pitu after and nginx run in turn on the same machines, three times each.
 
 - **Kept** when it gives at least 10% more requests a second, or 20% less memory at full load, over the case it was made for.
-- **And** no other case loses more than 3% in speed or 5% in memory, and p99 is not higher.
+- **And** no other case loses more than 3% in speed or 5% in memory, and p99 rises by at most 5%.
 - **Otherwise** hyper stays for that part. The numbers go into the research document either way.
 
 For part 1 this also means that 100 KB answers over HTTP/2 may not be slower than today.
+
+### How to judge p99
+
+**This rule came after the runs of 23 and 24 December 2026** ([#220](https://github.com/sokmo-io/pitu/issues/220)). The plans counted a higher p99 only when the whole range was above 100%. The tables below judge the same rounds again with the 5% margin used for memory. Only the p99 verdicts change. The original plans and the decisions about defaults stand.
+
+At full load and at a fixed rate, pair the two engines by case and round. Leave out pairs where either side has no undisturbed run. Divide the p99 of `pitu-http` by that of hyper in each pair and express it as a percentage. Use the median of those ratios and its 95% range, before rounding. The [calculation](../../bench/results/2026-12-24-visitor-engine/judge.py) uses the pairs in round order and a random seed of 1. It takes 2,000 samples with replacement, each as large as the set of pairs, and sorts their medians. The range runs from the 51st to the 1,950th.
+
+| Word | When it applies |
+| --- | --- |
+| Met | The whole range is at or below 105%. |
+| Not decidable | The median is at or below 105% and the range reaches above 105%. |
+| Missed | The median is above 105%, whatever the range. |
 
 ## Result for part 1
 
@@ -84,10 +96,10 @@ Measured on 23 December 2026, the same program with each value of `application_c
 | 10% more requests or 20% less memory with 1,000 busy HTTP/2 connections and 1 KB | 27% more requests, 35% less memory | Met |
 | No other case more than 3% slower | An upload of 100 KB over HTTP/1.1 is **5.0% slower**. The middle of every other case is 2% to 39% faster | **Not met** |
 | No other case with more than 5% more memory | 5.1% (0.2 MiB) with 100 KB at 1,000 requests a second, inside the noise. Every case at full load needs less | Not met, by 0.1 points |
-| p99 not higher | 15% higher in the same upload at full load, no clear difference in the others | **Not met** |
+| p99 at most 5% higher | 15% higher in the same upload at full load and 15.5% higher with 1 KB over HTTP/2 at 4,000 requests a second | **Missed** in 2, **Not decidable** in 3, Met in 11 |
 | 100 KB over HTTP/2 not slower | 4.0% and 2.7% faster | Met |
 
-**So the default did not change after this run.** The limits were set before the numbers and stay where they are. One fix took uploads over HTTP/2 from 19% slower to 9% faster. Over HTTP/1.1 it did not clearly help: 7% and 5% slower in two trials before, 5% after. That was [#95](https://github.com/sokmo-io/pitu/issues/95).
+**So the default did not change after this run.** One fix took uploads over HTTP/2 from 19% slower to 9% faster. Over HTTP/1.1 it did not clearly help: 7% and 5% slower in two trials before, 5% after. That was [#95](https://github.com/sokmo-io/pitu/issues/95).
 
 **Measured again** the same evening, after [an upload was traced](../research/engine-prototypes.md#why-uploads-over-http11-were-slower). Both clients wrote each part of 16 KB on its own. Now `pitu-http` lets parts leave together, and [all cases ran once more](../research/engine-prototypes.md#the-clients-again-with-nginx), with nginx beside the two.
 
@@ -96,10 +108,10 @@ Measured on 23 December 2026, the same program with each value of `application_c
 | 10% more requests or 20% less memory in the main case | 31% more requests, 49% less memory | Met |
 | No other case more than 3% slower | 1 KB over HTTP/1.1 with 16 connections: 3.6% slower in 10 rounds, 1.1% faster in 40 rounds after that. The upload over HTTP/1.1 is 9% faster | **Not met in the run itself**, met in the longer one |
 | No other case with more than 5% more memory | At most 3.5% more, at a fixed rate | Met |
-| p99 not higher | No clear difference or lower. 100 KB over HTTP/2 at a fixed rate is on the edge: 6% higher, range 0% to 26% | Met |
+| p99 at most 5% higher | 100 KB over HTTP/2 at a fixed rate was 6% higher, range 0% to 26% | **Missed** in 1, **Not decidable** in 3, Met in 12 |
 | 100 KB over HTTP/2 not slower | 2.6% and 3.5% faster | Met |
 
-**So hyper stays the default.** One case missed the limit by 0.6 points in the run that was to decide. The 40 rounds after it made chance look likely, but a rule that is measured again until it fits is no rule. It was not chance: [two longer runs](../research/engine-prototypes.md#small-answers-over-http11) later gave the same code 97% and 96%. The next change of `pitu-http` that can make a request faster or slower brings the next full run, and that one decides.
+**So hyper stays the default.** One case missed the limit for speed by 0.6 points in the run that was to decide. The 40 rounds after it made chance look likely, but a rule that is measured again until it fits is no rule. It was not chance: [two longer runs](../research/engine-prototypes.md#small-answers-over-http11) later gave the same code 97% and 96%. The next change of `pitu-http` that can make a request faster or slower brings the next full run, and that one decides.
 
 **The first deciding run**, on 24 December 2026. [Small answers](../research/engine-prototypes.md#small-answers-over-http11) and [uploads without a length](../research/engine-prototypes.md#uploads-without-a-length) were improved before. The [plan](../../bench/results/2026-12-24-pitu-http-default/plan.md) said that this one run decides, and that no case is measured again. [All numbers](../research/engine-prototypes.md#the-first-deciding-run):
 
@@ -108,10 +120,10 @@ Measured on 23 December 2026, the same program with each value of `application_c
 | 10% more requests or 20% less memory in the main case | 35% more requests, 44% less memory | Met |
 | No other case more than 3% slower | All 13 others at full load answer more, by 2% to 53%. At a fixed rate both answer the same number | Met |
 | No other case with more than 5% more memory | 100 KB over HTTP/2 at 1,000 requests a second: **17% more**, 5.3 against 4.5 MiB. Every other case needs less | **Not met** |
-| p99 not higher | No clear difference or lower. The case above is on the edge: 100%, range 98% to 169% | Met |
+| p99 at most 5% higher | The case above had a median of 100%, range 98% to 169%. Its p99 is **Not decidable** | **Not decidable** in 3, Met in 15 |
 | 100 KB over HTTP/2 not slower | 5.8% and 5.9% faster | Met |
 
-**So hyper stays the default.** One of 18 cases is outside, and a limit that gives way when only little is missing is none. What is left to do is to need less memory when a few large answers are on their way. The next full run comes after that.
+**So hyper stays the default.** One of 18 cases missed the memory limit. What is left to do is to need less memory when a few large answers are on their way. The next full run comes after that.
 
 **The second deciding run**, later on the same day. The [cause](../research/engine-prototypes.md#a-few-large-answers-over-http2) was found and removed: a buffer on the way to the visitor grew to twice of what it may hold. The [plan](../../bench/results/2026-12-24-pitu-http-default-2/plan.md) has the same cases and limits, and every server starts again before each run. No case was measured again. [All numbers](../research/engine-prototypes.md#the-second-deciding-run):
 
@@ -120,10 +132,10 @@ Measured on 23 December 2026, the same program with each value of `application_c
 | 10% more requests or 20% less memory in the main case | 32% more requests, 42% less memory | Met |
 | No other case more than 3% slower | 100 KB over HTTP/1.1 with 16 connections: 0.9% slower, range 7.6% slower to 10.5% faster. The other 12 at full load answer 5% to 54% more, three of them with a range that contains 100%. At a fixed rate both answer the same number | Met |
 | No other case with more than 5% more memory | Every case needs less, by 3.5% to 85% | Met |
-| p99 not higher | No clear difference or lower. The highest is 102.1% with a range of 98.5% to 108.1%, in the case above | Met |
+| p99 at most 5% higher | The highest median was 102.1% with a range of 98.5% to 108.1%, in the case above | **Not decidable** in 4, Met in 14 |
 | 100 KB over HTTP/2 not slower | 5.6% and 15.5% faster | Met |
 
-**All 18 cases are within the limits, so `pitu-http` is the default now.** hyper stays available for two releases.
+**`pitu-http` became the default under the original plan.** The later rule leaves p99 undecided for 100 KB over HTTP/1.1 at full load with 16 and 1,000 connections, and for both HTTP/2 cases at a fixed rate. hyper stays available for two releases.
 
 In the first comparison nginx did not run beside the two, as the rule describes, because the time was used for more rounds. It does not change the decision, which compares Pitu with itself.
 
@@ -137,9 +149,11 @@ Measured on 24 December 2026 over HTTPS and HTTP/1.1, one program with each valu
 | No other case more than 3% slower | The lowest middle of the 8 others at full load is 99.8%. Six have their whole range above 97%, and an upload with 1,000 connections is 38% faster | Met in six |
 | | 100 KB with 16 connections: 100.9%, range 96.9% to 103.9%. With 1,000: 100.5%, range 95.5% to 102.9% | **Not decidable** in two |
 | No other case with more than 5% more memory | All 14 others need less, by 2% to 73% | Met |
-| p99 not higher | No clear difference in 9 of 13 cases, clearly lower in 4 | Met |
+| p99 at most 5% higher | 100 KB at 1,000 requests a second had a median of 99.0%, range 93.9% to 111.2% | **Not decidable** in 1, Met in 12 |
 
-**No limit is missed.** In two cases the range reaches over the limit for speed. The runs of part 1 called that met, because they read the middle alone. This server is less steady, so the plan asked for more.
+**No limit is missed.** Two cases are undecided for speed and one for p99. For speed the runs of part 1 used the middle alone. This server was less steady, so the plan also asked for the range.
+
+The [results](../../bench/results/2026-12-24-visitor-engine/limits.txt) also show the HTTP/2 control. Its p99 is Not decidable, but the control does not count towards the 13 cases.
 
 **hyper stays the default.** This part faces the internet, and the review by somebody outside the project is still to come.
 
@@ -163,5 +177,5 @@ Trials before the plan found one case that was clearly worse: slow clients took 
 2. The parser for answers, with its tests and fuzz targets, without using it in Pitu. **Done.**
 3. The connection and the list of open connections, tested against an application that breaks the rules on purpose. **Done.**
 4. Pitu can use it with the setting [`application_client`](../configuration.md#the-client-for-applications). **Done.**
-5. The full comparison, and the decision with the rule above. **Done.** Four full runs: the first three missed a limit, the last one met all. See [the result](#result-for-part-1).
+5. The full comparison and the decision. **Done.** The first three runs missed a limit. The last met all the limits of its plan, with four p99 results undecided under the later rule. See [the result](#result-for-part-1).
 6. The default changes. **Done.** hyper stays available for two releases, and then the setting and that code go away.
