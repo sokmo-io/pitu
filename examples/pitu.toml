@@ -1,4 +1,5 @@
 #:schema https://pitu.sokmo.io/schema/0.0.2/pitu.json
+# To preview a change, edit a copy called next.toml and run pitu plan pitu.toml next.toml.
 
 [server]
 http = ["[::]:80"]
@@ -24,7 +25,7 @@ profile = "shortlived"
 # Run pitu certs examples/pitu.toml for end dates and errors for the current names.
 storage = "/var/lib/pitu/acme"
 
-# Names for addresses. A load balancer of your own, for example.
+# Names for addresses. The order of addresses in each list does not matter.
 [networks]
 front = ["10.0.0.5", "2001:db8:f::/48"]
 

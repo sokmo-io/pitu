@@ -428,6 +428,7 @@ pub fn check_config(input: &str) -> bool {
         Ok(config) => config,
         Err(error) => {
             assert_ne!(error.message(), "");
+            assert!(!error.message().contains(char::is_control));
             if let Some(location) = error.location() {
                 let lines = input.split('\n').count();
                 assert!((1..=lines).contains(&location.line));

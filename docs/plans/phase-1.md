@@ -68,6 +68,7 @@ peer was trusted, and every forwarding header from a client was replaced.
 ## Slice 2 in detail
 
 - [x] Help at the first start and when checking a file ([#200](https://github.com/sokmo-io/pitu/issues/200))
+- [x] [Preview a reload](../configuration.md#previewing-a-reload) with `pitu plan` ([#137](https://github.com/sokmo-io/pitu/issues/137))
 
 [`server`](../../crates/pitu/src/server.rs) is the only module that uses hyper.
 It is off by default. `pitu --serve <config> --listen <address>` starts it, and

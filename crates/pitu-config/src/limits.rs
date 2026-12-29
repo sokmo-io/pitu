@@ -112,7 +112,8 @@ impl Server {
         self.max_connections.unwrap_or(DEFAULT_CONNECTIONS)
     }
 
-    pub(crate) fn numbers(&self) -> [Number; 6] {
+    /// Server limits by setting name, with their values and allowed ranges.
+    pub fn numbers(&self) -> [Number; 6] {
         let (connections, requests) = (self.max_connections_per_ip, self.max_requests_per_ip);
         [
             ("max_connections", self.connections(), 1..=1_000_000),
@@ -233,7 +234,8 @@ impl Limits {
         u64::from(self.body_mib) * MIB
     }
 
-    pub(crate) fn numbers(&self) -> [Number; 5] {
+    /// Site limits by setting name, with their values and allowed ranges.
+    pub fn numbers(&self) -> [Number; 5] {
         [
             ("body_mib", self.body_mib, 1..=10_240),
             ("connect_seconds", self.connect_seconds, 1..=60),

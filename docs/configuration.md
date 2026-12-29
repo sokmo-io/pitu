@@ -453,6 +453,25 @@ pitu.toml:5:12: Site 1: body_mib must be from 1 to 10240.
 
 The check also looks at the [certificates](#https). It prints every problem with them as an error message, but the exit code stays 0, because the file is valid and the other sites work. A certificate that has expired, or is not valid yet, is one of them. So is a file for `directory_ca` that is missing or holds no certificate. The check does not contact applications or an issuer, and does not look at DNS. With `[acme]`, a site that has no certificate yet is not a problem.
 
+## Previewing a reload
+
+```sh
+pitu plan current.toml next.toml
+```
+
+Give the file in use first and the proposed file second. Pitu lists the changes to sites, names, redirects, ports, limits and certificate settings. It matches sites by `id`, which defaults to the host in lower case. If you move `www.example.com` from `aliases` to `redirect_from` on the same site, for example, you might see
+
+```text
+www.example.com now redirects to example.com (site shop). In the current file it serves site shop.
+Site shop changed.
+```
+
+The order of addresses within a network and of names in `trusted_proxies.from` does not matter. Pitu compares paths as written, including a final slash.
+
+If a change needs a restart, the first line gives the reason a reload would refuse the whole file. Pitu checks application ports against the current listening addresses before checking for changes to those addresses. A successful comparison exits with code 0 even then. If nothing changes, Pitu says `No changes.` An invalid file gets the same error as with `--check` and exit code 1.
+
+The plan reads only the two plain files. It shows the names of changed settings under `[acme]` and of changed paths and proxy settings, keeping their values private. It uses the listening addresses in the files and cannot see command line overrides, the system's open file limit or the contents of folders and certificates. Run `pitu --check next.toml` as the service user before reloading.
+
 ## Reloading
 
 Send `SIGHUP` to load the file again. Pitu checks the whole file first, then changes all sites in one step.
@@ -486,6 +505,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 | Command | What it does |
 | --- | --- |
 | `pitu --check <file>` | Checks a file and the certificates, and exits |
+| `pitu plan <current> <next>` | [Shows what a reload would change](#previewing-a-reload) and whether it needs a restart |
 | `pitu certs <file>` | [Lists the certificates](#listing-certificates) and last errors on disk |
 | `pitu --serve <file>` | Serves the sites on the addresses in `http` and `https`, for development only |
 | `pitu --version` | Shows the version |

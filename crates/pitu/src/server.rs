@@ -47,6 +47,7 @@ use crate::room::Room;
 use crate::streams;
 use crate::uploads::{self, Store};
 use application::Lease;
+pub use gateway::redirect_port;
 use gateway::{Facts, Gateway, Origin, Owner, Route, rest, settings};
 use reply::{Answer, Farewell, Reply, refuse, status};
 pub(crate) use transfer::Transfer;
