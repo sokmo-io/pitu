@@ -2,6 +2,10 @@
 //!
 //! The caller passes the time in, so a test can try any order of events.
 
+mod shared;
+
+pub(crate) use shared::Shared;
+
 use std::io::{self, ErrorKind};
 use std::time::Duration;
 
@@ -47,11 +51,16 @@ pub const REST: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pace {
     credit: Duration,
+    /// Credit before waits that a later part on another stream may still cover.
+    before: Option<(Instant, Duration)>,
 }
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { credit: RATE_GRACE }
+        Self {
+            credit: RATE_GRACE,
+            before: None,
+        }
     }
 }
 
@@ -63,10 +72,16 @@ impl Pace {
 
     /// Account for bytes that arrived after a wait.
     pub fn arrived(&mut self, waited: Duration, bytes: usize) {
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-        let earned = Duration::from_micros(bytes.saturating_mul(1_000_000 / LOWEST_RATE));
+        // A shared payment must never refund time spent reading ahead.
+        self.before = None;
+        let earned = Self::earned(bytes);
         let credit = self.credit.saturating_sub(waited).saturating_add(earned);
         self.credit = credit.min(RATE_GRACE);
+    }
+
+    fn earned(bytes: usize) -> Duration {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        Duration::from_micros(bytes.saturating_mul(1_000_000 / LOWEST_RATE))
     }
 }
 

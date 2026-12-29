@@ -107,6 +107,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- HTTP/2 uploads can take turns at 500 bytes per second per waiting upload (45 KB per second for 90 uploads). After a shortfall, an upload can still get 408 until the connection makes up the missing bytes ([#165](https://github.com/sokmo-io/pitu/issues/165)).
 - One [rate limit](docs/configuration.md#rate-limits) can hold at most three quarters of the address table. A crowd at one site leaves room for the others, including a site added by a reload ([#291](https://github.com/sokmo-io/pitu/issues/291)).
 - [Command line](docs/configuration.md#command-line) errors leave out values after `=` and still suggest the right spelling. The suggestions now cover `plan` options too ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - The [default client for applications](docs/configuration.md#the-client-for-applications) reuses the index of sites and ports when it checks unused connections. At this check it also no longer searches every port for each connection that it closes above a lowered limit ([#141](https://github.com/sokmo-io/pitu/issues/141)).

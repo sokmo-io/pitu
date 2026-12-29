@@ -35,7 +35,7 @@ Reload Pitu. The other sites keep their own limits.
 
 The application has a limit too, and the smaller one counts. For PHP these are `upload_max_filesize` and `post_max_size`. If the 413 stays after you raised `body_mib`, it comes from the application. A [PHP site](php.md#uploads) also needs room on the disk: four times the size of the largest upload, and 1 GiB. How many requests PHP works on at once is [`processes`](php.md#when-every-process-is-busy).
 
-There is no limit on how long an upload takes. It only has to go on: a visitor whose upload stops for 20 seconds, or stays slower than 500 bytes per second for longer than that, gets 408.
+There is no limit on how long an upload takes. A single upload that sends nothing gets 408 after 20 seconds of waiting. Each upload needs 500 bytes per second. Over HTTP/2 a visitor can send them in order if the connection keeps up with [all the uploads waiting to be read](../configuration.md#limits-of-a-site). With 90 waiting uploads that takes 45 KB per second. After a shortfall, uploads can still get 408 until the connection makes up the missing bytes.
 
 ## Give a slow page more time
 

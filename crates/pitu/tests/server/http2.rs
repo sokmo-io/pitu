@@ -22,6 +22,8 @@ use crate::support::{
     write_config,
 };
 
+mod pace;
+
 const SECOND: Duration = Duration::from_secs(1);
 
 fn serve(test: &str, config: &str) -> (Proxy, Client, Certificates) {

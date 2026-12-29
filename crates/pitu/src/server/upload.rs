@@ -42,6 +42,8 @@ impl<B> Upload<B> {
 
     fn cut(&self, reason: Cut) -> BoxError {
         let _ = self.transfer.cut.set(reason);
+        // The application can keep the failed body after the read is over.
+        self.transfer.progress().waiting = None;
         format!("the request body was cut off: {reason:?}").into()
     }
 }
@@ -56,12 +58,11 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let this = self.get_mut();
         let Poll::Ready(frame) = poll_data(&mut this.body, cx) else {
-            let since = this.transfer.starved(|| this.watch.upload_time());
-            let end = since.upload + this.pace.credit();
+            let deadline = || this.transfer.starved(&this.watch, &this.pace);
             loop {
-                ready!(this.alarm.poll(cx, this.watch.upload_ends(end)));
+                ready!(this.alarm.poll(cx, deadline()));
                 // Nobody was slow while the clock stood still.
-                if this.watch.upload_ends(end) <= Instant::now() {
+                if deadline() <= Instant::now() {
                     return Poll::Ready(Some(Err(this.cut(Cut::TooSlow))));
                 }
             }
@@ -80,13 +81,12 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
             }
         };
         let bytes = frame.data_ref().map_or(0, Bytes::len);
-        let waited = this.transfer.progress().waiting.take();
-        let waited = waited.map(|since| this.watch.upload_time().upload - since.upload);
-        this.pace.arrived(waited.unwrap_or_default(), bytes);
         let size = u64::try_from(bytes).unwrap_or(u64::MAX);
         let Some(left) = this.left.checked_sub(size) else {
             return Poll::Ready(Some(Err(this.cut(Cut::TooLarge))));
         };
+        let read = this.transfer.progress().waiting.take();
+        this.watch.arrived(read, &mut this.pace, bytes);
         this.left = left;
         this.transfer.moved();
         this.watch.body_received();
@@ -107,10 +107,11 @@ impl<B: Body<Data = Bytes> + Unpin> Body for Upload<B> {
 
 impl<B> Drop for Upload<B> {
     fn drop(&mut self) {
+        // Charge the last pending read before closing the last upload clears the debt.
+        self.transfer.finish();
         if let Some(request) = self.open {
             self.watch.upload_ended(request, false);
         }
-        self.transfer.finish();
     }
 }
 
@@ -222,7 +223,7 @@ pub(super) mod tests {
         }
     }
 
-    pub(in crate::server) fn upload(body: Trickle, limit: u64) -> Upload<Trickle> {
+    pub(in crate::server) fn upload<B>(body: B, limit: u64) -> Upload<B> {
         Upload {
             body,
             left: limit,
@@ -237,7 +238,7 @@ pub(super) mod tests {
 
     /// Forward a whole body. Returns the bytes that got through and why it
     /// was cut off.
-    async fn forward(mut upload: Upload<Trickle>) -> (usize, Option<Cut>) {
+    pub(super) async fn forward(mut upload: Upload<Trickle>) -> (usize, Option<Cut>) {
         let mut bytes = 0;
         while let Some(frame) = upload.frame().await {
             let Ok(frame) = frame else { break };
@@ -291,6 +292,7 @@ pub(super) mod tests {
             };
             let mut body = upload(body, u64::MAX);
             let watch = Watch::of_request(&Settings::default(), Arc::clone(&uploads));
+            body.open = Some(watch.upload_began());
             body.watch = Arc::new(watch);
             let start = Instant::now();
             uploads.set_held(true);
@@ -347,3 +349,6 @@ pub(super) mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod shared;
