@@ -309,12 +309,7 @@ impl Site {
         for (index, rule) in self.paths.iter().enumerate() {
             let (key, path) = rule.selector.field();
             let field = Field::Path(index, key);
-            if path.contains(['?', '#'])
-                || paths::normal(path.as_bytes()).as_deref() != Some(path.as_bytes())
-            {
-                let problem = "write the path in normal form, starting with / and without a query or fragment.";
-                return Err((field, problem.into()));
-            }
+            paths::check(path).map_err(|problem| (field, problem.into()))?;
             if !seen.insert(path) {
                 return Err((
                     field,

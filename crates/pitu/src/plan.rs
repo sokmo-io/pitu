@@ -57,6 +57,7 @@ fn load(path: &Path) -> Result<Router<'static>, LoadError> {
     }
     for site in &mut config.sites {
         site.paths.sort_unstable();
+        site.response.immutable.sort_unstable();
         if let Some(proxies) = &mut site.trusted_proxies {
             proxies.from.sort_unstable();
         }
@@ -468,6 +469,16 @@ fn site_settings<'a>(old: Option<&'a Site>, new: Option<&'a Site>) -> Vec<SiteSe
             settings.insert(0, setting);
         }
     }
+    let defaults = pitu::config::Response::default();
+    let from = old.map_or(&defaults, |site| &site.response);
+    let to = new.map_or(&defaults, |site| &site.response);
+    if from.hsts_seconds != to.hsts_seconds {
+        settings.push(SiteSetting::Number(Setting {
+            field: "response.hsts_seconds",
+            before: old.map(|_| from.hsts_seconds),
+            after: new.map(|_| to.hsts_seconds),
+        }));
+    }
     let mut private = |setting: Option<Setting<bool>>| {
         if let Some(Setting {
             field,
@@ -503,6 +514,11 @@ fn site_settings<'a>(old: Option<&'a Site>, new: Option<&'a Site>) -> Vec<SiteSe
         "trusted_proxies",
         old.and_then(|s| s.trusted_proxies.as_ref()),
         new.and_then(|s| s.trusted_proxies.as_ref()),
+    ));
+    private(presence(
+        "response.immutable",
+        Some(&from.immutable).filter(|paths| !paths.is_empty()),
+        Some(&to.immutable).filter(|paths| !paths.is_empty()),
     ));
     private(presence(
         "paths",

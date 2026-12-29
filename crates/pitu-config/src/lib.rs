@@ -11,6 +11,7 @@ mod limits;
 mod networks;
 pub mod paths;
 pub mod questions;
+mod response;
 mod rules;
 
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use check::{Locations, SiteLocations};
 pub use error::{ConfigError, LoadError, Location};
 pub use limits::{ApplicationClient, FileShortage, Limits, Server, VisitorEngine};
 pub use networks::{Network, ProxyHeader, TrustedProxies, counted, is_near};
+pub use response::Response;
 pub use rules::PathRule;
 
 /// Far more than a configuration needs. This only keeps a wrong file out of memory.
@@ -99,6 +101,9 @@ pub struct Site {
     /// Paths to block or give their own application port or limits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<PathRule>,
+    /// Headers for answers from this site.
+    #[serde(default)]
+    pub response: Response,
 }
 
 /// Where PHP-FPM listens for a site.
@@ -436,6 +441,9 @@ impl Config {
                 return Err(invalid(Field::Folder("storage"), problem));
             }
             self.check_proxies(index, site)?;
+            site.response
+                .check()
+                .map_err(|(field, problem)| invalid(field, problem))?;
             site.check_paths()
                 .map_err(|(field, problem)| invalid(field, problem))?;
             for (field, host) in site.named_fields() {
@@ -562,6 +570,8 @@ enum Field {
     Whole,
     Folder(&'static str),
     Limit(&'static str),
+    Hsts,
+    Immutable(usize),
     Path(usize, &'static str),
     PathLimit(usize, &'static str),
     TrustedProxies,
@@ -606,6 +616,13 @@ impl Key {
                     Field::Whole => return None,
                     Field::Folder(key) => site.get(key)?,
                     Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
+                    Field::Hsts => site.get("response")?.get_ref().get("hsts_seconds")?,
+                    Field::Immutable(index) => site
+                        .get("response")?
+                        .get_ref()
+                        .get("immutable")?
+                        .get_ref()
+                        .get(index)?,
                     Field::PathLimit(rule, key) => {
                         let path = site.get("paths")?.get_ref().get(rule)?.get_ref();
                         path.get("limits")?.get_ref().get(key)?

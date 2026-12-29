@@ -4,6 +4,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::IpAddr;
 
+use http::HeaderValue;
+
 use crate::authority::Authority;
 use crate::config::{Config, ConfigError, Network, Server, Site};
 
@@ -23,6 +25,7 @@ pub struct Router<'a> {
     names: HashMap<String, Target>,
     /// The trusted proxies of every site.
     proxies: Vec<Network>,
+    hsts: Vec<HeaderValue>,
 }
 
 /// What a name selects, by position in the configuration.
@@ -54,10 +57,16 @@ impl<'a> Router<'a> {
             }
         }
         let proxies = config.proxies();
+        let hsts = config
+            .sites
+            .iter()
+            .map(|site| crate::response::hsts(site.response.hsts_seconds))
+            .collect();
         Ok(Self {
             config,
             names,
             proxies,
+            hsts,
         })
     }
 
@@ -85,11 +94,18 @@ impl<'a> Router<'a> {
 
     /// Resolve an authority that was already parsed. Its port is ignored.
     pub fn route(&self, authority: &Authority<'_>) -> Option<Route<'_>> {
-        let site = |index: usize| self.config.sites.get(index);
-        match *self.names.get(authority.host())? {
-            Target::Site(index) => site(index).map(Route::Proxy),
-            Target::Redirect(index) => site(index).map(Route::Redirect),
-        }
+        self.with_hsts(authority).map(|(route, _)| route)
+    }
+
+    pub(crate) fn with_hsts(&self, authority: &Authority<'_>) -> Option<(Route<'_>, &HeaderValue)> {
+        let target = *self.names.get(authority.host())?;
+        let (Target::Site(index) | Target::Redirect(index)) = target;
+        let site = self.config.sites.get(index)?;
+        let route = match target {
+            Target::Site(_) => Route::Proxy(site),
+            Target::Redirect(_) => Route::Redirect(site),
+        };
+        Some((route, self.hsts.get(index)?))
     }
 }
 

@@ -1,4 +1,4 @@
-//! No request leaves the public folder, and no answer has more than the file.
+//! Check public files and the cache policy on both files and application answers.
 #![no_main]
 
 #[allow(dead_code, reason = "each target uses one of the shared checks")]

@@ -90,6 +90,9 @@ fn field_schema(ty: &str, key: &str) -> Table {
         if matches!(inner, "Site" | "Network" | "SocketAddr") || key == "from" {
             array.insert("minItems".into(), 1.into());
         }
+        if key == "immutable" {
+            array.insert("uniqueItems".into(), true.into());
+        }
         if inner == "SocketAddr" {
             array.insert("maxItems".into(), 16.into());
         }
@@ -98,6 +101,7 @@ fn field_schema(ty: &str, key: &str) -> Table {
     match ty {
         "Server" => object::<Server>(LIMITS, ty),
         "Acme" => object::<Acme>(include_str!("../../src/acme.rs"), ty),
+        "Response" => object::<crate::Response>(include_str!("../../src/response.rs"), ty),
         "Limits" => object::<Limits>(LIMITS, ty),
         "TrustedProxies" => object::<TrustedProxies>(NETWORKS, ty),
         "PathLimits" => {

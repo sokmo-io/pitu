@@ -342,17 +342,17 @@ impl Gateway {
             let server = revision.server();
             watch.asked(!body.is_end_stream(), server);
             let mut place = self.place(server.connections());
-            // Bounds an answer of Pitu itself that the client does not read.
-            let refusal = |response| (response, true, server.idle_seconds);
-            let mut lease = None;
+            let refusal = |response| (response, None, None);
+            let idle = |site: &Destination<'_>| Some(site.limits().stream_idle_seconds);
             let mut pending = Pending::default();
 
             let own = server.application_client == ApplicationClient::PituHttp;
             // Without a body, because what follows belongs to the WebSocket.
             let agreed = agreed.filter(|_| own && body.is_end_stream() && for_websocket);
-            let receiver = self.receiver(&revision, &mut parts, origin, &mut place);
+            let mut headers = None;
+            let receiver = self.receiver(&revision, &mut parts, origin, &mut place, &mut headers);
             let mut transfer = None;
-            let (mut response, is_refusal, stream_idle) = match receiver {
+            let (mut response, stream_idle, lease) = match receiver {
                 ControlFlow::Break(response) => refusal(response),
                 ControlFlow::Continue(Received {
                     destination,
@@ -365,11 +365,10 @@ impl Gateway {
                         .file(&revision, destination.site, &parts, more, many)
                         .await;
                     if let Some(response) = file {
-                        break 'answered (
-                            response,
-                            false,
-                            destination.limits().stream_idle_seconds,
-                        );
+                        if let Some(policy) = &mut headers {
+                            policy.source = crate::response::Source::File;
+                        }
+                        break 'answered (response, idle(&destination), None);
                     }
                     let request = Request::from_parts(parts, body);
                     let shared = Arc::new(Transfer::new(place.take()));
@@ -378,30 +377,35 @@ impl Gateway {
                     let forwarded = if let Some(caller) = caller {
                         let place = (&**revision, &destination);
                         // On the heap, for the same reason as the caller.
-                        Box::pin(self.php(request, caller, place, many, &watch)).await
+                        Box::pin(self.php(request, caller, place, many, &watch))
+                            .await
+                            .map(|response| (response, None))
                     } else if own {
                         let settings = settings(many, tells_room);
                         self.exchange(request, &destination, many, settings, agreed, &watch)
                             .await
+                            .map(|response| (response, None))
                     } else {
                         // On the heap, or every request would keep room for this client.
                         let forwarded =
                             Box::pin(self.forward(request, &destination, many, &watch)).await;
                         forwarded.map(|(response, used)| {
-                            lease = Some(Box::new(used));
-                            response.map(Answer::Incoming)
+                            (response.map(Answer::Incoming), Some(Box::new(used)))
                         })
                     };
                     match forwarded {
-                        Ok(response) => (response, false, destination.limits().stream_idle_seconds),
+                        Ok((response, lease)) => (response, idle(&destination), lease),
                         Err(failure) => {
                             refusal(self.failed(&destination, failure, mem::take(&mut pending)))
                         }
                     }
                 }
             };
-            fit(&mut response, is_head, many);
-            watch.answering(seconds(stream_idle));
+            fit(&mut response, headers, is_head, many);
+            // Bounds an answer of Pitu itself that the client does not read.
+            watch.answering(seconds(
+                stream_idle.unwrap_or_else(|| revision.server().idle_seconds),
+            ));
             let own = place.map(|place| Arc::new(Transfer::new(Some(place))));
             dated(response.map(|body| Reply {
                 body,
@@ -410,7 +414,7 @@ impl Gateway {
                 error: None,
                 lease,
                 watch,
-                is_refusal,
+                is_refusal: stream_idle.is_none(),
                 transfer: transfer.or(own),
                 pending,
             }))
@@ -476,6 +480,7 @@ impl Gateway {
         parts: &mut Parts,
         origin: &Origin,
         place: &mut Option<Place>,
+        headers: &mut Option<crate::response::Headers<'a>>,
     ) -> ControlFlow<Response<Answer>, Received<'a>> {
         let server = revision.server();
         let Some(taken) = place else {
@@ -489,7 +494,8 @@ impl Gateway {
             covers: &|host| certificates.find(host).is_some(),
             challenges: self.view.live().challenges(),
         };
-        let (client, action) = proxy::decide(revision, https, parts, &origin.peer());
+        let (client, action) =
+            proxy::decide_with_headers(revision, https, parts, &origin.peer(), headers);
         let limit = server.max_requests_per_ip;
         if !taken.count(&self.load, &origin.visitor, client.address, limit) {
             self.log.note(None, Reason::ManyRequests, limit);

@@ -30,6 +30,7 @@ pub mod proxy;
 pub mod records;
 pub mod release;
 pub mod request;
+pub mod response;
 pub mod room;
 pub mod routing;
 pub mod server;

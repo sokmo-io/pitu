@@ -59,6 +59,10 @@ fn site_mistakes_are_visible_in_the_editor_and_at_check_time() {
     let schema = generate();
     for (settings, valid) in [
         ("port = 8001", true),
+        ("port = 8001\nresponse.hsts_seconds = 0", true),
+        ("port = 8001\nresponse.hsts_seconds = 63072001", false),
+        ("port = 8001\nresponse.immutable = ['/a','/a']", false),
+        ("port = 8001\nresponse.compress = true", false),
         (
             "port = 8001\n[[sites.paths]]\nprefix = '/a'\nblock = true",
             true,

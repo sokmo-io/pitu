@@ -38,7 +38,7 @@ Files come after every check of a request. A file wins against the application, 
 | `ETag` | From the place of the file on the disk, the time at which its entry changed (`ctime`) and its size. The date of the content can be the same in two releases, and the clock of a disk makes steps, so the time alone can be too. |
 | 304 and 412 | All four conditions in the order of RFC 9110. `If-Modified-Since` must be the same date and not only a later one, so that a way back to an old release is seen. |
 | Ranges | One range, with 206 or 416. For several ranges, or an `If-Range` with another tag, the whole file. |
-| `Cache-Control` | A year and `immutable` for a file below `/build/assets/` with a hash in its name. Nothing for the others, until [#22](https://github.com/sokmo-io/pitu/issues/22). |
+| `Cache-Control` | A year and `immutable` on 200, 206 and 304 for hashed files under the [site’s configured prefixes](../configuration.md#response-headers). The default is `/build/assets`. |
 
 A file that becomes shorter while it is sent ends the connection, or the request over HTTP/2, so nobody takes a part for the whole. The same happens if the size or the date of the content changed before the last part, because then the visitor could have a mixture of two versions. If it changed before the first part has left, Pitu looks at the file again and sends the new version with its own tag. This is a net and no promise: somebody can write into a file and set its old date again. So an upload has to be replaced and not overwritten, as the guide says.
 

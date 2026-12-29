@@ -102,7 +102,7 @@ fn begin(
 ) -> io::Result<Found> {
     let mut tries = 1;
     loop {
-        let head = answer::head(wanted, question, &source.facts);
+        let head = answer::describe(wanted, question, &source.facts);
         let length = head.bytes.end - head.bytes.start;
         let size = usize::try_from(length).unwrap_or(usize::MAX).min(part);
         let is_all = u64::try_from(size).unwrap_or(u64::MAX) == length;
@@ -353,7 +353,7 @@ mod tests {
             assert_eq!(found.first, expected);
             assert!(found.rest.is_none());
             let now = facts(&fs::metadata(&path).unwrap());
-            let right = answer::head(&wanted, &question, &now).headers;
+            let right = answer::describe(&wanted, &question, &now).headers;
             assert_eq!(found.head.headers, right, "{new}");
         }
         fs::remove_file(path).unwrap();

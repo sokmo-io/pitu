@@ -44,6 +44,7 @@ fn neither_the_editor_nor_pitu_has_an_extra_key_or_choice() {
     let site = &root["sites"]["items"];
     check::<Site>(site);
     let keys = &site["properties"];
+    check::<pitu_config::Response>(&keys["response"]);
     check::<Limits>(&keys["limits"]);
     check::<Php>(&keys["php"]);
     check::<TrustedProxies>(&keys["trusted_proxies"]);

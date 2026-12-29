@@ -2,6 +2,15 @@
 
 use std::borrow::Cow;
 
+pub(super) fn check(path: &str) -> Result<(), &'static str> {
+    if path.contains(['?', '#']) || normal(path.as_bytes()).as_deref() != Some(path.as_bytes()) {
+        return Err(
+            "write the path in normal form, starting with / and without a query or fragment.",
+        );
+    }
+    Ok(())
+}
+
 /// Compare only the path, without the query. Escapes can represent arbitrary bytes.
 /// A broken escape, zero byte or dot segment has no normal form.
 pub fn normal(path: &[u8]) -> Option<Cow<'_, [u8]>> {

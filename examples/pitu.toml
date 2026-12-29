@@ -59,6 +59,14 @@ storage = "/srv/shop/shared/storage/app/public"
 # Only these addresses can say who the visitor is.
 trusted_proxies = { from = ["front"], header = "x-forwarded-for" }
 
+# These defaults apply to answers from the application, PHP and public files.
+[sites.response]
+# Match the application's HSTS lifetime if it sets one.
+# Over HTTPS, 0 tells browsers to forget the policy for this host.
+hsts_seconds = 31536000
+# Only files with a hash in the name. Use [] to turn this off.
+immutable = ["/build/assets"]
+
 [sites.limits]
 body_mib = 64
 connect_seconds = 5
