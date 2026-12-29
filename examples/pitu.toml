@@ -63,6 +63,9 @@ trusted_proxies = { from = ["front"], header = "x-forwarded-for" }
 # Deny this address even on paths that allow the office. Only /up is exempt.
 access = { deny = ["192.0.2.7"] }
 
+# Each client can use 700 requests at once and earns back 10 each second.
+rate = { requests = 600, per_seconds = 60, burst = 100 }
+
 # These defaults apply to answers from the application, PHP and public files.
 [sites.response]
 # Match the application's HSTS lifetime if it sets one.
@@ -88,6 +91,11 @@ port = 8080
 limits = { body_mib = 2, response_seconds = 90 }
 # Reports and everything below them also require an office address.
 access = { allow = ["office"] }
+
+# A login uses both this allowance and the site's.
+[[sites.paths]]
+prefix = "/login"
+rate = { requests = 10, per_seconds = 60, burst = 5 }
 
 # Raise only the body limit for this exact path.
 [[sites.paths]]

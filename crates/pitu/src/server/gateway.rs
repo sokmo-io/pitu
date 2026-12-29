@@ -494,18 +494,36 @@ impl Gateway {
             covers: &|host| certificates.find(host).is_some(),
             challenges: self.view.live().challenges(),
         };
-        let (client, site, action) =
-            proxy::decide_with_headers(revision, https, parts, &origin.peer(), headers);
+        let (client, site, action) = proxy::decide_with_headers(
+            revision,
+            https,
+            parts,
+            &origin.peer(),
+            headers,
+            |rules, address| {
+                let table = &self.load.rates;
+                table.take(rules, address, || table.now(), || self.log.rates_full())
+            },
+        );
+        let arrived = || {
+            if let (Some(site), Some(proxy)) = (site, client.proxy) {
+                self.log.arrived(revision, site, proxy);
+            }
+        };
+        if let Err(crate::request::Refusal::Rate(seconds)) = action {
+            // Without the visitor, a rule can refuse everybody behind a proxy.
+            arrived();
+            // Or whoever does not read these answers would fill all places.
+            *place = None;
+            return ControlFlow::Break(super::reply::retry_after(seconds));
+        }
         let limit = server.max_requests_per_ip;
         if !taken.count(&self.load, &origin.visitor, client.address, limit) {
             self.log.note(None, Reason::ManyRequests, limit);
-            // Or whoever does not read these answers would fill all places.
             *place = None;
             return ControlFlow::Break(later(Duration::ZERO));
         }
-        if let (Some(site), Some(proxy)) = (site, client.proxy) {
-            self.log.arrived(revision, site, proxy);
-        }
+        arrived();
         ControlFlow::Break(match action {
             Ok(Action::Proxy(destination)) => {
                 let drops = origin.drops.as_ref();
@@ -765,3 +783,6 @@ pub(super) mod tests {
         assert!(answer.starts_with("HTTP/1.0 200"), "{answer}");
     }
 }
+
+#[cfg(test)]
+mod rate_tests;

@@ -3,7 +3,7 @@
 //! Only the port comes from the site. The request cannot select an address.
 
 use std::borrow::Cow;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
 
 use http::Method;
@@ -15,6 +15,7 @@ use crate::acme::Challenges;
 use crate::client::Client;
 use crate::config::{Limits, Site, paths};
 use crate::forwarding::{self, Peer};
+use crate::rate::Rule;
 use crate::request::{Refusal, announced_length, validate};
 use crate::response::{self, Headers};
 use crate::routing::{Route, Router};
@@ -92,7 +93,9 @@ pub fn decide<'a>(
     request: &mut Parts,
     peer: &Peer<'_>,
 ) -> (Client, Result<Action<'a>, Refusal>) {
-    let (client, _, action) = decide_with_headers(router, https, request, peer, &mut None);
+    // A route preview has no history of requests.
+    let (client, _, action) =
+        decide_with_headers(router, https, request, peer, &mut None, |_, _| Ok(()));
     (client, action)
 }
 
@@ -103,19 +106,11 @@ pub(crate) fn decide_with_headers<'a>(
     request: &mut Parts,
     peer: &Peer<'_>,
     headers: &mut Option<Headers<'a>>,
+    admit: impl FnOnce(&[&Rule], IpAddr) -> Result<(), u64>,
 ) -> (Client, Option<&'a Site>, Result<Action<'a>, Refusal>) {
-    let mut client = Client::direct(peer);
-    let mut owner = None;
-    let action = act(
-        router,
-        https,
-        request,
-        peer,
-        &mut client,
-        &mut owner,
-        headers,
-    );
-    (client, owner, action)
+    let mut from = (Client::direct(peer), None);
+    let action = act(router, https, request, peer, &mut from, headers, admit);
+    (from.0, from.1, action)
 }
 
 fn act<'a>(
@@ -123,9 +118,9 @@ fn act<'a>(
     https: Https<'_>,
     request: &mut Parts,
     peer: &Peer<'_>,
-    client: &mut Client,
-    owner: &mut Option<&'a Site>,
+    (client, owner): &mut (Client, Option<&'a Site>),
     headers: &mut Option<Headers<'a>>,
+    admit: impl FnOnce(&[&Rule], IpAddr) -> Result<(), u64>,
 ) -> Result<Action<'a>, Refusal> {
     let authority = validate(request)?;
     match peer.names {
@@ -134,7 +129,7 @@ fn act<'a>(
         None if request.uri.scheme() == Some(&Scheme::HTTPS) => return Err(Refusal::NotSecured),
         _ => {}
     }
-    let (route, hsts) = router.with_hsts(&authority).ok_or(Refusal::UnknownHost)?;
+    let (route, hsts, rates) = router.with_rules(&authority).ok_or(Refusal::UnknownHost)?;
     let (Route::Proxy(site) | Route::Redirect(site)) = route;
     // Since the handshake, a reload can have given the name to another site.
     if peer.names.is_some_and(|names| !names.are_of(site)) {
@@ -183,6 +178,9 @@ fn act<'a>(
             if !site.permits(router.config(), client.address, raw, &readings) {
                 return Err(Refusal::Forbidden);
             }
+            rates
+                .admit(site, &readings, |rules| admit(rules, client.address))
+                .map_err(Refusal::Rate)?;
             let destination = if readings.is_empty() {
                 site.into()
             } else {

@@ -23,6 +23,7 @@ static RULES: LazyLock<Config> = LazyLock::new(|| {
         limits.body_mib = 4
         [[sites.paths]]
         prefix = '/a'
+        rate = {requests=10, per_seconds=60, burst=5}
         access.deny = ['192.0.2.1']
         port = 8002
         limits.body_mib = 2
@@ -49,6 +50,11 @@ pub fn check_path(input: &[u8]) {
             site.permits(&RULES, [192, 0, 2, 1].into(), input, readings),
             !protected || input == b"/a/up"
         );
+        let rates = site
+            .paths
+            .iter()
+            .filter(|rule| rule.rate().is_some() && rule.matches_any(readings));
+        assert_eq!(rates.count(), usize::from(protected));
         let (port, limits) = site.settings_for_readings(readings).unwrap();
         let resolved: Vec<_> = readings.iter().map(|path| site.settings(path)).collect();
         assert_eq!(port, resolved[0].0);

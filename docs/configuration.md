@@ -1,6 +1,6 @@
 # Configuration
 
-Pitu reads one [TOML](https://toml.io) file that describes every site on the server. This page covers what works today. [RFC 0004](rfcs/0004-site-settings.md) describes the settings that are planned, such as sign-in and rate limits. Each one is added here when it works.
+Pitu reads one [TOML](https://toml.io) file that describes every site on the server. This page covers what works today. [RFC 0004](rfcs/0004-site-settings.md) describes the settings that are planned, such as sign-in. Each one is added here when it works.
 
 On a Sokmo server the agent will write this file. You can write it by hand to try Pitu.
 
@@ -48,7 +48,8 @@ port = 8002
 | `limits` | No | | See [limits of a site](#limits-of-a-site) |
 | `response` | No | | [Security headers and caching of hashed files](#response-headers) |
 | `access` | No | | [Client addresses](#access-rules) to allow or deny on this site |
-| `paths` | No | `[]` | [Paths](#path-rules) to block or give their own port, limits or access rules |
+| `rate` | No | None | [Requests allowed per client](#rate-limits) |
+| `paths` | No | `[]` | [Paths](#path-rules) to block or give their own port, limits, access rules or rate |
 | `trusted_proxies` | No | Nobody | Who may state the address of a visitor. See [trusted proxies](#trusted-proxies) |
 
 ### Rules
@@ -63,7 +64,7 @@ port = 8002
 
 Give each path its own `[[sites.paths]]` table with either `prefix` or `exact`. Write the path in normal form, starting with `/` and without a query or fragment. Write each path once per site, even if one rule would use `prefix` and the other `exact`.
 
-A rule can set a `port`, [limits](#limits-of-a-site) and [access](#access-rules), together or separately. An exact rule can use `public = true` in place of `access`. To block a path, use `block = true` on its own. Pitu refuses an empty rule, an empty `limits` table and `block = false`.
+A rule can set a `port`, [limits](#limits-of-a-site), [access](#access-rules) and [rate](#rate-limits), together or separately. An exact rule can use `public = true` in place of `access`. To block a path, use `block = true` on its own. Pitu refuses an empty rule, an empty `limits` table and `block = false`.
 
 <!-- pitu: with-site -->
 ```toml
@@ -77,7 +78,7 @@ exact = "/reports/import"
 limits = { body_mib = 16 }
 ```
 
-**Each setting has its own winner.** An exact match wins for the keys it sets. For every other key Pitu takes the longest matching prefix that sets it, then the site value, then the default. This applies to each limit separately. The order of the tables makes no difference.
+**The port and each key in `limits` have their own winner.** An exact match wins for the keys it sets. For every other key Pitu takes the longest matching prefix that sets it, then the site value, then the default. This applies to each limit separately. The order of the tables makes no difference.
 
 Here `/reports/import` goes to port 8080 and accepts 16 MiB. It keeps the 90-second response limit from `/reports` and the site's other limits. A request for `/reports/import/next` gets the 2 MiB limit. A request for `/reports%2Fimport/?a=1` matches the exact rule and reaches the application with that same spelling and query.
 
@@ -139,11 +140,35 @@ public = true
 - Give `deny`, `allow` or both. Each list needs at least one address, range or name from [`[networks]`](#trusted-proxies). An unknown name is an error. An access rule cannot use a list whose name reads like an address or a range.
 - Pitu checks `deny` first. A match gets 403 even if it also matches `allow`. When `allow` is present, everyone outside it gets 403. Pitu uses the visitor address established by [trusted proxies](#trusted-proxies) or the connection itself. IPv4 inside IPv6 counts as IPv4. An unspecified address such as `0.0.0.0` never passes `allow`.
 - **Every matching rule must let the visitor through.** The site rule and all matching path rules apply in any order. A match on any [reading of the path](#blocking-paths) counts, so `/index.php/reports` and `//host/%72eports` also require `192.0.2.8`. Case matters. Only the site rule applies to `OPTIONS *`.
-- **Only the exact spelling lifts access rules.** In the example, `/up?probe=1` is open. The rules still apply to `/up/`, `/%75p`, `//host/up` and `/index.php/up`. Every reading must agree with the path as written. Use `public = true` only with `exact`, without `access` on that entry. Blocks and body limits still apply. The site's own `public` setting still names a folder.
+- **Only the exact spelling lifts access rules.** In the example, `/up?probe=1` is open. The rules still apply to `/up/`, `/%75p`, `//host/up` and `/index.php/up`. Every reading must agree with the path as written. Use `public = true` only with `exact`, without `access` on that entry. Blocks, rate limits and body limits still apply. The site's own `public` setting still names a folder.
 
 Pitu answers pending certificate challenges, redirects and blocks first. A refused visitor gets 403 with the site's security headers before Pitu waits for a body, handles an upgrade, looks for a file or contacts PHP or an application. The [server check](#checking-the-server) probes applications directly. It needs no public path.
 
 A reload applies the new rules and named networks together to the next request, including on an open connection. If the file fails validation, the previous rules stay in effect.
+
+## Rate limits
+
+Use `rate` to limit requests from one client. Without a rule there is no rate limit.
+
+```toml
+[[sites]]
+host = "example.com"
+port = 8001
+rate = { requests = 600, per_seconds = 60, burst = 100 }
+
+[[sites.paths]]
+prefix = "/login"
+rate = { requests = 10, per_seconds = 60, burst = 5 }
+```
+
+Give all three numbers. Set `requests` from 1 to 1,000,000, `per_seconds` from 1 to 3,600 and `burst` from 0 to 1,000,000. A client starts with `requests` plus `burst` and earns back `requests` evenly over `per_seconds`, up to that starting amount. In the example a client can make 15 login requests at once. After that it earns one more every six seconds.
+
+- Pitu uses the same [client address](#trusted-proxies) as access rules. An IPv6 network of size /64 shares one allowance. Mapped IPv4 addresses count as IPv4. A proxy that gives no visitor address counts as the client itself. A connection with no known IP shares one allowance with all other unknown clients.
+- The site and each matching path have separate allowances. A match on any [reading](#blocking-paths) counts once, so `/login`, `/%6cogin/` and `/index.php/login` use the same login allowance. Only the site rate applies to `OPTIONS *`. Even an exact path with `public = true` keeps all matching rates.
+- Pending certificate challenges, redirects, blocks and access refusals use no allowance. Pitu checks rates before the body size, files, PHP or the application. A rate refusal spends nothing on any rule. It gives 429 with `Retry-After` in whole seconds, rounded up to cover every rule. Another request using the same allowance can extend the wait. A request that `max_requests_per_ip` refuses afterwards has used its allowance.
+- A reload keeps the count for the same site `id`, selector and three numbers, even after reordering paths. Changing a rule starts that rule full. Clients of the old rule keep their places until their allowance would have been full. Restarting the server clears the counts.
+
+The [address table](architecture.md#rate-limits) holds 65,536 client and rule pairs across the server. All sites use the same table, and a client keeps its place only until its allowance is full again. When no place is free, each rule sorts new clients into 256 shared allowances by network: /24 for IPv4 and /48 for IPv6. Somebody with very many addresses in one network then mostly uses up their own share. A client that finds a place later starts with what is left of the shared allowance. The log says once when the last place fills, and again only after half of the table was free.
 
 ## Response headers
 
@@ -703,6 +728,8 @@ The plan shows changes to `response.hsts_seconds` in seconds and `response.compr
 
 If a change needs a restart, the first line gives the reason a reload would refuse the whole file. Pitu checks application ports against the current listening addresses before checking for changes to those addresses. A successful comparison exits with code 0 even then. If nothing changes, Pitu says `No changes.` An invalid file gets the same error as with `--check` and exit code 1.
 
+The plan shows changes to `rate.requests`, `rate.per_seconds` and `rate.burst` as numbers. It reports a change to a path rate as `paths.rate` without naming the path. URL questions have no request history and spend no allowance.
+
 Check `access`, `paths.access` and `paths.public` before reloading. The plan names additions, removals and changes without printing client addresses, list names or paths. A change to a named network also marks the rules that use it. Reordering an address list changes nothing. Review the file to see who gains or loses access.
 
 The plan reads only the two plain files. It shows the names of changed settings under `[acme]` and of changed paths and proxy settings, keeping their values private. An error can name a key that Pitu does not know. It uses the listening addresses in the files and cannot see command line overrides, the system's open file limit or the contents of folders and certificates. Run `pitu --check next.toml` as the service user before reloading.
@@ -762,7 +789,7 @@ Each entry in `changes` has a `kind`, a value `before` and a value `after`. A mi
 | `name` | `name` is the lower-case name. Each destination gives the site id in `site` and the redirect host in `redirect`, or `null` for a name that serves the site. |
 | `site` | `site` is the id. Values are the application port or `"php-fpm"`. The `settings` array lists the other changes. A change to names alone leaves it empty. |
 
-Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Limits, `php.processes` and `response.hsts_seconds` are numbers. `response.compress` is a boolean. For an added or removed site, the list includes only limits and response settings that differ from the defaults. For `php.socket`, `public`, `storage`, `paths`, `access`, `paths.access`, `paths.public`, `response.immutable` and `trusted_proxies`, only the presence of a value is shown. An empty list of prefixes counts as absent. As with certificate settings and networks, two `true` values mean the private value changed.
+Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Site limits, rate values, `php.processes` and `response.hsts_seconds` are numbers. `response.compress` is a boolean. For an added or removed site, the list includes only limits and response settings that differ from the defaults. For `php.socket`, `public`, `storage`, `paths`, `access`, `paths.access`, `paths.public`, `paths.rate`, `response.immutable` and `trusted_proxies`, only the presence of a value is shown. An empty list of prefixes counts as absent. As with certificate settings and networks, two `true` values mean the private value changed.
 
 ### Checking expected routes
 
@@ -886,7 +913,7 @@ If Pitu cannot write a message to standard error, the message is lost. This does
 | 408 | The client sent its body too slowly |
 | 413 | The body is larger than `body_mib` |
 | 421 | No site has this name, or it does not belong on [this TLS connection](architecture.md#names-on-a-tls-connection) |
-| 429 | The visitor has `max_requests_per_ip` open requests already, or [dropped too many](architecture.md#dropped-requests) behind a trusted proxy. `Retry-After` says when to come back |
+| 429 | The visitor reached a [rate limit](#rate-limits), has `max_requests_per_ip` open requests already, or [dropped too many](architecture.md#dropped-requests) behind a trusted proxy. `Retry-After` says when to come back |
 | 431 | The headers are larger than `header_kib`, or there are more than 100, or one is too large for [PHP](#php) |
 | 501 | Pitu does not support the method `CONNECT` or this transfer coding |
 | 502 | The application did not accept the connection, or broke it before it answered. [The log](#when-a-request-fails) has the reason |

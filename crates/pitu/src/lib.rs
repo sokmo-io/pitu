@@ -28,6 +28,7 @@ pub mod open_files;
 pub mod parts;
 pub mod pool;
 pub mod proxy;
+mod rate;
 pub mod records;
 pub mod release;
 pub mod request;

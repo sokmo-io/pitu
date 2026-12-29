@@ -16,6 +16,7 @@ What Pitu does today, what it has to do before Sokmo recommends it, and how that
 - [Response headers](configuration.md#response-headers) for applications, PHP and public files, including HSTS over HTTPS and one year of caching for hashed assets.
 - [Paths](configuration.md#path-rules) with a port and limits of their own, and paths that no visitor can open.
 - [Access rules](configuration.md#access-rules) by client address for sites and paths, with exact public paths for health checks.
+- [Rate limits](configuration.md#rate-limits) by client address for sites and paths, answered with 429 and `Retry-After`.
 - Quiet connections that give their memory back.
 - Limits on size, time and connections, and requests that wait while an application restarts.
 - Trusted proxies for each site, such as a CDN, and limits for one visitor.

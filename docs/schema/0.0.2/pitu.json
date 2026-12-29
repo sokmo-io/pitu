@@ -309,6 +309,32 @@
                   "const": true,
                   "description": "Set to true to lift access rules for one exact path as written.",
                   "type": "boolean"
+                },
+                "rate": {
+                  "additionalProperties": false,
+                  "description": "Additional request rate for each client of this path.",
+                  "properties": {
+                    "burst": {
+                      "description": "Extra requests allowed at once.",
+                      "maximum": 1000000,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "per_seconds": {
+                      "description": "Length of the period in seconds.",
+                      "maximum": 3600,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "requests": {
+                      "description": "Requests replenished in each period.",
+                      "maximum": 1000000,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["requests", "per_seconds", "burst"],
+                  "type": "object"
                 }
               },
               "type": "object"
@@ -342,6 +368,32 @@
           "public": {
             "description": "The folder whose files Pitu serves itself. Without it, Pitu serves no files of this site.",
             "type": "string"
+          },
+          "rate": {
+            "additionalProperties": false,
+            "description": "Request rate for each client of this site.",
+            "properties": {
+              "burst": {
+                "description": "Extra requests allowed at once.",
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "per_seconds": {
+                "description": "Length of the period in seconds.",
+                "maximum": 3600,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "requests": {
+                "description": "Requests replenished in each period.",
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["requests", "per_seconds", "burst"],
+            "type": "object"
           },
           "redirect_from": {
             "description": "DNS names that redirect to the primary name.",

@@ -207,6 +207,7 @@ impl Server {
         if let Some(log) = &log.failures {
             background.spawn(Arc::clone(&live).watch_config(Arc::clone(log)));
         }
+        background.spawn(Arc::clone(&load.rates).reclaim(IDLE_CHECK));
         let mut shutdown = pin!(shutdown);
         let mut idle_check = interval(IDLE_CHECK);
         idle_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -277,6 +278,14 @@ struct Log {
 impl Log {
     fn new(failures: Option<Arc<Failures>>) -> Self {
         Self { failures }
+    }
+
+    fn rates_full(&self) {
+        if let Some(log) = &self.failures {
+            log.say(crate::failures::timed(
+                "The rate limit table is full. New clients share allowances until there is room.",
+            ));
+        }
     }
 
     /// What a trusted proxy could do better.
