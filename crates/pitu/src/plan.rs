@@ -19,13 +19,7 @@ use pitu::routing::{Route, Router};
 use pitu::server::redirect_port;
 use serde::Serialize;
 
-use super::Error;
-
-#[derive(Clone, Copy)]
-pub(super) enum Format {
-    Text,
-    Json,
-}
+use super::{Error, Format};
 
 #[derive(Clone, Copy)]
 pub(super) enum Files<'a> {

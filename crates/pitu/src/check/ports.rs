@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::MetadataExt;
 use std::time::{Duration, Instant};
 
-use super::{Config, Level, Location, Locations, Report};
+use super::{Config, Kind, Level, Location, Locations, Report};
 use crate::bound;
 
 pub(super) fn check(config: &Config, locations: &Locations, report: &mut Report) {
@@ -72,7 +72,7 @@ fn failed(
             )
         }
     };
-    report.add(level, at, message);
+    report.add(Kind::Listener, level, at, message);
 }
 
 // Linux prints each 32-bit word of a network address in native byte order.

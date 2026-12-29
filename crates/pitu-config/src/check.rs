@@ -25,6 +25,8 @@ pub struct Locations {
 pub struct SiteLocations {
     /// The host of a site with a certificate problem.
     pub host: Location,
+    /// The remaining names in the order of [`crate::Site::names`].
+    pub other_names: Vec<Location>,
     /// The application port or PHP socket.
     pub upstream: Location,
     /// The public folder, when set.
@@ -114,6 +116,7 @@ impl Locations {
             .iter()
             .map(|site| SiteLocations {
                 host: start,
+                other_names: vec![start; site.aliases.len() + site.redirect_from.len()],
                 upstream: start,
                 public: site.public.as_ref().map(|_| start),
                 storage: site.storage.as_ref().map(|_| start),
@@ -133,7 +136,10 @@ impl Locations {
             if let Some(storage) = &mut at.storage {
                 places.push((value(Field::Folder("storage")), storage));
             }
-            places.push((value(Field::Host), &mut at.host));
+            let names = std::iter::once(&mut at.host).chain(&mut at.other_names);
+            for ((field, _), position) in site.named_fields().zip(names) {
+                places.push((value(field), position));
+            }
         }
         // Count characters once, even for a long list of sites.
         places.sort_unstable_by_key(|&(offset, _)| offset);
