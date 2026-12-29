@@ -159,3 +159,27 @@ fn path_ports_are_checked_against_the_actual_listeners_too() {
             .is_ok()
     );
 }
+
+#[test]
+fn sensitive_paths_round_trips_and_reports_wrong_values() {
+    let site = "[[sites]]\nhost='example.com'\nport=8001\n";
+    let config = Config::parse(site).unwrap();
+    for value in [true, false] {
+        let settings = Config::parse(&format!("{site}sensitive_paths = {value}")).unwrap();
+        assert_eq!(config == settings, value);
+        assert_eq!(
+            Config::parse(&toml::to_string(&settings).unwrap()).unwrap(),
+            settings
+        );
+    }
+    let error = Config::parse(&format!("{site}sensitive_paths = 'private'")).unwrap_err();
+    assert_eq!(
+        error.location(),
+        Some(Location {
+            line: 4,
+            column: 19
+        })
+    );
+    assert!(error.message().contains("true or false"), "{error}");
+    assert!(!error.message().contains("private"));
+}

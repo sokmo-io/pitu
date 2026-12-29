@@ -138,6 +138,11 @@ fn files_are_served_while_the_application_is_stopped() {
     assert!(proxy.log().is_empty(), "{:?}", proxy.log());
 }
 
+// Even with the list off, the file on disk must never answer a PHP request.
+fn forwarding_php_paths(config: String) -> Proxy {
+    Proxy::serve(&(config + "sensitive_paths = false\n"), PATIENCE)
+}
+
 /// An application can make such files itself, and then it knows what a condition means.
 #[test]
 fn the_application_gets_a_request_without_a_file_as_if_pitu_had_no_folder() {
@@ -173,8 +178,7 @@ fn the_application_gets_a_request_without_a_file_as_if_pitu_had_no_folder() {
         }
         true
     });
-    let with = Proxy::serve(&place.config(app.port), PATIENCE);
-    let without = Proxy::serve(&site(app.port, ""), PATIENCE);
+    let [with, without] = [place.config(app.port), site(app.port, "")].map(forwarding_php_paths);
     // Otherwise this test would compare the application with itself.
     assert_eq!(with.connect().ask(get("/robots.txt")).1, "all");
     let conditions = "Range: bytes=0-3\r\nIf-Range: \"app\"\r\nAccept-Encoding: br, gzip\r\n";
@@ -271,7 +275,16 @@ fn a_range_has_all_its_bytes_where_two_reads_meet() {
     let mut http2 = Http2::with_settings(&client, &proxy, &[(4, 1 << 30)]);
     http2.allow(0, 1 << 30);
     for start in [0, 1, PART - 1, PART] {
-        for size in [1, PART / 4, PART / 4 + 1, PART - 1, PART, PART + 1, 2 * PART, 2 * PART + 1] {
+        for size in [
+            1,
+            PART / 4,
+            PART / 4 + 1,
+            PART - 1,
+            PART,
+            PART + 1,
+            2 * PART,
+            2 * PART + 1,
+        ] {
             let range = format!("bytes={start}-{}", start + size - 1);
             let expected = &film[start..start + size];
             wire.send(request("GET /film.mp4", &format!("Range: {range}\r\n")));
@@ -324,7 +337,12 @@ fn a_visitor_who_takes_a_file_in_small_pieces_gets_all_of_it() {
     let mut allowed = 65_535;
     loop {
         let wanted = short.len().min(allowed);
-        while http2.answers.get(&stream).map_or(0, |answer| answer.body.len()) < wanted {
+        while http2
+            .answers
+            .get(&stream)
+            .map_or(0, |answer| answer.body.len())
+            < wanted
+        {
             http2.frame().unwrap();
         }
         if wanted == short.len() {
@@ -375,7 +393,12 @@ fn without_a_storage_folder_the_application_gets_every_request_for_uploads() {
     let app = App::echo("app");
     let proxy = Proxy::serve(&place.config(app.port), PATIENCE);
     let mut client = proxy.connect();
-    for path in ["/storage/photo.jpg", "/%73torage/photo.jpg", "/storage/photo", "/storage/"] {
+    for path in [
+        "/storage/photo.jpg",
+        "/%73torage/photo.jpg",
+        "/storage/photo",
+        "/storage/",
+    ] {
         assert_eq!(client.ask(get(path)), (200, "app".into()), "{path}");
     }
     assert_eq!(client.ask(get("/storages/photo.jpg")).1, "file");
@@ -449,7 +472,11 @@ fn an_answer_to_head_never_has_a_body() {
         asked.push((name, value));
         let stream = http2.get(&asked);
         let answer = http2.answer(stream);
-        assert_eq!((answer.status, answer.ended), (Some(expected), true), "{name}");
+        assert_eq!(
+            (answer.status, answer.ended),
+            (Some(expected), true),
+            "{name}"
+        );
         assert_eq!(answer.body, b"", "{name}");
     }
     // The next answer begins where the last one ended.
@@ -682,7 +709,11 @@ fn a_disk_that_hangs_holds_up_no_request_for_the_application() {
         let answer = others[number % 3].ask(get("/orders/5"));
         assert_eq!(answer, (200, "app".into()));
     }
-    assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
     // Nobody waits for the disk for ever.
     assert_eq!(waits.response(), Some((200, "app".into())));
     assert!(start.elapsed() >= Duration::from_secs(4));
@@ -774,7 +805,11 @@ fn many_files_come_at_once_over_http2() {
     let asked: Vec<_> = (0..20)
         .map(|number| {
             let large = http2.get(&fields("GET", &format!("/{number}.bin")));
-            (number, large, http2.get(&fields("GET", &format!("/{number}.txt"))))
+            (
+                number,
+                large,
+                http2.get(&fields("GET", &format!("/{number}.txt"))),
+            )
         })
         .collect();
     for (number, of_large, of_small) in asked {

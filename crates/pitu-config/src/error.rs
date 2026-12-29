@@ -142,7 +142,7 @@ fn instruction(section: &str, key: &str) -> Option<String> {
             return Some(format!("put these settings under [{key}]."));
         }
         "paths" => return Some("write each path in its own [[sites.paths]] table.".into()),
-        "compress" => "true or false, without quotes",
+        "compress" | "sensitive_paths" => "true or false, without quotes",
         "rate" => "a table with requests, per_seconds and burst",
         "access" => "a table with allow or deny",
         "allow" | "deny" => "a list of addresses, ranges or network names in quotes",

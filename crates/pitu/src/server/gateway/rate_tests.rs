@@ -69,11 +69,14 @@ async fn rate_order_and_client() {
         ("www.example.com", "/", ip, 308, None),
         (host, "/.well-known/acme-challenge/test", ip, 200, None),
         (host, "/closed", ip, 404, None),
+        (host, "/.env", ip, 404, None),
+        (host, "/index.php/composer.json", "2001:db8::1", 404, None),
         (host, "/", ip, 403, None),
         (host, "/up", ip, 413, None),
         (host, "/up", "::ffff:192.0.2.5", 429, Some(7)),
         (host, "/up", "2001:db8::1", 413, None),
         (host, "/up", "2001:db8::ffff", 429, Some(7)),
+        (host, "/%2egit", "2001:db8::1", 404, None),
         (host, "/up", "2001:db8:0:1::1", 413, None),
     ] {
         assert_eq!(

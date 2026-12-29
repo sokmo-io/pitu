@@ -160,6 +160,20 @@ fn backend_mistakes_are_visible_in_the_editor_and_at_check_time() {
 }
 
 #[test]
+fn sensitive_paths_is_a_site_switch_only() {
+    agree(&[
+        ("port = 8001\nsensitive_paths = false", true),
+        ("port = 8001\nsensitive_paths = true", true),
+        ("port = 8001\nsensitive_paths = 'false'", false),
+        ("port = 8001\nsensitive_paths = 0", false),
+        (
+            "port = 8001\n[[sites.paths]]\nexact = '/'\npublic = true\nsensitive_paths = false",
+            false,
+        ),
+    ]);
+}
+
+#[test]
 fn access_mistakes_are_visible_in_the_editor_and_at_check_time() {
     agree(&[
         ("port = 8001\naccess.allow = ['192.0.2.0/24']", true),

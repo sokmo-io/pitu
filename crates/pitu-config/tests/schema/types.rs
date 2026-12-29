@@ -132,7 +132,7 @@ fn field_schema(ty: &str, key: &str) -> Table {
         "bool" if matches!(key, "block" | "public") => toml::toml! { type = "boolean"
             const = true
         },
-        "bool" if key == "compress" => toml::toml! { type = "boolean"
+        "bool" if matches!(key, "compress" | "sensitive_paths") => toml::toml! { type = "boolean"
             default = true
         },
         "Php" => object::<Php>(ROOT, ty),

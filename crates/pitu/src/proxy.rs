@@ -172,7 +172,8 @@ fn act<'a>(
     }
     match route {
         Route::Proxy(site) => {
-            if site.blocks(&readings) {
+            let normal = readings.first().map(AsRef::as_ref);
+            if site.blocks(&readings) || site.is_sensitive(raw, normal) {
                 return Err(Refusal::Blocked);
             }
             if !site.permits(router.config(), client.address, raw, &readings) {
@@ -199,7 +200,6 @@ fn act<'a>(
                 return Err(Refusal::BodyTooLarge);
             }
             if let Some(headers) = headers {
-                let normal = readings.first().map(AsRef::as_ref);
                 headers.immutable = response::immutable(
                     &site.response,
                     &request.method,

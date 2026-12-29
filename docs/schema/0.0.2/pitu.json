@@ -428,6 +428,11 @@
             },
             "type": "object"
           },
+          "sensitive_paths": {
+            "default": true,
+            "description": "Answer 404 for sensitive paths such as /.env. The default is true.",
+            "type": "boolean"
+          },
           "storage": {
             "description": "Folder for uploads under `/storage`. Requires `public`. A link in that folder would let the site change which files Pitu serves.",
             "type": "string"

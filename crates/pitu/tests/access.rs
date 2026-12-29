@@ -229,3 +229,195 @@ fn a_failed_reload_preserves_the_last_network_and_a_good_one_replaces_it() {
         );
     }
 }
+
+const DEFAULT_SITE: &str = "[[sites]]\nhost='example.com'\nport=8001\n";
+
+fn visit(router: &Router<'_>, path: &str) -> u16 {
+    let request = Request::builder()
+        .uri(path)
+        .header("host", "example.com")
+        .body(())
+        .unwrap();
+    status(router, "192.0.2.3", request, plain(&Challenges::default()))
+}
+
+#[test]
+fn sensitive_paths_apply_to_every_reading() {
+    for extra in ["", "[[sites.paths]]\nexact='/elsewhere'\nblock=true"] {
+        let router =
+            Router::owned(Config::parse(&format!("{DEFAULT_SITE}{extra}")).unwrap()).unwrap();
+        for path in [
+            "/.env",
+            "/a/.Env.",
+            "/one/.ENV.local/two",
+            "/.git/config",
+            "/a/.sVn",
+            "/.hg",
+            "/a/.DS_Store/file",
+            "/storage/logs",
+            "/Storage/Logs/file.txt",
+            "/composer.json",
+            "/COMPOSER.LOCK/",
+            "/vendor/foo.PhP",
+            "/index.php",
+            "/index.php/.env",
+            "//host/.env",
+            "/%2eenv",
+            "/%2egit%5cHEAD",
+            "//host/index%2ephp/composer.lock",
+            "//host%2fcomposer.lock",
+            "/%5Chost/%69ndex.php/COMPOSER.json",
+            "/INDEX.PHPstorage%2flogs",
+            "/index.php.env",
+            r"//x\y/composer.json",
+            r"/\x\storage/logs",
+            "/foo%2EPHp//?q=1",
+            "/sTorAge%5c//lOgs%2Fa",
+            "/%ff/.hg",
+            "/a/.env?x",
+            // A Git host can have these. Its site needs the switch.
+            "/user/shop/src/main/.env.example",
+            "/user/shop/src/main/index.php",
+        ] {
+            assert_eq!(visit(&router, path), 404, "{path} {extra}");
+        }
+        for path in [
+            "/environment",
+            "/.environment",
+            "/git",
+            "/composer.json.txt",
+            "/storage/logs-old",
+            "/vendor",
+            "/vendor/package/app.js",
+            "/.well-known/",
+            "/.well-known/acme-challenge/other",
+            "/.env-old",
+            "/.github",
+            "/.svn2",
+            "/.hgtags",
+            "/.DS_Store2",
+            "/x/storage/logs",
+            "/composer.json/a",
+            "/x/composer.lock",
+            "/file.php.txt",
+            "/file.php/more",
+            "/index.php/health",
+            "/%252eenv",
+            "/?next=/.env",
+            "/user/shop.git/info/refs",
+            "/api/files/composer.json",
+            "/storage/photos/logs",
+        ] {
+            assert_eq!(visit(&router, path), 200, "{path} {extra}");
+        }
+    }
+}
+
+#[test]
+fn sensitive_paths_on_a_site_without_strict_path_checks() {
+    let router = Router::owned(Config::parse(DEFAULT_SITE).unwrap()).unwrap();
+    let strict = Router::owned(Config::parse(SITE).unwrap()).unwrap();
+    let deep = "/x/..".repeat(12_000);
+    assert_eq!(visit(&router, &format!("{deep}/composer.lock")), 404);
+    assert_eq!(visit(&router, &format!("{deep}/composer.lock.txt")), 200);
+    for (path, code) in [
+        ("/a/../b", 200),
+        ("/%zz", 200),
+        ("/%00", 200),
+        ("/./vendor", 200),
+        ("/%2e%2e/x", 200),
+        ("/a/../composer.json", 404),
+        ("/./storage/logs/log", 404),
+        ("/.env/../a", 404),
+        ("/a/%2e%2E%5cSTORAGE/foo/../logs", 404),
+        ("/%zz/%2eenv", 404),
+        ("/%00/.gIt", 404),
+        ("/.env%00.txt", 404),
+        ("/f.php%00x", 404),
+        ("/%ff%/a%5c.hg", 404),
+        ("/%zz/file.php", 404),
+        ("//host/../composer.lock", 404),
+        ("//host/index.php/./composer.lock", 404),
+        ("/storage/logs/%", 404),
+        ("/%2fhost/./composer.json", 404),
+        ("/a/%zz/../../storage/logs", 404),
+        ("/%zz%2f.env", 404),
+        ("/.e%00nv", 404),
+        // Applications resolve these in different orders.
+        ("/a%5Cb/../composer.json", 404),
+        ("/a%2Fb/../composer.json", 404),
+        ("/storage//../logs/laravel.log", 404),
+        ("/storage/%5C/../logs/laravel.log", 404),
+        ("/a%2Fb/../index.phpcomposer.lock", 404),
+        ("/x.php/a/%2e%2e", 404),
+        ("/logs/../storage", 200),
+        ("/storage/../logs-old", 200),
+        ("/composer/../json", 200),
+    ] {
+        assert_eq!(visit(&router, path), code, "{path}");
+        assert_eq!(visit(&strict, path), 400, "{path}");
+    }
+}
+
+#[test]
+fn sensitive_paths_precede_access_and_public_but_follow_redirects() {
+    let config = format!("{SITE}[[sites.paths]]\nexact='/.env'\npublic=true\nport=8002");
+    let router = Router::owned(Config::parse(&config).unwrap()).unwrap();
+    let challenges = Challenges::default();
+    for (host, port, path, expected) in [
+        ("example.com", None, "/.env", 404),
+        ("example.com", None, "/composer.json", 404),
+        ("example.com", Some(443), "/.git", 308),
+        ("www.example.com", None, "/.env", 308),
+        ("example.com", None, "/other", 403),
+    ] {
+        let request = Request::builder()
+            .uri(path)
+            .header("host", host)
+            .header("content-length", "999999999")
+            .body(())
+            .unwrap();
+        assert_eq!(
+            status(
+                &router,
+                "192.0.2.3",
+                request,
+                Https {
+                    port,
+                    ..plain(&challenges)
+                }
+            ),
+            expected,
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn sensitive_paths_distinguish_php_sites_and_respect_the_site_switch() {
+    let php = DEFAULT_SITE.replace(
+        "port=8001",
+        "public='/srv/public'\nphp.socket='/run/example.sock'",
+    );
+    let router = Router::owned(
+        Config::parse(&format!("{php}[[sites.paths]]\nprefix='/app'\nport=8002")).unwrap(),
+    )
+    .unwrap();
+    for path in ["/index.php", "/app/file.PHP", "/vendor/a%2ephp"] {
+        assert_eq!(visit(&router, path), 200, "{path}");
+    }
+    assert_eq!(visit(&router, "/index.php/composer.lock"), 404);
+    for site in [DEFAULT_SITE, &php] {
+        let router = Router::owned(
+            Config::parse(&format!(
+                "{site}sensitive_paths=false\n[[sites.paths]]\nexact='/.hg'\nblock=true"
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+        for path in ["/.env", "/storage/logs", "/composer.lock", "/a.php"] {
+            assert_eq!(visit(&router, path), 200, "{path}");
+        }
+        assert_eq!(visit(&router, "/.hg"), 404);
+    }
+}

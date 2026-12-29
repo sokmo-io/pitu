@@ -60,3 +60,37 @@ fn questions_use_the_direct_client_and_exact_exception() {
         assert!(result.status.success(), "{result:?}");
     }
 }
+
+#[test]
+fn sensitive_paths_switch_is_visible_in_both_plans() {
+    let default = file("sensitive-default", SHOP);
+    let on = file("sensitive-on", &format!("{SHOP}sensitive_paths=true"));
+    let off = file("sensitive-off", &format!("{SHOP}sensitive_paths=false"));
+    assert_eq!(json_plan(&default, &on, 0)["changes"], json!([]));
+    assert!(plan(&default, &off).contains("sensitive_paths changes from true to false."));
+    assert_eq!(
+        json_plan(&off, &default, 0)["changes"][0]["settings"],
+        json!([{"field":"sensitive_paths","before":false,"after":true}])
+    );
+}
+
+#[test]
+fn sensitive_paths_questions_follow_the_site() {
+    let question = "[[question]]\nurl='https://shop.example.com//host/index.php/%43omposer.lock'\n";
+    for json in [true, false] {
+        let result = ask(
+            "sensitive-refusal",
+            SHOP,
+            &format!("{question}refused=true"),
+            json,
+        );
+        assert!(result.status.success(), "{result:?}");
+        let result = ask(
+            "sensitive-opt-out",
+            &format!("{SHOP}sensitive_paths=false"),
+            &format!("{question}site='shop'"),
+            json,
+        );
+        assert!(result.status.success(), "{result:?}");
+    }
+}

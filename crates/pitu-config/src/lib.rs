@@ -102,6 +102,9 @@ pub struct Site {
     /// Whoever may state the address of a visitor. Without it, nobody.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trusted_proxies: Option<TrustedProxies>,
+    /// Answer 404 for sensitive paths such as /.env. The default is true.
+    #[serde(default = "protect_sensitive_paths")]
+    pub sensitive_paths: bool,
     /// Client address rules for the whole site.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<Access>,
@@ -139,6 +142,10 @@ pub struct Php {
 
 /// The most [`processes`](Php::processes) of one pool.
 const MOST_PROCESSES: u32 = 1_000;
+
+fn protect_sensitive_paths() -> bool {
+    true
+}
 
 impl Site {
     /// The `id`, or the host in lower case when the file sets none.
