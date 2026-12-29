@@ -208,7 +208,26 @@ fn request_for_a_file(random: &mut Random) -> Vec<u8> {
         "a.phar",
         "",
     ]);
-    let mut text = format!("{size} 784111777\n{method} /{path} HTTP/1.1");
+    // Exercise the exclusions often enough on a path that would otherwise qualify.
+    let path = if random.below(4) == 0 {
+        "build/assets/app-BkX3f9aZ.js"
+    } else {
+        &path
+    };
+    let status = random.pick(&["200", "200", "206", "304", "404", "101"]);
+    let mut text = format!("{size} 784111777 {status}\n{method} /{path} HTTP/1.1");
+    for _ in 0..random.below(3) {
+        text += random.pick(&[
+            "\nCache-Control:private",
+            "\nCache-Control:",
+            "\nSet-Cookie:a=1",
+            "\nExpires:0",
+            "\nPragma:",
+            "\nContent-Type:Text/HTML ; charset=utf-8",
+            "\nContent-Type:APPLICATION/XHTML+XML",
+            "\nContent-Type:text/javascript",
+        ]);
+    }
     for _ in 0..random.below(4) {
         text += "\n";
         text += random.pick(&[
@@ -230,6 +249,12 @@ fn request_for_a_file(random: &mut Random) -> Vec<u8> {
         ]);
     }
     text.into_bytes()
+}
+
+#[test]
+fn a_hashed_file_in_the_fuzz_seeds_reaches_the_invariants() {
+    let seed = include_bytes!("../../../fuzz/seeds/file/range");
+    assert_eq!(check_file(seed), Some(true));
 }
 
 #[test]

@@ -350,7 +350,15 @@ pub(super) fn status(code: StatusCode) -> Response<Answer> {
 }
 
 /// Make an answer fit its request: `HEAD` or not, and alone on its connection or one of `many`.
-pub(super) fn fit(response: &mut Response<Answer>, is_head: bool, many: bool) {
+pub(super) fn fit(
+    response: &mut Response<Answer>,
+    headers: Option<crate::response::Headers<'_>>,
+    is_head: bool,
+    many: bool,
+) {
+    if let Some(headers) = headers {
+        headers.apply(response);
+    }
     if many {
         // Only this request was refused, and not the connection.
         response.headers_mut().remove(header::CONNECTION);

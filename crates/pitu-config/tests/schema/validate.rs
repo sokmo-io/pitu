@@ -14,6 +14,11 @@ pub fn accepts(schema: &Value, value: &Value) -> bool {
                 && rules
                     .get("maxItems")
                     .is_none_or(|max| count <= max.as_integer().unwrap())
+                && (!rules.contains_key("uniqueItems")
+                    || items
+                        .iter()
+                        .enumerate()
+                        .all(|(i, item)| !items[..i].contains(item)))
                 && items.iter().all(|item| accepts(&rules["items"], item))
         }),
         "string" => {

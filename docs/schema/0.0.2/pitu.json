@@ -291,6 +291,27 @@
             },
             "type": "array"
           },
+          "response": {
+            "additionalProperties": false,
+            "description": "Headers for answers from this site.",
+            "properties": {
+              "hsts_seconds": {
+                "description": "How many seconds browsers should use HTTPS for this host. The default is one year. Zero tells them to forget the policy.",
+                "maximum": 63072000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "immutable": {
+                "description": "Path prefixes for files with a hash in the name. The default is /build/assets.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "uniqueItems": true
+              }
+            },
+            "type": "object"
+          },
           "storage": {
             "description": "Folder for uploads under `/storage`. Requires `public`. A link in that folder would let the site change which files Pitu serves.",
             "type": "string"

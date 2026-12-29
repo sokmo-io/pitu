@@ -46,6 +46,7 @@ port = 8002
 | `public` | With `php` | | The folder with the files that Pitu sends itself. See [files](#files) |
 | `storage` | No | | The folder for `/storage/…`, where the uploads are. It needs `public` |
 | `limits` | No | | See [limits of a site](#limits-of-a-site) |
+| `response` | No | | [Security headers and caching of hashed files](#response-headers) |
 | `paths` | No | `[]` | [Paths](#path-rules) to block or give their own port or limits |
 | `trusted_proxies` | No | Nobody | Who may state the address of a visitor. See [trusted proxies](#trusted-proxies) |
 
@@ -112,6 +113,43 @@ Some applications read more into a path, so a block on `/internal` also covers t
 | `/index.php/internal` | Laravel leaves out the program in front. `/index.phpinternal` is blocked too, to be safe |
 | `//name/internal`, `/\name/internal` | A URL parser takes `name` for a host |
 
+## Response headers
+
+These are the defaults for each site. The table is optional. Only these two keys are accepted.
+
+<!-- pitu: with-site -->
+```toml
+[sites.response]
+hsts_seconds = 31536000
+immutable = ["/build/assets"]
+```
+
+Pitu removes `Server` and fills in missing headers on answers from the application, PHP-FPM and the public folder. An empty header counts as present. If the application sends a header more than once, Pitu keeps all its values.
+
+| Header | Value Pitu adds |
+| --- | --- |
+| `Strict-Transport-Security` | `max-age=31536000` by default, only over HTTPS |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `SAMEORIGIN` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+
+**HTTPS.** Pitu uses the visitor's connection or the scheme stated by a [trusted proxy](#trusted-proxies). On plain HTTP it removes even an application's `Strict-Transport-Security` header (RFC 6797 section 7.2). The redirect from HTTP to HTTPS never carries HSTS. A redirect from one HTTPS name to another carries the policy for the name the visitor asked for.
+
+HSTS covers every port of the host name. A browser keeps the last HSTS policy it received. If the application sends its own policy, Pitu still sends its policy on files and other answers without one. Keep HSTS in one place if you can. If the application sets it, set `hsts_seconds` to the same value. Pitu's policy has no `includeSubDomains`, so a browser forgets that part of the application's policy after the next file, even with the same number.
+
+Set `hsts_seconds` from 0 to 63072000 (two years). Zero sends `max-age=0` over HTTPS so browsers forget the policy. Pitu leaves out `includeSubDomains` because other sites below this name may still need HTTP. It leaves out `preload` because putting a domain on a browser's built-in list is a separate decision that a reload cannot undo.
+
+**Frames.** `X-Frame-Options: SAMEORIGIN` keeps other sites from showing pages and files in a frame. An application can send its own value or an empty header. A file served by Pitu cannot override this header yet.
+
+**Which answers get the headers.** The defaults apply to final answers once Pitu knows the site and visitor, including errors, redirects, replies to `HEAD`, 206, 304 and pending ACME challenges. A 304 can update the headers of a stored answer. A challenge gets no immutable policy. An error before site selection, such as an unknown host, has no site policy. Pitu adds none of these headers to informational answers (1xx), including a 101 that switches protocols.
+
+**Hashed files.** List only paths whose files are public and change name when their content changes. Each prefix must start with `/`, be in [normal form](#blocking-paths) and appear only once. The list replaces the default. Use `[]` to turn the rule off. Pitu compares whole path segments in normal form, respecting case and ignoring the query. A path with no normal form gets no cache policy from Pitu.
+
+For a hashed filename below a prefix, Pitu adds `Cache-Control: public, max-age=31536000, immutable` only when `Cache-Control` is absent. The rule covers `/build/assets/app-BkX3f9aZ.js` and its source map. It skips plain names like `app.js` and the Vite manifest `/build/manifest.json`, even with `immutable = ["/build"]`.
+
+- For files Pitu serves itself, the rule applies to 200, 206 and 304.
+- For an application or PHP-FPM, it applies only to `GET` or `HEAD` with 200 or 206. Pitu skips answers with `Set-Cookie`, `Expires` or `Pragma`. It also skips `text/html` and `application/xhtml+xml`, regardless of case or parameters, and answers without a `Content-Type`. Pitu never adds this policy to an application's 304 because it cannot tell which stored answer it would refresh.
+
 ## Files
 
 ```toml
@@ -128,7 +166,7 @@ With `public`, Pitu sends the files in this folder itself. [The guide](guides/fi
 - Only `GET` and `HEAD` without a body can get a file, and never a WebSocket. A file wins against the application. If there is none, the application gets the request like any other.
 - The name needs an ending, such as `.css`. Below `/storage/` and `/.well-known/` it does not. So a file such as `public/LICENSE` is left to the application.
 - Pitu never sends a PHP file, a name that begins with a dot, or anything behind a link inside the folder. It lists no folder and looks for no `index.html`. An address that can be read in two ways, such as one with `%2f`, is no file.
-- `ETag`, `Last-Modified`, the four conditions and one range for each request work as in RFC 9110. A file below `/build/assets/` with a hash in its name gets `Cache-Control: public, max-age=31536000, immutable`. Every file has `X-Content-Type-Options: nosniff`.
+- `ETag`, `Last-Modified`, the four conditions and one range for each request work as in RFC 9110. The site’s [response headers](#response-headers) also apply to files.
 - Pitu opens the folders at the start and at a reload. After a deploy, [reload it](#reloading).
 - Links on the way to the folder are followed, such as `current`. The first place on the way that belongs neither to root nor to the user of Pitu decides: the folder must have the same owner. A folder with `artisan` or `.env` in it is refused, because it is the whole application.
 - A file that needs more than one part counts for `max_connections` in the same way as a connection to an application.
@@ -610,7 +648,7 @@ www.example.com now redirects to example.com (site shop). In the current file it
 Site shop changed.
 ```
 
-The order of path rules, addresses within a network and names in `trusted_proxies.from` does not matter. A change to the rules, including a path port or limit, shows up as `paths changed.` without the paths themselves. Pitu compares file and folder names as written, including a final slash.
+The plan shows changes to `response.hsts_seconds` in seconds and names `response.immutable` without showing its prefixes. The order of these prefixes, path rules, addresses within a network and names in `trusted_proxies.from` does not matter. A change to the rules, including a path port or limit, shows up as `paths changed.` without the paths themselves. Pitu compares file and folder names as written, including a final slash.
 
 If a change needs a restart, the first line gives the reason a reload would refuse the whole file. Pitu checks application ports against the current listening addresses before checking for changes to those addresses. A successful comparison exits with code 0 even then. If nothing changes, Pitu says `No changes.` An invalid file gets the same error as with `--check` and exit code 1.
 
@@ -671,7 +709,7 @@ Each entry in `changes` has a `kind`, a value `before` and a value `after`. A mi
 | `name` | `name` is the lower-case name. Each destination gives the site id in `site` and the redirect host in `redirect`, or `null` for a name that serves the site. |
 | `site` | `site` is the id. Values are the application port or `"php-fpm"`. The `settings` array lists the other changes. A change to names alone leaves it empty. |
 
-Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Limits and `php.processes` are numbers. For an added or removed site, the list includes only limits that differ from the defaults. For `php.socket`, `public`, `storage`, `paths` and `trusted_proxies`, only the presence of a value is shown. As with certificate settings and networks, two `true` values mean the private value changed.
+Each site setting has `field`, `before` and `after`. The primary name (`host`) is a string. Limits, `php.processes` and `response.hsts_seconds` are numbers. For an added or removed site, the list includes only limits and response settings that differ from the defaults. For `php.socket`, `public`, `storage`, `paths`, `response.immutable` and `trusted_proxies`, only the presence of a value is shown. An empty list of prefixes counts as absent. As with certificate settings and networks, two `true` values mean the private value changed.
 
 ### Checking expected routes
 

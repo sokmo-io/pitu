@@ -25,7 +25,6 @@ pub struct Wanted {
     pub in_storage: bool,
     /// The decoded names with `/` in between, without one in front.
     path: Vec<u8>,
-    is_hashed: bool,
 }
 
 impl Wanted {
@@ -38,11 +37,6 @@ impl Wanted {
     /// The name of the file itself.
     pub fn name(&self) -> &[u8] {
         self.names().last().unwrap_or_default()
-    }
-
-    /// Its name changes with its content, so a browser never has to ask for it again.
-    pub fn is_hashed(&self) -> bool {
-        self.is_hashed
     }
 }
 
@@ -89,7 +83,6 @@ pub fn find(path: &str, has_storage: bool) -> Option<Wanted> {
             return has_storage.then(|| Wanted {
                 in_storage: true,
                 path: rest.to_vec(),
-                is_hashed: false,
             });
         }
         if rest.is_empty() {
@@ -98,7 +91,6 @@ pub fn find(path: &str, has_storage: bool) -> Option<Wanted> {
     }
     Some(Wanted {
         in_storage: false,
-        is_hashed: kind::is_hashed(&decoded),
         path: decoded,
     })
 }
@@ -263,7 +255,9 @@ mod tests {
 
     #[test]
     fn only_a_build_file_with_a_hash_keeps_its_content() {
-        let is_hashed = |path| find(path, true).unwrap().is_hashed();
+        let settings = crate::config::Response::default();
+        let is_hashed =
+            |path| crate::response::immutable(&settings, &http::Method::GET, path, None);
         assert!(is_hashed("/build/assets/app-BkX3f9aZ.js"));
         assert!(!is_hashed("/build/manifest.json"));
         assert!(!is_hashed("/storage/build/assets/app-BkX3f9aZ.js"));

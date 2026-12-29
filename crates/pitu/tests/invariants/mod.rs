@@ -466,6 +466,14 @@ pub fn check_config(input: &str) -> bool {
             assert!((1..=highest).contains(&seconds));
         }
         assert!(site.limits.restart_wait_seconds <= 60);
+        assert!(site.response.hsts_seconds <= 63_072_000);
+        let mut seen = HashSet::new();
+        for prefix in &site.response.immutable {
+            assert!(seen.insert(prefix));
+            assert!(!prefix.contains(['?', '#']));
+            let normal = pitu::config::paths::normal(prefix.as_bytes()).unwrap();
+            assert_eq!(normal.as_ref(), prefix.as_bytes());
+        }
     }
     let ids: HashSet<_> = config.sites.iter().map(Site::id).collect();
     assert_eq!(ids.len(), config.sites.len());

@@ -1,7 +1,5 @@
 //! What the name of a file says about it.
 
-/// The folder in which Vite writes files with a hash in their name.
-const BUILD: &[u8] = b"build/assets/";
 /// So many signs a hash has at least. Vite writes exactly these.
 const HASH: usize = 8;
 
@@ -112,17 +110,26 @@ pub(super) fn is_php(name: &[u8]) -> bool {
     has(b".php") || has(b".phar") || has(b".pht")
 }
 
-/// Whether a file of the public folder has a hash of its content in its name.
+/// Whether the normal path lies below a configured prefix and ends in a hashed name.
+/// The same rule covers public files and answers from an application or PHP.
 ///
 /// A name with an ordinary word behind the last hyphen, such as `date-calendar.js`, has none.
 /// So a hash without a capital letter and without a digit is not found, which is rare and
 /// only means that a browser asks again.
-pub(super) fn is_hashed(path: &[u8]) -> bool {
-    let Some(name) = path.strip_prefix(BUILD) else {
-        return false;
+pub(crate) fn is_hashed(path: &[u8], prefixes: &[impl AsRef<str>]) -> bool {
+    let path = path.strip_prefix(b"/").unwrap_or(path);
+    let under = |prefix: &str| {
+        let prefix = prefix.strip_prefix('/').unwrap_or(prefix);
+        prefix.is_empty()
+            || path
+                .strip_prefix(prefix.as_bytes())
+                .is_some_and(|rest| rest.starts_with(b"/"))
     };
+    if !prefixes.iter().any(|prefix| under(prefix.as_ref())) {
+        return false;
+    }
     // The build can write folders of its own there.
-    let name = name.rsplit(|&byte| byte == b'/').next().unwrap_or(name);
+    let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
     let Some(dot) = name.iter().position(|&byte| byte == b'.') else {
         return false;
     };
@@ -181,6 +188,7 @@ mod tests {
 
     #[test]
     fn a_hash_is_told_from_a_word() {
+        let is_hashed = |path: &[u8]| super::is_hashed(path, &[crate::config::Response::ASSETS]);
         for (name, expected) in [
             ("app-BkX3f9aZ.js", true),
             ("app-BkX3f9aZ.js.map", true),
