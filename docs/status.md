@@ -37,7 +37,7 @@ Sokmo lets you choose between nginx and Caddy today. Pitu will be the third choi
 - [ ] PHP sites through PHP-FPM, with a PHP version for each site.
 - [ ] Trusted proxies per site, including Cloudflare ranges, with untrusted forwarding headers replaced.
 - [ ] gzip and zstd, request size limits, and timeouts per site.
-- [ ] Access logs in the format the Sokmo panel reads today.
+- [ ] Access logs that the Sokmo panel can read.
 - [ ] Configuration reload without dropping open connections.
 
 ### Performance against nginx and Caddy
