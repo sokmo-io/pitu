@@ -55,6 +55,12 @@ impl Load {
         }
     }
 
+    /// Times the rate table filled or a rule first needed a shared allowance.
+    /// Counted once until at least half the table has been free for a second.
+    pub fn rate_table_full(&self) -> u64 {
+        self.rates.times_full()
+    }
+
     /// The connections to applications that share the room of `max_connections`. Those that are
     /// kept for PHP have room of their own, and must not push out the unused ones of others.
     pub fn applications(&self) -> usize {

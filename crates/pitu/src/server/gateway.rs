@@ -500,9 +500,14 @@ impl Gateway {
             parts,
             &origin.peer(),
             headers,
-            |rules, address| {
+            |site, rates, rules, address| {
                 let table = &self.load.rates;
-                table.take(rules, address, || table.now(), || self.log.rates_full())
+                table.take(
+                    rules,
+                    address,
+                    || table.now(),
+                    |full| self.log.rates_full(site, rates, &full),
+                )
             },
         );
         let arrived = || {

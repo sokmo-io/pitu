@@ -15,7 +15,7 @@ use crate::acme::Challenges;
 use crate::client::Client;
 use crate::config::{Limits, Site, paths};
 use crate::forwarding::{self, Peer};
-use crate::rate::Rule;
+use crate::rate::{Rule, Rules};
 use crate::request::{Refusal, announced_length, validate};
 use crate::response::{self, Headers};
 use crate::routing::{Route, Router};
@@ -95,7 +95,7 @@ pub fn decide<'a>(
 ) -> (Client, Result<Action<'a>, Refusal>) {
     // A route preview has no history of requests.
     let (client, _, action) =
-        decide_with_headers(router, https, request, peer, &mut None, |_, _| Ok(()));
+        decide_with_headers(router, https, request, peer, &mut None, |_, _, _, _| Ok(()));
     (client, action)
 }
 
@@ -106,7 +106,7 @@ pub(crate) fn decide_with_headers<'a>(
     request: &mut Parts,
     peer: &Peer<'_>,
     headers: &mut Option<Headers<'a>>,
-    admit: impl FnOnce(&[&Rule], IpAddr) -> Result<(), u64>,
+    admit: impl FnOnce(&Site, &Rules, &[&Rule], IpAddr) -> Result<(), u64>,
 ) -> (Client, Option<&'a Site>, Result<Action<'a>, Refusal>) {
     let mut from = (Client::direct(peer), None);
     let action = act(router, https, request, peer, &mut from, headers, admit);
@@ -120,7 +120,7 @@ fn act<'a>(
     peer: &Peer<'_>,
     (client, owner): &mut (Client, Option<&'a Site>),
     headers: &mut Option<Headers<'a>>,
-    admit: impl FnOnce(&[&Rule], IpAddr) -> Result<(), u64>,
+    admit: impl FnOnce(&Site, &Rules, &[&Rule], IpAddr) -> Result<(), u64>,
 ) -> Result<Action<'a>, Refusal> {
     let authority = validate(request)?;
     match peer.names {
@@ -179,9 +179,8 @@ fn act<'a>(
             if !site.permits(router.config(), client.address, raw, &readings) {
                 return Err(Refusal::Forbidden);
             }
-            rates
-                .admit(site, &readings, |rules| admit(rules, client.address))
-                .map_err(Refusal::Rate)?;
+            let check = |rules: &[&Rule]| admit(site, rates, rules, client.address);
+            rates.admit(site, &readings, check).map_err(Refusal::Rate)?;
             let destination = if readings.is_empty() {
                 site.into()
             } else {

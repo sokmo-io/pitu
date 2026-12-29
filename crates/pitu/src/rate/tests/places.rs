@@ -78,13 +78,13 @@ fn random_requests_reloads_and_expiry_agree_with_a_recount() {
                 let matches = [&rules[first], &rules[second]];
                 let matched_ids = [ids[first], ids[second]];
                 assert_eq!(
-                    table.take(&matches[..count], ip(client), || now * SECOND, || {}),
+                    table.take(&matches[..count], ip(client), || now * SECOND, |_| {}),
                     model.take(&matched_ids[..count], client, now),
                     "step {step}"
                 );
             }
         }
-        let clients = table.lock();
+        let clients = &table.lock().clients;
         assert_eq!(clients.len(), model.clients.len(), "step {step}");
         let old = retired.iter().map(|(rule, id)| (rule, *id));
         for (rule, id) in rules.iter().zip(ids).chain(old) {
@@ -113,8 +113,8 @@ fn a_long_retry_keeps_the_exact_deadline_even_at_the_highest_rate() {
         clients.keep_until(&rule, key, until);
         assert_eq!(rule.places(), 1);
         assert_eq!(clients.get(&rule, key), Some(finish));
-        assert!(!clients.expire_one(until - 1));
-        assert!(clients.expire_one(until));
+        assert_eq!(clients.expire_one(until - 1), None);
+        assert_eq!(clients.expire_one(until), Some(until));
         assert_eq!(rule.places(), 0);
     }
 }

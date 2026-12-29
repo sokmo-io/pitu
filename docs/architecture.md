@@ -148,7 +148,9 @@ Before giving a client a new place, Pitu checks whether its rule holds fewer tha
 
 Each place holds one weak reference to its rule. The number of weak references gives the count directly under the table lock. Moving an entry in the tree leaves that count alone and freeing it returns one place. Only matching rules take part in the decision. A reload keeps the same rule and count when the rate is unchanged. A changed or removed rule can still hold places until its old counts expire. When the last revision using it goes, Pitu frees the shared allowances. The rule’s allocation stays until the last place expires.
 
-A client without a place uses one of its rule’s 256 [shared allowances](../crates/pitu/src/rate/shared.rs). A random hash of the IPv4 /24 or IPv6 /48 chooses which one. Several networks can land together, and very many networks can use up all 256. If a place opens, it carries over the shared debt. Going the other way is possible only after the private allowance has refilled. Pitu warns when it first charges a shared allowance or fills the last place. The warning stays quiet until at least half the table has been free.
+A client without a place uses one of its rule’s 256 [shared allowances](../crates/pitu/src/rate/shared.rs). A random hash of the IPv4 /24 or IPv6 /48 chooses which one. Several networks can land together, and very many networks can use up all 256. If a place opens, it carries over the shared debt. Going the other way is possible only after the private allowance has refilled.
+
+Pitu warns when it first charges a shared allowance or fills the last place. The same lock protects the warning and the count returned by `Server::load().rate_table_full()`. Both cover all cores and rules, even across reloads. The count advances even with logging off. Another warning needs at least half the places free for a full second. That second starts at the expiry that freed enough places, even when Pitu reclaims them later. Pitu looks up the configured selector and writes the warning after releasing the table lock.
 
 The [layout test](../bench/results/2026-12-30-rate/README.md) measured 64 bytes per entry on 64-bit macOS, including the key, expiry, rule reference and both links. The exact refill time fits as a difference from expiry because only rounding and a retry hold can separate them. The table still uses at most 4 MiB for nodes across all revisions. The count adds no bytes to a rule. A rule that has used a shared allowance keeps 4 KiB for its shared deadlines. These figures exclude allocator overhead.
 
@@ -698,8 +700,8 @@ The access log ([#18](https://github.com/sokmo-io/pitu/issues/18)) and the metri
 
 ## Metrics
 
-The server does not count anything yet
-([#19](https://github.com/sokmo-io/pitu/issues/19)). Only the types are there.
+The server counts how often a rule finds no room in the [rate table](#rate-limits).
+The per-site response metrics ([#19](https://github.com/sokmo-io/pitu/issues/19)) still have only types.
 
 Each [`SiteMetrics`](../crates/pitu/src/metrics.rs) instance covers one site
 for one observation period. The primary name identifies the site. Aliases

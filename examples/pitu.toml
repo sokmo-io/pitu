@@ -69,6 +69,7 @@ access = { deny = ["192.0.2.7"] }
 
 # Each client can use 700 requests at once and earns back 10 each second.
 # When this rule has no places left, new clients share that allowance by network.
+# The warning names the rule and says how many places are in use.
 rate = { requests = 600, per_seconds = 60, burst = 100 }
 
 # These defaults apply to answers from the application, PHP and public files.

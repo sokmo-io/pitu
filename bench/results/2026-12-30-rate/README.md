@@ -43,8 +43,25 @@ One thread made 20,000 requests at distinct /64s, first with an initially empty 
 | Full | Before | 125, 84, 125 | 208, 167, 167 |
 | Full | After | 42, 42, 42 | 84, 84, 84 |
 
-For each version, append the [timing test](places.rs) to `crates/pitu/src/rate/tests.rs` for the run. Before the change the rule data type was called `Rule`. Run three times.
+For each version, append the [timing test](places.rs) to `crates/pitu/src/rate/tests.rs` for the run. Before the change the rule data type was called `Rule`. To repeat on the version with the warning below, use `|_| {}` for the two warning callbacks and `table.lock().clients.len()` for the number of places. Run three times.
 
 ```sh
 CARGO_INCREMENTAL=0 cargo test --offline --locked -j 2 --config 'profile.test.package.pitu.opt-level=2' -p pitu --lib rate::tests::measure_places -- --nocapture
+```
+
+### Full table warning (#21)
+
+One thread called the [rate decision](../../../crates/pitu/src/rate.rs) in a [small loop](admissions.rs) on the same target and compiler as above. The first case repeats one address with a place. In the second, another rule holds the only place for the entire run, so every request uses a shared allowance. Both cases advance the request clock by 950 ns per call. The rate allows 1,000,000 requests per second.
+
+| Allowance | Before, ns per request | After, ns per request |
+| --- | ---: | ---: |
+| Own place | 13.07 | 12.66 |
+| Shared, table full | 25.23 | 24.96 |
+
+Each run reports the median of 11 batches of 500,000 calls. The table gives the median of 20 runs for each version, alternating before, after, after, before ten times. The runs of one version differ more than the two versions do: the own place took 12.45 to 15.29 ns before and 11.92 to 14.04 ns after, the shared allowance 24.23 to 29.81 ns and 24.25 to 27.58 ns. This measures admission with an uncontended lock. It excludes routing, writing a warning and network traffic.
+
+Append `admissions.rs` to `crates/pitu/src/rate/tests.rs` for the measurement. For the earlier version change the two warning callbacks from `|_|` to `||`. Save the two test binaries and run each with the same filter and `--nocapture` in the order above.
+
+```sh
+CARGO_INCREMENTAL=0 cargo test --offline --locked -j 2 --config 'profile.test.package.pitu.opt-level=2' -p pitu --lib rate::tests::time_admissions -- --nocapture
 ```

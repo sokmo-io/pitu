@@ -7,7 +7,7 @@ mod shared;
 mod tests;
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -91,10 +91,74 @@ impl Rule {
 pub(crate) struct Table {
     start: Instant,
     capacity: usize,
-    clients: Mutex<Clients>,
+    state: Mutex<State>,
     active: Notify,
-    // Said once, until there is plenty of room again.
-    warned: AtomicBool,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    clients: Clients,
+    warning: Warning,
+    times_full: u64,
+}
+
+#[derive(Debug, Default)]
+enum Warning {
+    #[default]
+    Ready,
+    /// When the table last had too little room, so an earlier gap does not count.
+    Sent(u128),
+    RoomSince(u128),
+}
+
+pub(crate) struct Full<'a> {
+    pub(crate) rule: &'a Rule,
+    pub(crate) used: usize,
+    pub(crate) capacity: usize,
+}
+
+impl State {
+    fn expire(&mut self, now: u128, half: usize) -> bool {
+        for _ in 0..BATCH {
+            let Some(at) = self.clients.expire_one(now) else {
+                return false;
+            };
+            // The server may have been idle since this place became free.
+            if self.clients.len() == half
+                && let Warning::Sent(sent) = self.warning
+            {
+                self.warning = Warning::RoomSince(at.max(sent));
+            }
+        }
+        true
+    }
+
+    fn notice<'a>(
+        &mut self,
+        now: u128,
+        capacity: usize,
+        full: Option<&'a Rule>,
+    ) -> Option<Full<'a>> {
+        let used = self.clients.len();
+        if let Warning::RoomSince(at) = self.warning {
+            if now >= at + SECOND {
+                self.warning = Warning::Ready;
+            } else if used > capacity / 2 {
+                self.warning = Warning::Sent(now);
+            }
+        }
+        let rule = full?;
+        if !matches!(self.warning, Warning::Ready) {
+            return None;
+        }
+        self.times_full = self.times_full.saturating_add(1);
+        self.warning = Warning::Sent(now);
+        Some(Full {
+            rule,
+            used,
+            capacity,
+        })
+    }
 }
 
 impl Default for Table {
@@ -107,18 +171,21 @@ impl Default for Table {
 const BATCH: usize = 64;
 
 impl Table {
-    fn new(capacity: usize) -> Self {
+    pub(crate) fn new(capacity: usize) -> Self {
         Self {
             start: Instant::now(),
             capacity,
-            clients: Mutex::default(),
+            state: Mutex::default(),
             active: Notify::new(),
-            warned: AtomicBool::new(false),
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Clients> {
-        self.clients.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(crate) fn times_full(&self) -> u64 {
+        self.lock().times_full
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn now(&self) -> u128 {
@@ -129,7 +196,7 @@ impl Table {
     pub(crate) async fn reclaim(self: Arc<Self>, interval: Duration) {
         loop {
             self.active.notified().await;
-            while self.lock().len() != 0 {
+            while self.lock().clients.len() != 0 {
                 let now = self.now();
                 while self.expire(now) {
                     tokio::task::yield_now().await;
@@ -140,8 +207,7 @@ impl Table {
     }
 
     fn expire(&self, now: u128) -> bool {
-        let mut clients = self.lock();
-        (0..BATCH).all(|_| clients.expire_one(now))
+        self.lock().expire(now, self.capacity / 2)
     }
 
     pub(crate) fn take(
@@ -149,7 +215,7 @@ impl Table {
         rules: &[&Rule],
         address: IpAddr,
         clock: impl FnOnce() -> u128,
-        warn: impl FnOnce(),
+        warn: impl FnOnce(Full<'_>),
     ) -> Result<(), u64> {
         if rules.is_empty() {
             return Ok(());
@@ -159,11 +225,12 @@ impl Table {
         } else {
             counted(address)
         };
-        let mut clients = self.lock();
+        let mut state = self.lock();
         let now = clock();
         // Places whose time is over would still count against a rule. One request
         // frees far more of them than it takes, so they are soon gone.
-        let _ = (0..BATCH).all(|_| clients.expire_one(now));
+        state.expire(now, self.capacity / 2);
+        let clients = &mut state.clients;
         let check = |rule: &Rule, clients: &Clients| {
             let key = rule.key(address);
             // A newly available slot must inherit any outstanding shared debt.
@@ -177,7 +244,7 @@ impl Table {
         let mut first = None;
         let mut delay = None;
         for rule in rules {
-            let result = check(rule, &clients);
+            let result = check(rule, clients);
             first.get_or_insert(result);
             delay = delay.max(result.err());
         }
@@ -188,36 +255,35 @@ impl Table {
             // retry, which can be the one of another rule.
             let until = now + (u128::from(delay) + 1) * SECOND;
             for rule in rules {
-                if result(rule, &clients).is_err() {
+                if result(rule, clients).is_err() {
                     clients.keep_until(rule, rule.key(address), until);
                 }
             }
             return Err(delay);
         }
         let before = clients.len();
-        if before <= self.capacity / 2 {
-            self.warned.store(false, Ordering::Relaxed);
-        }
-        let mut shared = false;
+        let mut full = None;
         for rule in rules {
-            let (key, known, finish) = result(rule, &clients)?;
+            let (key, known, finish) = result(rule, clients)?;
             let free = self.capacity - clients.len();
             if known || rule.places() < 3 * free {
                 let expires = finish.div_ceil(u128::from(rule.rate().requests));
                 clients.set(rule, key, finish, expires);
+                if !known && free == 1 {
+                    full.get_or_insert(*rule);
+                }
             } else {
                 rule.shared().set(address, finish);
-                shared = true;
+                full.get_or_insert(*rule);
             }
         }
-        let notify = (shared || clients.len() == self.capacity)
-            && !self.warned.swap(true, Ordering::Relaxed);
-        drop(clients);
+        let notice = state.notice(now, self.capacity, full);
+        drop(state);
         if before == 0 {
             self.active.notify_one();
         }
-        if notify {
-            warn();
+        if let Some(notice) = notice {
+            warn(notice);
         }
         Ok(())
     }
