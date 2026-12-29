@@ -1,6 +1,8 @@
 #:schema https://pitu.sokmo.io/schema/0.0.2/pitu.json
 # To preview a change, edit a copy called next.toml and run pitu plan pitu.toml next.toml.
 # For the panel, run pitu plan pitu.toml next.toml --json.
+# To check the routes below, run pitu plan pitu.toml --questions questions.toml.
+# Each question assumes the visitor reached Pitu on the port of the URL.
 
 [server]
 http = ["[::]:80"]

@@ -8,6 +8,7 @@ mod acme;
 mod error;
 mod limits;
 mod networks;
+pub mod questions;
 
 #[cfg(test)]
 #[path = "../tests/schema/mod.rs"]

@@ -173,10 +173,15 @@ impl Gateway {
     }
 
     fn head_limits(&self) -> Limits {
-        Limits {
-            head_bytes: amount(self.view.current().server().header_kib) << 10,
-            headers: MOST_HEADERS,
-        }
+        head_limits(self.view.current().server())
+    }
+}
+
+/// Limits for the HTTP/1.1 request reader, also used by `pitu plan`.
+pub fn head_limits(server: &crate::config::Server) -> Limits {
+    Limits {
+        head_bytes: amount(server.header_kib) << 10,
+        headers: MOST_HEADERS,
     }
 }
 

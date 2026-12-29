@@ -40,12 +40,15 @@ const HELP: &str = "Check or compare configurations, list certificates or serve 
 Usage: pitu --check <config> [--certificates <folder>]
        pitu certs <config> [--certificates <folder>]
        pitu plan <current> <next> [--json]
+       pitu plan <next> --questions <file> [--json]
        pitu --serve <config> [OPTIONS]
 
       --check <config>  Validate a TOML file, look at the certificates and exit
       certs <config>    List certificates and last errors from disk
       plan <current> <next> [--json]
                         Show what a reload would change, from the two files
+      --questions <file>
+                        Check the expected routes against the proposed file
       --json            Print the plan as one JSON object
       --serve <config>  Serve the sites. Experimental: do not use it in
                         production
@@ -72,7 +75,8 @@ Examples:
 While serving, SIGHUP reloads the configuration and the certificates. SIGTERM
 and SIGINT stop the server after open requests finish, or after 30 seconds.
 
-Exit codes: 0 for success, 1 for a file, configuration or network error, 2 for invalid arguments.";
+Exit codes: 0 for success, 1 for a wrong answer or a file, configuration or
+network error, 2 for invalid arguments.";
 
 /// How long a stopping server waits for open requests.
 const DRAIN_LIMIT: Duration = Duration::from_secs(30);
@@ -87,7 +91,7 @@ fn main() -> ExitCode {
         [flag] if *flag == "--version" || *flag == "-V" => print(VERSION),
         [flag] if *flag == "--help" || *flag == "-h" => print(&format!("{VERSION}\n{HELP}")),
         [command, rest @ ..] if *command == "plan" => match plan_files(rest) {
-            Ok((current, next, format)) => match plan::show(current, next, format) {
+            Ok((files, format)) => match plan::show(files, format) {
                 Ok(code) => return code,
                 Err(error) => Err(error),
             },
@@ -115,15 +119,28 @@ fn main() -> ExitCode {
     }
 }
 
-fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(&'a Path, &'a Path, plan::Format), String> {
-    let usage = || "Give two files. Try pitu plan current.toml next.toml".to_owned();
-    let (current, next, format) = match args {
-        [current, next] => (current, next, plan::Format::Text),
-        [current, next, flag] if *flag == "--json" => (current, next, plan::Format::Json),
-        _ => return Err(usage()),
+fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(plan::Files<'a>, plan::Format), String> {
+    let usage = || {
+        "Try pitu plan current.toml next.toml or pitu plan next.toml --questions questions.toml"
+            .to_owned()
+    };
+    let (args, format) = match args {
+        [rest @ .., flag] if *flag == "--json" => (rest, plan::Format::Json),
+        _ => (args, plan::Format::Text),
     };
     let file = |name| value(Some(name), usage).map(Path::new);
-    Ok((file(current)?, file(next)?, format))
+    let files = match args {
+        [current, next] => plan::Files::Compare {
+            current: file(current)?,
+            next: file(next)?,
+        },
+        [next, flag, questions] if *flag == "--questions" => plan::Files::Questions {
+            next: file(next)?,
+            questions: file(questions)?,
+        },
+        _ => return Err(usage()),
+    };
+    Ok((files, format))
 }
 
 /// What follows the configuration file. Each option may appear once.

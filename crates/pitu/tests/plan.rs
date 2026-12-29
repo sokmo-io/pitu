@@ -599,3 +599,281 @@ fn json_uses_null_for_absent_sites_names_and_settings() {
     }
     assert_eq!(json_plan(&two, &one, 0)["changes"], changes);
 }
+
+fn ask(name: &str, config: &str, questions: &str, json: bool) -> Output {
+    let next = file(&format!("{name}-next"), config);
+    let questions = file(&format!("{name}-questions"), questions);
+    let mut args = vec![next.as_path(), Path::new("--questions"), &questions];
+    if json {
+        args.push(Path::new("--json"));
+    }
+    run("plan", &args)
+}
+
+const QUESTIONS: &str = "
+[[question]]
+url = 'https://SHOP.example.com:8443/checkout'
+site = 'shop'
+[[question]]
+url = 'https://www.example.com:8443/a%20b'
+redirect = 'https://shop.example.com:8443/a%20b'
+[[question]]
+url = 'http://nobody.example.com/'
+refused = true
+[[question]]
+url = 'http://alias.example.com/up'
+site = 'other.example.com'
+";
+
+#[test]
+fn questions_check_every_route_even_after_a_wrong_answer() {
+    let config = format!(
+        "{SHOP}redirect_from = ['www.example.com']\n\
+         [[sites]]\nhost = 'Other.example.com'\naliases = ['alias.example.com']\nport = 8002\n"
+    );
+    for (expected, code) in [("shop", 0), ("other", 1)] {
+        let input = QUESTIONS.replace("site = 'shop'", &format!("site = '{expected}'"));
+        let output = ask("routes", &config, &input, false);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert_eq!(output.stderr, b"");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let output = ask("routes", &config, &input, true);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert_eq!(output.stderr, b"");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let answers = report["questions"].as_array().unwrap();
+        assert_eq!(answers.len(), 4);
+        assert_eq!(text.lines().count(), answers.len());
+        for (line, row) in text.lines().zip(answers) {
+            assert!(line.contains(row["url"].as_str().unwrap()), "{line}");
+            assert_eq!(row["matches"], row["expected"] == row["actual"]);
+        }
+        assert_eq!(answers[0]["expected"]["site"], expected);
+        assert_eq!(answers[0]["actual"]["site"], "shop");
+        assert!(text.contains("site shop"));
+        if code == 1 {
+            assert!(text.contains("expected site other"), "{text}");
+        }
+        let target = "https://shop.example.com:8443/a%20b";
+        assert_eq!(answers[1]["actual"]["redirect"], target);
+        assert!(text.contains(target));
+        assert_eq!(answers[2]["actual"], "refused");
+        assert!(text.contains("refused"));
+        assert_eq!(answers[3]["actual"]["site"], "other.example.com");
+        assert!(text.contains("site other.example.com"));
+    }
+}
+
+#[test]
+fn questions_count_the_whole_http1_head_in_bytes() {
+    let host = "SHOP.example.com.:00443";
+    let head = format!("GET /cart?q= HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let query = "a".repeat(8 * 1024 - head.len());
+    let url = format!("https://{host}/cart?q={query}");
+    let input = format!(
+        "[[question]]\nurl = '{url}'\nsite = 'shop'\n\
+         [[question]]\nurl = '{url}b'\nrefused = true\n\
+         [[question]]\nurl = '{url}{query}'\nrefused = true\n"
+    );
+    let config = format!("[server]\nheader_kib = 8\n{SHOP}");
+    let output = ask("head", &config, &input, false);
+    assert!(output.status.success());
+    let output = ask(
+        "head",
+        SHOP,
+        &input.replace("refused = true", "site = 'shop'"),
+        false,
+    );
+    assert!(output.status.success());
+}
+
+#[test]
+fn questions_require_a_possible_certificate_name_only_for_https() {
+    let config = format!("{SHOP}aliases = ['shop.123']\nredirect_from = ['www.123']\n");
+    let input = "
+        [[question]]
+        url = 'http://shop.123/'
+        site = 'shop'
+        [[question]]
+        url = 'https://shop.123/'
+        refused = true
+        [[question]]
+        url = 'https://www.123/'
+        refused = true
+    ";
+    let output = ask("certificate-name", &config, input, false);
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn questions_accept_utf8_paths_even_when_the_server_cannot_redirect_them() {
+    let config = format!("{SHOP}redirect_from = ['www.example.com']\n");
+    let input = "
+        [[question]]
+        url = 'https://shop.example.com/café'
+        site = 'shop'
+        [[question]]
+        url = 'http://www.example.com/café?q=茶'
+        refused = true
+    ";
+    let output = ask("utf8", &config, input, false);
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn questions_limit_the_target_without_the_scheme_or_authority() {
+    let config = format!("[server]\nheader_kib = 128\n{SHOP}redirect_from = ['www.example.com']\n");
+    let query = "a".repeat(pitu_http::request::MOST_TARGET - "/?q=".len());
+    let url = format!("http://www.example.com/?q={query}");
+    let input =
+        format!("[[question]]\nurl = '{url}'\nredirect = 'http://shop.example.com/?q={query}'\n");
+    assert!(ask("target", &config, &input, false).status.success());
+    let invalid = format!("[[question]]\nurl = '{url}b'\nrefused = true\n");
+    let output = ask("target", &config, &invalid, false);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+}
+
+#[test]
+fn example_questions_use_the_default_ports() {
+    let config = include_str!("../../../examples/pitu.toml");
+    let input = include_str!("../../../examples/questions.toml");
+    assert!(include_str!("../../../docs/configuration.md").contains(input));
+    let output = ask("examples", config, input, true);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for row in report["questions"].as_array().unwrap() {
+        let url: http::Uri = row["url"].as_str().unwrap().parse().unwrap();
+        assert_eq!(url.port(), None, "{url}");
+    }
+}
+
+#[test]
+fn questions_reject_bad_entries_without_showing_values() {
+    for (url, answer, problem) in [
+        ("http://example.com/private", "typo = 'private'", "unknown"),
+        ("http://example.com/private", "", "exactly one"),
+        ("http://example.com/private", "refused = false", "true"),
+        (
+            "http://example.com/private",
+            "site = 'a'\nrefused = true",
+            "exactly one",
+        ),
+        ("http://example.com/private", "site = 5", "site"),
+        (
+            "http://example.com/private",
+            "redirect = 'private'",
+            "redirect",
+        ),
+        ("http://private@example.com/", "refused = true", "url"),
+        ("https://café.example.com/private", "refused = true", "url"),
+        ("https://example.com/café#private", "refused = true", "url"),
+        ("http://example.com:0/private", "refused = true", "url"),
+        ("http://example.com/#private", "refused = true", "url"),
+        ("file:///private", "refused = true", "url"),
+        ("https://private", "refused = true", "url"),
+    ] {
+        let input = format!("{QUESTIONS}[[question]]\nurl = '{url}'\n{answer}\n");
+        for json in [false, true] {
+            let output = ask("invalid-entry", SHOP, &input, json);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let message = if json {
+                assert_eq!(output.stderr, b"");
+                let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(report["questions"], serde_json::json!([]));
+                assert!(!report.to_string().contains("private"));
+                report["error"].as_str().unwrap().to_owned()
+            } else {
+                assert_eq!(output.stdout, b"");
+                String::from_utf8(output.stderr).unwrap()
+            };
+            assert!(message.contains("question 5"), "{message}");
+            assert!(message.contains(problem), "{message}");
+            assert!(!message.contains("private"));
+        }
+    }
+}
+
+#[test]
+fn questions_cannot_enable_wildcards_or_path_rules_the_server_rejects() {
+    for setting in [
+        "aliases = ['*.example.com']",
+        "[[sites.paths]]\nprefix = '/checkout'\nblock = true",
+    ] {
+        let config = format!("{SHOP}{setting}\n");
+        assert!(Config::parse(&config).is_err());
+        let output = ask("unsupported", &config, QUESTIONS, true);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["questions"], serde_json::json!([]));
+        assert!(report["error"].as_str().unwrap().contains("configuration"));
+    }
+}
+
+#[test]
+fn questions_never_turn_malformed_input_into_a_matching_refusal() {
+    let long = "a".repeat(100_000);
+    for invalid in [
+        String::new(),
+        "private = 1".to_owned(),
+        "question = []".to_owned(),
+        "[[question]]\nrefused = true".to_owned(),
+        format!("[[question]]\nurl = 'http://example.com/{long}'\nrefused = true"),
+        "[[question]]\nurl = 'http://example.com/private'\nrefused = true\nrefused = true"
+            .to_owned(),
+    ] {
+        let output = ask("malformed", SHOP, &invalid, false);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(output.stdout, b"");
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert!(!text.contains("private") && text.len() < 200);
+    }
+}
+
+#[test]
+fn questions_need_one_config_and_one_questions_file() {
+    for args in [
+        &["a", "--questions"][..],
+        &["a", "--questions", "--json"],
+        &["a", "b", "--questions", "c"],
+        &["a", "--questions", "c", "--json", "--json"],
+    ] {
+        let paths: Vec<_> = args.iter().map(Path::new).collect();
+        let output = run("plan", &paths);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(output.stdout, b"");
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("--questions")
+        );
+    }
+}
+
+#[test]
+fn questions_cannot_change_the_route_by_changing_the_expectation() {
+    let mut input = String::new();
+    for name in ["shop.example.com", "www.example.com", "unknown.example.com"] {
+        for answer in [
+            "site = 'shop'",
+            "redirect = 'http://shop.example.com/up'",
+            "refused = true",
+        ] {
+            input.push_str("[[question]]\nurl = 'http://");
+            input.push_str(name);
+            input.push_str("/up'\n");
+            input.push_str(answer);
+            input.push('\n');
+        }
+    }
+    let config = format!("{SHOP}redirect_from = ['www.example.com']\n");
+    let output = ask("all-expectations", &config, &input, true);
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let rows = report["questions"].as_array().unwrap();
+    assert_eq!(rows.len(), 9);
+    for group in rows.chunks(3) {
+        assert!(group.iter().all(|row| row["actual"] == group[0]["actual"]));
+        assert_eq!(group.iter().filter(|row| row["matches"] == true).count(), 1);
+    }
+}

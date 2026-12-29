@@ -55,6 +55,7 @@ use transfer::{Failure, Wait, overdue};
 use tunnel::Tunnel;
 use upload::Upload;
 use visitor::Arriving;
+pub use visitor::head_limits;
 
 /// How long an unused connection to an application stays open.
 const IDLE_LIMIT: Duration = Duration::from_secs(30);

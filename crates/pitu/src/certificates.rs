@@ -618,6 +618,11 @@ fn divide(
     (Names::new(&site.id(), names), others)
 }
 
+/// A name that the certificate verifier can check, even when no certificate is on disk.
+pub fn server_name(name: &str) -> Option<ServerName<'_>> {
+    ServerName::try_from(name).ok()
+}
+
 /// Whether a certificate is for a name.
 pub(crate) fn covers(key: &CertifiedKey) -> impl Fn(&str) -> bool {
     let certificate = key.cert.first().map(ParsedCertificate::try_from);
@@ -625,7 +630,7 @@ pub(crate) fn covers(key: &CertifiedKey) -> impl Fn(&str) -> bool {
         let Some(Ok(certificate)) = &certificate else {
             return false;
         };
-        ServerName::try_from(name).is_ok_and(|name| verify_server_name(certificate, &name).is_ok())
+        server_name(name).is_some_and(|name| verify_server_name(certificate, &name).is_ok())
     }
 }
 
