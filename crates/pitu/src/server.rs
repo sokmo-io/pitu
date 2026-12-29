@@ -34,6 +34,8 @@ use pitu_http::patience::Longest;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{MissedTickBehavior, interval, sleep};
 
+pub use self::application::connect;
+
 use crate::client::Proxy;
 use crate::config::Site;
 use crate::cores::Cores;

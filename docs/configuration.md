@@ -240,7 +240,7 @@ pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the sys
 
 A request that waits for its application keeps the folders of its time open until the answer begins. So after several deploys within a few minutes there can be more of them. If a reload finds no room for a folder, the site keeps the last one, and the log says so.
 
-`pitu --check` does not look at this, because it may run on another machine or as another user.
+Only [`--check` with `--server`](#checking-the-server) checks this limit. The service can have a different `LimitNOFILE` from your shell.
 
 **CPU cores.** Pitu uses every core that the system gives it, but at most one for each 64 files that it may open. All limits hold for the whole server. There is no key for this. To use fewer cores, set `CPUAffinity` or `CPUQuota` in systemd. [How cores share the work](architecture.md#cores) is in the architecture notes.
 
@@ -451,7 +451,33 @@ A number outside its range is an error too, and the message names the range:
 pitu.toml:5:12: Site 1: body_mib must be from 1 to 10240.
 ```
 
-The check also looks at the [certificates](#https). It prints every problem with them as an error message, but the exit code stays 0, because the file is valid and the other sites work. A certificate that has expired, or is not valid yet, is one of them. So is a file for `directory_ca` that is missing or holds no certificate. The check does not contact applications or an issuer, and does not look at DNS. With `[acme]`, a site that has no certificate yet is not a problem.
+The check also looks at the [certificates](#https). It prints every problem with them as an error message, but the exit code stays 0, because the file is valid and the other sites work. A certificate that has expired, or is not valid yet, is one of them. So is a file for `directory_ca` that is missing or holds no certificate. Without `--server`, the check uses no network. It also checks the site folders and the path to each PHP socket. With `[acme]`, a site that has no certificate yet is not a problem.
+
+## Checking the server
+
+Before the first start, run the check on the server as the service user.
+
+```sh
+pitu --check pitu.toml --server
+```
+
+The line `configuration is valid` only confirms that the file passed validation. Check the exit code before starting Pitu.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The file is valid and no check reported an error. Read the advice, especially if Pitu is already running or you checked as another user. |
+| 1 | Pitu could not read or validate the file, or a server check failed or timed out. A valid file can still name a port, application or folder the service cannot use. Follow the message on standard error and run the check again. |
+| 2 | The command arguments were invalid. Use the form above and give `--server` only once. |
+
+For a setting in the file, the message points to its line and column. For a default, look at `[server]` or the start of the file.
+
+- Pitu binds and releases each HTTP and HTTPS address without listening. On Linux, if `/proc` shows the same executable listening there, check that it is the service for this file. Another instance would prevent startup. A busy port held by another program or an unknown listener is an error. Usually a shell user cannot open ports below 1024, so run the check once with `sudo` to see whether another program has port 80 or 443. The service gets this right from its unit.
+- Pitu raises its open file limit as it would at startup. The numbers apply to this shell. Compare the required limit with the service’s `LimitNOFILE`. An explicit `max_connections` that does not fit is an error. A lower default is advice.
+- Pitu opens `public` and `storage` as it would when serving files. On Linux it needs permission to search the folders, even when it cannot list them. If `public/storage` is a link and the site has no `storage`, Pitu advises setting it.
+- Access and ownership checks use the effective user ID (UID) of the command. If the result depends on that user, Pitu gives advice. Run the check as the service user before changing owners, because only then does it look behind such a problem. A missing folder or a socket path writable by other users remains an error.
+- Pitu connects to applications on loopback and to PHP-FPM sockets that passed the path checks. It disconnects without sending data or waiting for a reply. Sites that share a pool share one connection. A connection alone cannot tell whether the application works.
+
+Up to 16 connections run at once and share two seconds. The report follows file order and identifies applications the check had no time to try. The server checks have ten seconds in total, including reading the configuration from a pipe. They write no files, leave the temporary upload folder alone and never contact a certificate issuer.
 
 ## Previewing a reload
 
@@ -602,7 +628,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 
 | Command | What it does |
 | --- | --- |
-| `pitu --check <file>` | Checks a file and the certificates, and exits |
+| `pitu --check <file> [--server]` | Checks a file, certificates and site folders, and exits |
 | `pitu plan <current> <next> [--json]` | [Shows what a reload would change](#previewing-a-reload) and whether it needs a restart |
 | `pitu plan <next> --questions <file> [--json]` | [Checks expected routes](#checking-expected-routes) against the proposed file |
 | `pitu certs <file>` | [Lists the certificates](#listing-certificates) and last errors on disk |
@@ -612,7 +638,8 @@ Write a new version to another file and rename it into place, so Pitu never read
 
 | Option | What it does |
 | --- | --- |
-| `--json` | Prints [the plan as JSON](#the-plan-as-json). Only with `plan`. |
+| `--server` | Also [checks the server](#checking-the-server). Only with `--check`. |
+| `--json` | Prints [the plan](#the-plan-as-json) as JSON. |
 | `--questions <file>` | Reads URLs and their expected answers. Only with `plan`. |
 | `--certificates <folder>` | Reads your own certificates from this folder instead of `/var/lib/pitu/certs`. Works with `--check`, `certs` and `--serve`. |
 | `--uploads <folder>` | Keeps large bodies for [PHP](#php) in this folder instead of `/var/lib/pitu/uploads`, until all of a body is there. Only with `--serve`. Pitu makes the folder if it is missing, and uses it only if it belongs to the user of Pitu and nobody else can open it. |

@@ -579,8 +579,10 @@ complete file. The checker rejects unknown fields, empty site lists,
 numbers outside their range, invalid DNS names and name collisions, including
 names that redirect.
 An error gives the file, line and column.
-It looks at the certificates on disk and their dates, and prints every problem. It does not
-contact upstreams, check DNS or request certificates.
+It checks certificates and site folders on disk. Only [`--server`](configuration.md#checking-the-server)
+checks the open file limit, binds and releases addresses without listening,
+and connects to applications and PHP-FPM.
+Neither check sends an application request or starts the certificate manager.
 
 For a reload, the agent will write a complete TOML revision to a temporary
 file, validate it and rename it into place. Pitu will then call

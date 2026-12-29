@@ -1,4 +1,7 @@
 #:schema https://pitu.sokmo.io/schema/0.0.2/pitu.json
+# Before the first start, run pitu --check pitu.toml --server as the service user.
+# Compare the open file limit with LimitNOFILE for the service.
+# Leave out --server to check without a network.
 # To preview a change, edit a copy called next.toml and run pitu plan pitu.toml next.toml.
 # For the panel, run pitu plan pitu.toml next.toml --json.
 # To check the routes below, run pitu plan pitu.toml --questions questions.toml.
