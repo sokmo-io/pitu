@@ -1,0 +1,16 @@
+                       KiB each | small.json 2000       small.js 16525     page.html 63518       app.css 370358     large.js 978414   
+gzip 1 window 32K           371 |     1164        5us     6525       21us    19305       62us    84212      386us   315230     1600us 
+gzip 2 window 32K           371 |      874       11us     5182       39us    15180      100us    66897      644us   246141     2780us 
+gzip 4 window 32K           371 |      852       12us     4909       45us    14077      120us    56067     1086us   211891     4356us 
+gzip 6 window 32K           371 |      845       12us     4807       55us    13861      148us    53073     1820us   205464     6670us 
+gzip 1 window 8K            275 |     1164        5us     6718       23us    21424       77us    89373      461us   334001     1737us 
+gzip 4 window 8K            275 |      852       12us     4972       47us    15502      139us    61322     1131us   230779     4362us 
+gzip 6 window 8K            275 |      845       12us     4884       55us    15339      155us    58981     1676us   226492     5277us 
+gzip 6 window 4K            259 |      845       13us     5190       56us    18083      209us    62997     1592us   242323     5073us 
+zstd 1 window default      1337 |      915        4us     5534       17us    13860       38us    60116      290us   236760     1362us 
+zstd 3 window default      3577 |      878        5us     5120       24us    12909       53us    57159      307us   217984     1579us 
+zstd 1 window 128K          953 |      915        4us     5534       17us    13860       38us    62253      291us   246574     1305us 
+zstd 3 window 128K         1657 |      878        5us     5120       24us    12909       54us    59498      325us   227959     1583us 
+zstd 1 window 32K           305 |      915        4us     5534       17us    16594       47us    68095      310us   266550     1339us 
+zstd 3 window 32K          1009 |      878        5us     5120       24us    15504       67us    64651      327us   247217     1509us 
+zstd 5 window 32K          2801 |      875       10us     4966       54us    14151      160us    54783     1047us   214864     4204us 

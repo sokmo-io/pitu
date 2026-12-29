@@ -1,0 +1,10 @@
+[package]
+name = "squeeze"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+zstd-safe = { version = "7", default-features = false, features = ["experimental"] }
+[profile.release]
+debug = false
+[workspace]
