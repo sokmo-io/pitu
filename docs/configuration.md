@@ -491,7 +491,7 @@ The file can also be a pipe such as `/dev/stdin`, but only for the check. A serv
 
 If `[acme]` names the Let's Encrypt test issuer, Pitu points to the `directory` line and suggests removing it before going live. Browsers do not trust those certificates. The message starts with the file, line and column and says `advice` on standard error. The file is valid and the exit code stays 0.
 
-With `[acme]`, the check also points to each `host`, alias or `redirect_from` name for which Pitu cannot get a public certificate. Use a public name you control. This advice comes from the file alone and does not change the exit code.
+With `[acme]`, the plain file check points out names that cannot get a public certificate. It gives this advice before looking at your certificate files, so it can include sites that use your own certificates. The advice does not change the exit code. For automatic certificates, use public names you control.
 
 - Pitu skips names without a dot when ordering certificates. Its certificate verifier also rejects names with an all-numeric last label.
 - The check recognises the [special-use names](https://www.iana.org/assignments/special-use-domain-names/) `.alt`, `.test`, `.local`, `.example`, `.invalid`, `.localhost`, `home.arpa`, `example.com`, `example.net` and `example.org`, including their subdomains. It also recognises [`.internal` for private use](https://www.icann.org/en/board-activities-and-meetings/materials/approved-resolutions-special-meeting-of-the-icann-board-29-07-2024-en). The [rules for public issuers](https://cabforum.org/working-groups/server/baseline-requirements/requirements/) leave out the names of addresses, `in-addr.arpa` and `ip6.arpa`, and labels such as `ab--cd`, with two hyphens in the third and fourth place. Only `xn--` may have them. For example, `test.example.com` is reserved for documentation. The letters `test` in `mytest.com` are fine.
@@ -542,7 +542,23 @@ For a setting in the file, the message points to its line and column. For a defa
 - Access and ownership checks use the effective user ID (UID) of the command. If the result depends on that user, Pitu gives advice. Run the check as the service user before changing owners, because only then does it look behind such a problem. A missing folder or a socket path writable by other users remains an error.
 - Pitu connects over loopback once per application port, including ports set by path rules. It also connects once to each PHP-FPM socket that passed the path checks. It disconnects without sending data or waiting for a reply. A connection alone cannot tell whether the application works.
 
-Up to 16 connections run at once and share two seconds. The report follows file order and identifies applications the check had no time to try. The server checks have ten seconds in total, including reading the configuration from a pipe. They write no files, leave the temporary upload folder alone and never contact a certificate issuer.
+Up to 16 connections run at once and share two seconds. The report lists applications in file order and identifies those the check had no time to try. The server checks have ten seconds in total, including reading the configuration from a pipe. They write no files, leave the temporary upload folder alone and never contact a certificate issuer.
+
+### DNS for automatic certificates
+
+With `[acme]`, the server check skips public certificate name advice and DNS lookups for sites with [your own certificates](#https). Either the certificate or the key file is enough. Pitu still reports problems with those files.
+
+For sites that use automatic certificates, Pitu checks the `host` and the names in `aliases` and `redirect_from`. It points out names unsuitable for public certificates and asks the system resolver for IPv4 (A) and IPv6 (AAAA) addresses only for the remaining names. Up to four lookups run at once. All names share six seconds within the server check’s ten seconds. Most checks need much less, but Linux asks again only after five seconds when an answer is lost.
+
+- If the resolver finds no A or AAAA record, check the spelling and publish an address for the name. The issuer needs an address to reach port 80.
+- A public issuer cannot reach loopback, unspecified, link-local or private addresses. Correct any public DNS records that point there.
+- Pitu tries to bind other addresses on a temporary port and releases it without listening. If some addresses are on this server, check the ones Pitu lists as absent. Remove any old records. On a server without IPv6, an IPv6 address counts as absent.
+- If all addresses are elsewhere, NAT or a CDN may forward the traffic. Check that requests to port 80 reach Pitu.
+- The result is unknown if the lookup fails, takes too long, returns more than 64 addresses or leaves Pitu unable to tell whether an address is local. Check the server’s resolver and try again.
+
+The text report lists missing records first among DNS findings, one line per name. Names with the same addresses and the same advice share a line. Names that ran out of time share another. For each group, Pitu shows the count and up to five names in file order.
+
+DNS advice alone leaves the exit code at 0. The issuer may see different records. The check sends no HTTP request and cannot confirm that port 80 is reachable from outside.
 
 ### The server check as JSON
 
@@ -565,12 +581,15 @@ The panel gets one object on standard output, even if the file is missing or inv
 
 `version` is the format number. `ok` is true for exit code 0 and false for 1. Advice alone leaves it true. An argument error, including `--json` without `--server` on a file check, gives exit code 2 and only a message on standard error.
 
-`diagnostics` follows the text report in order. It is empty when the check has nothing to report. Each `result` is `advice` or `error`. The line and column count from 1 and are both `null` when unknown. The object leaves out paths, values and diagnostic text. Run the same command without `--json` for the details and next steps.
+`diagnostics` follows file order. It is empty when the check has nothing to report. Each name with DNS advice has its own entry and location, even when the text groups several names. Each `result` is `advice` or `error`. The line and column count from 1 and are both `null` when unknown. The object leaves out paths, values and diagnostic text. Run the same command without `--json` for the details and next steps.
 
 | `kind` | What Pitu checked |
 | --- | --- |
 | `configuration` | Reading and validating the file |
 | `test_issuer`, `acme_name` | The test issuer or a name for a public certificate |
+| `dns_missing` | The resolver found no A or AAAA record |
+| `dns_address` | An address is absent from this server or unreachable by a public issuer |
+| `dns_unknown` | The lookup or local address check was inconclusive or ran out of time |
 | `certificate` | Certificates on disk and the issuer’s CA file |
 | `listener`, `open_files` | A listening address or the open file limit |
 | `public`, `storage`, `storage_link` | A site folder or the link at `public/storage` |

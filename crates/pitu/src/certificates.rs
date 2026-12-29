@@ -143,7 +143,7 @@ impl Folder {
 
     /// Whether the operator put a file for a site into the folder. When in
     /// doubt it is yes, and Pitu asks nobody for a certificate.
-    pub(crate) fn provides(&self, id: &str) -> bool {
+    pub fn provides(&self, id: &str) -> bool {
         ["crt", "key"].iter().any(|ending| {
             fs::symlink_metadata(self.file(id, ending))
                 .map_or_else(|error| error.kind() != io::ErrorKind::NotFound, |_| true)

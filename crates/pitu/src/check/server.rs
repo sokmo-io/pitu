@@ -105,10 +105,10 @@ pub(super) enum Failure {
     Connection(io::Error),
 }
 
-pub(super) async fn until(
+pub(super) async fn until<T>(
     deadline: Instant,
-    work: impl Future<Output = io::Result<()>>,
-) -> Result<(), Failure> {
+    work: impl Future<Output = io::Result<T>>,
+) -> Result<T, Failure> {
     if Instant::now() >= deadline {
         return Err(Failure::NotChecked);
     }
@@ -122,18 +122,33 @@ pub(super) async fn php(socket: &Path) -> io::Result<()> {
     UnixStream::connect(socket).await.map(drop)
 }
 
-// Refill each free slot immediately, but report in configuration order.
 pub(super) async fn together<K, F>(
     mut checks: impl Iterator<Item = (K, F)>,
     mut record: impl FnMut(K, Result<(), Failure>),
 ) where
     F: Future<Output = io::Result<()>> + Send + 'static,
 {
-    let deadline = Instant::now() + WAIT;
+    limited(&mut checks, &mut record, 16, Instant::now() + WAIT).await;
+    for (key, _) in checks {
+        record(key, Err(Failure::NotChecked));
+    }
+}
+
+// Refill each free slot immediately, but report in configuration order.
+// Leave unstarted work to the caller so it need not construct a future for each name.
+pub(super) async fn limited<K, F, T>(
+    checks: &mut impl Iterator<Item = (K, F)>,
+    mut record: impl FnMut(K, Result<T, Failure>),
+    slots: usize,
+    deadline: Instant,
+) where
+    F: Future<Output = io::Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
     let mut tasks = JoinSet::new();
     let mut results = Vec::new();
     loop {
-        while tasks.len() < 16 && Instant::now() < deadline {
+        while tasks.len() < slots && Instant::now() < deadline {
             let Some((key, work)) = checks.next() else {
                 break;
             };
@@ -150,9 +165,6 @@ pub(super) async fn together<K, F>(
     }
     for (key, result) in results {
         record(key, result);
-    }
-    for (key, _) in checks {
-        record(key, Err(Failure::NotChecked));
     }
 }
 

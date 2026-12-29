@@ -290,7 +290,7 @@ fn a_socket_permission_denial_only_describes_this_user() {
     assert!(item.message.contains("service user before changing owners"));
 }
 
-fn json(report: Report, expected: ExitCode) -> serde_json::Value {
+pub(super) fn json(report: Report, expected: ExitCode) -> serde_json::Value {
     let mut out = Vec::new();
     let code = report
         .write(Path::new("private.toml"), Format::Json, &mut out)
@@ -317,10 +317,13 @@ fn json_keeps_success_and_advice_separate_from_errors() {
     )
     .unwrap();
     let mut report = Report::default();
-    load(path, |kind, at, text| {
-        report.add(kind, Level::Advice, Some(at), text);
+    let (config, locations) = Config::load_for_check(path, |at, text| {
+        report.add(Kind::TestIssuer, Level::Advice, Some(at), text);
     })
     .unwrap();
+    acme_names(&config, &locations, Some(&empty_folder()), |at, text| {
+        report.add(Kind::AcmeName, Level::Advice, Some(at), text);
+    });
     assert_eq!(
         json(report, ExitCode::SUCCESS),
         json!({"version":1, "ok":true, "diagnostics":[
@@ -358,4 +361,271 @@ fn json_keeps_file_order_and_never_quotes_a_diagnostic() {
             {"kind":"php_fpm", "result":"advice", "line":8, "column":1}
         ]})
     );
+}
+
+fn empty_folder() -> certificates::Folder {
+    certificates::Folder::new("../../target/check-dns-empty".into()).unwrap()
+}
+
+pub(super) fn names<'a>(config: &'a Config, locations: &Locations) -> Vec<(&'a str, Location)> {
+    acme_names(config, locations, Some(&empty_folder()), |_, _| {})
+}
+
+#[tokio::test(start_paused = true)]
+async fn dns_advice_identifies_each_name_and_keeps_json_private() {
+    let (config, locations) = file(
+        "check-dns",
+        r#"[acme]
+[[sites]]
+host = "shop.example.co.uk"
+port = 8001
+aliases = [
+  "office.INTERNAL",
+  "www.example.co.uk",
+  "local.example.co.uk",
+]
+redirect_from = ["old.example.co.uk"]
+"#,
+    );
+    let mut report = Report::default();
+    let mut asked = Vec::new();
+    let lookup = |name: String| {
+        asked.push(name.clone());
+        std::future::ready(match name.as_str() {
+            "shop.example.co.uk" => Ok(vec![]),
+            "www.example.co.uk" => Ok(vec![
+                "192.0.2.1".parse().unwrap(),
+                "2001:db8::1".parse().unwrap(),
+            ]),
+            "local.example.co.uk" => Ok(vec!["2001:db8::2".parse().unwrap()]),
+            _ => Err(io::ErrorKind::NotFound.into()),
+        })
+    };
+    let bind = |ip: std::net::IpAddr| {
+        if ip == "2001:db8::1".parse::<std::net::IpAddr>().unwrap() {
+            Err(io::ErrorKind::AddrNotAvailable.into())
+        } else {
+            Ok(())
+        }
+    };
+    dns::check(
+        names(&config, &locations),
+        Format::Json,
+        &mut report,
+        tokio::time::Instant::now() + TIME_LIMIT,
+        lookup,
+        bind,
+    )
+    .await;
+    assert_eq!(
+        report.diagnostics.len(),
+        3,
+        "expected DNS advice for missing, differing and unknown records"
+    );
+    assert_eq!(
+        asked,
+        [
+            "shop.example.co.uk",
+            "www.example.co.uk",
+            "local.example.co.uk",
+            "old.example.co.uk"
+        ]
+    );
+    let messages = &report.diagnostics;
+    assert!(messages[0].message.contains("shop.example.co.uk"));
+    assert!(messages[0].message.contains("no A or AAAA"));
+    for part in [
+        "www.example.co.uk",
+        "2001:db8::1",
+        "not on this server",
+        "old",
+        "Remove",
+    ] {
+        assert!(
+            messages[1].message.contains(part),
+            "{}",
+            messages[1].message
+        );
+    }
+    assert!(!messages[1].message.contains("NAT"));
+    assert!(!messages[1].message.contains("CDN"));
+    assert!(!messages[1].message.contains("192.0.2.1"));
+    assert!(messages[2].message.contains("old.example.co.uk"));
+    assert!(!messages[2].message.contains("no A or AAAA"));
+    assert_eq!(
+        json(report, ExitCode::SUCCESS),
+        serde_json::json!({"version":1,"ok":true,"diagnostics":[
+            {"kind":"dns_missing","result":"advice","line":3,"column":8},
+            {"kind":"dns_address","result":"advice","line":7,"column":3},
+            {"kind":"dns_unknown","result":"advice","line":10,"column":18}
+        ]})
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn dns_has_one_deadline_even_when_thousands_of_names_wait() {
+    use tokio::time::Instant;
+
+    let mut input =
+        String::from("[acme]\n[[sites]]\nhost='shop.example.co.uk'\nport=8001\naliases=[\n");
+    for i in 0..4096 {
+        writeln!(input, "'alias{i}.example.co.uk',").unwrap();
+    }
+    input.push(']');
+    let (config, locations) = file("check-dns-deadline", &input);
+    let mut report = Report::default();
+    let mut starts = 0;
+    let lookup = |_: String| {
+        starts += 1;
+        std::future::pending()
+    };
+    let start = Instant::now();
+    dns::check(
+        names(&config, &locations),
+        Format::Json,
+        &mut report,
+        tokio::time::Instant::now() + TIME_LIMIT,
+        lookup,
+        |_| unreachable!(),
+    )
+    .await;
+    assert_eq!(starts, 4);
+    assert_eq!(start.elapsed(), Duration::from_secs(6));
+    assert_eq!(report.diagnostics.len(), 4097);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.level == Level::Advice && !d.message.contains("no A or AAAA"))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn dns_skips_private_names_and_needs_acme() {
+    let (mut config, locations) = file(
+        "check-dns-private",
+        r#"[[sites]]
+host = "shop.example.co.uk"
+port = 8001
+aliases = ["Intranet", "x.local", "a.home.arpa", "a.example.com", "a.test"]
+"#,
+    );
+    let mut report = Report::default();
+    let never =
+        |_: String| -> std::future::Ready<io::Result<Vec<std::net::IpAddr>>> { unreachable!() };
+    dns::check(
+        names(&config, &locations),
+        Format::Json,
+        &mut report,
+        tokio::time::Instant::now() + TIME_LIMIT,
+        never,
+        |_| unreachable!(),
+    )
+    .await;
+    config.acme = Some(pitu_config::Acme::default());
+    // The file parser already refuses wildcards.
+    config.sites[0].host = "*.example.co.uk".into();
+    dns::check(
+        names(&config, &locations),
+        Format::Json,
+        &mut report,
+        tokio::time::Instant::now() + TIME_LIMIT,
+        never,
+        |_| unreachable!(),
+    )
+    .await;
+    assert!(report.diagnostics.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn dns_checks_both_families_and_only_absence_means_missing() {
+    use std::net::IpAddr;
+
+    let (config, locations) = file(
+        "check-dns-answers",
+        "[acme]\n[[sites]]\nhost='shop.example.co.uk'\nport=8001",
+    );
+    let v4 = "192.0.2.8".parse::<IpAddr>().unwrap();
+    let v6 = "2001:db8::8".parse::<IpAddr>().unwrap();
+    let negative = "failed to lookup address information: Name or service not known";
+    for (answer, expected) in [
+        (Ok(vec![v4, v6, v4]), "dns_address"),
+        (Ok(vec![v6, v4]), "dns_address"),
+        (
+            Ok(vec!["0.0.0.0".parse().unwrap(), "::".parse().unwrap()]),
+            "dns_address",
+        ),
+        (Ok(vec![]), "dns_missing"),
+        (Err(io::Error::other(negative)), "dns_missing"),
+        (
+            Err(io::Error::other(format!("{negative} (resolver offline)"))),
+            "dns_unknown",
+        ),
+        (
+            Err(io::Error::other(
+                "failed to lookup address information: Temporary failure in name resolution",
+            )),
+            "dns_unknown",
+        ),
+        (Err(io::ErrorKind::ConnectionRefused.into()), "dns_unknown"),
+        (Err(io::ErrorKind::TimedOut.into()), "dns_unknown"),
+        (Err(io::ErrorKind::PermissionDenied.into()), "dns_unknown"),
+    ] {
+        let dual = answer.as_ref().is_ok_and(|ips| ips.contains(&v4));
+        let mut reply = Some(answer);
+        let mut report = Report::default();
+        dns::check(
+            names(&config, &locations),
+            Format::Json,
+            &mut report,
+            tokio::time::Instant::now() + TIME_LIMIT,
+            |_| std::future::ready(reply.take().unwrap()),
+            |_| Err(io::ErrorKind::AddrNotAvailable.into()),
+        )
+        .await;
+        assert_eq!(report.diagnostics.len(), 1);
+        let message = &report.diagnostics[0].message;
+        if dual {
+            for ip in [v4, v6] {
+                assert_eq!(message.matches(&ip.to_string()).count(), 1, "{message}");
+            }
+        }
+        let object = json(report, ExitCode::SUCCESS);
+        assert_eq!(object["diagnostics"][0]["kind"], expected);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dns_never_calls_a_nonempty_answer_missing() {
+    use std::net::IpAddr;
+
+    let (config, locations) = file(
+        "check-dns-local",
+        "[acme]\n[[sites]]\nhost='shop.example.co.uk'\nport=8001",
+    );
+    let v4 = "192.0.2.8".parse::<IpAddr>().unwrap();
+    let v6 = "2001:db8::8".parse::<IpAddr>().unwrap();
+    for addresses in [vec![v4], vec![v6], vec![v4, v6], vec![v6, v4, v6]] {
+        for (error, expected) in [
+            (None, None),
+            (Some(io::ErrorKind::AddrNotAvailable), Some("dns_address")),
+            (Some(io::ErrorKind::PermissionDenied), Some("dns_unknown")),
+            (Some(io::ErrorKind::NotFound), Some("dns_unknown")),
+        ] {
+            let mut report = Report::default();
+            dns::check(
+                names(&config, &locations),
+                Format::Json,
+                &mut report,
+                tokio::time::Instant::now() + TIME_LIMIT,
+                |_| std::future::ready(Ok(addresses.clone())),
+                move |_| error.map_or(Ok(()), |kind| Err(kind.into())),
+            )
+            .await;
+            let output = json(report, ExitCode::SUCCESS);
+            let entries = output["diagnostics"].as_array().unwrap();
+            assert_eq!(entries.len(), usize::from(expected.is_some()));
+            assert_eq!(entries.first().and_then(|d| d["kind"].as_str()), expected);
+        }
+    }
 }
