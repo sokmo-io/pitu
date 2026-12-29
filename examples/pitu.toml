@@ -26,6 +26,8 @@ visitor_engine = "hyper"
 [acme]
 # If Pitu refuses a reload, it keeps renewing certificates with the previous settings.
 # The check flags the example names below. Replace them with public names you control.
+# --server checks names and DNS only for sites using automatic certificates.
+# Remove old records. Behind NAT or a CDN, check that port 80 reaches Pitu.
 email = "admin@example.com"
 # For tests. Browsers do not trust these certificates. The check reminds you
 # to remove this line before going live.

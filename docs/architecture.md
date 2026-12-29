@@ -588,7 +588,11 @@ names that redirect.
 An error gives the file, line and column.
 It checks certificates and site folders on disk. Only [`--server`](configuration.md#checking-the-server)
 checks the open file limit, binds and releases addresses without listening,
-and connects to applications and PHP-FPM.
+connects to applications and PHP-FPM, and checks [DNS for automatic certificates](configuration.md#dns-for-automatic-certificates).
+The server check skips public name advice and DNS lookups for sites with
+their own certificate files. For automatic certificates it asks the system
+resolver, flags addresses a public issuer cannot reach and tests the others
+by binding without listening. Only the text report groups DNS findings.
 Neither check sends an application request or starts the certificate manager.
 
 For a reload, the agent will write a complete TOML revision to a temporary

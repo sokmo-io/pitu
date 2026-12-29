@@ -29,7 +29,7 @@ Pitu is developed for [Sokmo](https://github.com/sokmo-io/sokmo), a server panel
 - Size limits and timeouts for each site, and limits for one visitor
 - [Trusted proxies](docs/configuration.md#trusted-proxies) for each site, such as a CDN
 - Configuration reloads that keep connections open, with [a preview of what changes](docs/configuration.md#previewing-a-reload)
-- [A check of the server](docs/configuration.md#checking-the-server) before the first start: ports, applications, PHP-FPM and folders
+- [A check of the server](docs/configuration.md#checking-the-server) before the first start covers ports, applications, PHP-FPM, folders and DNS for automatic certificates
 - Connection retries while an application restarts, for up to 10 seconds by default
 
 ## Limitations

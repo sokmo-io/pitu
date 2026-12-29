@@ -43,7 +43,7 @@ Usage: pitu --check <config> [--server [--json]] [--certificates <folder>]
        pitu --serve <config> [OPTIONS]
 
       --check <config>  Validate a TOML file, look at the certificates and exit
-      --server          Check ports, open files, applications, PHP-FPM and folders
+      --server          Check ports, open files, applications, PHP-FPM, folders and DNS
       certs <config>    List certificates and last errors from disk
       plan <current> <next> [--json]
                         Show what a reload would change, from the two files

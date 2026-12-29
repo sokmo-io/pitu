@@ -1,5 +1,6 @@
 //! The ordinary file check and the optional checks on the service host.
 
+mod dns;
 mod ports;
 mod server;
 
@@ -24,14 +25,16 @@ const TIME_LIMIT: Duration = Duration::from_secs(10);
 
 pub(super) fn show(path: &Path, options: Options) -> Result<ExitCode, Error> {
     let Some(format) = options.server else {
-        let (config, _) = load(path, |_, at, message| {
+        let advise = |at: Location, message: &str| {
             write_now(&format!(
                 "{}:{}:{}: advice: {message}",
                 path.display(),
                 at.line,
                 at.column
             ));
-        })?;
+        };
+        let (config, locations) = Config::load_for_check(path, advise)?;
+        acme_names(&config, &locations, None, advise);
         println!("{}: configuration is valid", path.display());
         let (_, problems) = options.folder()?.load(&config, &Certificates::default());
         report_problems(&problems, write_now);
@@ -60,10 +63,12 @@ fn probe(path: &Path, options: Options) -> Result<Report, Diagnostic> {
     // A pipe or a stalled filesystem can block even before the first connection.
     // Only the command thread prints. On timeout it can exit without joining the worker.
     let file = path.to_owned();
+    // Leave room to finish the report even if the resolver never answers.
+    let dns_deadline = tokio::time::Instant::now() + TIME_LIMIT - Duration::from_secs(1);
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
         .spawn(move || {
-            let _ = send.send(inspect(&file, &options));
+            let _ = send.send(inspect(&file, &options, dns_deadline));
         })
         .map_err(Diagnostic::server)?;
     match receive.recv_timeout(TIME_LIMIT) {
@@ -89,6 +94,9 @@ enum Kind {
     Configuration,
     TestIssuer,
     AcmeName,
+    DnsMissing,
+    DnsAddress,
+    DnsUnknown,
     OpenFiles,
     Certificate,
     Public,
@@ -182,14 +190,21 @@ impl Report {
         });
     }
 
+    fn order(&mut self, format: Format) {
+        self.diagnostics.sort_by_key(|item| {
+            let later = matches!(format, Format::Text)
+                && matches!(item.kind, Kind::DnsAddress | Kind::DnsUnknown);
+            (later, item.at.map(|at| (at.line, at.column)))
+        });
+    }
+
     fn write(
         mut self,
         path: &Path,
         format: Format,
         out: &mut impl Write,
     ) -> Result<ExitCode, Error> {
-        self.diagnostics
-            .sort_by_key(|item| item.at.map(|at| (at.line, at.column)));
+        self.order(format);
         let ok = self
             .diagnostics
             .iter()
@@ -236,32 +251,39 @@ impl Report {
     }
 }
 
-fn load(
-    path: &Path,
-    mut advise: impl FnMut(Kind, Location, &str),
-) -> Result<(Config, Locations), LoadError> {
-    let (config, locations) =
-        Config::load_for_check(path, |at, message| advise(Kind::TestIssuer, at, message))?;
-    if config.acme.is_some() {
-        for site in &config.sites {
-            let Some(at) = locations.sites.get(site.id().as_ref()) else {
-                continue;
-            };
-            let positions = std::iter::once(at.host).chain(at.other_names.iter().copied());
-            for (name, position) in site.names().zip(positions) {
-                if unavailable(name) {
-                    advise(
-                        Kind::AcmeName,
-                        position,
-                        &format!(
-                            "Pitu cannot get a public certificate for {name}. Use a public name you control."
-                        ),
-                    );
-                }
+fn acme_names<'a>(
+    config: &'a Config,
+    locations: &Locations,
+    folder: Option<&certificates::Folder>,
+    mut advise: impl FnMut(Location, &str),
+) -> Vec<(&'a str, Location)> {
+    let mut names = Vec::new();
+    if config.acme.is_none() {
+        return names;
+    }
+    for site in &config.sites {
+        let id = site.id();
+        if folder.is_some_and(|folder| folder.provides(&id)) {
+            continue;
+        }
+        let Some(at) = locations.sites.get(id.as_ref()) else {
+            continue;
+        };
+        let positions = std::iter::once(at.host).chain(at.other_names.iter().copied());
+        for (name, position) in site.names().zip(positions) {
+            if unavailable(name) {
+                advise(
+                    position,
+                    &format!(
+                        "Pitu cannot get a public certificate for {name}. Use a public name you control."
+                    ),
+                );
+            } else if folder.is_some() {
+                names.push((name, position));
             }
         }
     }
-    Ok((config, locations))
+    names
 }
 
 fn unavailable(name: &str) -> bool {
@@ -308,17 +330,22 @@ fn access(problem: impl std::fmt::Display) -> String {
     )
 }
 
-fn inspect(path: &Path, options: &Options) -> Result<Report, Diagnostic> {
+fn inspect(
+    path: &Path,
+    options: &Options,
+    dns_deadline: tokio::time::Instant,
+) -> Result<Report, Diagnostic> {
     let mut report = Report::default();
-    let (config, locations) = load(path, |kind, at, message| {
-        report.add(kind, Level::Advice, Some(at), message);
+    let (config, locations) = Config::load_for_check(path, |at, message| {
+        report.add(Kind::TestIssuer, Level::Advice, Some(at), message);
     })
     .map_err(Diagnostic::file)?;
     server::files(&config, &locations, &mut report, pitu::open_files::raise());
-    let (_, problems) = options
-        .folder()
-        .map_err(Diagnostic::server)?
-        .load(&config, &Certificates::default());
+    let folder = options.folder().map_err(Diagnostic::server)?;
+    let names = acme_names(&config, &locations, Some(&folder), |at, message| {
+        report.add(Kind::AcmeName, Level::Advice, Some(at), message);
+    });
+    let (_, problems) = folder.load(&config, &Certificates::default());
     for problem in &problems {
         let at = problem.location(&locations);
         if problem.permission_denied() {
@@ -361,12 +388,18 @@ fn inspect(path: &Path, options: &Options) -> Result<Report, Diagnostic> {
     }
     server::disk(&config, &locations, &folders, &mut report);
     ports::check(&config, &locations, &mut report);
-    super::run(server::applications(
-        &config,
-        &locations,
-        &folders,
-        &mut report,
-    ))
+    super::run(async {
+        server::applications(&config, &locations, &folders, &mut report).await;
+        dns::check(
+            names,
+            options.server.unwrap_or(Format::Text),
+            &mut report,
+            dns_deadline,
+            dns::lookup,
+            |ip| crate::bound((ip, 0).into()).map(drop),
+        )
+        .await;
+    })
     .map_err(Diagnostic::server)?;
     Ok(report)
 }

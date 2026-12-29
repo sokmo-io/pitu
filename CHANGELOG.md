@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The [server check](docs/configuration.md#dns-for-automatic-certificates) gives name and DNS advice only for sites using automatic certificates. It flags missing records, signs of old records and addresses a public issuer cannot reach. Text groups matching findings and JSON keeps each name’s location ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - A [path](docs/configuration.md#path-rules) can have its own application port and limits. Pitu chooses the port from the normal form and takes the lowest value of each limit across all readings of the path. The server check includes path ports ([#17](https://github.com/sokmo-io/pitu/issues/17)).
 - A site can [block a path](docs/configuration.md#blocking-paths) or everything below it with `[[sites.paths]]`. Pitu answers 404 before serving a file or asking the application ([#17](https://github.com/sokmo-io/pitu/issues/17)).
 - The [HTTPS load generator](bench/README.md#https-on-one-small-server) reports requests planned, sent, answered, failed and still open. Reports list connection errors separately, including errors on retries. The [reload comparison](docs/benchmarks.md) gives Apache’s answer totals with and without reloads ([#220](https://github.com/sokmo-io/pitu/issues/220)).
