@@ -51,8 +51,12 @@ fn the_check_reports_certificates_and_still_succeeds() {
         "Site shop has no HTTPS: {folder}/shop.crt: there is no valid PEM certificate in it\n"
     );
     let storage = format!("[acme]\nstorage = '{folder}/acme'\n");
+    let advice = format!(
+        "{folder}/pitu.toml:4:8: advice: Pitu cannot get a public certificate for example.com. Use a public name you control.\n\
+         {folder}/pitu.toml:8:8: advice: Pitu cannot get a public certificate for shop.example.com. Use a public name you control.\n"
+    );
     // With `[acme]`, a site without files is not a problem.
-    for (start, expected) in [("", missing + &broken), (&storage, broken.clone())] {
+    for (start, expected) in [("", missing + &broken), (&storage, advice + &broken)] {
         let file = format!("{folder}/pitu.toml");
         std::fs::write(&file, format!("{start}{sites}")).unwrap();
         let output = run(&["--check", &file, "--certificates", folder]);
@@ -122,7 +126,7 @@ fn the_check_names_the_first_folder_that_makes_a_socket_unsafe() {
 }
 
 #[test]
-fn the_check_gives_advice_only_for_the_test_issuer() {
+fn the_check_distinguishes_the_test_issuer_from_similar_addresses() {
     let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-issuer");
     let _ = std::fs::create_dir(folder);
     let args = ["--check", "/dev/stdin", "--certificates", folder];
@@ -149,7 +153,9 @@ fn the_check_gives_advice_only_for_the_test_issuer() {
         };
         assert_eq!(
             String::from_utf8(output.stderr).unwrap(),
-            expected,
+            format!(
+                "{expected}/dev/stdin:6:8: advice: Pitu cannot get a public certificate for example.com. Use a public name you control.\n"
+            ),
             "{host}"
         );
     }
@@ -174,8 +180,10 @@ fn the_check_looks_at_the_authority_of_a_test_issuer() {
         let output = run(&["--check", &config, "--certificates", folder]);
         // Certificates are no reason to refuse a file.
         assert!(output.status.success());
-        let expected =
-            format!("No certificate can be requested: directory_ca: {folder}/{name}: {reason}\n");
+        let expected = format!(
+            "{config}:5:8: advice: Pitu cannot get a public certificate for example.com. Use a public name you control.\n\
+                     No certificate can be requested: directory_ca: {folder}/{name}: {reason}\n"
+        );
         assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
     }
 }
@@ -533,15 +541,121 @@ fn unwritable_stderr_still_serves_the_site() {
 }
 
 #[test]
-fn plain_check_accepts_local_names_without_extra_advice() {
+fn plain_check_gives_acme_advice_at_each_name() {
     let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-names");
     std::fs::create_dir_all(folder).unwrap();
-    let input = "[acme]\n[[sites]]\nhost = 'localhost'\nport = 8001\n\
-                 aliases = ['shop.TEST']\nredirect_from = ['old.123']\n";
-    let output = run_with(&["--check", "/dev/stdin", "--certificates", folder], input);
+    let path = format!("{folder}/file.toml");
+    let sites = "[[sites]]\nhost = 'localhost'\nport = 8001\n\
+                 aliases = [\n  'shop.TEST', 'mytest.com']\nredirect_from = ['old.123']\n\
+                 [[sites]]\nhost = 'test.Example.com'\nport = 8002\n";
+    for (acme, input, mistakes) in [
+        (true, sites.to_owned(), true),
+        (false, sites.to_owned(), false),
+        (
+            true,
+            sites
+                .replace("localhost", "localhost.com")
+                .replace("shop.TEST", "shop.TEST.com")
+                .replace("old.123", "old.123a.com")
+                .replace("test.Example.com", "test.myexample.com"),
+            false,
+        ),
+    ] {
+        let prefix = if acme { "[acme]\n" } else { "" };
+        std::fs::write(&path, format!("{prefix}{input}")).unwrap();
+        let output = run(&["--check", &path, "--certificates", folder]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(
+            output.stdout,
+            format!("{path}: configuration is valid\n").as_bytes()
+        );
+        let said = String::from_utf8(output.stderr).unwrap();
+        let advice: Vec<_> = said
+            .lines()
+            .filter(|line| line.contains(": advice:"))
+            .collect();
+        if mistakes {
+            assert_eq!(advice.len(), 4, "{said}");
+            for (line, (at, name)) in advice.iter().zip([
+                ("3:8", "localhost"),
+                ("6:3", "shop.TEST"),
+                ("7:18", "old.123"),
+                ("9:8", "test.Example.com"),
+            ]) {
+                assert_eq!(
+                    *line,
+                    format!(
+                        "{path}:{at}: advice: Pitu cannot get a public certificate for {name}. Use a public name you control."
+                    )
+                );
+            }
+        } else {
+            assert!(advice.is_empty(), "{said}");
+        }
+    }
+}
+
+#[test]
+fn acme_advice_matches_whole_labels_only() {
+    use std::fmt::Write as _;
+    let folder = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-suffixes");
+    std::fs::create_dir_all(folder).unwrap();
+    // The default folder may belong to a Pitu that runs on this machine.
+    let mut input =
+        format!("[acme]\nstorage='{folder}/acme'\n[[sites]]\nhost='intranet'\nport=1\naliases=[\n");
+    let mut expected = vec!["intranet".to_owned()];
+    for suffix in [
+        "alt",
+        "in-addr.arpa",
+        "ip6.arpa",
+        "test",
+        "LOCAL",
+        "Internal",
+        "example",
+        "invalid",
+        "localhost",
+        "home.arpa",
+        "example.com",
+        "EXAMPLE.NET",
+        "example.org",
+    ] {
+        for prefix in ["a".to_owned(), "a.b".to_owned(), "a".repeat(63)] {
+            let name = format!("{prefix}.{suffix}");
+            writeln!(input, "'{name}', '{name}.com.au',").unwrap();
+            expected.push(name);
+        }
+        writeln!(input, "'a.my{suffix}',").unwrap();
+        if suffix.contains('.') {
+            writeln!(input, "'{suffix}',").unwrap();
+            expected.push(suffix.to_owned());
+        }
+    }
+    for name in ["shop.ab--cd.com", "AB--cd.com"] {
+        writeln!(input, "'{name}',").unwrap();
+        expected.push(name.to_owned());
+    }
+    input.push_str(
+        "'co.uk', 'shop.lan', 'a.home', 'shop.123a', 'a.xn--p1ai', 'a--b.com', 'abc--d.com']",
+    );
+    let output = run_with(&["--check", "/dev/stdin", "--certificates", folder], &input);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(output.stdout, b"/dev/stdin: configuration is valid\n");
-    assert!(output.stderr.is_empty(), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(said.lines().count(), expected.len(), "{said}");
+    for (line, name) in said.lines().zip(expected) {
+        assert!(line.contains(&format!("for {name}. ")), "{line}");
+    }
+}
+
+#[test]
+fn acme_name_advice_requires_a_valid_file() {
+    for bad in ["192.0.2.1", "*.test", "a..local", "LOCALHOST", "host.test."] {
+        let input = format!("[acme]\n[[sites]]\nhost='localhost'\nport=1\naliases=['{bad}']");
+        let output = run_with(&["--check", "/dev/stdin"], &input);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(said.starts_with("/dev/stdin:5:"), "{said}");
+        assert!(!said.contains("advice:"), "{said}");
+    }
 }
 
 #[test]
@@ -706,6 +820,7 @@ fn plain_check_prints_validation_between_advice_and_disk_problems() {
         format!(
             "{file}:2:13: advice: Browsers do not trust certificates from the Let's Encrypt \
              test issuer. Remove directory from [acme] before going live.\n\
+             {file}:4:8: advice: Pitu cannot get a public certificate for example.com. Use a public name you control.\n\
              {file}: configuration is valid\n\
              Site example.com has no HTTPS: {folder}/example.com.crt: there is no valid PEM certificate in it\n\
              Site example.com: the public folder \"{folder}/missing\" is not used: it does not exist. \
@@ -785,3 +900,6 @@ fn server_check_names_the_user_who_could_not_read_the_file() {
         "{message}"
     );
 }
+
+#[path = "cli/server_json.rs"]
+mod server_json;

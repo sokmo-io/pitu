@@ -12,7 +12,7 @@ use tokio::net::UnixStream;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
-use super::{Config, Folders, Level, Location, Locations, Report, access};
+use super::{Config, Folders, Kind, Level, Location, Locations, Report, access};
 
 const WAIT: Duration = Duration::from_secs(2);
 
@@ -27,6 +27,7 @@ pub(super) fn files(
         Ok(limit) => limit,
         Err(error) => {
             report.add(
+                Kind::OpenFiles,
                 Level::Error,
                 at,
                 format!(
@@ -49,6 +50,7 @@ pub(super) fn files(
         None => (Level::Error, String::new()),
     };
     report.add(
+        Kind::OpenFiles,
         level,
         at,
         format!(
@@ -70,6 +72,7 @@ pub(super) fn disk(config: &Config, locations: &Locations, folders: &Folders, re
             match open.storage_link() {
                 Ok(false) => {}
                 Ok(true) => report.add(
+                    Kind::StorageLink,
                     Level::Advice,
                     at.public,
                     "Pitu does not follow the public/storage link. Set storage to the uploads \
@@ -77,12 +80,14 @@ pub(super) fn disk(config: &Config, locations: &Locations, folders: &Folders, re
                 ),
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                     report.add(
+                        Kind::StorageLink,
                         Level::Advice,
                         at.public,
                         access("Cannot inspect public/storage"),
                     );
                 }
                 Err(error) => report.add(
+                    Kind::StorageLink,
                     Level::Error,
                     at.public,
                     format!(
@@ -199,11 +204,17 @@ pub(super) fn connection(
     result: Result<(), Failure>,
 ) {
     let Err(failure) = result else { return };
+    let kind = if port.is_some() {
+        Kind::Application
+    } else {
+        Kind::PhpFpm
+    };
     let target = port.map_or_else(|| "PHP-FPM".to_owned(), |port| format!("127.0.0.1:{port}"));
     let message = match failure {
         Failure::NotChecked => format!("{target} was not checked in time. Run the check again."),
         Failure::Connection(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             report.add(
+                kind,
                 Level::Advice,
                 Some(at),
                 access(format_args!("Permission denied connecting to {target}")),
@@ -228,5 +239,5 @@ pub(super) fn connection(
             format!("Cannot confirm a connection to {target} ({error}). {step}")
         }
     };
-    report.add(Level::Error, Some(at), message);
+    report.add(kind, Level::Error, Some(at), message);
 }

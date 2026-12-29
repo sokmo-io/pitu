@@ -36,7 +36,7 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 const VERSION: &str = concat!("pitu ", env!("CARGO_PKG_VERSION"));
 const HELP: &str = "Check or compare configurations, list certificates or serve sites.
 
-Usage: pitu --check <config> [--server] [--certificates <folder>]
+Usage: pitu --check <config> [--server [--json]] [--certificates <folder>]
        pitu certs <config> [--certificates <folder>]
        pitu plan <current> <next> [--json]
        pitu plan <next> --questions <file> [--json]
@@ -49,7 +49,7 @@ Usage: pitu --check <config> [--server] [--certificates <folder>]
                         Show what a reload would change, from the two files
       --questions <file>
                         Check the expected routes against the proposed file
-      --json            Print the plan as one JSON object
+      --json            Print the plan or server check as one JSON object
       --serve <config>  Serve the sites. Experimental: do not use it in
                         production
       --certificates <folder>
@@ -122,14 +122,20 @@ fn main() -> ExitCode {
     }
 }
 
-fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(plan::Files<'a>, plan::Format), String> {
+#[derive(Clone, Copy, Debug)]
+enum Format {
+    Text,
+    Json,
+}
+
+fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(plan::Files<'a>, Format), String> {
     let usage = || {
         "Try pitu plan current.toml next.toml or pitu plan next.toml --questions questions.toml"
             .to_owned()
     };
     let (args, format) = match args {
-        [rest @ .., flag] if *flag == "--json" => (rest, plan::Format::Json),
-        _ => (args, plan::Format::Text),
+        [rest @ .., flag] if *flag == "--json" => (rest, Format::Json),
+        _ => (args, Format::Text),
     };
     let file = |name| value(Some(name), usage).map(Path::new);
     let files = match args {
@@ -149,7 +155,7 @@ fn plan_files<'a>(args: &[&'a OsStr]) -> Result<(plan::Files<'a>, plan::Format),
 /// What follows the configuration file. Each option may appear once.
 #[derive(Debug, Default)]
 struct Options {
-    server: bool,
+    server: Option<Format>,
     certificates: Option<PathBuf>,
     uploads: Option<PathBuf>,
     http: Option<SocketAddr>,
@@ -166,6 +172,7 @@ impl Options {
             format!("{command} needs a configuration file. Try pitu {command} pitu.toml")
         })?;
         let mut options = Self::default();
+        let mut json = false;
         while let Some(flag) = arguments.next() {
             let Some(name) = flag.to_str() else {
                 return Err(unexpected(flag));
@@ -174,12 +181,21 @@ impl Options {
                 return Err(format!("Use {name} only once. Try pitu {name} pitu.toml"));
             }
             if name == "--server" && command == "--check" {
-                if options.server {
+                if options.server.is_some() {
                     return Err(
                         "Use --server only once. Try pitu --check pitu.toml --server".into(),
                     );
                 }
-                options.server = true;
+                options.server = Some(Format::Text);
+                continue;
+            }
+            if name == "--json" && command == "--check" {
+                if json {
+                    return Err(
+                        "Use --json only once. Try pitu --check pitu.toml --server --json".into(),
+                    );
+                }
+                json = true;
                 continue;
             }
             let (what, example) = option_example(name).ok_or_else(|| unexpected(flag))?;
@@ -206,6 +222,12 @@ impl Options {
             if repeated {
                 return Err(format!("Use {name} only once. Try {name} {example}"));
             }
+        }
+        if json {
+            if options.server.is_none() {
+                return Err(unexpected(OsStr::new("--json")));
+            }
+            options.server = Some(Format::Json);
         }
         Ok((Path::new(path), options))
     }
@@ -252,9 +274,16 @@ fn option_example(name: &str) -> Option<(&'static str, &'static str)> {
 }
 
 fn long_options() -> impl Iterator<Item = &'static str> {
-    ["--check", "--serve", "--help", "--version", "--server"]
-        .into_iter()
-        .chain(OPTIONS.iter().map(|entry| entry.0))
+    [
+        "--check",
+        "--serve",
+        "--help",
+        "--version",
+        "--server",
+        "--json",
+    ]
+    .into_iter()
+    .chain(OPTIONS.iter().map(|entry| entry.0))
 }
 
 fn suggestion(name: &str) -> Option<&'static str> {
@@ -287,6 +316,10 @@ fn unexpected(flag: &OsStr) -> String {
     match name.as_ref() {
         "--help" | "-h" | "--version" | "-V" => {
             format!("{name} takes no other arguments. Try pitu {name}")
+        }
+        "--json" => {
+            "Use --json with plan or a server check. Try pitu --check pitu.toml --server --json"
+                .into()
         }
         "--server" => "Use --server only with --check. Try pitu --check pitu.toml --server".into(),
         "--check" | "--serve" => format!("Use {name} on its own. Try pitu {name} pitu.toml"),

@@ -433,6 +433,13 @@ The file can also be a pipe such as `/dev/stdin`, but only for the check. A serv
 
 If `[acme]` names the Let's Encrypt test issuer, Pitu points to the `directory` line and suggests removing it before going live. Browsers do not trust those certificates. The message starts with the file, line and column and says `advice` on standard error. The file is valid and the exit code stays 0.
 
+With `[acme]`, the check also points to each `host`, alias or `redirect_from` name for which Pitu cannot get a public certificate. Use a public name you control. This advice comes from the file alone and does not change the exit code.
+
+- Pitu skips names without a dot when ordering certificates. Its certificate verifier also rejects names with an all-numeric last label.
+- The check recognises the [special-use names](https://www.iana.org/assignments/special-use-domain-names/) `.alt`, `.test`, `.local`, `.example`, `.invalid`, `.localhost`, `home.arpa`, `example.com`, `example.net` and `example.org`, including their subdomains. It also recognises [`.internal` for private use](https://www.icann.org/en/board-activities-and-meetings/materials/approved-resolutions-special-meeting-of-the-icann-board-29-07-2024-en). The [rules for public issuers](https://cabforum.org/working-groups/server/baseline-requirements/requirements/) leave out the names of addresses, `in-addr.arpa` and `ip6.arpa`, and labels such as `ab--cd`, with two hyphens in the third and fourth place. Only `xn--` may have them. For example, `test.example.com` is reserved for documentation. The letters `test` in `mytest.com` are fine.
+
+The check cannot tell whether you control a domain or whether a particular issuer will accept it.
+
 Pitu reports the first problem with its line and column:
 
 ```text
@@ -478,6 +485,40 @@ For a setting in the file, the message points to its line and column. For a defa
 - Pitu connects to applications on loopback and to PHP-FPM sockets that passed the path checks. It disconnects without sending data or waiting for a reply. Sites that share a pool share one connection. A connection alone cannot tell whether the application works.
 
 Up to 16 connections run at once and share two seconds. The report follows file order and identifies applications the check had no time to try. The server checks have ten seconds in total, including reading the configuration from a pipe. They write no files, leave the temporary upload folder alone and never contact a certificate issuer.
+
+### The server check as JSON
+
+```sh
+pitu --check pitu.toml --server --json
+```
+
+The panel gets one object on standard output, even if the file is missing or invalid. For example, a reserved name on line 6 and a missing public folder on line 7 give
+
+```json
+{
+  "version": 1,
+  "ok": false,
+  "diagnostics": [
+    {"kind": "acme_name", "result": "advice", "line": 6, "column": 8},
+    {"kind": "public", "result": "error", "line": 7, "column": 10}
+  ]
+}
+```
+
+`version` is the format number. `ok` is true for exit code 0 and false for 1. Advice alone leaves it true. An argument error, including `--json` without `--server` on a file check, gives exit code 2 and only a message on standard error.
+
+`diagnostics` follows the text report in order. It is empty when the check has nothing to report. Each `result` is `advice` or `error`. The line and column count from 1 and are both `null` when unknown. The object leaves out paths, values and diagnostic text. Run the same command without `--json` for the details and next steps.
+
+| `kind` | What Pitu checked |
+| --- | --- |
+| `configuration` | Reading and validating the file |
+| `test_issuer`, `acme_name` | The test issuer or a name for a public certificate |
+| `certificate` | Certificates on disk and the issuer’s CA file |
+| `listener`, `open_files` | A listening address or the open file limit |
+| `public`, `storage`, `storage_link` | A site folder or the link at `public/storage` |
+| `php_socket` | The path and ownership of a PHP-FPM socket |
+| `application`, `php_fpm` | A connection to an application or PHP-FPM |
+| `timeout`, `server` | The whole check ran out of time or could not finish |
 
 ## Previewing a reload
 
@@ -628,7 +669,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 
 | Command | What it does |
 | --- | --- |
-| `pitu --check <file> [--server]` | Checks a file, certificates and site folders, and exits |
+| `pitu --check <file> [--server [--json]]` | Checks a file, certificates and site folders, and exits |
 | `pitu plan <current> <next> [--json]` | [Shows what a reload would change](#previewing-a-reload) and whether it needs a restart |
 | `pitu plan <next> --questions <file> [--json]` | [Checks expected routes](#checking-expected-routes) against the proposed file |
 | `pitu certs <file>` | [Lists the certificates](#listing-certificates) and last errors on disk |
@@ -639,7 +680,7 @@ Write a new version to another file and rename it into place, so Pitu never read
 | Option | What it does |
 | --- | --- |
 | `--server` | Also [checks the server](#checking-the-server). Only with `--check`. |
-| `--json` | Prints [the plan](#the-plan-as-json) as JSON. |
+| `--json` | Prints [the server check](#the-server-check-as-json) or [the plan](#the-plan-as-json) as JSON. |
 | `--questions <file>` | Reads URLs and their expected answers. Only with `plan`. |
 | `--certificates <folder>` | Reads your own certificates from this folder instead of `/var/lib/pitu/certs`. Works with `--check`, `certs` and `--serve`. |
 | `--uploads <folder>` | Keeps large bodies for [PHP](#php) in this folder instead of `/var/lib/pitu/uploads`, until all of a body is there. Only with `--serve`. Pitu makes the folder if it is missing, and uses it only if it belongs to the user of Pitu and nobody else can open it. |

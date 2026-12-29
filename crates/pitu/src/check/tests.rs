@@ -288,3 +288,71 @@ fn a_socket_permission_denial_only_describes_this_user() {
     );
     assert!(item.message.contains("service user before changing owners"));
 }
+
+fn json(report: Report, expected: ExitCode) -> serde_json::Value {
+    let mut out = Vec::new();
+    let code = report
+        .write(Path::new("private.toml"), Format::Json, &mut out)
+        .unwrap();
+    assert_eq!(code, expected);
+    let object: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(object["ok"], expected == ExitCode::SUCCESS);
+    object
+}
+
+#[test]
+fn json_keeps_success_and_advice_separate_from_errors() {
+    use serde_json::json;
+
+    assert_eq!(
+        json(Report::default(), ExitCode::SUCCESS),
+        json!({"version":1, "ok":true, "diagnostics":[]})
+    );
+    let path = Path::new("../../target/check-json-advice.toml");
+    fs::write(
+        path,
+        "[acme]\ndirectory='https://acme-staging-v02.api.letsencrypt.org/directory'\n\
+                     [[sites]]\nhost='shop.test'\nport=8001",
+    )
+    .unwrap();
+    let mut report = Report::default();
+    load(path, |kind, at, text| {
+        report.add(kind, Level::Advice, Some(at), text);
+    })
+    .unwrap();
+    assert_eq!(
+        json(report, ExitCode::SUCCESS),
+        json!({"version":1, "ok":true, "diagnostics":[
+            {"kind":"test_issuer", "result":"advice", "line":2, "column":11},
+            {"kind":"acme_name", "result":"advice", "line":4, "column":6}
+        ]})
+    );
+}
+
+#[test]
+fn json_keeps_file_order_and_never_quotes_a_diagnostic() {
+    let mut report = Report::default();
+    let at = |line| Location { line, column: 1 };
+    let denied = io::Error::new(io::ErrorKind::PermissionDenied, "private");
+    server::connection(
+        &mut report,
+        at(8),
+        None,
+        Err(server::Failure::Connection(denied)),
+    );
+    server::connection(
+        &mut report,
+        at(7),
+        Some(8001),
+        Err(server::Failure::NotChecked),
+    );
+    report.add(Kind::OpenFiles, Level::Advice, Some(at(1)), "private");
+    assert_eq!(
+        json(report, ExitCode::FAILURE),
+        serde_json::json!({"version":1, "ok":false, "diagnostics":[
+            {"kind":"open_files", "result":"advice", "line":1, "column":1},
+            {"kind":"application", "result":"error", "line":7, "column":1},
+            {"kind":"php_fpm", "result":"advice", "line":8, "column":1}
+        ]})
+    );
+}

@@ -1,7 +1,8 @@
 #:schema https://pitu.sokmo.io/schema/0.0.2/pitu.json
 # Before the first start, run pitu --check pitu.toml --server as the service user.
+# For the panel, run pitu --check pitu.toml --server --json.
 # Compare the open file limit with LimitNOFILE for the service.
-# Leave out --server to check without a network.
+# Run pitu --check pitu.toml to check without a network.
 # To preview a change, edit a copy called next.toml and run pitu plan pitu.toml next.toml.
 # For the panel, run pitu plan pitu.toml next.toml --json.
 # To check the routes below, run pitu plan pitu.toml --questions questions.toml.
@@ -23,6 +24,7 @@ application_client = "pitu-http"
 visitor_engine = "hyper"
 
 [acme]
+# The check flags the example names below. Replace them with public names you control.
 email = "admin@example.com"
 # For tests. Browsers do not trust these certificates. The check reminds you
 # to remove this line before going live.

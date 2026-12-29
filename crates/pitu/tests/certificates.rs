@@ -355,7 +355,12 @@ fn the_last_third_of_a_file_warns_at_check_start_and_reload() {
         "Site shop: {}: the certificate expires at {end}. Renew it and reload Pitu",
         path.display()
     );
-    assert_eq!(warning, format!("{expected}\n"));
+    let file_name = file.display();
+    let advice = format!(
+        "{file_name}:5:8: advice: Pitu cannot get a public certificate for {SHOP}. Use a public name you control.\n\
+         {file_name}:6:12: advice: Pitu cannot get a public certificate for {GOOD}. Use a public name you control.\n"
+    );
+    assert_eq!(warning, format!("{advice}{expected}\n"));
     for problems in [start, reload.problems] {
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].to_string(), expected);
@@ -365,7 +370,7 @@ fn the_last_third_of_a_file_warns_at_check_start_and_reload() {
     write(&path, 0o644, certificate);
     write(&shop.path.join("shop.key"), 0o600, key);
     assert_eq!(live.reload(&file).unwrap().problems, []);
-    assert_eq!(check(&file, &shop.path), "");
+    assert_eq!(check(&file, &shop.path), advice);
 }
 
 #[test]
