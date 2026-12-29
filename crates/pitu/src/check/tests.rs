@@ -334,6 +334,39 @@ fn json_keeps_success_and_advice_separate_from_errors() {
 }
 
 #[test]
+fn public_advice_in_json_points_to_each_exception_and_keeps_paths_private() {
+    let path = Path::new("../../target/check-json-public.toml");
+    fs::write(
+        path,
+        "[[sites]]\nhost='example.com'\nport=8001\naccess.allow=['192.0.2.1']\n\
+         [[sites.paths]]\nprefix='/private'\nblock=true\n\
+         [[sites.paths]]\nexact='/private/up'\npublic=true\n\
+         [[sites.paths]]\nexact='/index.php/up'\npublic = true\n\
+         [[sites.paths]]\nexact='/index.php/private/up'\npublic=true\n\
+         [[sites]]\nhost='other.example.com'\nport=8002\n\
+         [[sites.paths]]\nexact='/private/up'\npublic=true\n\
+         [[sites.paths]]\nexact='/index.php/up'\npublic=true\n\
+         [[sites.paths]]\nprefix='/admin'\naccess.allow=['192.0.2.1']\n\
+         [[sites.paths]]\nexact='/index.php/admin/up'\npublic=true",
+    )
+    .unwrap();
+    let mut report = Report::default();
+    load(path, |kind, at, message| {
+        report.add(kind, Level::Advice, Some(at), message);
+    })
+    .unwrap();
+    assert_eq!(
+        json(report, ExitCode::SUCCESS),
+        serde_json::json!({"version":1, "ok":true, "diagnostics":[
+            {"kind":"public_blocked", "result":"advice", "line":10, "column":8},
+            {"kind":"public_readings", "result":"advice", "line":13, "column":10},
+            {"kind":"public_blocked", "result":"advice", "line":16, "column":8},
+            {"kind":"public_readings", "result":"advice", "line":31, "column":8}
+        ]})
+    );
+}
+
+#[test]
 fn json_keeps_file_order_and_never_quotes_a_diagnostic() {
     let mut report = Report::default();
     let at = |line| Location { line, column: 1 };

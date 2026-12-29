@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The [configuration check](docs/configuration.md#checking-a-file) warns when a block, the list of sensitive paths or another reading of the path keeps `public = true` from working ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - Every site now answers 404 for [sensitive paths](docs/configuration.md#sensitive-paths) such as `/.env` and, on a site without `[sites.php]`, every address that ends in `.php`. **An application behind `port` that is PHP itself needs `sensitive_paths = false`** ([#20](https://github.com/sokmo-io/pitu/issues/20)).
 - [Rate limits](docs/configuration.md#rate-limits) on a site or path answer 429 with `Retry-After` when a client runs out of requests ([#21](https://github.com/sokmo-io/pitu/issues/21)).
 - [Access rules](docs/configuration.md#access-rules) can allow or deny client addresses on a site or path. Use `public = true` on an exact path such as `/up` to let everyone reach it ([#20](https://github.com/sokmo-io/pitu/issues/20)).
