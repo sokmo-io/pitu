@@ -5,12 +5,14 @@
 //! fewest. The connection stays there, so its requests never wait for a lock or
 //! a thread of another core. This module does not know the engine.
 
+mod progress;
+
 use std::future::Future;
 use std::num::NonZero;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::{io, thread};
 
 use tokio::runtime;
@@ -18,6 +20,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
+use crate::failures::Failures;
 use crate::load::{Gauge, Taken};
 
 /// Open files that must be allowed for each core. A server that may open so few
@@ -55,6 +58,8 @@ impl Later {
 /// The cores of a running server. Dropping this tells them to stop.
 #[derive(Debug)]
 pub struct Cores<T> {
+    monitor: JoinSet<()>,
+    #[expect(clippy::struct_field_names, reason = "the same cores as in Load")]
     cores: Vec<Core<T>>,
     /// Each result is the number of connections that a core cut off, with those to PHP that
     /// only finish some work.
@@ -88,6 +93,21 @@ impl<T: Send + 'static> Cores<T> {
         Serve: Fn(T, watch::Receiver<bool>) -> Serving + Send + 'static,
         Serving: Future<Output = ()> + Send + 'static,
     {
+        Self::start_with(open, drain, None, prepare)
+    }
+
+    pub(crate) fn start_with<Serve, Serving>(
+        open: &[Arc<Gauge>],
+        drain: Duration,
+        reporting: Option<(Arc<Failures>, Duration)>,
+        prepare: impl Fn(usize, &Later) -> Serve,
+    ) -> io::Result<Self>
+    where
+        Serve: Fn(T, watch::Receiver<bool>) -> Serving + Send + 'static,
+        Serving: Future<Output = ()> + Send + 'static,
+    {
+        let start_time = Instant::now();
+        let mut beats = Vec::new();
         let mut cores = Vec::with_capacity(open.len());
         let mut results = JoinSet::new();
         for (index, open) in open.iter().enumerate() {
@@ -96,6 +116,11 @@ impl<T: Send + 'static> Cores<T> {
             let (started, start) = std::sync::mpsc::channel();
             let later = Later::default();
             let serve = prepare(index, &later);
+            let beat = reporting.as_ref().map(|(_, period)| {
+                let (beat, reading) = progress::Beat::new(start_time, *period);
+                beats.push(reading);
+                beat
+            });
             thread::Builder::new()
                 .name(format!("core-{index}"))
                 .spawn(move || {
@@ -106,7 +131,8 @@ impl<T: Send + 'static> Cores<T> {
                     match runtime {
                         Ok(runtime) => {
                             let _ = started.send(Ok(()));
-                            let cut_off = runtime.block_on(run(connections, serve, later, drain));
+                            let cut_off =
+                                runtime.block_on(run(connections, serve, later, drain, beat));
                             // Ends every task that is left, before anyone hears of it.
                             drop(runtime);
                             let _ = report.send(cut_off);
@@ -119,7 +145,15 @@ impl<T: Send + 'static> Cores<T> {
             let open = Arc::clone(open);
             cores.push(Core { queue, open });
         }
-        Ok(Self { cores, results })
+        let mut monitor = JoinSet::new();
+        if let Some((log, period)) = reporting {
+            monitor.spawn(progress::watch(start_time, period, beats, log));
+        }
+        Ok(Self {
+            monitor,
+            cores,
+            results,
+        })
     }
 
     /// Give a connection to the core that has the fewest.
@@ -146,7 +180,13 @@ impl<T: Send + 'static> Cores<T> {
     ///
     /// Returns an error if a core failed.
     pub async fn stop(self) -> io::Result<usize> {
-        let Self { cores, mut results } = self;
+        let Self {
+            cores,
+            mut results,
+            monitor,
+        } = self;
+        // Stop watching before asking even the first core to drain.
+        drop(monitor);
         drop(cores);
         let mut cut_off = 0;
         while let Some(result) = results.join_next().await {
@@ -166,6 +206,7 @@ async fn run<T, Serving>(
     serve: impl Fn(T, watch::Receiver<bool>) -> Serving,
     later: Later,
     drain: Duration,
+    beat: Option<progress::Beat>,
 ) -> usize
 where
     Serving: Future<Output = ()> + Send + 'static,
@@ -173,15 +214,20 @@ where
     // Every connection watches this signal, so each core has its own.
     let (stop, stopping) = watch::channel(false);
     let mut connections = JoinSet::new();
-    loop {
-        tokio::select! {
-            next = queue.recv() => {
-                let Some((connection, place)) = next else { break };
-                let serving = serve(connection, stopping.clone());
-                connections.spawn(Placed { serving, _place: place });
+    {
+        let beats = progress::beat(beat);
+        tokio::pin!(beats);
+        loop {
+            tokio::select! {
+                () = &mut beats => {}
+                next = queue.recv() => {
+                    let Some((connection, place)) = next else { break };
+                    let serving = serve(connection, stopping.clone());
+                    connections.spawn(Placed { serving, _place: place });
+                }
+                // A connection that panicked ends here too, alone.
+                Some(_) = connections.join_next() => {}
             }
-            // A connection that panicked ends here too, alone.
-            Some(_) = connections.join_next() => {}
         }
     }
     let _ = stop.send(true);
@@ -227,6 +273,46 @@ mod tests {
 
     fn counts(open: &[Arc<Gauge>]) -> Vec<usize> {
         open.iter().map(|gauge| gauge.count()).collect()
+    }
+
+    fn log() -> (crate::failures::Writer, mpsc::UnboundedReceiver<String>) {
+        let (send, lines) = mpsc::unbounded_channel();
+        let writer = crate::failures::Writer::start(move |line| {
+            send.send(line.to_owned()).unwrap();
+        })
+        .unwrap();
+        (writer, lines)
+    }
+
+    #[tokio::test]
+    async fn a_blocked_core_is_reported_until_it_serves_again() {
+        let (writer, mut lines) = log();
+        let reporting = (writer.failures(), Duration::from_millis(20));
+        let cores = Cores::start_with(&gauges(1), DRAIN, Some(reporting), |_, _| {
+            |gate: std::sync::mpsc::Receiver<()>, _| async move {
+                gate.recv_timeout(Duration::from_secs(30)).unwrap();
+            }
+        })
+        .unwrap();
+        let (release, gate) = std::sync::mpsc::channel();
+        cores.assign(gate);
+        let wait = Duration::from_secs(15);
+        let warning = timeout(wait, lines.recv())
+            .await
+            .expect("no warning")
+            .unwrap();
+        assert!(
+            warning.contains("Z Core 0 has made no progress since "),
+            "{warning}"
+        );
+        release.send(()).unwrap();
+        let recovery = timeout(wait, lines.recv())
+            .await
+            .expect("no recovery")
+            .unwrap();
+        assert!(recovery.contains("Z Core 0 resumed after "), "{recovery}");
+        assert_eq!(cores.stop().await.unwrap(), 0);
+        writer.finish().await;
     }
 
     #[test]

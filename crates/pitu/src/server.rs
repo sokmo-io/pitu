@@ -129,7 +129,8 @@ impl Server {
         }
     }
 
-    /// Tell `failures` why requests fail. Whoever started its
+    /// Tell `failures` why requests fail and when a core stops making progress.
+    /// Whoever started its
     /// [`Writer`](crate::failures::Writer) also finishes it, after the server.
     #[must_use]
     pub fn reporting(self, failures: Arc<Failures>) -> Self {
@@ -191,7 +192,7 @@ impl Server {
         let compressors = Arc::new(gzip::Pool::default());
         let copies = gzip::Copies::new(std::time::SystemTime::now);
         let worker = copies.start(Arc::clone(&compressors));
-        let mut cores = Cores::start(&load.cores, drain, |core, later| {
+        let mut cores = Cores::start_with(&load.cores, drain, log.progress(), |core, later| {
             let gateway = Arc::new(Gateway {
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
@@ -298,6 +299,12 @@ struct Log {
 impl Log {
     fn new(failures: Option<Arc<Failures>>) -> Self {
         Self { failures }
+    }
+
+    fn progress(&self) -> Option<(Arc<Failures>, Duration)> {
+        self.failures
+            .clone()
+            .map(|log| (log, Duration::from_secs(1)))
     }
 
     fn rates_full(&self, site: &Site, rates: &crate::rate::Rules, full: &crate::rate::Full<'_>) {
