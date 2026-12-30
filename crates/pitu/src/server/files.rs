@@ -67,6 +67,7 @@ impl Source {
 
 /// What the disk found.
 struct Found {
+    facts: Facts,
     head: Head,
     first: Bytes,
     /// Absent if the first part was all of it.
@@ -111,6 +112,7 @@ fn begin(
         if source.is_as(&now) || tries == MOST_TRIES {
             source.check(&now)?;
             return Ok(Found {
+                facts: source.facts,
                 head,
                 first: first?,
                 rest: (!is_all).then_some(source),
@@ -191,7 +193,12 @@ impl Gateway {
                 return None;
             }
         };
-        let Found { head, first, rest } = found;
+        let Found {
+            facts,
+            head,
+            first,
+            rest,
+        } = found;
         let code = head.status;
         let mut response = if code.is_client_error() {
             status(code)
@@ -215,8 +222,9 @@ impl Gateway {
         };
         response.headers_mut().extend(head.headers);
         if site.response.compress {
-            let offer = crate::compression::Offer::file(request, head.varies);
-            self.compress(&mut response, offer.as_ref());
+            if let Some(offer) = crate::compression::Offer::file(request, head.varies) {
+                self.compress_file(&mut response, &offer, site, &asked.0, &asked.1, facts);
+            }
         }
         Some(response)
     }

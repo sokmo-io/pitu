@@ -97,6 +97,20 @@ In one turn it reads at most 64 KiB from the source. Then it lets others work.
 - **Every other answer holds one until its end**, and beside it one part of the source and one part of up to 16 KiB for the result.
 - **A free compressor is used again.** Each core keeps at most two, and one of each format when both are in use. After ten seconds without use they go, so a server at rest takes no more memory than today.
 
+## Files
+
+An eligible GET for a public file up to 1 MiB can ask one background thread for a copy. Eight different jobs fit, including the one running. Until a copy is ready, or when the table or queue is busy, the usual rules apply immediately. Storage uploads never enter the queue.
+
+Two writes of the same length can fall in one tick of the disk clock. Pitu queues a job only if the file’s change time (`ctime`) is at least two seconds behind the server clock. A future change time also rules it out. After reading, the worker checks the same limit against the time it began reading. If either check fails, Pitu keeps nothing and the next request can try again.
+
+The key is the file facts behind the tag (device, inode, length and change time), its write time and the coding. The worker opens the name under the same public folder before and after reading and checks the open file again. A change or an error discards the work.
+
+A copy that saves at least 10% leaves with its own `Content-Length`. Otherwise Pitu remembers to send the original for that key. The streamed and stored forms decode to the same file, so they share the weak tag even when the compressed bytes differ. `Vary`, `HEAD` and 304 follow the rules above. A range always refers to the original.
+
+All sites and both codings share a **16 MiB budget**. Allow 1 MiB for 1,024 slots and eight paths of at most 8 KiB each, 1 MiB for the worker's input and output, and 14 MiB for entries. Charge 1 KiB per entry, even for a plain decision, plus the allocation for the compressed bytes rounded up to a power of two. A slow reader keeps that charge until the last slice goes. Pitu counts what it can free, starting with the least recently used entries in a public folder if it would exceed half the slots or bytes, then across all folders. If that would still leave too little room, Pitu discards the new result and evicts nothing. Every five seconds Pitu drops entries and waiting jobs for removed sites and old releases. It also drops entries unused for ten minutes.
+
+The worker takes one of the 64 places and leaves the last one for visitors. On a 1 GB server the budget for copies and compressors together is about 40 MiB (16 MiB + 64 × 371 KiB, excluding thread stacks). In the [compressor comparison](../../bench/results/2026-12-29-compressors/result.txt), gzip **6** took 371 KiB and 148 µs for the page against 120 µs at level 4. We pay that cost once per file and release while Pitu keeps the copy. Keep zstd **1** with a 32 KiB window (305 KiB, 47 µs). After each step of at most 16 KiB the worker rests for four times the step, between 1 and 10 ms. Shutdown drops waiting jobs and stops the worker between steps without waiting for a stalled disk. While a disk stalls, no site gets new copies. Visitors get the answers they would get without them.
+
 ## Answers that arrive slowly
 
 A page can come in pieces: the head at once, and a list seconds later. The compressor keeps bytes back until it has a full block, and the visitor would see nothing. So Pitu flushes it, by these rules:

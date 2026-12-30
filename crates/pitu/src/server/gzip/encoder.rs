@@ -30,11 +30,19 @@ pub(super) struct Progress {
 
 impl Encoder {
     pub(super) fn new(encoding: Encoding) -> Option<Self> {
+        Self::with_gzip_level(encoding, 4)
+    }
+
+    pub(super) fn for_file(encoding: Encoding) -> Option<Self> {
+        Self::with_gzip_level(encoding, 6)
+    }
+
+    fn with_gzip_level(encoding: Encoding, level: i32) -> Option<Self> {
         match encoding {
             // The safe constructor asserts success even on allocation failure.
             Encoding::Gzip => std::panic::catch_unwind(|| {
                 Self::Gzip(Deflate::new_with_config(DeflateConfig {
-                    level: 4,
+                    level,
                     window_bits: 15 + 16, // gzip wrapper
                     ..DeflateConfig::default()
                 }))

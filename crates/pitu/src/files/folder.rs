@@ -57,6 +57,8 @@ fn step(folder: impl AsFd, name: &[u8]) -> rustix::io::Result<OwnedFd> {
 #[derive(Debug)]
 pub struct Folder {
     handle: File,
+    /// Includes compressed copies that only a slow visitor still holds.
+    pub(crate) compressed: Arc<crate::load::Gauge>,
     /// The device and the number of the folder on it.
     id: (u64, u64),
     /// Its path without any link.
@@ -85,6 +87,7 @@ impl Folder {
         }
         Ok(Self {
             handle,
+            compressed: Arc::default(),
             id: (facts.dev(), facts.ino()),
             real: way.real,
         })
@@ -881,6 +884,13 @@ impl Folders {
     /// nobody has is fine, because its PHP-FPM can still finish requests.
     pub fn is_given_away(&self, socket: &Path, site: &Site) -> bool {
         self.owners.is_given_away(socket, site)
+    }
+
+    /// An older request can still have the folder after a site or release is gone.
+    pub(crate) fn keeps(&self, id: &str, folder: &Weak<Folder>) -> bool {
+        self.sites
+            .get(id)
+            .is_some_and(|site| Arc::as_ptr(&site.public) == folder.as_ptr())
     }
 
     /// Those of one site, if it has a public one that works.
