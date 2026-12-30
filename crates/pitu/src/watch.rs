@@ -5,6 +5,7 @@
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -22,6 +23,7 @@ use crate::streams::Streams;
 /// Over HTTP/2, the activity of one request.
 #[derive(Debug)]
 pub struct Watch {
+    expired: AtomicBool,
     activity: Mutex<Activity>,
     /// Only over HTTP/2. The socket belongs to other requests too, so the bodies report
     /// bytes.
@@ -30,9 +32,12 @@ pub struct Watch {
     waiting: Option<Waiting>,
 }
 
-/// The time of all uploads of one HTTP/2 connection. See [`crate::limits::Hold`].
+/// The clocks shared by all requests on one HTTP/2 connection.
 #[derive(Debug, Default)]
-pub struct Uploads(Mutex<Shared>);
+pub struct Uploads {
+    pace: Mutex<Shared>,
+    expired: AtomicBool,
+}
 
 impl Uploads {
     #[cfg(test)]
@@ -41,7 +46,12 @@ impl Uploads {
     }
 
     fn shared(&self) -> MutexGuard<'_, Shared> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.pace.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The connection alarm cannot identify a single request.
+    pub(crate) fn expire_connection(&self) {
+        self.expired.store(true, Relaxed);
     }
 
     fn begin(&self) -> Moment {
@@ -123,10 +133,26 @@ impl Watch {
     /// Watch a connection that was just accepted.
     pub fn new(server: &Server) -> Self {
         Self {
+            expired: AtomicBool::new(false),
             activity: Mutex::new(Activity::new(Instant::now(), server)),
             uploads: None,
             waiting: None,
         }
+    }
+
+    // A stream has its own watch. Over HTTP/1.1 expiry ends the connection.
+    pub(crate) fn expire(&self) {
+        self.expired.store(true, Relaxed);
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.expired.load(Relaxed)
+    }
+
+    pub(crate) fn connection_expired(&self) -> bool {
+        self.uploads
+            .as_ref()
+            .is_some_and(|shared| shared.expired.load(Relaxed))
     }
 
     /// Watch one request of a connection that has several.

@@ -711,8 +711,10 @@ The access log ([#18](https://github.com/sokmo-io/pitu/issues/18)) and the metri
 The server counts how often a rule finds no room in the [rate table](#rate-limits).
 Only tests collect [per-site metrics](rfcs/0013-metrics.md) today.
 Each [`SiteMetrics`](../crates/pitu/src/metrics.rs) row covers one site on
-one worker. The plan uses the site's `id` across reloads. Aliases and
-redirects share its counters. An unknown host must never create a series.
+one worker. A reload keeps the counters of each site whose `id` stays in use.
+A request still in flight keeps its own row, so it cannot change the counters
+of a site that leaves and returns. Aliases and redirects share its counters.
+An unknown host must never create a series.
 
 An answer adds one status and one end, even when dropped. A 200 can
 count alongside `application` if the source breaks off halfway through.

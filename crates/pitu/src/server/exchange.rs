@@ -714,6 +714,7 @@ mod tests {
             origin: Box::new((Arc::clone(gateway), owner.clone())),
         });
         drop(Reply {
+            guard: None,
             body,
             reading: Reading::Open,
             under_way: false,
@@ -844,6 +845,64 @@ mod tests {
                 drop(used);
             }
             tokio::time::resume();
+        }
+    }
+}
+
+#[cfg(test)]
+mod metrics {
+    use super::*;
+    use crate::drops::Pending;
+    use crate::metrics::{End, SiteMetrics};
+    use crate::server::Reply;
+    use crate::server::gateway::tests::gateway_at;
+    use crate::server::observation::Guard;
+    use crate::server::transfer::Cut;
+    use http_body_util::BodyExt;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_early_answer_can_break_on_either_side() {
+        let (gateway, _, route) = gateway_at("", 8001);
+        let gateway = Arc::new(gateway);
+        let upload = || Error::Upload("upload".into());
+        for (error, cut, end) in [
+            (Error::Cut, None, End::Application),
+            (upload(), None, End::Unknown),
+            (Error::UploadLength, None, End::Unknown),
+            (upload(), Some(Cut::Unreadable), End::Unknown),
+            (upload(), Some(Cut::TooLarge), End::Limit),
+            (upload(), Some(Cut::TooSlow), End::Limit),
+            (Error::Cut, Some(Cut::TooSlow), End::Unknown),
+        ] {
+            let (parts, next) = mpsc::channel(1);
+            parts.try_send(Err(error)).unwrap();
+            let body = Answer::Early(EarlyAnswer {
+                next,
+                size: SizeHint::default(),
+                origin: Box::new((Arc::clone(&gateway), route.owner.clone())),
+            });
+            let response = Response::new(body);
+            let row = Arc::new(SiteMetrics::default());
+            let watch = gateway.watch();
+            let transfer = Arc::new(Transfer::new(None));
+            if let Some(cut) = cut {
+                transfer.cut.set(cut).unwrap();
+            }
+            let guard = Guard::new(Arc::clone(&row), Instant::now(), &watch);
+            let guard = Box::new(guard).handoff(&response, false);
+            let mut reply = Reply::new(
+                response.into_body(),
+                watch,
+                Some(transfer),
+                Pending::default(),
+                None,
+                false,
+                guard,
+            );
+            assert!(reply.frame().await.unwrap().is_err());
+            drop(reply);
+            assert_eq!(row.answers(end), 1);
+            assert_eq!(row.requests(), 1);
         }
     }
 }

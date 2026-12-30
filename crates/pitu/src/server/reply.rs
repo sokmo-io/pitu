@@ -138,6 +138,7 @@ impl Farewell {
 /// A response body on its way to the client. It holds everything that the
 /// request uses, and dropping it gives all of that back.
 pub(super) struct Reply {
+    pub(super) guard: Option<Box<super::observation::Guard>>,
     pub(super) body: Answer,
     pub(super) reading: Reading,
     /// A part is with the engine. It asks for the next one when that is gone.
@@ -172,13 +173,34 @@ impl Body for Reply {
         if let Some(error) = this.error.take() {
             return Poll::Ready(Some(Err(error)));
         }
-        let frame = ready!(poll_data(&mut this.body, cx));
+        let Poll::Ready(frame) = poll_data(&mut this.body, cx) else {
+            if let Some(guard) = &mut this.guard {
+                guard.pending();
+            }
+            return Poll::Pending;
+        };
         if let Some(Err(error)) = frame {
             this.reading = Reading::Broken;
-            this.note_cut_off();
+            let cut = this.transfer.as_ref().and_then(|t| t.cut());
+            if let Some(mut guard) = this.guard.take() {
+                guard.broken(this.source(), &error, cut);
+            }
+            if cut.is_none() {
+                this.note_cut_off();
+            }
             this.error = Some(error);
             cx.waker().wake_by_ref();
             return Poll::Pending;
+        }
+        if let Some(guard) = &mut this.guard {
+            let size = frame
+                .as_ref()
+                .and_then(|f| f.as_ref().ok())
+                .and_then(Frame::data_ref)
+                .map(Bytes::len);
+            if guard.part(&this.body, size) {
+                this.guard = None;
+            }
         }
         this.under_way = frame.is_some();
         this.reading = if this.under_way {
@@ -205,6 +227,29 @@ impl Drop for Reply {
 }
 
 impl Reply {
+    pub(super) fn new(
+        body: Answer,
+        watch: Arc<Watch>,
+        transfer: Option<Arc<Transfer>>,
+        pending: Pending,
+        lease: Option<Box<Lease>>,
+        is_refusal: bool,
+        guard: Option<Box<super::observation::Guard>>,
+    ) -> Self {
+        Self {
+            body,
+            watch,
+            transfer,
+            pending,
+            lease,
+            is_refusal,
+            guard,
+            reading: Reading::Open,
+            under_way: false,
+            error: None,
+        }
+    }
+
     pub(super) fn is_refusal(&self) -> bool {
         self.is_refusal
     }
@@ -215,6 +260,7 @@ impl Reply {
         if self.reading == Reading::Over {
             return;
         }
+        self.guard = None;
         let complete = self.reading == Reading::Complete
             || (self.reading == Reading::Open && self.body.is_end_stream());
         self.watch.answered(complete);
@@ -250,12 +296,8 @@ impl Reply {
         }
     }
 
-    /// The answer ends too early. If Pitu cut off the request, that is why.
+    /// The answer ends too early and Pitu did not cut off the request.
     fn note_cut_off(&mut self) {
-        let is_cut = |transfer: &Arc<Transfer>| transfer.cut().is_some();
-        if self.transfer.as_ref().is_some_and(is_cut) {
-            return;
-        }
         mem::take(&mut self.pending).let_go();
         match self.source() {
             Answer::Php(body) => body.note_cut_off(),
@@ -432,3 +474,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod metrics;

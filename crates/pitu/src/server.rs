@@ -13,6 +13,7 @@ mod exchange;
 mod files;
 mod gateway;
 mod gzip;
+mod observation;
 mod php;
 mod reply;
 mod reported;

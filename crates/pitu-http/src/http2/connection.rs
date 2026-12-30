@@ -53,10 +53,17 @@ const ROUND_TRIP: Duration = Duration::from_secs(1);
 /// How long a connection waits at its end for the visitor to close it too. Closing at
 /// once could take the last frames back. See RFC 9112, section 9.6.
 const LINGER: Duration = Duration::from_secs(5);
-const _: () = assert!(MOST_OPEN <= SLOTS);
 
 /// Goes with the first `GOAWAY`.
 const GOODBYE: [u8; 8] = *b"goodbye!";
+
+/// Which deadline stopped work, reported before the affected answers are dropped.
+pub enum Deadline<'a, B> {
+    /// Only this answer ran out of time.
+    Stream(&'a B),
+    /// The connection ran out of time. No single answer can be blamed.
+    Connection,
+}
 
 /// What a connection allows. The other limits are the same for everybody.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,6 +204,7 @@ where
     /// Start a connection, whose visitor has to start with the preface of HTTP/2.
     pub fn new(io: S, limits: Limits, now: Instant, application: A) -> Self {
         let mut output = Output::default();
+        const { assert!(MOST_OPEN <= SLOTS) };
         let most_open = u32::try_from(MOST_OPEN).unwrap_or(u32::MAX);
         let head_bytes = u32::try_from(limits.head_bytes).unwrap_or(u32::MAX);
         let settings = [
@@ -324,8 +332,23 @@ where
     /// Returns why the connection ended before its time. The visitor heard about it,
     /// unless it left.
     pub fn poll(&mut self, cx: &mut Context<'_>, now: Instant) -> Poll<Result<(), Error>> {
+        self.poll_with_deadlines(cx, now, |_| {})
+    }
+
+    /// Like [`Self::poll`], reporting stream and connection deadlines before
+    /// dropping the affected answers.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::poll`].
+    pub fn poll_with_deadlines(
+        &mut self,
+        cx: &mut Context<'_>,
+        now: Instant,
+        expired: impl FnMut(Deadline<'_, B>),
+    ) -> Poll<Result<(), Error>> {
         self.news.begin(cx.waker());
-        let result = self.turn(cx, now);
+        let result = self.turn(cx, now, expired);
         if result.is_pending() {
             self.look_at_time(now);
             self.forget_unused();
@@ -337,11 +360,19 @@ where
         result
     }
 
-    fn turn(&mut self, cx: &mut Context<'_>, now: Instant) -> Poll<Result<(), Error>> {
+    fn turn(
+        &mut self,
+        cx: &mut Context<'_>,
+        now: Instant,
+        mut expired: impl FnMut(Deadline<'_, B>),
+    ) -> Poll<Result<(), Error>> {
         if matches!(self.stage, Stage::Open) && self.goodbye.poll_said(cx).is_ready() {
             self.leave(now);
         }
-        self.end_what_is_late(now);
+        if let Err(error) = self.end_what_is_late(now, |body| expired(Deadline::Stream(body))) {
+            expired(Deadline::Connection);
+            self.fail(error, now);
+        }
         let (mut read, mut written) = (0, 0);
         let (mut can_read, mut can_write) = (true, true);
         for round in 1..=ROUNDS {
@@ -637,20 +668,20 @@ where
         of_streams.chain(of_connection.into_iter().flatten()).min()
     }
 
-    fn end_what_is_late(&mut self, now: Instant) {
+    fn end_what_is_late(&mut self, now: Instant, mut expired: impl FnMut(&B)) -> Result<(), Error> {
         if matches!(self.stage, Stage::Ending { .. }) {
-            return;
+            return Ok(());
         }
         let is_late = |deadline: Option<Instant>| deadline.is_some_and(|at| at <= now);
         let head = self.halfway.map(|began| began.at + self.limits.head_time);
         if is_late(head) {
-            return self.fail(Error::Limit(Limit::Head), now);
+            return Err(Error::Limit(Limit::Head));
         }
         let longest = self.limits.patience;
         if is_late(self.window.deadline(longest.window))
             || is_late(self.socket.deadline(longest.socket))
         {
-            return self.fail(Error::Limit(Limit::Patience), now);
+            return Err(Error::Limit(Limit::Patience));
         }
         let late = self.streams.iter();
         let late = late.filter(|stream| is_late(self.limits.of_stream(stream)));
@@ -659,27 +690,28 @@ where
         for (id, is_visitor) in late {
             // An application that is quiet costs the visitor nothing.
             let price = u32::from(is_visitor) * u32::from(self.early);
-            if !is_visitor {
-                self.tell_quiet(id);
-            }
-            if let Err(error) = self.give_up(id, Code::Cancel, price, now) {
-                return self.fail(error, now);
-            }
+            self.expired(id, is_visitor, &mut expired);
+            self.give_up(id, Code::Cancel, price, now)?;
         }
         match self.stage {
             Stage::Asked(since) if now >= since + ROUND_TRIP => self.name_the_last(),
             Stage::Open if is_late(self.idle_deadline()) => self.leave(now),
             _ => {}
         }
+        Ok(())
     }
 
-    /// Tell the answer on a stream that it ends because its application was quiet.
-    fn tell_quiet(&mut self, id: u32) {
-        let stream = self.streams.iter_mut().find(|stream| stream.id == id);
-        if let (Some(read), Some(stream)) = (self.read, stream) {
-            if let Answer::Body(body) = &mut stream.work.answer {
-                body.tell_quiet(read);
-            }
+    fn expired(&mut self, id: u32, is_visitor: bool, expired: impl FnOnce(&B)) {
+        let Some(index) = self.streams.find(id) else {
+            return;
+        };
+        let body = match &mut self.streams[index].work.answer {
+            Answer::Head(head) => head.body.as_mut(),
+            Answer::Body(body) => Some(body),
+            Answer::Waiting(..) | Answer::Done => None,
+        };
+        if let Some(body) = body {
+            body.expired(expired, self.read.filter(|_| !is_visitor));
         }
     }
 

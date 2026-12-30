@@ -39,7 +39,14 @@ fn ask(gateway: &Gateway, host: &str, path: &str, ip: &str) -> (u16, Option<u64>
         .0;
     let revision = gateway.view.current();
     let mut place = gateway.place(100);
-    let result = gateway.receiver(&revision, &mut parts, &origin, &mut place, &mut None);
+    let result = gateway.receiver(
+        &revision,
+        &mut parts,
+        &origin,
+        &mut place,
+        &mut None,
+        |_| {},
+    );
     let ControlFlow::Break(answer) = result else {
         panic!("the body is too large")
     };

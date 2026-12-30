@@ -22,6 +22,7 @@ use crate::certificates::{Folder, Problem};
 use crate::config::{Config, ConfigError, LoadError, Server};
 use crate::files::folder::Folders;
 use crate::maintenance::Pages;
+use crate::metrics::{Index, SiteMetrics};
 use crate::routing::Router;
 use crate::tls::Certificates;
 
@@ -170,13 +171,19 @@ impl Times {
     }
 }
 
+#[derive(Clone, Debug)]
+struct Published {
+    revision: Arc<Revision>,
+    index: Option<Arc<Index>>,
+}
+
 /// The current revision, shared by every connection.
 ///
 /// A revision is built completely before it is published in one step. Only two limits
 /// on time have a place of their own, see `Times`. A failed reload changes nothing.
 #[derive(Debug)]
 pub struct Live {
-    current: RwLock<Arc<Revision>>,
+    current: RwLock<Published>,
     /// Lets a complete answer skip the log and the configuration while all is well.
     failed: AtomicUsize,
     changes: Mutex<Option<Changes>>,
@@ -248,7 +255,10 @@ impl Live {
         };
         Self {
             times,
-            current: RwLock::new(Arc::new(revision)),
+            current: RwLock::new(Published {
+                revision: Arc::new(revision),
+                index: None,
+            }),
             failed: AtomicUsize::new(0),
             changes: Mutex::default(),
             folder,
@@ -289,6 +299,7 @@ impl Live {
     pub fn trusting(mut self, above: PathBuf) -> Self {
         let current = self.current.get_mut();
         let current = current.unwrap_or_else(PoisonError::into_inner);
+        let current = &mut current.revision;
         let folders = Folders::open(current.config(), &Folders::trusting(above));
         *current = Arc::new(Revision {
             router: Arc::clone(&current.router),
@@ -300,10 +311,35 @@ impl Live {
         self
     }
 
+    /// Enable per-worker counters for tests and benchmarks only.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_metrics(mut self, workers: usize) -> Self {
+        let current = self
+            .current
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        current.index = Some(Arc::new(Index::new(current.revision.config(), workers)));
+        self
+    }
+
+    /// A snapshot for tests and benchmarks. Retired sites are absent.
+    #[doc(hidden)]
+    pub fn metrics(&self, id: &str) -> Option<SiteMetrics> {
+        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
+        current.index.as_ref()?.total(id)
+    }
+
     /// The current revision. Keep the result for the whole request, so that a
     /// reload cannot change its site halfway.
     pub fn current(&self) -> Arc<Revision> {
-        Arc::clone(&self.current.read().unwrap_or_else(PoisonError::into_inner))
+        Arc::clone(
+            &self
+                .current
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .revision,
+        )
     }
 
     fn awaits_answer(&self) -> bool {
@@ -320,7 +356,13 @@ impl Live {
         keep: impl FnOnce() -> bool,
     ) {
         let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
-        let Some(mark) = current.told.0.get(id).and_then(|site| site.failure(port)) else {
+        let Some(mark) = current
+            .revision
+            .told
+            .0
+            .get(id)
+            .and_then(|site| site.failure(port))
+        else {
             return;
         };
         if mark.load(Ordering::Relaxed) == failed || !keep() {
@@ -435,8 +477,17 @@ impl Live {
     ) {
         self.times.set(router.server());
         let used = Arc::clone(&folders);
+        let last = self
+            .current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let index = last
+            .index
+            .as_ref()
+            .map(|old| Arc::new(old.next(router.config())));
         let revision = Arc::new(Revision {
-            told: Told::of(router.config(), &self.current().told),
+            told: Told::of(router.config(), &last.revision.told),
             router,
             certificates,
             pages,
@@ -451,8 +502,9 @@ impl Live {
                 .count();
             self.failed.store(failed, Ordering::Release);
         }
-        *current = revision;
+        *current = Published { revision, index };
         drop(current);
+        drop(last);
         self.version.fetch_add(1, Ordering::Release);
         used.use_numbers();
         drop(used);
@@ -460,7 +512,7 @@ impl Live {
         // A core without a request would keep the old folders open.
         lock(&self.views).retain(|seen| {
             let seen = seen.upgrade();
-            seen.inspect(|seen| drop(refreshed(seen, self))).is_some()
+            seen.inspect(|seen| refreshed(seen, self, |_| ())).is_some()
         });
     }
 
@@ -498,16 +550,23 @@ type Held = Arc<Arc<Revision>>;
 
 /// A version and its revision. Its core takes the lock, and a reload for a moment, so nobody
 /// waits for long.
-type Seen = Mutex<(u32, Held)>;
+type Seen = Mutex<Cached>;
 
-/// The current revision, which takes the place of an older one.
-fn refreshed(seen: &Seen, live: &Live) -> Held {
+#[derive(Debug)]
+struct Cached {
+    version: u32,
+    revision: Held,
+    index: Option<Arc<Index>>,
+}
+
+/// Most readers only need the revision. Only a request takes both together.
+fn refreshed<T>(seen: &Seen, live: &Live, read: impl FnOnce(&Cached) -> T) -> T {
     let mut seen = lock(seen);
-    if seen.0 == live.version.load(Ordering::Acquire) {
-        return Arc::clone(&seen.1);
+    if seen.version == live.version.load(Ordering::Acquire) {
+        return read(&seen);
     }
     let last = mem::replace(&mut *seen, View::read(live));
-    let current = Arc::clone(&seen.1);
+    let current = read(&seen);
     drop(seen);
     // The last one of these closes its folders, so nobody waits for that.
     drop(last);
@@ -527,16 +586,23 @@ pub struct View {
 impl View {
     /// A view for one core.
     pub fn new(live: Arc<Live>) -> Self {
+        let mut views = lock(&live.views);
         let seen = Arc::new(Mutex::new(Self::read(&live)));
-        lock(&live.views).push(Arc::downgrade(&seen));
+        views.push(Arc::downgrade(&seen));
+        drop(views);
         Self { live, seen }
     }
 
     /// The version comes first. An older revision never passes for a newer one,
     /// and a reload in between only means that the next request reads again.
-    fn read(live: &Live) -> (u32, Held) {
+    fn read(live: &Live) -> Cached {
         let version = live.version.load(Ordering::Acquire);
-        (version, Arc::new(live.current()))
+        let current = live.current.read().unwrap_or_else(PoisonError::into_inner);
+        Cached {
+            version,
+            revision: Arc::new(Arc::clone(&current.revision)),
+            index: current.index.clone(),
+        }
     }
 
     /// What this is a view of.
@@ -564,7 +630,13 @@ impl View {
 
     /// The same as [`Live::current`]. A finished reload is always seen.
     pub fn current(&self) -> Held {
-        refreshed(&self.seen, &self.live)
+        refreshed(&self.seen, &self.live, |seen| Arc::clone(&seen.revision))
+    }
+
+    pub(crate) fn for_request(&self) -> (Held, Option<Arc<Index>>) {
+        refreshed(&self.seen, &self.live, |seen| {
+            (Arc::clone(&seen.revision), seen.index.clone())
+        })
     }
 }
 
