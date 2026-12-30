@@ -807,6 +807,7 @@ where
                 self.kept = Vec::new();
             }
         }
+        self.streams.forget_unused();
         if self.output.control.is_empty() {
             self.output.control = Vec::new();
         }

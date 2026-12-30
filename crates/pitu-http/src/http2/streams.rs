@@ -16,6 +16,8 @@ use crate::patience::Patience;
 
 /// The most open streams.
 pub(super) const MOST_OPEN: usize = 100;
+/// After so many turns in a row with the list almost empty, it gives room back.
+const QUIET_TURNS: u8 = 32;
 /// The window for the body of one request.
 pub(super) const UPLOAD: u32 = 64 * 1024;
 /// The window for all of them together.
@@ -65,6 +67,7 @@ pub(super) enum Headers {
 pub(super) struct Streams<W> {
     /// In the order of their numbers, which is the order in which they came.
     open: Vec<Stream<W>>,
+    quiet_turns: u8,
     /// One bit for each slot in use.
     slots: u128,
     /// The highest stream that the visitor used.
@@ -81,6 +84,7 @@ impl<W> Streams<W> {
     pub(super) fn new() -> Self {
         Self {
             open: Vec::new(),
+            quiet_turns: 0,
             slots: 0,
             highest: 0,
             last: None,
@@ -195,6 +199,19 @@ impl<W> Streams<W> {
             self.open = Vec::new();
         }
         stream
+    }
+
+    /// At the end of a turn. One event stream can stay open for hours after a busy page.
+    pub(super) fn forget_unused(&mut self) {
+        if self.open.len() > self.open.capacity() / 8 {
+            self.quiet_turns = 0;
+            return;
+        }
+        self.quiet_turns += 1;
+        if self.quiet_turns == QUIET_TURNS {
+            self.open.shrink_to(self.open.capacity() / 4);
+            self.quiet_turns = 0;
+        }
     }
 
     /// Count a part of a `DATA` frame. Returns the place of the stream that gets the
@@ -428,6 +445,47 @@ mod tests {
             streams.close(0);
             assert_eq!(streams.memory(), 0);
         }
+    }
+
+    #[test]
+    fn a_list_gives_room_back_only_after_many_quiet_turns() {
+        let mut streams = Streams::new();
+        for id in 0..100 {
+            streams.open(2 * id + 1, None, false, ());
+        }
+        let peak = streams.memory();
+        for _ in 0..300 {
+            streams.forget_unused();
+        }
+        assert_eq!(streams.memory(), peak, "it is in use");
+
+        while streams.open.len() > 1 {
+            streams.close(1);
+        }
+        // A busy turn in between starts the count again.
+        for _ in 1..QUIET_TURNS {
+            streams.forget_unused();
+        }
+        for id in 100..120 {
+            streams.open(2 * id + 1, None, false, ());
+        }
+        streams.forget_unused();
+        while streams.open.len() > 1 {
+            streams.close(1);
+        }
+        for _ in 1..QUIET_TURNS {
+            streams.forget_unused();
+        }
+        assert_eq!(streams.memory(), peak);
+        streams.forget_unused();
+        assert!(streams.memory() < peak);
+        assert_eq!(streams[0].id, 1);
+
+        for _ in 0..300 {
+            streams.forget_unused();
+        }
+        streams.close(0);
+        assert_eq!(streams.memory(), 0);
     }
 
     #[test]
