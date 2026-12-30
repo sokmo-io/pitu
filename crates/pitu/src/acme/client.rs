@@ -413,7 +413,7 @@ impl Client {
                     let url = order.certificate.unwrap_or_default();
                     let address = Address::parse(&url)?;
                     let answer = self.ask(account, &address, "", true).await?;
-                    return Ok(answer.body.to_vec());
+                    return Ok(answer.body);
                 }
                 _ => again(start, wait).await?,
             }
@@ -603,7 +603,6 @@ fn sign(
 #[cfg(test)]
 mod tests {
     use http::HeaderMap;
-    use hyper::body::Bytes;
 
     use super::super::encoding::new_key;
     use super::*;
@@ -612,7 +611,7 @@ mod tests {
         Answer {
             status: StatusCode::from_u16(status).unwrap(),
             headers: HeaderMap::new(),
-            body: Bytes::from_static(body.as_bytes()),
+            body: body.as_bytes().to_vec(),
         }
     }
 
