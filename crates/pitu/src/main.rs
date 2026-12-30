@@ -488,6 +488,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
             None
         };
         let notify = notify::Service::open(&log);
+        let watchdog = notify.as_ref().and_then(notify::Service::watchdog);
         let reloads = reload(
             hangup,
             Arc::clone(&live),
@@ -514,6 +515,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         };
         let served = Server::new(live, cores)
             .reporting(Arc::clone(&log))
+            .watchdog(watchdog)
             .saving(uploads)
             .serve(listeners, shutdown, DRAIN_LIMIT)
             .await;

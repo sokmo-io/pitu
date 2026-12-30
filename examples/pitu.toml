@@ -2,6 +2,7 @@
 # The Debian service reads /etc/pitu/pitu.toml. Set your own names and paths first.
 # Before the first start, run pitu --check pitu.toml --server as the service user.
 # For the panel, run pitu --check pitu.toml --server --json.
+# The service watches for stalled cores. There is no setting for it here.
 # Compare the open file limit with LimitNOFILE for the service.
 # Run pitu --check pitu.toml before reloading. It needs no network.
 # After a reload, look for "Reload refused" in systemctl status pitu.

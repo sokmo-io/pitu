@@ -1079,7 +1079,9 @@ Any status from the application counts. A file that Pitu sends itself or an answ
 
 A line of Pitu has nothing of the request or the answer: no address, no path, no query and no header. What a [PHP](#php) script writes for the log gets lines of its own, which begin with `PHP wrote:`. They can have anything in them that the script puts there. Pitu passes on at most 8 KiB for each request.
 
-Once a second, Pitu checks when each core last signalled that it was running. `Core 2 has made no progress since …` means that its last signal is at least five seconds old. Its visitors may be waiting. Check the server load at the time shown. When Pitu sees a new signal, it logs how long the core stood still, for example `Core 2 resumed after 8 seconds.` Pitu does not restart.
+Once a second, Pitu checks when each core last signalled that it was running. `Core 2 has made no progress since …` means that its last signal is at least five seconds old. Its visitors may be waiting. Check the server load at the time shown. When Pitu sees a new signal, it logs how long the core stood still, for example `Core 2 resumed after 8 seconds.` The [server counter](rfcs/0013-metrics.md#server-totals) `pitu_core_stalls_total` counts one standstill per core at the first warning. It survives a reload. Pitu keeps these totals only in tests and benchmarks today.
+
+With the [packaged or example service](guides/server.md#when-a-core-stops-answering), a core still stuck at 30 seconds gets another line, for example `Core 2 has made no progress for 30 seconds.` The service restarts Pitu about 34 to 35 seconds after the last signal, plus the two seconds before starting again. There is no setting in this file. Pitu sends reports only with a notification socket and a positive `WATCHDOG_USEC`. If set, `WATCHDOG_PID` must name this process. Without the watchdog, Pitu just logs the warning and recovery.
 
 If a check is a second or more late, Pitu skips it to give all cores time to run after a pause of the whole computer. Pitu makes the next check even if it too is late. A standstill that ends between checks can go unreported.
 

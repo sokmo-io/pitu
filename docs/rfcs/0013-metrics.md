@@ -82,6 +82,7 @@ At [Job::settle](../../crates/pitu/src/acme/order.rs) use the time of the attemp
 | `pitu_http2_header_limit_total` | — | `Connection::begin` would exceed 2 MiB of outstanding heads. Equality fits. `pitu-http` only. |
 | `pitu_failure_messages_lost_total` | — | [Failures::say and quote](../../crates/pitu/src/failures.rs) lost messages at 1,000 or nonempty lines at 500. Include skipped lines. Grouped events still count as recorded. |
 | `pitu_rate_table_full_total` | — | [State::notice](../../crates/pitu/src/rate.rs) counts shortages, including shared allowances. A second with half the table free rearms it. |
+| `pitu_core_stalls_total` | — | [Core progress](../../crates/pitu/src/cores/progress.rs) counts each core once at the five-second warning, even if the log is full. A new signal rearms the count. |
 | `pitu_reloads_total` | `result` | [reload](../../crates/pitu/src/main.rs) attempts. Publication gives `success` even with warnings. Errors and failed tasks give `failure`. Exclude renewals. |
 | `pitu_connections` | `side` | Open `visitor` and `application` places from [Load.connections and upstreams](../../crates/pitu/src/load.rs), including idle sockets and PHP work. |
 
@@ -107,8 +108,8 @@ Give each [worker](../../crates/pitu/src/cores.rs) its own row per site. Align r
 | One row | (23 codes + 5 ends + 2 byte counts + 13 buckets + 1 microsecond sum) × 8 = 352 bytes, padded to 384 at 128-byte alignment |
 | Counters for 400 sites on eight workers | 400 × 8 × 384 = 1,228,800 bytes before ownership, ids and gauges |
 | Series per site | 1 + 23 + 5 + 2 + 15 + 2 = 48 |
-| Series for 400 sites | 400 × 48 + 5 + 2 results + 2 sides = 19,209 |
-| Text including HELP and TYPE | 19,209 × 352 + 16,384 = 6,777,952 bytes at most |
+| Series for 400 sites | 400 × 48 + 6 + 2 results + 2 sides = 19,210 |
+| Text including HELP and TYPE | 19,210 × 352 + 16,384 = 6,778,304 bytes at most |
 
 Read each cell once. Sum disjoint buckets across workers before forming cumulative counts. Derive requests, count and `+Inf` from the same sum. Other totals can disagree briefly during traffic.
 

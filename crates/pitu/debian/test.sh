@@ -101,6 +101,21 @@ maintenance shop.example.com
 running=$(systemctl show -p MainPID --value pitu.service)
 test "$running" != "$pid"
 
+# Reports keep a healthy service alive beyond WatchdogSec. A frozen one starts again.
+sleep 40
+test "$(systemctl show -p MainPID --value pitu.service)" = "$running"
+sudo kill -STOP "$running"
+for _ in {1..50}; do
+    sleep 1
+    again=$(systemctl show -p MainPID --value pitu.service)
+    [ "$again" != "$running" ] && systemctl is-active --quiet pitu.service && break
+done
+test "$again" != 0
+test "$again" != "$running"
+test "$(systemctl show -p NRestarts --value pitu.service)" = 1
+running=$again
+maintenance shop.example.com
+
 sudo systemctl mask pitu.service
 test -d "/proc/$running"
 sudo dpkg --remove pitu

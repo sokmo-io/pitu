@@ -40,7 +40,7 @@ pub use self::application::connect;
 
 use crate::client::Proxy;
 use crate::config::Site;
-use crate::cores::Cores;
+use crate::cores::{Cores, Reporting, Watchdog};
 use crate::disk::Disk;
 use crate::failures::{Failures, Reason};
 use crate::limits;
@@ -111,6 +111,7 @@ pub struct Server {
     disk: Arc<Disk>,
     builds: Arc<files::Builds>,
     uploads: Arc<Store>,
+    watchdog: Option<Watchdog>,
 }
 
 impl Server {
@@ -126,6 +127,7 @@ impl Server {
             uploads: Arc::new(Store::new(uploads::FOLDER.into())),
             patience: Longest::default(),
             log: Log::new(None),
+            watchdog: None,
         }
     }
 
@@ -136,6 +138,12 @@ impl Server {
     pub fn reporting(self, failures: Arc<Failures>) -> Self {
         let log = Log::new(Some(failures));
         Self { log, ..self }
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn watchdog(self, watchdog: Option<Watchdog>) -> Self {
+        Self { watchdog, ..self }
     }
 
     /// Let large bodies for PHP wait there, and not in the usual [`FOLDER`](uploads::FOLDER).
@@ -180,9 +188,7 @@ impl Server {
         shutdown: impl Future<Output = ()>,
         drain: Duration,
     ) -> io::Result<usize> {
-        let Self {
-            live, load, log, ..
-        } = self;
+        let (live, load, log) = (self.live, self.load, self.log);
         let plain = listeners.http.len();
         let listeners: Vec<_> = listeners.http.into_iter().chain(listeners.https).collect();
         let ports = prepare(&listeners)?;
@@ -192,7 +198,8 @@ impl Server {
         let compressors = Arc::new(gzip::Pool::default());
         let copies = gzip::Copies::new(std::time::SystemTime::now);
         let worker = copies.start(Arc::clone(&compressors));
-        let mut cores = Cores::start_with(&load.cores, drain, log.progress(), |core, later| {
+        let reporting = log.progress(&live, self.watchdog);
+        let mut cores = Cores::start_with(&load.cores, drain, reporting, |core, later| {
             let gateway = Arc::new(Gateway {
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
@@ -301,10 +308,19 @@ impl Log {
         Self { failures }
     }
 
-    fn progress(&self) -> Option<(Arc<Failures>, Duration)> {
-        self.failures
-            .clone()
-            .map(|log| (log, Duration::from_secs(1)))
+    fn progress(&self, live: &Live, watchdog: Option<Watchdog>) -> Option<Reporting> {
+        if self.failures.is_none() && live.counts.is_none() && watchdog.is_none() {
+            return None;
+        }
+        Some(Reporting {
+            period: Duration::from_secs(1),
+            log: self.failures.clone(),
+            stalls: live
+                .counts
+                .as_ref()
+                .map(|counts| Arc::clone(&counts.core_stalls)),
+            watchdog,
+        })
     }
 
     fn rates_full(&self, site: &Site, rates: &crate::rate::Rules, full: &crate::rate::Full<'_>) {

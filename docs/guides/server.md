@@ -64,6 +64,8 @@ Type=notify-reload
 User=pitu
 ExecStartPre=/usr/local/bin/pitu --check /etc/pitu/pitu.toml
 ExecStart=/usr/local/bin/pitu --serve /etc/pitu/pitu.toml
+WatchdogSec=30
+WatchdogSignal=SIGKILL
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=40
@@ -94,6 +96,19 @@ What the less common lines do:
 | `ProtectSystem` and the lines below | Pitu can write only into its own folder, and sees no home folders. For [files](files.md) below `/home`, write `ProtectHome=read-only` |
 
 Before a [reload](reload.md), run `sudo -u pitu pitu --check /etc/pitu/pitu.toml`, then look for `Reload refused` in `systemctl status pitu` after the reload.
+
+### When a core stops answering
+
+Check `journalctl -u pitu` for the [core number and duration](../configuration.md#when-a-request-fails). At five seconds Pitu warns once. At 30 seconds it logs how long the core has stood still. A watchdog restart cuts off **all** open connections.
+
+With this unit, one thread checks the cores once a second in place of the usual check. It sends `WATCHDOG=1` only if every core last signalled less than five seconds ago. With one stalled core and regular checks, the last report leaves four to just under five seconds after its last signal. Add `WatchdogSec=30` and the timeout falls 34 to 35 seconds after that signal. The core could have run for another second before it stalled. If it recovers within 30 seconds, allow another second to signal and one to report. That takes at most 33 seconds in all. The margin assumes the checks run on time and the reports arrive. Overlapping stalls can keep the whole server from reporting for longer.
+
+The [watchdog](https://manpages.ubuntu.com/manpages/noble/man5/systemd.service.5.html#WatchdogSec=) normally sends `SIGABRT`, which can dump the process memory, including private keys. This unit uses `SIGKILL` so there is no dump. `Restart=on-failure` covers a watchdog timeout. After two seconds the service starts its checks again.
+
+- The watchdog starts at readiness, after Pitu loads the certificates, opens the ports and starts the cores. The separate service start timeout still applies.
+- A reload reads files on another thread. The same cores keep signalling through a successful or refused reload.
+- On stop, Pitu ends the reports before `STOPPING=1` and turns the watchdog off with `WATCHDOG_USEC=0`, because a report that was already on its way would start it again. The [service manager](https://github.com/systemd/systemd/blob/v255/src/core/service.c#L1145-L1146) stops the watchdog on leaving the running and reload states. Downloads have 30 seconds to finish within `TimeoutStopSec=40`.
+- Both clocks [exclude Linux suspend time](https://man7.org/linux/man-pages/man3/clock_gettime.3.html). A provider pause that advances the guest's monotonic clock can still expire the watchdog before Pitu runs again.
 
 ## 5. Check DNS and open the firewall
 
@@ -185,6 +200,8 @@ systemctl status pitu
 ```
 
 ### Go back to the version before
+
+If the earlier version cannot report to the watchdog, restore its unit first and run `sudo systemctl daemon-reload`. Otherwise the service will restart repeatedly.
 
 An older version refuses a setting that it does not know, so its configuration goes back with it. Certificates stay as they are.
 
