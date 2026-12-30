@@ -212,3 +212,105 @@ async fn trailers_stay_out_of_the_headers_and_the_upload() {
     let next = connection.head().await.unwrap().unwrap();
     assert_eq!(next.request.headers().len(), 1);
 }
+
+#[tokio::test]
+async fn a_switch_overrides_close() {
+    let input = format!("{START}Connection: close, Upgrade\r\nUpgrade: websocket\r\n\r\nearly");
+    let mut answer = Vec::new();
+    let io = tokio::io::join(input.as_bytes(), &mut answer);
+    let mut connection = Connection::new(io, Limits::default());
+    let head = connection.head().await.unwrap().unwrap();
+    let next = connection
+        .answer(head, |_| async {
+            Response::builder()
+                .status(101)
+                .header("upgrade", "websocket")
+                .body(Empty::<Bytes>::new())
+                .unwrap()
+        })
+        .await
+        .unwrap();
+    assert_eq!(next, Next::Tunnel);
+    assert_eq!(connection.into_tunnel().1, "early");
+    assert_eq!(
+        answer,
+        b"HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: upgrade\r\n\r\n"
+    );
+}
+
+#[tokio::test]
+async fn a_declined_switch_and_an_empty_chunked_answer_allow_another_request() {
+    for (first, framing) in [
+        (
+            "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+            "content-length: 0\r\n\r\n",
+        ),
+        (
+            "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "transfer-encoding: chunked\r\n\r\n0\r\n\r\n",
+        ),
+    ] {
+        let input = format!("{START}{first}{START}Content-Length: 4\r\n\r\nnext");
+        let mut answer = Vec::new();
+        let io = tokio::io::join(input.as_bytes(), &mut answer);
+        let mut connection = Connection::new(io, Limits::default());
+        for _ in 0..2 {
+            let head = connection.head().await.unwrap().unwrap();
+            let next = connection
+                .answer(
+                    head,
+                    |request| async move { Response::new(request.into_body()) },
+                )
+                .await
+                .unwrap();
+            assert_eq!(next, Next::Request);
+        }
+        let expected =
+            format!("HTTP/1.1 200 OK\r\n{framing}HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nnext");
+        assert_eq!(answer, expected.as_bytes());
+    }
+}
+
+#[tokio::test]
+async fn a_failed_write_tells_the_application_the_visitor_left() {
+    let input = format!("{START}Content-Length: 2\r\n\r\nx");
+    let (writer, visitor) = tokio::io::duplex(1024);
+    drop(visitor);
+    let io = tokio::io::join(input.as_bytes(), writer);
+    let mut connection = Connection::new(io, Limits::default());
+    let head = connection.head().await.unwrap().unwrap();
+    let mut kept = None;
+    let result = connection
+        .answer(head, |request| async {
+            let mut upload = request.into_body();
+            let first = upload.frame().await.unwrap().unwrap();
+            assert_eq!(first.into_data().unwrap(), "x");
+            kept = Some(upload);
+            Response::new(Empty::<Bytes>::new())
+        })
+        .await;
+    assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
+    assert!(matches!(
+        kept.unwrap().frame().await,
+        Some(Err(Error::Left))
+    ));
+}
+
+#[tokio::test]
+async fn a_head_in_two_parts_one_byte_over_the_limit_gets_431() {
+    use tokio::io::AsyncReadExt;
+
+    let end = b"\r\n";
+    let limits = Limits {
+        head_bytes: START.len() + end.len() - 1,
+        ..Limits::default()
+    };
+    let mut answer = Vec::new();
+    let io = tokio::io::join(START.as_bytes().chain(&end[..]), &mut answer);
+    let mut connection = Connection::new(io, limits);
+    assert!(matches!(
+        connection.head().await,
+        Err(Error::Refused(Refusal::HeadTooLarge))
+    ));
+    assert!(answer.starts_with(b"HTTP/1.1 431 "));
+}

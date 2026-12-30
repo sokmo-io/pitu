@@ -231,6 +231,10 @@ fn the_other_headers() {
         let checked = check_trailer(name.as_bytes(), value.as_bytes());
         assert_eq!(checked, trailer, "{name}: {value}");
     }
+    assert_eq!(
+        with(&[("te", "trailers"), ("te", "gzip")]).map(drop),
+        connection
+    );
     let pseudo = check_trailer(b":path", b"/");
     assert_eq!(pseudo, Err(Refusal::Trailer));
 }

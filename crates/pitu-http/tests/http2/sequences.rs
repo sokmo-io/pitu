@@ -181,3 +181,59 @@ fn a_socket_that_takes_nothing_more_ends_the_connection() {
         }
     }
 }
+
+#[test]
+fn a_reset_never_completes_an_upload() {
+    use http_body::Body;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
+
+    let kept = Rc::new(RefCell::new(None));
+    let taken = Rc::clone(&kept);
+    let mut server = Server::new(move |request| {
+        let taken = Rc::clone(&taken);
+        async move {
+            let mut upload = request.into_body();
+            assert_eq!(
+                crate::server::part(&mut upload).await.unwrap().unwrap(),
+                "x"
+            );
+            taken.replace(Some(upload));
+            std::future::pending().await
+        }
+    });
+    server.request(1, "POST", "/", &[]);
+    server.data(1, b"x", false);
+    server.send(&raw(kind::RST_STREAM, 0, 1, &CANCEL.to_be_bytes()));
+    let mut upload = kept.take().unwrap();
+    let last = Pin::new(&mut upload).poll_frame(&mut Context::from_waker(Waker::noop()));
+    assert!(matches!(
+        last,
+        Poll::Ready(Some(Err(pitu_http::visitor::Error::Left)))
+    ));
+}
+
+#[test]
+fn a_socket_failure_after_goodbye_only_matters_with_an_open_stream() {
+    for open in [false, true] {
+        let mut server = Server::new(usual);
+        if open {
+            server.get(1, "/never");
+        }
+        server.connection.goodbye().say();
+        server.run();
+        let got = server.got();
+        let [Got::Goaway(_, NO_ERROR), Got::Ping(ping)] = got[..] else {
+            panic!("{got:?}");
+        };
+        server.set_room(0);
+        server.stop_taking();
+        server.frame(|out| write::ping_ack(out, ping));
+        let end = server.ended.unwrap();
+        if open {
+            assert!(matches!(end, Err(Error::Io(error)) if error.kind() == ErrorKind::WriteZero));
+        } else {
+            end.unwrap();
+        }
+    }
+}

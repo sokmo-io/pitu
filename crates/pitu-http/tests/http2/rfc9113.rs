@@ -427,3 +427,81 @@ fn a_full_batch_keeps_the_first_window_deadline() {
         }
     }
 }
+
+#[test]
+fn answers_without_a_body_end_with_the_headers() {
+    for (method, status, length, expected) in [
+        ("HEAD", 200, Some("17"), Some("17")),
+        ("HEAD", 200, None, None),
+        ("GET", 204, Some("17"), None),
+        ("GET", 304, Some("17"), Some("17")),
+    ] {
+        let mut server = Server::new(move |_| async move {
+            let mut answer = whole("");
+            *answer.status_mut() = http::StatusCode::from_u16(status).unwrap();
+            if let Some(length) = length {
+                answer
+                    .headers_mut()
+                    .insert("content-length", HeaderValue::from_static(length));
+            }
+            answer
+        });
+        let request = server.head(1, method, "/", &[], true);
+        server.send(&request);
+        let length = expected.map(|value| ("content-length".to_owned(), value.to_owned()));
+        assert_eq!(
+            server.got(),
+            [Got::Head {
+                stream: 1,
+                status,
+                headers: length.into_iter().collect(),
+                is_end: true,
+            }]
+        );
+    }
+}
+
+#[test]
+fn trailers_may_fill_the_head_limit_but_not_exceed_it() {
+    let room = Limits::default().head_bytes - pitu_http::fields::OVERHEAD - 1;
+    let mut server = Server::new(usual);
+    for (stream, size) in [(1, room), (3, room + 1)] {
+        server.request(stream, "POST", "/", &[]);
+        server.data(stream, b"x", false);
+        let trailers = server.fields(stream, &[("x", &"a".repeat(size))], true);
+        server.send(&trailers);
+        if size == room {
+            assert_eq!(
+                server.got().pop(),
+                Some(Got::Data(stream, b"x".to_vec(), true))
+            );
+        } else {
+            assert_eq!(server.got(), [Got::Reset(stream, PROTOCOL_ERROR)]);
+        }
+    }
+}
+
+#[test]
+fn the_first_upload_can_fill_the_window_before_the_settings_are_confirmed() {
+    // A reader could open the window again before the last byte arrives.
+    let start = Tap::default();
+    let gate = start.clone();
+    let mut server = Server::silent(Limits::default(), move |request| {
+        let mut gate = gate.clone();
+        async move {
+            gate.frame().await;
+            usual(request).await
+        }
+    });
+    let mut bytes = PREFACE.to_vec();
+    write::settings(&mut bytes, &[]);
+    bytes.extend(server.head(1, "POST", "/", &[], false));
+    for _ in 0..3 {
+        bytes.extend(data(1, &[7; 16_384], false));
+    }
+    bytes.extend(data(1, &[7; 16_383], true));
+    server.send(&bytes);
+    start.finish();
+    server.run();
+    assert_eq!(server.body(1), (65_535, true));
+}
