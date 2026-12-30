@@ -10,12 +10,14 @@ mod check;
 mod error;
 mod limits;
 mod maintenance;
+mod names;
 mod networks;
 pub mod paths;
 pub mod questions;
 mod rate;
 mod response;
 mod rules;
+mod spelling;
 
 #[cfg(test)]
 #[path = "../tests/schema/mod.rs"]
@@ -44,6 +46,7 @@ pub use networks::{Network, ProxyHeader, TrustedProxies, counted, is_near};
 pub use rate::Rate;
 pub use response::Response;
 pub use rules::PathRule;
+pub use spelling::one_edit;
 
 /// Far more than a configuration needs. This only keeps a wrong file out of memory.
 const MOST_MIB: u64 = 16;

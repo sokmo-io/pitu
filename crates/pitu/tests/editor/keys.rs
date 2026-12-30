@@ -2,7 +2,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-#[path = "../../../pitu-config/tests/schema/names.rs"]
+#[path = "../../../pitu-config/src/names.rs"]
 mod names;
 
 fn check<T: DeserializeOwned>(schema: &Value) {

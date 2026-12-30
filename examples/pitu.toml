@@ -3,6 +3,7 @@
 # For the panel, run pitu --check pitu.toml --server --json.
 # Compare the open file limit with LimitNOFILE for the service.
 # Run pitu --check pitu.toml to check without a network.
+# For an unknown key, check the spelling and the table named in the error.
 # To preview a change, edit a copy called next.toml and run pitu plan pitu.toml next.toml.
 # For the panel, run pitu plan pitu.toml next.toml --json.
 # To check the routes below, run pitu plan pitu.toml --questions questions.toml.

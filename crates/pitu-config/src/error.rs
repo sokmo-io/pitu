@@ -1,5 +1,7 @@
 //! Errors that tell the operator what to fix and where.
 
+mod unknown;
+
 use std::error::Error;
 use std::fmt;
 use std::io;
@@ -34,8 +36,15 @@ impl Location {
 /// Why a configuration was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigError {
-    message: String,
+    message: Message,
     location: Option<Location>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Message {
+    /// About a key that looks like a setting.
+    UnknownKey(String),
+    Other(String),
 }
 
 impl ConfigError {
@@ -44,19 +53,42 @@ impl ConfigError {
         if message.contains(char::is_control) {
             message = message.replace(char::is_control, "?");
         }
-        Self { message, location }
+        Self {
+            message: Message::Other(message),
+            location,
+        }
     }
 
     pub(crate) fn from_toml(input: &str, error: &toml::de::Error) -> Self {
         let location = error.span().and_then(|span| Location::of(input, &span));
-        let message =
-            value_kind(input, error).unwrap_or_else(|| error.message().replace('\n', ", "));
-        Self::new(message, location)
+        if let Some(message) = value_kind(input, error) {
+            return Self::new(message, location);
+        }
+        if let Some(unknown) = unknown::explain(error.message()) {
+            let message = if unknown.is_plain {
+                Message::UnknownKey(unknown.message)
+            } else {
+                Message::Other(unknown.message)
+            };
+            return Self { message, location };
+        }
+        Self::new(error.message().replace('\n', ", "), location)
     }
 
     /// The problem on one line, without its location.
     pub fn message(&self) -> &str {
-        &self.message
+        match &self.message {
+            Message::UnknownKey(text) | Message::Other(text) => text,
+        }
+    }
+
+    /// The only message that a report for a program may repeat. Every other one can hold a value,
+    /// a path or an address.
+    pub fn unknown_key_message(&self) -> Option<&str> {
+        match &self.message {
+            Message::UnknownKey(text) => Some(text),
+            Message::Other(_) => None,
+        }
     }
 
     /// Where the problem is. Absent for a configuration assembled in memory.
@@ -178,7 +210,7 @@ impl fmt::Display for ConfigError {
         if let Some(Location { line, column }) = self.location {
             write!(f, "line {line}, column {column}: ")?;
         }
-        f.write_str(&self.message)
+        f.write_str(self.message())
     }
 }
 
@@ -225,7 +257,7 @@ impl fmt::Display for LoadError {
                 if let Some(Location { line, column }) = error.location {
                     write!(f, ":{line}:{column}")?;
                 }
-                write!(f, ": {}", error.message)
+                write!(f, ": {}", error.message())
             }
         }
     }

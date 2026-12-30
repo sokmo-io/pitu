@@ -308,20 +308,7 @@ fn suggestion(name: &str) -> Option<&'static str> {
     if !name.starts_with('-') || !name.bytes().all(|b| b.is_ascii_graphic()) {
         return None;
     }
-    long_options().find(|option| one_edit(name.as_bytes(), option.as_bytes()))
-}
-
-/// After the first difference, only one missing, extra, wrong or swapped letter fits.
-fn one_edit(left: &[u8], right: &[u8]) -> bool {
-    let common = left.iter().zip(right).take_while(|(a, b)| a == b).count();
-    let (left, right) = (&left[common..], &right[common..]);
-    match (left, right) {
-        ([_, rest @ ..], _) if left.len() > right.len() => rest == right,
-        (_, [_, tail @ ..]) if left.len() < right.len() => left == tail,
-        ([a, b, rest @ ..], [c, d, tail @ ..]) if a == d && b == c => rest == tail,
-        ([_, rest @ ..], [_, tail @ ..]) => rest == tail,
-        _ => false,
-    }
+    long_options().find(|option| pitu_config::one_edit(name.as_bytes(), option.as_bytes()))
 }
 
 fn unexpected(flag: &OsStr) -> String {

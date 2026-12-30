@@ -512,14 +512,14 @@ fn json_reports_private_changes_without_the_values() {
 }
 
 #[test]
-fn json_file_errors_never_echo_paths_or_invalid_input() {
+fn json_file_errors_never_echo_paths_or_values() {
     let good = file("json-good", SHOP);
     let missing = good.with_file_name("plan-private-missing.toml");
     for bad in [
-        "private = 'value'".to_owned(),
+        "unknown = 'private'".to_owned(),
         format!("{SHOP}aliases = ['private/example.com']"),
-        format!("{SHOP}\"private\\rkey\" = 1"),
-        format!("{SHOP}{} = 1", "private".repeat(10000)),
+        format!("{SHOP}\"unknown\\rkey\" = 'private'"),
+        format!("{SHOP}{} = 'private'", "unknown".repeat(10000)),
     ] {
         let invalid = file("json-private-invalid", &bad);
         for path in [&invalid, &missing] {
@@ -536,7 +536,14 @@ fn json_file_errors_never_echo_paths_or_invalid_input() {
                     "refusal_reason"
                 };
                 let message = report[reason].as_str().unwrap();
-                assert!(message.contains(if path == &missing { "read" } else { "invalid" }));
+                if path == &missing {
+                    assert!(message.contains("read"));
+                } else if bad.contains("unknown") && !bad.contains("\\r") {
+                    assert!(message.contains("unknown field `unknown"));
+                    assert!(!message.contains(char::is_control) && message.len() < 512);
+                } else {
+                    assert!(message.contains("invalid"));
+                }
             }
         }
     }

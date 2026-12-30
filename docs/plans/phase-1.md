@@ -68,6 +68,7 @@ peer was trusted, and every forwarding header from a client was replaced.
 ## Slice 2 in detail
 
 - [x] Help at the first start and when checking a file ([#200](https://github.com/sokmo-io/pitu/issues/200))
+- [x] [Suggest the spelling or table for an unknown key](../configuration.md#checking-a-file) ([#308](https://github.com/sokmo-io/pitu/issues/308))
 - [x] [Check the server before the first start](../configuration.md#checking-the-server) ([#215](https://github.com/sokmo-io/pitu/issues/215))
 - [x] [Preview a reload](../configuration.md#previewing-a-reload) with `pitu plan` ([#137](https://github.com/sokmo-io/pitu/issues/137))
 - [x] [Show the plan as JSON for the panel](../configuration.md#the-plan-as-json) ([#137](https://github.com/sokmo-io/pitu/issues/137))

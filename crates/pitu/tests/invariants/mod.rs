@@ -422,6 +422,21 @@ fn check_forwarded(before: &HeaderMap, after: &HeaderMap, host: &str, client: &C
     }
 }
 
+fn check_config_error(input: &str, error: &pitu::config::ConfigError) {
+    assert_ne!(error.message(), "");
+    assert!(!error.message().contains(char::is_control));
+    if let Some(message) = error.unknown_key_message() {
+        assert_eq!(message, error.message());
+        assert!(message.is_ascii() && message.len() < 512);
+    }
+    if let Some(location) = error.location() {
+        let lines = input.split('\n').count();
+        assert!((1..=lines).contains(&location.line));
+        let line = input.split('\n').nth(location.line - 1).unwrap();
+        assert!((1..=line.chars().count() + 1).contains(&location.column));
+    }
+}
+
 /// Check the outcome of reading one configuration.
 ///
 /// Returns whether the configuration was accepted.
@@ -429,14 +444,7 @@ pub fn check_config(input: &str) -> bool {
     let config = match Config::parse(input) {
         Ok(config) => config,
         Err(error) => {
-            assert_ne!(error.message(), "");
-            assert!(!error.message().contains(char::is_control));
-            if let Some(location) = error.location() {
-                let lines = input.split('\n').count();
-                assert!((1..=lines).contains(&location.line));
-                let line = input.split('\n').nth(location.line - 1).unwrap();
-                assert!((1..=line.chars().count() + 1).contains(&location.column));
-            }
+            check_config_error(input, &error);
             return false;
         }
     };

@@ -696,6 +696,17 @@ Pitu reports the first problem with its line and column:
 pitu.toml:6:8: Site 2: the name "example.com" is already in use by site 1.
 ```
 
+Pitu refuses an unknown key. If one spelling is clearly closest, the message suggests it. If the key belongs elsewhere, the message names the line to put it directly below. Otherwise it lists the keys you can use here.
+
+```text
+pitu.toml:2:1: `hots` is no setting. Did you mean `host`?
+pitu.toml:4:1: `hsts_seconds` is no setting here. It belongs directly below `[sites.response]`.
+```
+
+Put a site's own keys directly below `[[sites]]`, before the next line that starts with `[`. A key after `[sites.php]` belongs to PHP.
+
+Correct the file and run the check again. The check, plan, startup and reload all give the same correction. Pitu shortens long key names, escapes special characters and leaves out the value.
+
 If you write `max_connections = "500"` under `[server]`, the quotes make `500` text. The check tells you how to write the number.
 
 ```text
@@ -775,7 +786,7 @@ The panel gets one object on standard output, even if the file is missing or inv
 
 `version` is the format number. `ok` is true for exit code 0 and false for 1. Advice alone leaves it true. An argument error, including `--json` without `--server` on a file check, gives exit code 2 and only a message on standard error.
 
-`diagnostics` follows file order. It is empty when the check has nothing to report. Each name with DNS advice has its own entry and location, even when the text groups several names. Each `result` is `advice` or `error`. The line and column count from 1 and are both `null` when unknown. The object leaves out paths, values and diagnostic text. Run the same command without `--json` for the details and next steps.
+`diagnostics` follows file order. It is empty when the check has nothing to report. Each name with DNS advice has its own entry and location, even when the text groups several names. Each `result` is `advice` or `error`. The line and column count from 1 and are both `null` when unknown. For an unknown configuration key, `message` gives the same text as the file check. Other diagnostics omit `message`, and so does an unknown key with characters other than letters, digits, `_` and `-`, because it can be a path or an address. The report leaves out file paths and values. Run the same command without `--json` for the details and next steps.
 
 | `kind` | What Pitu checked |
 | --- | --- |
@@ -861,7 +872,7 @@ Pitu writes one object to standard output. For the same change from an alias to 
 - `refused` means the proposed file could not be read, was invalid or sends an application to a port Pitu has open. `refusal_reason` says why. A port conflict and a change of listening addresses can set both `refused` and `restart_required`.
 - If the current file cannot be read or is invalid, `current_error` gives the reason. Pitu stops before checking the proposed file. All three flags are false.
 
-The exit codes stay the same. A completed comparison exits with 0, even if a reload would fail. A file error exits with 1 and an empty list of changes. The object gives the line and column when known and omits paths and input from error messages. Invalid arguments exit with 2 and print only a usage message on standard error.
+The exit codes stay the same. A completed comparison exits with 0, even if a reload would fail. A file error exits with 1 and an empty list of changes. The object gives the line and column when known. For an unknown key it includes the same message as the file check, unless the key has characters other than letters, digits, `_` and `-`. File errors omit paths and values. Invalid arguments exit with 2 and print only a usage message on standard error.
 
 Each entry in `changes` has a `kind`, a value `before` and a value `after`. A missing side is `null`. Entries follow the text plan in order.
 
