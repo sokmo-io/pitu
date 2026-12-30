@@ -101,6 +101,7 @@ fn field_schema(ty: &str, key: &str) -> Table {
     match ty {
         "Server" => object::<Server>(LIMITS, ty),
         "Acme" => object::<Acme>(include_str!("../../src/acme.rs"), ty),
+        "Maintenance" => object::<crate::Maintenance>(include_str!("../../src/maintenance.rs"), ty),
         "Response" => object::<crate::Response>(include_str!("../../src/response.rs"), ty),
         "Limits" => object::<Limits>(LIMITS, ty),
         "TrustedProxies" => object::<TrustedProxies>(NETWORKS, ty),

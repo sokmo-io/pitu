@@ -369,6 +369,21 @@ pub(super) fn status(code: StatusCode) -> Response<Answer> {
     response
 }
 
+pub(super) fn maintenance(seconds: u32, page: Option<Bytes>) -> Response<Answer> {
+    let mut response = status(StatusCode::SERVICE_UNAVAILABLE);
+    if let Some(page) = page {
+        *response.body_mut() = Answer::Text(Full::from(page));
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+    }
+    let headers = response.headers_mut();
+    headers.insert(header::RETRY_AFTER, seconds.into());
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 /// Make an answer fit its request: `HEAD` or not, and alone on its connection or one of `many`.
 pub(super) fn fit(
     response: &mut Response<Answer>,

@@ -18,6 +18,7 @@ What Pitu does today, what it has to do before Sokmo recommends it, and how that
 - [Sensitive paths](configuration.md#sensitive-paths) such as `/.env` and `/storage/logs` get 404 by default on every site.
 - [Access rules](configuration.md#access-rules) by client address for sites and paths, with exact public paths for health checks.
 - [Rate limits](configuration.md#rate-limits) by client address for sites and paths, answered with 429 and `Retry-After`.
+- [Maintenance pages](configuration.md#maintenance-mode) with 503 and `Retry-After`, even when the application is stopped.
 - Quiet connections that give their memory back.
 - Limits on size, time and connections, and requests that wait while an application restarts.
 - Trusted proxies for each site, such as a CDN, and limits for one visitor.

@@ -57,7 +57,7 @@ pub struct Entry {
         skip_serializing_if = "Option::is_none"
     )]
     pub rate: Option<Rate>,
-    /// Set to true to lift access rules for one exact path as written.
+    /// Set to true to lift access rules and maintenance for one exact path as written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public: Option<bool>,
     /// TCP port of the application on 127.0.0.1.
@@ -350,6 +350,16 @@ impl Site {
             .any(|rule| readings.iter().any(|path| rule.blocks(path)))
     }
 
+    /// Only an exact, unambiguous spelling can lift access rules and maintenance.
+    pub fn is_public_path(&self, raw: &[u8], readings: &[Cow<'_, [u8]>]) -> bool {
+        !readings.is_empty()
+            && self.paths.iter().any(|rule| {
+                rule.is_public()
+                    && rule.selector.matches(raw)
+                    && readings.iter().all(|path| path.as_ref() == raw)
+            })
+    }
+
     /// A restriction applies on any reading. An exception needs the original
     /// spelling too, and cannot lift a restriction on another reading.
     pub fn permits(
@@ -360,13 +370,7 @@ impl Site {
         readings: &[Cow<'_, [u8]>],
     ) -> bool {
         let passes = |access: &Access| access.permits(config, address);
-        if !readings.is_empty()
-            && self.paths.iter().any(|rule| {
-                rule.is_public()
-                    && rule.selector.matches(raw)
-                    && readings.iter().all(|path| path.as_ref() == raw)
-            })
-        {
+        if self.is_public_path(raw, readings) {
             return true;
         }
         self.access.as_ref().is_none_or(passes)

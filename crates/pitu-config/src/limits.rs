@@ -355,6 +355,7 @@ pub(crate) fn number_range(key: &str) -> Option<RangeInclusive<u32>> {
         "requests" => Some(crate::Rate::REQUESTS),
         "per_seconds" => Some(crate::Rate::PER_SECONDS),
         "burst" => Some(crate::Rate::BURST),
+        "retry_after_seconds" => Some(crate::Maintenance::RETRY),
         "hsts_seconds" => Some(crate::Response::HSTS_RANGE),
         "processes" => Some(1..=crate::MOST_PROCESSES),
         _ => Server::default()

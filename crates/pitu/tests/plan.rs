@@ -991,5 +991,7 @@ mod access;
 #[path = "plan/response.rs"]
 mod response;
 
+#[path = "plan/maintenance.rs"]
+mod maintenance;
 #[path = "plan/rate.rs"]
 mod rate;

@@ -18,6 +18,7 @@ static RULES: LazyLock<Config> = LazyLock::new(|| {
         [[sites]]
         host = 'routes.example.com'
         port = 8001
+        maintenance = {}
         [[sites.paths]]
         exact = '/a/b'
         limits.body_mib = 4
@@ -38,11 +39,46 @@ static RULES: LazyLock<Config> = LazyLock::new(|| {
     .unwrap()
 });
 
+// The only way to reach the application on this site is the exact health check.
+fn check_maintenance(input: &[u8]) {
+    use pitu::acme::Challenges;
+    use pitu::forwarding::Peer;
+    use pitu::proxy::{Action, Https, decide};
+    use pitu::routing::Router;
+
+    static ROUTER: LazyLock<Router<'static>> = LazyLock::new(|| Router::new(&RULES).unwrap());
+    let Ok(request) = http::Request::get(input)
+        .header("host", "routes.example.com")
+        .body(())
+    else {
+        return;
+    };
+    let mut parts = request.into_parts().0;
+    if parts.uri.authority().is_some() {
+        return;
+    }
+    let peer = Peer {
+        address: [192, 0, 2, 1].into(),
+        port: 80,
+        names: None,
+    };
+    let https = Https {
+        port: None,
+        covers: &|_| false,
+        challenges: &Challenges::default(),
+    };
+    let public = parts.uri.path() == "/a/up";
+    let result = decide(&ROUTER, https, &mut parts, &peer).1;
+    assert_eq!(matches!(result, Ok(Action::Proxy(_))), public);
+}
+
 pub fn check_path(input: &[u8]) {
+    check_maintenance(input);
     let all = readings(input);
     assert_eq!(all.as_ref().map(|all| &all[0]), normal(input).as_ref());
     if let Some(readings) = &all {
         let site = &RULES.sites[2];
+        assert_eq!(site.is_public_path(input, readings), input == b"/a/up");
         let protected = readings
             .iter()
             .any(|path| path.as_ref() == b"/a" || path.starts_with(b"/a/"));

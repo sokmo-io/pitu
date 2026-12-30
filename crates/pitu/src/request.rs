@@ -51,6 +51,8 @@ pub enum Refusal {
     Forbidden,
     /// Seconds until all matching rate limits allow another request.
     Rate(u64),
+    /// The site is serving its maintenance page.
+    Maintenance(u32),
     /// The body is larger than the site allows.
     BodyTooLarge,
 }
@@ -73,6 +75,7 @@ impl Refusal {
             Self::Forbidden => StatusCode::FORBIDDEN,
             Self::Rate(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::Blocked => StatusCode::NOT_FOUND,
+            Self::Maintenance(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::BodyTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         }
     }
@@ -96,6 +99,7 @@ impl fmt::Display for Refusal {
             Self::Forbidden => "the site refuses this client address",
             Self::Rate(_) => "the client has reached the request rate limit",
             Self::Blocked => "the site blocks this path",
+            Self::Maintenance(_) => "the site is under maintenance",
             Self::BodyTooLarge => "the body is larger than the site allows",
         })
     }

@@ -9,6 +9,7 @@ mod acme;
 mod check;
 mod error;
 mod limits;
+mod maintenance;
 mod networks;
 pub mod paths;
 pub mod questions;
@@ -38,6 +39,7 @@ pub use acme::Acme;
 pub use check::{Locations, SiteLocations};
 pub use error::{ConfigError, LoadError, Location};
 pub use limits::{ApplicationClient, FileShortage, Limits, Server, VisitorEngine};
+pub use maintenance::Maintenance;
 pub use networks::{Network, ProxyHeader, TrustedProxies, counted, is_near};
 pub use rate::Rate;
 pub use response::Response;
@@ -121,6 +123,13 @@ pub struct Site {
     /// Headers and compression for answers from this site.
     #[serde(default)]
     pub response: Response,
+    /// Send 503 until this table is removed.
+    #[serde(
+        default,
+        deserialize_with = "maintenance::table",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub maintenance: Option<Maintenance>,
 }
 
 /// Where PHP-FPM listens for a site.
@@ -298,14 +307,17 @@ impl Config {
     }
 
     fn parse_for(input: &str, open: Option<&[SocketAddr]>) -> Result<Self, ConfigError> {
-        let config: Self =
+        let mut config: Self =
             toml::from_str(input).map_err(|error| ConfigError::from_toml(input, &error))?;
         let checked = config.check().and_then(|()| match open {
             Some(open) => config.check_ports(open),
             None => config.check_addresses(),
         });
         match checked {
-            Ok(()) => Ok(config),
+            Ok(()) => {
+                config.locate_pages(input)?;
+                Ok(config)
+            }
             Err(invalid) => {
                 let location = invalid.key.locate(input);
                 Err(ConfigError::new(invalid.message, location))
@@ -461,6 +473,10 @@ impl Config {
                 let problem = "storage needs public, the folder with the other files.".into();
                 return Err(invalid(Field::Folder("storage"), problem));
             }
+            if let Some(mode) = &site.maintenance {
+                mode.check()
+                    .map_err(|(field, problem)| invalid(field, problem))?;
+            }
             self.check_proxies(index, site)?;
             site.response
                 .check()
@@ -600,6 +616,7 @@ enum Field {
     Whole,
     Folder(&'static str),
     Limit(&'static str),
+    Maintenance(&'static str),
     Hsts,
     Immutable(usize),
     Path(usize, &'static str),
@@ -648,6 +665,7 @@ impl Key {
                     Field::Whole => return None,
                     Field::Folder(key) => site.get(key)?,
                     Field::Limit(key) => site.get("limits")?.get_ref().get(key)?,
+                    Field::Maintenance(key) => site.get("maintenance")?.get_ref().get(key)?,
                     Field::Hsts => site.get("response")?.get_ref().get("hsts_seconds")?,
                     Field::Immutable(index) => site
                         .get("response")?

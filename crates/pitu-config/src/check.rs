@@ -46,6 +46,34 @@ pub(super) fn read_input(path: &Path) -> Result<Vec<u8>, LoadError> {
 }
 
 impl Config {
+    // A page can fail to open after parsing, when the server builds the revision.
+    pub(super) fn locate_pages(&mut self, input: &str) -> Result<(), ConfigError> {
+        let mut pages = self
+            .sites
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, site)| {
+                let mode = site.maintenance.as_mut()?;
+                mode.page.as_ref()?;
+                Some((i, mode))
+            })
+            .peekable();
+        if pages.peek().is_none() {
+            return Ok(());
+        }
+        let document = DeTable::parse(input).map_err(|e| ConfigError::from_toml(input, &e))?;
+        let mut places = Vec::new();
+        for (i, mode) in pages {
+            let key = Key::Site(i, Field::Maintenance("page"));
+            if let Some(span) = key.span(document.get_ref()) {
+                let at = mode.at.insert(Location { line: 1, column: 1 });
+                places.push((span.start, at));
+            }
+        }
+        locate(input, places);
+        Ok(())
+    }
+
     pub(super) fn checked<'a>(
         path: &Path,
         bytes: &'a [u8],
@@ -171,22 +199,7 @@ impl Locations {
                 places.push((value(field), position));
             }
         }
-        // Count characters once, even for a long list of sites.
-        places.sort_unstable_by_key(|&(offset, _)| offset);
-        let mut position = start;
-        let mut previous = 0;
-        for (offset, at) in places {
-            for letter in input[previous..offset].chars() {
-                if letter == '\n' {
-                    position.line += 1;
-                    position.column = 1;
-                } else {
-                    position.column += 1;
-                }
-            }
-            *at = position;
-            previous = offset;
-        }
+        locate(input, places);
         result.sites = config
             .sites
             .iter()
@@ -194,5 +207,24 @@ impl Locations {
             .zip(sites)
             .collect();
         result
+    }
+}
+
+fn locate(input: &str, mut places: Vec<(usize, &mut Location)>) {
+    // Count characters once, even for a long list of sites.
+    places.sort_unstable_by_key(|&(offset, _)| offset);
+    let mut position = Location { line: 1, column: 1 };
+    let mut previous = 0;
+    for (offset, at) in places {
+        for letter in input[previous..offset].chars() {
+            if letter == '\n' {
+                position.line += 1;
+                position.column = 1;
+            } else {
+                position.column += 1;
+            }
+        }
+        *at = position;
+        previous = offset;
     }
 }

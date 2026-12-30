@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A site in [maintenance mode](docs/configuration.md#maintenance-mode) sends 503 with a page and `Retry-After`, even when the application is stopped. A missing page never keeps the other sites from starting ([#23](https://github.com/sokmo-io/pitu/issues/23)).
 - The [configuration check](docs/configuration.md#checking-a-file) warns when a block, the list of sensitive paths or another reading of the path keeps `public = true` from working ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - Every site now answers 404 for [sensitive paths](docs/configuration.md#sensitive-paths) such as `/.env` and, on a site without `[sites.php]`, every address that ends in `.php`. **An application behind `port` that is PHP itself needs `sensitive_paths = false`** ([#20](https://github.com/sokmo-io/pitu/issues/20)).
 - [Rate limits](docs/configuration.md#rate-limits) on a site or path answer 429 with `Retry-After` when a client runs out of requests ([#21](https://github.com/sokmo-io/pitu/issues/21)).
