@@ -34,6 +34,16 @@ One test gets certificates from [Pebble](https://github.com/letsencrypt/pebble),
 test server of Let's Encrypt. It needs Go, so `cargo test` skips it. Run it with
 `crates/pitu/tests/acme/pebble.sh`.
 
+In certificate tests, moving the clock changes when an order is due. A
+pending challenge still makes Pitu wait in real time. For tests of the
+renewal schedule, set `eager: true` on the test issuer so it checks each
+name as soon as Pitu asks for the result.
+
+To test sharing between files and unused connections, hold the application
+replies until every request has arrived. For quiet connections, compare
+resident memory after it settles for each wave. Freeing a buffer can leave
+its pages in the process for the next wave.
+
 The tests include a seeded generator for hostile requests and configurations.
 For a longer search, install a nightly toolchain and cargo-fuzz, then run
 

@@ -418,25 +418,25 @@ fn a_name_that_is_refused_at_a_renewal_keeps_its_certificate() {
 #[test]
 fn a_refused_name_is_asked_for_again_before_its_certificate_ends() {
     let setup = Setup::new("refused-soon");
+    // Moving the clock does not shorten the wait for a pending challenge.
+    let issuer = |faults: Faults| {
+        setup.authority.faults(Faults {
+            eager: true,
+            ..faults
+        });
+    };
+    issuer(Faults::default());
     let _manager = setup.start();
     setup.wait_for_certificates(1);
     let first = setup.secured(WWW).unwrap().0;
     let ends = setup.status_of("shop")["expires_at"].as_u64().unwrap();
-    setup.authority.faults(refused(false, None));
+    issuer(refused(false, None));
     setup.forward(4 * DAY + 60);
     setup.wait_until_issued(2);
-    // The time of the next attempt, once the last one is over.
-    let next = || {
-        let next = || setup.status_of("shop")["next_attempt_at"].as_u64();
-        let now = setup.clock.now();
-        eventually("the next attempt has a time", || {
-            next().is_some_and(|next| next > now)
-        });
-        next().unwrap()
-    };
+    let (mut next, _) = next_and_end(&setup);
     let mut attempts = 0;
     while ends - setup.clock.now() > 5 * HOUR {
-        let (next, now) = (next(), setup.clock.now());
+        let now = setup.clock.now();
         // A quarter of the time that is left, and up to a quarter of that more.
         assert!(next - now <= (ends - now) * 5 / 16 + 60, "{attempts}");
         let orders = setup.authority.count("/order");
@@ -444,13 +444,15 @@ fn a_refused_name_is_asked_for_again_before_its_certificate_ends() {
         eventually("the name is asked for", || {
             setup.authority.count("/order") > orders
         });
+        (next, _) = next_and_end(&setup);
+        let names = setup.authority.orders(|order| order.names.clone());
+        assert_eq!(names[orders], [SHOP, WWW]);
         attempts += 1;
     }
     assert!((5..12).contains(&attempts), "{attempts}");
     // There is still time when the issuer takes the name again.
     assert_eq!(setup.secured(WWW).unwrap().0, first);
-    let next = next();
-    setup.authority.faults(Faults::default());
+    issuer(Faults::default());
     setup.forward(next - setup.clock.now());
     setup.wait_until_issued(3);
     assert!(setup.clock.now() < ends);

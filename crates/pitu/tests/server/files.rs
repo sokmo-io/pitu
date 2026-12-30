@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -646,9 +647,13 @@ fn a_visitor_who_leaves_gives_the_file_back() {
 fn files_and_unused_connections_to_applications_share_the_room() {
     let place = Place::new();
     place.write("public/film.mp4", text(LARGE));
-    let app = App::start(|wire, _| {
+    let (release, released) = channel();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, _| {
         // All three at the same time, so that each needs a connection of its own.
-        std::thread::sleep(Duration::from_millis(300));
+        if released.lock().unwrap().recv_timeout(PATIENCE).is_err() {
+            return false;
+        }
         wire.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
         true
     });
@@ -657,6 +662,13 @@ fn files_and_unused_connections_to_applications_share_the_room() {
     let mut clients: Vec<_> = (0..3).map(|_| proxy.connect()).collect();
     for client in &mut clients {
         client.send(get("/orders"));
+    }
+    eventually("all three requests reached the application", || {
+        app.heads().len() == 3
+    });
+    assert_eq!(app.connections(), 3);
+    for _ in &clients {
+        release.send(()).unwrap();
     }
     for client in &mut clients {
         assert_eq!(client.response().unwrap().0, 200);
