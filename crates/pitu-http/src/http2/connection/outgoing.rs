@@ -79,41 +79,52 @@ where
         let mut batch = self.output.batch();
         let most = self.output.most();
         while batch.len() + HEAD_BYTES < most {
-            let Some(index) = self.next_stream() else {
+            let Some((index, goes_on)) = self.next_stream() else {
                 break;
             };
-            self.send(index, &mut batch, most, now);
+            self.send(index, goes_on, &mut batch, most, now);
         }
         ready!(self.output.poll_batch(batch, &mut self.io, cx, taken))?;
         self.kept.clear();
         Poll::Ready(Ok(()))
     }
 
-    fn next_stream(&self) -> Option<usize> {
+    /// Which stream sends next and whether it may supply more than one frame.
+    fn next_stream(&self) -> Option<(usize, bool)> {
         let has_window = self.streams.sending.room() > 0;
-        let ready = self.streams.iter().filter(|one| can_send(one, has_window));
-        let candidates = ready.map(|stream| Candidate {
-            stream: stream.id,
-            priority: stream.priority,
-            served: stream.served,
+        if self.streams.len() == 1 {
+            return can_send(&self.streams[0], has_window).then_some((0, true));
+        }
+        let mut count = 0;
+        let ready = self
+            .streams
+            .iter()
+            .enumerate()
+            .filter(|(_, one)| can_send(one, has_window));
+        let candidates = ready.map(|(index, stream)| {
+            count += 1;
+            Candidate {
+                index,
+                priority: stream.priority,
+                served: stream.served,
+            }
         });
-        let id = choose(candidates, self.sent + 1, self.has_priorities)?;
-        self.streams.find(id)
-    }
-
-    /// Whether the next frames of a batch are from this stream too.
-    fn goes_on(&self, index: usize) -> bool {
-        let has_window = self.streams.sending.room() > 0;
+        let index = choose(candidates, self.sent + 1, self.has_priorities)?;
         let is_first = self.has_priorities && !self.streams[index].priority.is_incremental;
-        let mut ready = self.streams.iter().filter(|one| can_send(one, has_window));
-        is_first || ready.nth(1).is_none()
+        Some((index, is_first || count == 1))
     }
 
     /// Write one frame of a stream, or find out that it has none. The batch is full with
     /// `most` bytes.
-    fn send(&mut self, index: usize, batch: &mut Vec<u8>, most: usize, now: Instant) {
+    fn send(
+        &mut self,
+        index: usize,
+        goes_on: bool,
+        batch: &mut Vec<u8>,
+        most: usize,
+        now: Instant,
+    ) {
         let shared_room = self.streams.sending.room();
-        let goes_on = self.goes_on(index);
         let stream = &mut self.streams[index];
         let id = stream.id;
         if stream.work.word == Word::Due {
@@ -228,6 +239,9 @@ fn complete<F, B>(
 
 /// Whether a stream may have a frame that can leave now.
 fn can_send<F, B>(stream: &Stream<Work<F, B>>, has_window: bool) -> bool {
+    // Counting in release tests would also time the counter in the benchmark.
+    #[cfg(all(test, debug_assertions))]
+    selection::CHECKS.set(selection::CHECKS.get() + 1);
     let work = &stream.work;
     if work.word == Word::Due {
         return true;
@@ -315,6 +329,9 @@ fn decimal(length: u64, digits: &mut [u8; 20]) -> &[u8] {
     let used = 20 - rest.len();
     &digits[..used]
 }
+
+#[cfg(test)]
+mod selection;
 
 #[cfg(test)]
 mod tests {
