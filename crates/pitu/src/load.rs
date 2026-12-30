@@ -29,7 +29,7 @@ pub struct Load {
     /// The bytes that wait in memory so that no process of PHP has to wait.
     pub for_php: Arc<Gauge>,
     /// The same for parts of answers that nobody can refuse, so they must not take the room of the
-    /// forms: what came together with a head, and what an engine has until it left.
+    /// forms: what came with the head, what was asked for and what an engine still holds.
     pub passing: Arc<Gauge>,
     /// Requests that wait for an application to come back.
     pub waiting: Waiting,
@@ -139,6 +139,15 @@ pub struct Held {
 }
 
 impl Held {
+    /// Hand over part of the count without making room for another reader in between.
+    pub(crate) fn split(&mut self, number: usize) -> Self {
+        self.number -= number;
+        Self {
+            gauge: Arc::clone(&self.gauge),
+            number,
+        }
+    }
+
     /// Count another number in its place, in one step, so that nobody sees both.
     pub fn set(&mut self, number: usize) {
         let more = number.saturating_sub(self.number);

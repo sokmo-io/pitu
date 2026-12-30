@@ -542,8 +542,43 @@ fn a_visitor_who_takes_nothing_holds_one_batch() {
 }
 
 #[test]
+fn an_empty_end_does_not_count_as_a_turn() {
+    let tap = Tap::default();
+    let answer = tap.clone();
+    let mut server = Server::new(move |request| {
+        std::future::ready(if request.uri().path() == "/empty" {
+            answer.answer()
+        } else {
+            whole("")
+        })
+    });
+    // Six heads. The seventh turn goes by priority, the eighth to the oldest.
+    for id in [1, 3, 5, 7, 9] {
+        server.get(id, "/");
+    }
+    server.get(11, "/empty");
+    server.got();
+    tap.finish();
+    server.run();
+    assert_eq!(server.got(), [Got::Data(11, vec![], true)]);
+    let slow = server.head(13, "GET", "/", &[("priority", "u=7")], true);
+    let fast = server.head(15, "GET", "/", &[("priority", "u=0")], true);
+    server.send(&[slow, fast].concat());
+    assert!(matches!(
+        server.got()[..],
+        [Got::Head { stream: 15, .. }, Got::Head { stream: 13, .. }]
+    ));
+}
+
+#[test]
 fn waiting_answers_take_nothing_more_from_the_application() {
-    let answers: Vec<_> = (0..100).map(|_| Tap::default()).collect();
+    // Only an answer without a length has to be asked whether it is over.
+    waiting_answers(|| Tap::with_length(9), 0);
+    waiting_answers(Tap::default, 1);
+}
+
+fn waiting_answers(body: impl Fn() -> Tap, asked: usize) {
+    let answers: Vec<_> = (0..100).map(|_| body()).collect();
     let mut next = std::iter::once(whole(vec![0; 65_535]))
         .chain(answers.clone().into_iter().map(|tap| tap.answer()));
     let mut server = Server::new(move |_| std::future::ready(next.next().unwrap()));
@@ -551,7 +586,6 @@ fn waiting_answers_take_nothing_more_from_the_application() {
     server.get(1, "/");
     assert_eq!(server.body(1), (65_535, true));
     for (id, tap) in (3..).step_by(2).zip(&answers) {
-        // Even the part that came with the head can stay with the application.
         tap.give("first");
         tap.give("next");
         server.get(id, "/");
@@ -562,13 +596,13 @@ fn waiting_answers_take_nothing_more_from_the_application() {
     }
     assert_eq!(server.connection.open(), answers.len());
     for tap in &answers {
-        assert_eq!(tap.asked(), 0);
+        assert_eq!(tap.asked(), asked);
     }
     // Now only the windows of the streams are shut.
     server.frame(|out| write::settings(out, &[Setting::InitialWindowSize(0)]));
     server.open_window(0, 65_535);
     for tap in &answers {
-        assert_eq!(tap.asked(), 0);
+        assert_eq!(tap.asked(), asked);
     }
     server.open_window(3, 1);
     assert_eq!(server.body(3), (1, false));

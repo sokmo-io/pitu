@@ -356,6 +356,7 @@ With `php`, PHP-FPM answers every request that is no [file](#files). [The guide]
 - On HTTP/1.1 and HTTP/2 the same [upload limits](#limits-of-a-site) apply as for a site with a `port`. An application on a port can start reading while the visitor sends. PHP gets the saved body in parts, with its length. A visitor who stops halfway through the upload starts no script.
 - `body_mib` limits the request only. Downloads and event streams can be larger. Once the response headers arrive, `response_seconds` no longer limits the answer. Send and flush events or comments often enough to stay within `stream_idle_seconds`. If a stream goes quiet for too long, Pitu closes the HTTP/1.1 connection or resets that HTTP/2 stream.
 - Pitu reads up to 512 KiB of an answer ahead of a slow visitor. All bodies and answers read ahead have about 32 MiB together. The first part of a body is taken above that too, so that a form that arrives in one piece is never refused. That is at most 64 KiB for each open request, or `header_kib` if that is more, and `max_connections` limits those.
+- Even when there is no room to read ahead, a visitor who asks for more gets the next part. Pitu counts the whole part once, including any bytes still in the queue. Those bytes leave less room to read ahead and keep the space for forms free.
 - An answer is complete with the `Content-Length` that the script announced, or without one when PHP-FPM reports its end. If the connection closes before that, the visitor's connection or stream is cut too. A visitor with HTTP/1.0 cannot tell that from a good end if there is no length.
 - A script that works on after its answer has up to `stream_idle_seconds` for that, and 30 seconds when Pitu stops. It no longer counts for the limits of the visitor. After `fastcgi_finish_request()` it has no limit from Pitu. If the visitor leaves before the end of the answer, Pitu closes the connection, and PHP stops the script when it writes next. With `processes`, Pitu closes it only when PHP writes, or after `response_seconds`, because the process is busy until then. It sends nothing more of the request in that time. After a reload with fewer processes, Pitu closes the connections that are too many.
 - `application_client` changes nothing here, and a WebSocket needs a server of its own.
@@ -556,6 +557,8 @@ All limits in this file are the same with both. These are the differences on pur
 | An address that is not a path, such as `GET *` | 400 | That request ends |
 | A scheme other than `http` or `https` in a request that names its host only in `Host` | Accepted as if it were `https`, because the h2 library does not pass the scheme on | That request ends |
 | Many frames that do nothing, such as `PING` | Accepted | The connection closes after [1,000 of them](rfcs/0005-http2-for-visitors.md#limits), with 10 more for each second |
+
+With `visitor_engine = "pitu-http"`, an HTTP/2 answer without a length can end even when the visitor allows no more bytes. Only body bytes wait for a [window](rfcs/0005-http2-for-visitors.md#flow-control).
 
 WebSockets work over HTTP/1.1 with both engines, and over HTTP/2 with neither. Browsers open an HTTP/1.1 connection for them.
 

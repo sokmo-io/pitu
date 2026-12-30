@@ -1,7 +1,7 @@
 //! What leaves for the visitor.
 //!
 //! All streams write into one batch, so that small answers leave together. A stream
-//! whose window is empty is skipped, and holds up nobody else.
+//! whose window is empty can still send the end of its answer.
 
 use std::error::Error as StdError;
 use std::io::{self, Write};
@@ -193,6 +193,10 @@ where
                 if !is_starved {
                     self.frames.earn(FOR_DATA);
                 }
+                if part == 0 {
+                    // An empty end must not use the turn of the oldest waiting stream.
+                    return;
+                }
             }
         }
         self.sent += 1;
@@ -243,10 +247,10 @@ fn can_send<F, B>(stream: &Stream<Work<F, B>>, has_window: bool) -> bool {
     }
 }
 
-/// An application whose answer has no window is not asked for more. But the answer may
-/// be over just where the window is, and the visitor cannot know that.
+/// Without a length, even the first part may be the end, which needs no window
+/// (RFC 9113, section 6.9.1). If bytes come, they wait here until there is room.
 fn may_ask<B>(body: &Outgoing<B>, has_window: bool) -> bool {
-    has_window || body.has_begun
+    has_window || body.has_begun || !body.has_length()
 }
 
 /// How much of a part goes into a frame that starts after `filled` bytes of a batch. A batch

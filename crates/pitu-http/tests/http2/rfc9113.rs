@@ -2,10 +2,11 @@
 //! what still counts when nobody wants it.
 
 use http::HeaderValue;
+use http_body_util::BodyExt;
 use pitu_http::http2::Limits;
 use pitu_http::http2::frame::{HEAD_BYTES, Head, PREFACE, Setting, flag, kind, write};
 
-use crate::server::{Got, SECOND, Server, data, raw, usual, whole};
+use crate::server::{AnyBody, Got, SECOND, Server, Tap, data, raw, usual, whole};
 
 const NO_ERROR: u32 = 0;
 const PROTOCOL_ERROR: u32 = 1;
@@ -256,4 +257,173 @@ fn a_ping_is_answered_before_a_request() {
     let got = server.got();
     assert_eq!(got[0], Got::PingAck(*b"12345678"));
     assert_eq!(statuses(&got), [(1, 200)]);
+}
+
+/// Section 6.9.1. The head cannot tell whether the application has any bytes.
+fn without_a_window(tap: &Tap, window: u32) -> Server {
+    let answer = tap.clone();
+    let mut server = Server::new(move |request| {
+        std::future::ready(if request.uri().path() == "/" {
+            answer.answer()
+        } else {
+            whole(vec![0; 65_535])
+        })
+    });
+    if window == 0 {
+        server.get(1, "/fill");
+        assert_eq!(server.body(1), (65_535, true));
+    } else {
+        server.frame(|out| write::settings(out, &[Setting::InitialWindowSize(0)]));
+        assert_eq!(server.got(), [Got::SettingsAck]);
+    }
+    server
+}
+
+fn empty_answer(window: u32) {
+    let tap = Tap::default();
+    tap.finish();
+    let mut server = without_a_window(&tap, window);
+    server.get(3, "/");
+    let head = Got::Head {
+        stream: 3,
+        status: 200,
+        headers: vec![],
+        is_end: false,
+    };
+    assert_eq!(server.got(), [head, Got::Data(3, vec![], true)]);
+    assert_eq!(server.connection.open(), 0);
+}
+
+#[test]
+fn an_empty_answer_with_a_first_window_of_zero() {
+    empty_answer(3);
+}
+
+#[test]
+fn an_empty_answer_after_another_used_the_connection_window() {
+    empty_answer(0);
+}
+
+#[test]
+fn trailers_wait_for_the_bytes_before_them() {
+    let tap = Tap::default();
+    tap.give("a");
+    tap.give("");
+    tap.finish();
+    let answer = tap.clone();
+    let mut server = Server::new(move |_| {
+        let body = answer.clone().map_frame(|frame| {
+            if frame.data_ref().is_some_and(bytes::Bytes::is_empty) {
+                http_body::Frame::trailers(http::HeaderMap::new())
+            } else {
+                frame
+            }
+        });
+        std::future::ready(http::Response::new(Box::pin(body) as AnyBody))
+    });
+    server.frame(|out| write::settings(out, &[Setting::InitialWindowSize(0)]));
+    server.get(1, "/");
+    assert_eq!(server.body(1), (0, false));
+    assert_eq!(tap.asked(), 1);
+    server.open_window(1, 1);
+    assert_eq!(tap.asked(), 2);
+    // Pitu drops the trailers. Only the end follows the data.
+    assert_eq!(
+        server.got(),
+        [Got::Data(1, vec![b'a'], false), Got::Data(1, vec![], true)]
+    );
+}
+
+#[test]
+fn only_bytes_wait_for_a_window() {
+    for window in [3, 0] {
+        let tap = Tap::default();
+        let mut server = without_a_window(&tap, window);
+        server.get(3, "/");
+        assert!(matches!(
+            server.got()[..],
+            [Got::Head { is_end: false, .. }]
+        ));
+        // The application has yet to answer. The visitor owes nothing.
+        server.wait(SECOND * 61);
+        assert_eq!(server.got(), []);
+        // A wake while the socket is full may still mean just the end.
+        server.set_room(0);
+        server.frame(|out| write::ping(out, *b"12345678"));
+        tap.give("a");
+        tap.give("b");
+        tap.finish();
+        server.wait(SECOND * 100);
+        server.set_room(usize::MAX);
+        assert_eq!(server.got(), [Got::PingAck(*b"12345678")]);
+        assert_eq!(tap.asked(), 1);
+        assert_eq!(server.connection.deadline(), Some(server.now + SECOND * 60));
+        server.open_window(window, 1);
+        assert_eq!(server.got(), [Got::Data(3, vec![b'a'], false)]);
+        server.open_window(window, 1);
+        assert_eq!(
+            server.got(),
+            [Got::Data(3, vec![b'b'], false), Got::Data(3, vec![], true)]
+        );
+        assert_eq!(server.connection.open(), 0);
+    }
+}
+
+/// The visitor has done its part, so what it waited before is not held against it.
+#[test]
+fn a_full_batch_does_not_end_a_stream_whose_window_is_open_again() {
+    const PART: usize = 16 * 1024 - HEAD_BYTES;
+    let tap = Tap::default();
+    let mut server = without_a_window(&tap, 3);
+    tap.give(vec![0; PART]);
+    tap.give("next");
+    server.get(3, "/");
+    server.got();
+    server.wait(SECOND * 50);
+    server.set_room(0);
+    server.open_window(3, 32 * 1024);
+    assert_eq!(tap.asked(), 1);
+    server.wait(SECOND * 20);
+    server.set_room(usize::MAX);
+    assert_eq!(server.body(3), (PART + 4, false));
+}
+
+#[test]
+fn a_full_batch_keeps_the_first_window_deadline() {
+    const PART: usize = 16 * 1024 - HEAD_BYTES;
+    for (window, ready) in [(3, false), (3, true), (0, false), (0, true)] {
+        let tap = Tap::default();
+        let mut server = without_a_window(&tap, window);
+        tap.give(vec![0; PART]);
+        if ready {
+            tap.give("next");
+        }
+        server.get(3, "/");
+        server.got();
+        let first = server.now + SECOND * 60;
+        assert_eq!(server.connection.deadline(), Some(first));
+        server.wait(SECOND * 50);
+        server.set_room(0);
+        server.open_window(window, u32::try_from(PART).unwrap());
+        assert_eq!(tap.asked(), 1);
+        assert!(!server.has_bytes());
+        if window == 3 {
+            assert_eq!(server.connection.deadline(), Some(first));
+        }
+        server.wait(SECOND);
+        server.set_room(usize::MAX);
+        assert_eq!(server.body(3), (PART, false));
+        if ready {
+            assert_eq!(tap.asked(), 2);
+            // Only the connection window pauses while the socket is full.
+            let deadline = if window == 0 { first + SECOND } else { first };
+            assert_eq!(server.connection.deadline(), Some(deadline));
+        } else {
+            assert_eq!(server.connection.deadline(), None);
+            server.wait(SECOND * 600);
+            tap.give("next");
+            server.run();
+            assert_eq!(server.connection.deadline(), Some(server.now + SECOND * 60));
+        }
+    }
 }
