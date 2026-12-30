@@ -7,6 +7,9 @@
 
 mod progress;
 
+pub(crate) use progress::Reporting;
+pub use progress::Watchdog;
+
 use std::future::Future;
 use std::num::NonZero;
 use std::pin::Pin;
@@ -20,7 +23,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::failures::Failures;
 use crate::load::{Gauge, Taken};
 
 /// Open files that must be allowed for each core. A server that may open so few
@@ -99,7 +101,7 @@ impl<T: Send + 'static> Cores<T> {
     pub(crate) fn start_with<Serve, Serving>(
         open: &[Arc<Gauge>],
         drain: Duration,
-        reporting: Option<(Arc<Failures>, Duration)>,
+        reporting: Option<Reporting>,
         prepare: impl Fn(usize, &Later) -> Serve,
     ) -> io::Result<Self>
     where
@@ -116,11 +118,7 @@ impl<T: Send + 'static> Cores<T> {
             let (started, start) = std::sync::mpsc::channel();
             let later = Later::default();
             let serve = prepare(index, &later);
-            let beat = reporting.as_ref().map(|(_, period)| {
-                let (beat, reading) = progress::Beat::new(start_time, *period);
-                beats.push(reading);
-                beat
-            });
+            let period = reporting.as_ref().map(|report| report.period);
             thread::Builder::new()
                 .name(format!("core-{index}"))
                 .spawn(move || {
@@ -130,7 +128,11 @@ impl<T: Send + 'static> Cores<T> {
                         .build();
                     match runtime {
                         Ok(runtime) => {
-                            let _ = started.send(Ok(()));
+                            // Even the first signal has to come from the core itself.
+                            let (beat, reading) = period
+                                .map(|period| progress::Beat::new(start_time, period))
+                                .unzip();
+                            let _ = started.send(Ok(reading));
                             let cut_off =
                                 runtime.block_on(run(connections, serve, later, drain, beat));
                             // Ends every task that is left, before anyone hears of it.
@@ -140,14 +142,14 @@ impl<T: Send + 'static> Cores<T> {
                         Err(error) => drop(started.send(Err(error))),
                     }
                 })?;
-            start.recv().map_err(|_| failure())??;
+            beats.extend(start.recv().map_err(|_| failure())??);
             results.spawn(result);
             let open = Arc::clone(open);
             cores.push(Core { queue, open });
         }
         let mut monitor = JoinSet::new();
-        if let Some((log, period)) = reporting {
-            monitor.spawn(progress::watch(start_time, period, beats, log));
+        if let Some(reporting) = reporting {
+            reporting.start(start_time, beats, &mut monitor)?;
         }
         Ok(Self {
             monitor,
@@ -287,7 +289,12 @@ mod tests {
     #[tokio::test]
     async fn a_blocked_core_is_reported_until_it_serves_again() {
         let (writer, mut lines) = log();
-        let reporting = (writer.failures(), Duration::from_millis(20));
+        let reporting = Reporting {
+            log: Some(writer.failures()),
+            period: Duration::from_millis(20),
+            stalls: None,
+            watchdog: None,
+        };
         let cores = Cores::start_with(&gauges(1), DRAIN, Some(reporting), |_, _| {
             |gate: std::sync::mpsc::Receiver<()>, _| async move {
                 gate.recv_timeout(Duration::from_secs(30)).unwrap();

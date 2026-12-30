@@ -1,4 +1,5 @@
 //! Server totals are independent of the current routes.
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use pitu_http::http2::Capacity;
@@ -9,6 +10,7 @@ use crate::load::Load;
 
 #[derive(Debug, Default)]
 pub(crate) struct Counts {
+    pub(crate) core_stalls: Arc<Counter>,
     refused: Counter,
     streams: Counter,
     headers: Counter,
@@ -56,6 +58,7 @@ pub struct ServerTotals {
     pub rate_table_full: u64,
     pub reload_success: u64,
     pub reload_failure: u64,
+    pub core_stalls: u64,
     pub visitor: usize,
     pub application: usize,
 }
@@ -91,6 +94,7 @@ impl Live {
             rate_table_full: load.rate_table_full(),
             reload_success: counts.success.get(),
             reload_failure: counts.failure.get(),
+            core_stalls: counts.core_stalls.get(),
             visitor: load.connections.count(),
             application: load.upstreams.count(),
         })

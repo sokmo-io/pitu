@@ -30,6 +30,18 @@ fn the_service_checks_before_start_and_leaves_reload_to_the_manager() {
     assert!(!service.lines().any(|line| line.starts_with("ExecReload")));
 }
 
+#[test]
+fn the_watchdog_restarts_without_a_core_dump() {
+    let service = include_str!("../debian/pitu.service");
+    for setting in [
+        "WatchdogSec=30",
+        "WatchdogSignal=SIGKILL",
+        "Restart=on-failure",
+    ] {
+        assert!(service.lines().any(|line| line == setting), "{setting}");
+    }
+}
+
 struct Service {
     child: Child,
     log: Receiver<String>,
@@ -151,7 +163,7 @@ fn lifecycle(receiver: &UnixDatagram, path: &Path, name: &str) {
     assert!(reloading() >= second);
     ready(" Reload refused at line 3, column 8. Check the log.");
     pitu.signal(Signal::TERM);
-    assert_eq!(receive(receiver), "STOPPING=1");
+    assert_eq!(receive(receiver), "STOPPING=1\nWATCHDOG_USEC=0");
     assert!(pitu.wait().success());
 }
 
@@ -200,7 +212,7 @@ fn nothing_follows_the_message_that_pitu_stops() {
         .unwrap();
     let request = app.accept().unwrap();
     pitu.signal(Signal::TERM);
-    assert_eq!(receive(&receiver), "STOPPING=1");
+    assert_eq!(receive(&receiver), "STOPPING=1\nWATCHDOG_USEC=0");
     pitu.signal(Signal::HUP);
     pitu.logged(": reloaded");
     drop((visitor, request));

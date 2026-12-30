@@ -35,6 +35,8 @@ sudo systemctl enable --now pitu
 systemctl status pitu
 ```
 
+The packaged service enables the [watchdog](server.md#when-a-core-stops-answering). If a core stops answering, check `journalctl -u pitu` for the core number and the time it stood still. A watchdog restart ends all open connections. A normal stop lets downloads finish for up to 30 seconds.
+
 For later edits, follow [Reload the settings](reload.md).
 
 ## Upgrade
@@ -73,4 +75,4 @@ sh crates/pitu/debian/check.sh
 bash crates/pitu/debian/test.sh target/pitu.deb
 ```
 
-The test installs a copy with an earlier version number, starts a maintenance site on loopback and checks that a reload changes the name it answers. It upgrades without changing the running process, restarts it, masks the running service, removes the package and purges it. It leaves the test configuration and sample state in place to check that they survived.
+The test installs a copy with an earlier version number, starts a maintenance site on loopback and checks that a reload changes the name it answers. It upgrades without changing the running process, restarts it, freezes it until the watchdog starts it again, masks the running service, removes the package and purges it. It leaves the test configuration and sample state in place to check that they survived.

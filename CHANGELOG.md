@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The [service](docs/guides/server.md#when-a-core-stops-answering) restarts Pitu if a core stands still for over 30 seconds. Pitu logs the core number and duration before the restart ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - The [Debian package](docs/guides/debian.md) leaves the first start and the restart after an upgrade to you. It asks Ubuntu’s `needrestart` to skip `pitu.service` ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - Pitu checks each core once a second and [logs](docs/configuration.md#when-a-request-fails) a warning if it has stood still for at least five seconds. When the core resumes, Pitu logs how long it stood still ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - Pitu can send a [compressed file beside the original](docs/configuration.md#precompressed-files) when the visitor accepts zstd, Brotli or gzip ([#32](https://github.com/sokmo-io/pitu/issues/32)).
