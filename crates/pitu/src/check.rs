@@ -97,6 +97,7 @@ enum Kind {
     TestIssuer,
     AcmeName,
     VisitorLimit,
+    PathBlocked,
     PublicBlocked,
     PublicReadings,
     PublicSpelling,
@@ -277,6 +278,9 @@ fn load(
         let Some(at) = locations.sites.get(site.id().as_ref()) else {
             continue;
         };
+        at.advise_blocked_paths(site, |at, message| {
+            advise(Kind::PathBlocked, at, message);
+        });
         for (rule, &position) in site.paths.iter().zip(&at.path_public) {
             let Some(position) = position else { continue };
             let raw = rule.path().as_bytes();

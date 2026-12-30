@@ -343,6 +343,15 @@ impl Site {
             .chain(paths)
     }
 
+    /// Whether every request that matches this forwarding rule is blocked.
+    pub(super) fn never_uses(&self, rule: &PathRule) -> bool {
+        let path = rule.path().as_bytes();
+        let prefix = matches!(rule.selector, Selector::Prefix(_));
+        // The file cannot repeat a path, so a block on this one is a prefix above it and covers its children.
+        // Other readings of the path do not count: a request can match the rule without having them.
+        self.paths.iter().any(|other| other.blocks(path)) || self.sensitive_reading(path, prefix)
+    }
+
     /// Whether a rule blocks one of these [readings](paths::readings) of a path.
     pub fn blocks(&self, readings: &[Cow<'_, [u8]>]) -> bool {
         self.paths
