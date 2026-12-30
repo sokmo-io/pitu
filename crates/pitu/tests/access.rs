@@ -249,10 +249,13 @@ fn check_public(file: &str, path: &str, other: &str, expected: u16, advice: &str
     let router = Router::owned(Config::parse(&input).unwrap()).unwrap();
     let status = visit(&router, path);
     assert_eq!(status, expected, "{input}");
+    check_advice(file, &input, status, advice);
+}
 
+fn check_advice(file: &str, input: &str, status: u16, advice: &str) {
     let folder = env!("CARGO_TARGET_TMPDIR");
     let file = format!("{folder}/{file}.toml");
-    std::fs::write(&file, &input).unwrap();
+    std::fs::write(&file, input).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_pitu"))
         .args(["--check", &file, "--certificates", folder])
         .output()
@@ -268,6 +271,54 @@ fn check_public(file: &str, path: &str, other: &str, expected: u16, advice: &str
         assert!(lines.is_empty(), "{input}\n{said}");
     } else {
         assert_eq!(lines, [format!("{file}:7:10: advice: {advice}")], "{input}");
+    }
+}
+
+#[test]
+fn public_advice_follows_the_spelling_a_client_can_send() {
+    // Normal form already excludes NUL, %, ?, # and backslash.
+    // Exact path in TOML, request target, result for a denied visitor.
+    for (exact, target, expected) in [
+        // Browsers and curl can send these unchanged. Pitu accepts them.
+        ("/a-b", "/a-b", 200),
+        ("/cafe/A0._~", "/cafe/A0._~", 200),
+        ("/!$&'()*+,;=:@[]", "/!$&'()*+,;=:@[]", 200),
+        ("/a|b", "/a|b", 200),
+        // Browsers escape these, but curl with globbing off sends them as they are.
+        ("/a^b", "/a^b", 200),
+        (r#"/a\"b"#, r#"/a"b"#, 200),
+        ("/a{b}", "/a{b}", 200),
+        // Neither curl nor Pitu accepts raw spaces, ASCII controls or DEL.
+        // Browsers drop tabs and line breaks and escape the others.
+        ("/a b", "/a%20b", 403),
+        (r"/a\t\r\nb", "/ab", 403),
+        (r"/a\u0001b", "/a%01b", 403),
+        (r"/a\u007Fb", "/a%7Fb", 403),
+        // Browsers escape these. Pitu rejects the raw spelling curl can send.
+        ("/a<b", "/a%3Cb", 403),
+        ("/a>b", "/a%3Eb", 403),
+        ("/a`b", "/a%60b", 403),
+        // Pitu can read raw UTF-8, but ordinary browser and curl URLs use escapes.
+        ("/café", "/caf%C3%A9", 403),
+        ("/茶", "/%E8%8C%B6", 403),
+    ] {
+        let input = format!(
+            "{DEFAULT_SITE}access.deny = ['192.0.2.3']\n\
+             [[sites.paths]]\nexact = \"{exact}\"\npublic = true"
+        );
+        let router = Router::owned(Config::parse(&input).unwrap()).unwrap();
+        let status = visit(&router, target);
+        assert_eq!(status, expected, "{input}");
+        if !exact.is_ascii() {
+            assert_eq!(visit(&router, exact), 200);
+        }
+        check_advice(
+            "public-spelling",
+            &input,
+            status,
+            "A browser sends this path with percent signs, as in %20 for a space, so public = true has no effect. \
+             Use a short path such as /up.",
+        );
     }
 }
 

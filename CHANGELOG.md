@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The [configuration check](docs/configuration.md#checking-a-file) warns when `public = true` has no effect on a path such as `/a b` or `/café`, because browsers send it in another spelling ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - Pitu now reuses [compressed copies of public files](docs/configuration.md#gzip-and-zstd) up to 1 MiB once their change time is at least two seconds behind the server clock. Visitors never wait for a copy to be made ([#22](https://github.com/sokmo-io/pitu/issues/22)).
 - A site in [maintenance mode](docs/configuration.md#maintenance-mode) sends 503 with a page and `Retry-After`, even when the application is stopped. A missing page never keeps the other sites from starting ([#23](https://github.com/sokmo-io/pitu/issues/23)).
 - The [configuration check](docs/configuration.md#checking-a-file) warns when a block, the list of sensitive paths or another reading of the path keeps `public = true` from working ([#215](https://github.com/sokmo-io/pitu/issues/215)).

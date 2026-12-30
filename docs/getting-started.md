@@ -39,6 +39,8 @@ redirect_from = ["www.example.com"]
 port = 8001
 ```
 
+The [configuration builder](https://pitu.sokmo.io/builder/) can also write this file for your own site.
+
 The first line lets an editor with [schema support](configuration.md#help-in-the-editor) suggest keys under `[[sites]]`. Try putting quotes around `8001`. The editor should mark the mistake because a port must be a number. Remove the quotes before you continue.
 
 Check the file before you use it.

@@ -679,6 +679,7 @@ The check points to the line and column of `public = true` when an [access excep
 - If a block covers the path or another reading of it, Pitu answers 404. For example, a block on the prefix `/private` also covers `/private/up`. Choose a path outside the block.
 - If the path is a [sensitive path](#sensitive-paths), Pitu answers 404 too. Choose another path.
 - If the path has another reading, access rules for either reading still apply. For example, Pitu also reads `/index.php/up` as `/up`. Use `/up` for both the exception and the request.
+- A browser sends `/a%20b` for `/a b` and `/caf%C3%A9` for `/café`. `public = true` compares the path as it was sent, before Pitu reads `%20` as a space, so it has no effect there. A path rule cannot contain `%`. Choose a short path such as `/up` for both the rule and the request. The check stays silent about `{`, `}`, `"` and `^`: browsers escape them, but curl can send them as they are.
 
 If `[acme]` names the Let's Encrypt test issuer, Pitu points to the `directory` line and suggests removing it before going live. Browsers do not trust those certificates. The message starts with the file, line and column and says `advice` on standard error. The file is valid and the exit code stays 0.
 
@@ -782,6 +783,7 @@ The panel gets one object on standard output, even if the file is missing or inv
 | `test_issuer`, `acme_name` | The test issuer or a name for a public certificate |
 | `public_blocked` | A block or the list of sensitive paths covers a path with `public = true` |
 | `public_readings` | A path with `public = true` has another reading |
+| `public_spelling` | A browser sends a path with `public = true` in another spelling, so the exception has no effect |
 | `dns_missing` | The resolver found no A or AAAA record |
 | `dns_address` | An address is absent from this server or unreachable by a public issuer |
 | `dns_unknown` | The lookup or local address check was inconclusive or ran out of time |

@@ -334,6 +334,51 @@ fn json_keeps_success_and_advice_separate_from_errors() {
 }
 
 #[test]
+fn every_configurable_ascii_character_gets_advice_only_if_the_request_cannot_carry_it() {
+    use pitu_http::request::{Limits, Reader};
+
+    let file = Path::new("../../target/check-public-ascii.toml");
+    let mut input = "[[sites]]\nhost='example.com'\nport=8001\n".to_owned();
+    let mut expected = Vec::new();
+    for byte in 0..=127u8 {
+        let path = format!("/a{}b", char::from(byte));
+        let rule = format!("[[sites.paths]]\nexact=\"/a\\u{byte:04X}b\"\npublic=true\n");
+        if matches!(byte, 0 | b'%' | b'?' | b'#' | b'\\') {
+            assert!(Config::parse(&format!("{input}{rule}")).is_err());
+            continue;
+        }
+        input.push_str(&rule);
+        let head = format!("GET {path} HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        let parsed = Reader::default().read(&mut head.as_str().into(), &Limits::default());
+        if !matches!(parsed, Ok(Some(h)) if h.request.uri().path() == path) {
+            expected.push(input.lines().count());
+        }
+    }
+    fs::write(file, input).unwrap();
+    let mut lines = Vec::new();
+    load(file, |_, at, _| lines.push(at.line)).unwrap();
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn public_advice_starts_beyond_the_longest_request_target() {
+    let file = Path::new("../../target/check-public-long.toml");
+    let part = "a".repeat(pitu_http::request::MOST_TARGET - 1);
+    fs::write(
+        file,
+        format!(
+            "[server]\nheader_kib=128\n[[sites]]\nhost='example.com'\nport=8001\n\
+             [[sites.paths]]\nexact='/{part}'\npublic=true\n\
+             [[sites.paths]]\nexact='/{part}b'\npublic=true",
+        ),
+    )
+    .unwrap();
+    let mut lines = Vec::new();
+    load(file, |_, at, _| lines.push(at.line)).unwrap();
+    assert_eq!(lines, [11]);
+}
+
+#[test]
 fn public_advice_in_json_points_to_each_exception_and_keeps_paths_private() {
     let path = Path::new("../../target/check-json-public.toml");
     fs::write(
@@ -347,7 +392,15 @@ fn public_advice_in_json_points_to_each_exception_and_keeps_paths_private() {
          [[sites.paths]]\nexact='/private/up'\npublic=true\n\
          [[sites.paths]]\nexact='/index.php/up'\npublic=true\n\
          [[sites.paths]]\nprefix='/admin'\naccess.allow=['192.0.2.1']\n\
-         [[sites.paths]]\nexact='/index.php/admin/up'\npublic=true",
+         [[sites.paths]]\nexact='/index.php/admin/up'\npublic=true\n\
+         [[sites.paths]]\nexact='/admin/café'\npublic = true\n\
+         [[sites.paths]]\nexact='/admin/cafe'\npublic = true\n\
+         [[sites.paths]]\nexact='/a b'\npublic=true\n\
+         [[sites.paths]]\nexact='/a b/c'\nport=8003\n\
+         [[sites]]\nhost='third.example.com'\nport=8004\naccess.allow=['192.0.2.1']\n\
+         [[sites.paths]]\nprefix='/private'\nblock=true\n\
+         [[sites.paths]]\nexact='/private/a b'\npublic=true\n\
+         [[sites.paths]]\nexact='/index.php/a b'\npublic=true",
     )
     .unwrap();
     let mut report = Report::default();
@@ -361,7 +414,11 @@ fn public_advice_in_json_points_to_each_exception_and_keeps_paths_private() {
             {"kind":"public_blocked", "result":"advice", "line":10, "column":8},
             {"kind":"public_readings", "result":"advice", "line":13, "column":10},
             {"kind":"public_blocked", "result":"advice", "line":16, "column":8},
-            {"kind":"public_readings", "result":"advice", "line":31, "column":8}
+            {"kind":"public_readings", "result":"advice", "line":31, "column":8},
+            {"kind":"public_spelling", "result":"advice", "line":34, "column":10},
+            {"kind":"public_spelling", "result":"advice", "line":40, "column":8},
+            {"kind":"public_blocked", "result":"advice", "line":53, "column":8},
+            {"kind":"public_spelling", "result":"advice", "line":56, "column":8}
         ]})
     );
 }
