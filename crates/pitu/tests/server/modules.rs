@@ -18,6 +18,7 @@ mod metrics;
 mod paths;
 mod patience;
 mod php;
+mod php_streams;
 mod plan;
 mod proxies;
 mod queue;

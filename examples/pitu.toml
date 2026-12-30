@@ -152,4 +152,6 @@ public = "/srv/blog/current/public"
 # PHP-FPM answers in place of an application on a port. Only Pitu and the user of the site
 # may open this socket, and every folder on the way to it belongs to root.
 # `processes` is pm.max_children of the pool. The requests above it wait in Pitu, in order.
+# Pitu collects the upload before taking a process. body_mib leaves downloads and event
+# streams unlimited in size. Keep the gaps between events shorter than stream_idle_seconds.
 php = { socket = "/run/blog.sock", processes = 8 }
