@@ -71,6 +71,13 @@ Another one runs [h2spec](https://github.com/summerwind/h2spec) against the HTTP
 connection of `pitu-http`, with
 `PITU_H2SPEC=h2spec cargo test -p pitu-http --test http2 -- --ignored h2spec`.
 
+CI also runs h2spec v2.6.0 against Pitu with both visitor engines. It checks all
+146 tests against the [known differences](tests/conformance/h2spec.toml).
+With Python 3.11 or later and OpenSSL, add `127.0.0.1 h2spec.test` to
+`/etc/hosts`. After building Pitu, run
+`python3 tests/conformance/h2spec.py target/debug/pitu /path/to/h2spec`.
+To test the comparison alone, run `python3 -m unittest discover -s tests/conformance`.
+
 ## Propose a change
 
 For a bug, [open an issue](https://github.com/sokmo-io/pitu/issues) with a

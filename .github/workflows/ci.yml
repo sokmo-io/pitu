@@ -64,19 +64,41 @@ jobs:
       - run: cargo test --locked -p pitu --doc
       - run: cargo test --locked --workspace --exclude pitu
 
+  conformance:
+    name: Conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python3 -m unittest discover -s tests/conformance
+      - run: cargo build --locked -p pitu
+      - name: Download and check h2spec v2.6.0
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/summerwind/h2spec/releases/download/v2.6.0/h2spec_linux_amd64.tar.gz
+          echo '157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318  h2spec_linux_amd64.tar.gz' | sha256sum --check
+          mkdir h2spec
+          tar -xzf h2spec_linux_amd64.tar.gz -C h2spec
+      - name: Check both visitor engines
+        run: |
+          echo '127.0.0.1 h2spec.test' | sudo tee -a /etc/hosts
+          program="$(find "$RUNNER_TEMP/h2spec" -type f -name h2spec)"
+          python3 tests/conformance/h2spec.py target/debug/pitu "$program"
+
   # The name that a merge waits for. Without always() a failed part would skip this job, and GitHub
   # counts a skipped job as passed.
   test:
     name: Test on ubuntu-latest
     if: always()
-    needs: [server-tests, other-tests]
+    needs: [server-tests, other-tests, conformance]
     runs-on: ubuntu-latest
     steps:
       - name: Every part passed
         env:
           SERVER: ${{ needs.server-tests.result }}
           OTHER: ${{ needs.other-tests.result }}
-        run: test "$SERVER $OTHER" = "success success"
+          CONFORMANCE: ${{ needs.conformance.result }}
+        run: test "$SERVER $OTHER $CONFORMANCE" = "success success success"
 
   pebble:
     name: Certificates from Pebble
