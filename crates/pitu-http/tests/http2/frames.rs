@@ -202,6 +202,12 @@ fn a_broken_rule_ends_the_connection() {
             Rule::Size,
             Code::FrameSizeError,
         ),
+        (
+            "RST_STREAM of 5 bytes",
+            vec![any(3, 0, 1, 5)],
+            Rule::Size,
+            Code::FrameSizeError,
+        ),
         // Section 6.5
         (
             "SETTINGS for a stream",
@@ -292,6 +298,12 @@ fn a_broken_rule_ends_the_connection() {
         ),
         // Section 6.9
         (
+            "WINDOW_UPDATE of 3 bytes",
+            vec![any(8, 0, 1, 3)],
+            Rule::Size,
+            Code::FrameSizeError,
+        ),
+        (
             "WINDOW_UPDATE of 5 bytes",
             vec![any(8, 0, 1, 5)],
             Rule::Size,
@@ -308,6 +320,18 @@ fn a_broken_rule_ends_the_connection() {
             "CONTINUATION alone",
             vec![any(9, 4, 1, 1)],
             Rule::NoOpenBlock,
+            Code::ProtocolError,
+        ),
+        (
+            "CONTINUATION for no stream",
+            vec![any(9, 4, 0, 1)],
+            Rule::NoOpenBlock,
+            Code::ProtocolError,
+        ),
+        (
+            "CONTINUATION for no stream in a block",
+            vec![open(), any(9, 4, 0, 1)],
+            Rule::OpenBlock,
             Code::ProtocolError,
         ),
         (
@@ -517,6 +541,84 @@ fn a_connection_starts_with_the_preface_and_settings() {
     ] {
         assert_eq!(read_frames([&first[..]], MOST_BLOCK).end, Some(refused));
     }
+}
+
+/// Section 4.1: flags without a meaning and the reserved bit stay 0. No frame has the
+/// flag for padding, so there is none to fill either.
+#[test]
+fn a_written_frame_has_only_flags_with_a_meaning() {
+    type Write = fn(&mut Vec<u8>);
+    let cases: [(Write, u8, u8, u32); 11] = [
+        (|output| write::data(output, 5, 0, false), kind::DATA, 0, 5),
+        (
+            |output| write::data(output, 5, 0, true),
+            kind::DATA,
+            flag::END_STREAM,
+            5,
+        ),
+        (
+            |output| write::headers(output, 5, false, 9, |_| {}),
+            kind::HEADERS,
+            flag::END_HEADERS,
+            5,
+        ),
+        (
+            |output| write::headers(output, 5, true, 9, |_| {}),
+            kind::HEADERS,
+            flag::END_HEADERS | flag::END_STREAM,
+            5,
+        ),
+        (
+            |output| write::reset(output, 5, Code::Cancel),
+            kind::RST_STREAM,
+            0,
+            5,
+        ),
+        (
+            |output| write::settings(output, &[Setting::MaxHeaderListSize(1)]),
+            kind::SETTINGS,
+            0,
+            0,
+        ),
+        (write::settings_ack, kind::SETTINGS, flag::ACK, 0),
+        (|output| write::ping(output, [1; 8]), kind::PING, 0, 0),
+        (
+            |output| write::ping_ack(output, [1; 8]),
+            kind::PING,
+            flag::ACK,
+            0,
+        ),
+        (
+            |output| write::goaway(output, u32::MAX, Code::NoError),
+            kind::GOAWAY,
+            0,
+            0,
+        ),
+        (
+            |output| write::window_update(output, 5, 1),
+            kind::WINDOW_UPDATE,
+            0,
+            5,
+        ),
+    ];
+    for (write, kind, flags, stream) in cases {
+        let mut output = Vec::new();
+        write(&mut output);
+        assert_eq!(output[3..5], [kind, flags]);
+        // With the reserved bit, which a reader would hide.
+        assert_eq!(output[5..HEAD_BYTES], stream.to_be_bytes(), "{kind}");
+        if kind == kind::GOAWAY {
+            assert_eq!(output[HEAD_BYTES], 0x7f);
+        }
+    }
+    let mut output = Vec::new();
+    write::headers(&mut output, 5, true, 1, |output| {
+        output.extend_from_slice(b"ab");
+    });
+    // The end of the stream is only in the first of the two.
+    assert_eq!(output[3..5], [kind::HEADERS, flag::END_STREAM]);
+    let next = &output[HEAD_BYTES + 1..];
+    assert_eq!(next[3..5], [kind::CONTINUATION, flag::END_HEADERS]);
 }
 
 #[test]

@@ -66,6 +66,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
 | [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
 | [HTTP/1.1 in Pitu](research/rfc9112.md) | Which tests cover the server and gateway rules in RFC 9112 |
+| [HTTP/2 in Pitu](research/rfc9113.md) | Which tests cover the server rules in RFC 9113 |
 
 ## Work on it
 

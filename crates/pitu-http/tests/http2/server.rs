@@ -34,6 +34,17 @@ type Application = Box<dyn FnMut(Request<Upload>) -> AnyFuture>;
 
 pub const SECOND: Duration = Duration::from_secs(1);
 
+/// What a socket without room says to a write.
+#[derive(Default, PartialEq, Eq)]
+enum Full {
+    #[default]
+    Wait,
+    /// It took 0 bytes, and will never take more.
+    Nothing,
+    /// It said so already.
+    Said,
+}
+
 /// Both directions of the wire.
 #[derive(Default)]
 struct Wire {
@@ -44,6 +55,7 @@ struct Wire {
     to_visitor: Vec<u8>,
     /// How many bytes the socket still takes.
     room: usize,
+    full: Full,
     /// A layer above the socket, as TLS is: it takes all bytes, and what the socket has
     /// no room for waits here until the next write or flush.
     layer: Option<Vec<u8>>,
@@ -118,6 +130,11 @@ impl AsyncWrite for Io {
             wire.layer = Some(bytes.to_vec());
             wire.empty_layer(cx);
             return Poll::Ready(Ok(bytes.len()));
+        }
+        if wire.room == 0 && wire.full != Full::Wait {
+            assert!(wire.full != Full::Said, "asked again after 0 bytes");
+            wire.full = Full::Said;
+            return Poll::Ready(Ok(0));
         }
         if wire.room == 0 {
             wire.writer = Some(cx.waker().clone());
@@ -319,6 +336,18 @@ impl Server {
         self.run();
     }
 
+    /// Once it has no more room, the socket takes 0 bytes instead of a wait.
+    #[allow(dead_code, reason = "not every user of this file needs it")]
+    pub fn stop_taking(&mut self) {
+        let mut wire = self.wire.borrow_mut();
+        wire.full = Full::Nothing;
+        if let Some(writer) = wire.writer.take() {
+            writer.wake();
+        }
+        drop(wire);
+        self.run();
+    }
+
     /// Put a layer above the socket that has something of its own to say, as TLS does
     /// after a key update.
     pub fn add_layer(&mut self, message: &[u8]) {
@@ -423,6 +452,12 @@ impl Server {
         let got = self.read(&bytes[..end]);
         self.wire.borrow_mut().to_visitor = bytes[end..].to_vec();
         got
+    }
+
+    /// The bytes that arrived since the last look, for [`Self::read`].
+    #[allow(dead_code, reason = "not every user of this file needs it")]
+    pub fn bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.wire.borrow_mut().to_visitor)
     }
 
     /// Everything that arrived since the last look.

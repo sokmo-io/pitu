@@ -4,10 +4,12 @@
 //! newer Rust than Pitu does. A certificate takes little code. See RFC 5280,
 //! section 4.1, for its fields and ITU-T X.690 for the encoding.
 
+use aws_lc_rs::encoding::AsDer;
 use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::{self, KeySize};
 use aws_lc_rs::signature::{
     ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair,
-    EcdsaSigningAlgorithm, Ed25519KeyPair, KeyPair,
+    EcdsaSigningAlgorithm, Ed25519KeyPair, KeyPair, RSA_PKCS1_SHA256,
 };
 
 const SEQUENCE: u8 = 0x30;
@@ -15,6 +17,7 @@ const SET: u8 = 0x31;
 const INTEGER: u8 = 0x02;
 const BITS: u8 = 0x03;
 const OCTETS: u8 = 0x04;
+const NOTHING: u8 = 0x05;
 const OBJECT: u8 = 0x06;
 const TEXT: u8 = 0x0c;
 
@@ -70,6 +73,35 @@ pub fn issue(kind: &Kind, names: &[&str]) -> (Vec<u8>, String, String) {
     };
     let text = pem("CERTIFICATE", &der);
     (der, text, pem("PRIVATE KEY", key.as_ref()))
+}
+
+/// The same as [`issue`] with an RSA key of 2,048 bits.
+#[allow(dead_code, reason = "not every test needs this type")]
+pub fn issue_rsa(names: &[&str]) -> (Vec<u8>, String, String) {
+    let pair = rsa::KeyPair::generate(KeySize::Rsa2048).unwrap();
+    let kind = |last| {
+        let name = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, last];
+        part(SEQUENCE, &[&part(OBJECT, &[&name]), &part(NOTHING, &[])])
+    };
+    let signature = kind(11);
+    let body = body(
+        &signature,
+        &kind(1),
+        pair.public_key().as_ref(),
+        names,
+        &LONG,
+    );
+    let mut signed = vec![0; pair.public_modulus_len()];
+    let random = SystemRandom::new();
+    pair.sign(&RSA_PKCS1_SHA256, &random, &body, &mut signed)
+        .unwrap();
+    let der = certificate(&body, &signature, &signed);
+    let text = pem("CERTIFICATE", &der);
+    (
+        der,
+        text,
+        pem("PRIVATE KEY", pair.as_der().unwrap().as_ref()),
+    )
 }
 
 /// A certificate in PEM that an authority with a PKCS #8 key issues for the

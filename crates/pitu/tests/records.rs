@@ -110,6 +110,24 @@ fn a_client_that_breaks_the_rules_is_refused() {
     }
 }
 
+/// A new handshake on a connection of TLS 1.2 never starts. The first wish is declined,
+/// and the second one ends the connection.
+#[test]
+fn a_connection_keeps_its_first_handshake() {
+    let hello = [
+        &[1, 0, 0, 41, 3, 3][..],
+        &[7; 32],
+        // No session, one cipher suite and no compression.
+        &[0, 0, 2, 0xc0, 0x2f, 1, 0],
+    ]
+    .concat();
+    let wish = [&[MESSAGE, u8::try_from(hello.len()).unwrap()], &hello[..]].concat();
+    let text = [TEXT, 1, 1, READ, 1];
+    let check = |steps: &[&[u8]]| check_records(&[&[1], &steps.concat()[..]].concat());
+    assert_eq!(check(&[&text, &wish, &text]), Outcome::Other);
+    assert_eq!(check(&[&text, &wish, &wish, &text]), Outcome::Refused);
+}
+
 /// Found by the generator. rustls asserts that no alert follows its goodbye.
 #[test]
 fn nothing_is_read_after_the_goodbye_of_pitu() {
