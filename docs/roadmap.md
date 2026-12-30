@@ -39,7 +39,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [x] TLS and HTTP/2 ([#12](https://github.com/sokmo-io/pitu/issues/12))
 - [x] Automatic certificates over port 80 ([#13](https://github.com/sokmo-io/pitu/issues/13))
 - [ ] Automatic certificates over port 443 ([#14](https://github.com/sokmo-io/pitu/issues/14))
-- [ ] Release switches ([#15](https://github.com/sokmo-io/pitu/issues/15))
+- [ ] Release switches over [the control socket](rfcs/0015-control-socket.md) (draft, [#15](https://github.com/sokmo-io/pitu/issues/15))
 - [x] Trusted proxies ([#16](https://github.com/sokmo-io/pitu/issues/16))
 - [ ] Path routing and WebSockets ([#17](https://github.com/sokmo-io/pitu/issues/17))
   - [x] [A port, limits or a block for a path](configuration.md#path-rules). A test with a real Reverb server is left
