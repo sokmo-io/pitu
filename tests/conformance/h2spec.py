@@ -1,28 +1,23 @@
 """Run h2spec against Pitu with each visitor engine."""
 import argparse
-import re
 import signal
 import socket
 import subprocess
 import sys
 import tempfile
-import threading
-import time
 import tomllib
 import xml.etree.ElementTree as ET
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import common
+
 HOST = "h2spec.test"
-LOCAL = "127.0.0.1"
-ENGINES = ("hyper", "pitu-http")
 TESTS = 146
-RUN_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+RUN_ERRORS = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
 
 
 def differences(path):
-    known = {engine: set() for engine in ENGINES}
+    known = {engine: set() for engine in common.ENGINES}
     with path.open("rb") as file:
         table = tomllib.load(file)
     rows = table.get("difference", [])
@@ -86,52 +81,8 @@ def check_host():
         addresses = socket.getaddrinfo(HOST, None, type=socket.SOCK_STREAM)
     except socket.gaierror:
         addresses = []
-    if {address[4][0] for address in addresses} != {LOCAL}:
-        raise ValueError(f"Add '{LOCAL} {HOST}' to /etc/hosts as the only address for {HOST}.")
-
-
-class Application(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-    timeout = 5
-
-    def discard(self, size):
-        while size > 0:
-            data = self.rfile.read(min(size, 65536))
-            if not data:
-                raise ConnectionError("incomplete request body")
-            size -= len(data)
-
-    def answer(self):
-        # Pitu can reuse this connection, so finish reading the request first.
-        if self.headers.get("Transfer-Encoding") == "chunked":
-            while size := int(self.rfile.readline(128), 16):
-                self.discard(size + 2)
-            self.rfile.readline(128)
-        else:
-            self.discard(int(self.headers.get("Content-Length", 0)))
-        body = b"x" * 1024
-        self.send_response(200)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
-
-    do_GET = do_POST = do_HEAD = answer
-
-    def log_message(self, *args):
-        pass
-
-
-@contextmanager
-def application():
-    with ThreadingHTTPServer((LOCAL, 0), Application) as app:
-        thread = threading.Thread(target=app.serve_forever)
-        thread.start()
-        try:
-            yield app.server_port
-        finally:
-            app.shutdown()
-            thread.join()
+    if {address[4][0] for address in addresses} != {common.LOOPBACK}:
+        raise ValueError(f"Add '{common.LOOPBACK} {HOST}' to /etc/hosts as the only address for {HOST}.")
 
 
 def certificate(folder):
@@ -154,38 +105,15 @@ port = {port}
     return path
 
 
-def listening_port(pitu, log):
-    # Let Pitu take a free port and keep it from the start.
-    deadline = time.monotonic() + 10
-    while pitu.poll() is None and time.monotonic() < deadline:
-        match = re.search(r"Listening on https://127\.0\.0\.1:(\d+),", log.read_text())
-        if match:
-            return match[1]
-        time.sleep(0.05)
-    raise ValueError(f"Pitu did not start.\n{log.read_text()}")
-
-
 def run_engine(args, folder, engine, app_port, known):
     config = configuration(folder, engine, app_port)
     report = folder / f"{engine}.xml"
-    log = folder / f"{engine}.log"
-    command = [args.pitu, "--serve", config, "--certificates", folder,
-               "--listen-https", f"{LOCAL}:0"]
-    with log.open("w") as output, subprocess.Popen(command, stderr=output) as pitu:
-        try:
-            port = listening_port(pitu, log)
-            result = subprocess.run([
-                args.h2spec, "-h", HOST, "-p", port, "-t", "-k", "-o", "3", "-j", report,
-            ], timeout=200)
-            if pitu.poll() is not None:
-                raise ValueError(f"Pitu stopped during the tests.\n{log.read_text()}")
-            compare(report, known, result.returncode)
-        finally:
-            pitu.terminate()
-            try:
-                pitu.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pitu.kill()
+    options = "--certificates", folder, "--listen-https", common.FREE_PORT
+    with common.pitu(args.pitu, config, *options) as port:
+        result = subprocess.run([
+            args.h2spec, "-h", HOST, "-p", str(port), "-t", "-k", "-o", "3", "-j", report,
+        ], timeout=200)
+    compare(report, known, result.returncode)
 
 
 def main():
@@ -199,8 +127,8 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         folder = Path(directory)
         certificate(folder)
-        with application() as port:
-            for engine in ENGINES:
+        with common.application() as port:
+            for engine in common.ENGINES:
                 print(f"Testing {engine}", flush=True)
                 try:
                     run_engine(args, folder, engine, port, known[engine])
