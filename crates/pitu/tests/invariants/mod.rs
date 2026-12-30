@@ -535,3 +535,44 @@ pub fn check_config(input: &str) -> bool {
     }
     true
 }
+
+#[test]
+fn an_absolute_target_supplies_the_host_for_the_application() {
+    for (version, host, authority) in [
+        (Version::HTTP_10, None, "example.com:1"),
+        (
+            Version::HTTP_11,
+            Some("EXAMPLE.com.:443"),
+            "example.com:443",
+        ),
+    ] {
+        let mut request = Request::get(format!("https://{authority}/")).version(version);
+        if let Some(host) = host {
+            request = request.header("host", host);
+        }
+        let (mut parts, ()) = request.body(()).unwrap().into_parts();
+        let action = decide(&ROUTER, https(), &mut parts, &peer(Some(&FIRST))).1;
+        assert!(matches!(action, Ok(Action::Proxy(_))), "{action:?}");
+        assert_eq!(count(&parts.headers, "host"), 1);
+        assert_eq!(parts.headers["host"], authority);
+    }
+}
+
+#[test]
+fn the_last_byte_of_a_host_name_counts() {
+    let name = format!("{}example.com", "a.".repeat(121));
+    assert_eq!(name.len(), 253);
+    for (host, valid) in [(&name, true), (&format!("a{name}"), false)] {
+        let (parts, ()) = Request::get("/")
+            .header("host", host)
+            .body(())
+            .unwrap()
+            .into_parts();
+        let result = pitu::request::validate(&parts);
+        if valid {
+            assert_eq!(result.unwrap().host(), host);
+        } else {
+            assert_eq!(result.unwrap_err().status(), 400);
+        }
+    }
+}

@@ -817,3 +817,41 @@ fn a_connection_that_spoke_or_closed_gives_the_request_back() {
         assert!(heard.lock().unwrap().ends_with(b"\r\n\r\nabc"));
     }
 }
+
+#[test]
+fn the_application_gets_the_version_of_this_connection() {
+    let wire = Wire::new(
+        script(b"HTTP/1.1 204 No Content\r\n\r\n", &[], false),
+        usize::MAX,
+    );
+    let heard = wire.heard();
+    let mut request = request("GET", None, b"");
+    *request.version_mut() = http::Version::HTTP_10;
+    let (outcome, ended) = exchange(Connection::new(wire), request, Settings::default());
+    assert!(ended && outcome.error.is_none());
+    assert_eq!(
+        &heard.lock().unwrap()[..],
+        b"GET / HTTP/1.1\r\nhost: example.com\r\n\r\n"
+    );
+}
+
+#[test]
+fn a_padded_length_and_the_last_field_fit_the_answer_head() {
+    use crate::invariants::read_head;
+    use pitu_http::answer::{Asked, Framing};
+
+    let settings = Settings::default();
+    for (count, extra, expected) in [
+        (100, 0, Ok(Framing::Length(1))),
+        (101, 0, Err(Refusal::TooManyHeaders)),
+        (100, 1, Err(Refusal::HeadTooLarge)),
+    ] {
+        let fields = "A: b\r\n".repeat(count - 1);
+        let start = format!("HTTP/1.1 200 OK\r\n{fields}Content-Length: ");
+        let end = b"1\r\n\r\n";
+        let padding = "0".repeat(settings.head_bytes + extra - start.len() - end.len());
+        let parts = [start.as_bytes(), padding.as_bytes(), end];
+        let result = read_head(&parts, &Asked::default(), &settings);
+        assert_eq!(result.map(|head| head.unwrap().0.framing), expected);
+    }
+}

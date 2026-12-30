@@ -63,6 +63,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [RFC 0015: The control socket](rfcs/0015-control-socket.md) · draft | How to switch a release, recover a lost answer and know when the old application can stop |
 | [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
 | [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
+| [HTTP/1.1 in Pitu](research/rfc9112.md) | Which tests cover the server and gateway rules in RFC 9112 |
 
 ## Work on it
 

@@ -7,6 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - Pitu can send a [compressed file beside the original](docs/configuration.md#precompressed-files) when the visitor accepts zstd, Brotli or gzip ([#32](https://github.com/sokmo-io/pitu/issues/32)).
+- The [HTTP/1.1 table](docs/research/rfc9112.md) lists the tests for each rule, including new checks at the limits of requests and answers ([#82](https://github.com/sokmo-io/pitu/issues/82)).
 - The [configuration check](docs/configuration.md#checking-a-file) points out unused settings on paths covered by a blocked prefix or the list of sensitive paths ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - The [configuration check](docs/configuration.md#checking-a-file) warns when you set a connection or request limit for one visitor above `max_connections` ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - With the new [example service](docs/guides/server.md#4-add-the-service), `systemctl start` waits until Pitu is ready and `systemctl reload` until the reload has ended. `systemctl status` shows the last reload, or the line where Pitu refused it. This needs systemd 253 or newer. An older Pitu never says that it is ready, so change your service after the update, and change it back before you go back ([#28](https://github.com/sokmo-io/pitu/issues/28)).
