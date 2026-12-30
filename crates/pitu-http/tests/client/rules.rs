@@ -574,6 +574,26 @@ fn a_connection_is_used_again_only_when_both_sides_want_it() {
 }
 
 #[test]
+fn a_kept_connection_still_sends_http_1_1_after_an_http_1_0_answer() {
+    let get = b"GET / HTTP/1.1\r\nhost: example.com\r\n\r\n";
+    let old = b"HTTP/1.0 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n";
+    let steps = [
+        Step::Hear(get.len()),
+        Step::Say(old.to_vec()),
+        Step::Hear(get.len() * 2),
+        Step::Say(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec()),
+    ];
+    let wire = Wire::new(steps, usize::MAX);
+    let heard = wire.heard();
+    let ask = |connection| exchange(connection, request("GET", None, b""), Settings::default());
+    let (first, _) = ask(Connection::new(wire));
+    let (next, ended) = ask(first.connection.unwrap());
+    assert!(ended && next.error.is_none());
+    assert_eq!(next.head.unwrap().status(), 204);
+    assert_eq!(*heard.lock().unwrap(), get.repeat(2));
+}
+
+#[test]
 fn bytes_pass_only_after_an_upgrade_that_was_asked_for() {
     let switch = |headers: &str| format!("HTTP/1.1 101 Switching Protocols\r\n{headers}\r\n");
     let good = switch("Connection: upgrade\r\nUpgrade: WebSocket\r\n") + "\x01\x02raw";

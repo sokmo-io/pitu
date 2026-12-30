@@ -516,4 +516,17 @@ mod tests {
         let result = prepare(&mut headers, "example.com", &Client::direct(&PEER));
         assert_eq!(result, Err(Refusal::TooManyHeaders));
     }
+
+    #[test]
+    fn an_option_that_is_not_ascii_does_not_hide_the_header_to_remove() {
+        for values in [&[&b"\xff, x-remove"[..]][..], &[b"\xff", b"x-remove"]] {
+            let mut headers = headers(&[("x-remove", "local"), ("x-keep", "public")]);
+            for value in values {
+                headers.append("connection", HeaderValue::from_bytes(value).unwrap());
+            }
+            strip_hop_by_hop(&mut headers);
+            assert_eq!(headers.len(), 1, "{values:?}");
+            assert_eq!(headers["x-keep"], "public");
+        }
+    }
 }

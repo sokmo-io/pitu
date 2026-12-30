@@ -63,6 +63,7 @@ struct Wire {
     left: u64,
     /// How often somebody wrote to it.
     writes: usize,
+    delay_shutdown: bool,
     is_shut: bool,
     reader: Option<Waker>,
     writer: Option<Waker>,
@@ -147,6 +148,7 @@ impl AsyncWrite for Io {
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        assert!(!self.0.borrow().is_shut, "flush after the end");
         if self.0.borrow_mut().empty_layer(cx) {
             Poll::Ready(Ok(()))
         } else {
@@ -156,7 +158,12 @@ impl AsyncWrite for Io {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         ready!(self.as_mut().poll_flush(cx))?;
-        self.0.borrow_mut().is_shut = true;
+        let mut wire = self.0.borrow_mut();
+        if std::mem::take(&mut wire.delay_shutdown) {
+            wire.writer = Some(cx.waker().clone());
+            return Poll::Pending;
+        }
+        wire.is_shut = true;
         Poll::Ready(Ok(()))
     }
 }
@@ -699,4 +706,17 @@ pub async fn usual(request: Request<Upload>) -> Answer {
         Ok(body) => whole(body),
         Err(_) => std::future::pending().await,
     }
+}
+
+#[test]
+fn a_shutdown_that_has_to_wait_finishes_only_once() {
+    let mut server = Server::new(usual);
+    server.wire.borrow_mut().delay_shutdown = true;
+    server.frame(|out| write::goaway(out, 0, pitu_http::http2::frame::Code::NoError));
+    assert_eq!(server.got(), [Got::Goaway(0, 0)]);
+    assert!(!server.is_shut() && server.ended.is_none());
+    server.set_room(1024);
+    assert!(server.is_shut() && server.ended.is_none());
+    server.send(b"late");
+    server.end().unwrap();
 }
