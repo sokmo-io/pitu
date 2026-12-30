@@ -59,6 +59,8 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [RFC 0011: Access logs](rfcs/0011-access-logs.md) · draft | One line for each request: what it says, what stays private, and what happens when the disk is full |
 | [RFC 0012: Compressing answers](rfcs/0012-compression.md) · draft | Which answers leave as gzip or zstd, what changes in their headers, and how much memory that may take |
 | [RFC 0013: Metrics](rfcs/0013-metrics.md) · draft | What Pitu hands to the connection, how answers end and what the agent can read over a private Unix socket |
+| [RFC 0014: Connections](rfcs/0014-connections.md) · draft | Who may name a visitor, how to reach an application on a Unix socket and what to count for one site |
+| [RFC 0015: The control socket](rfcs/0015-control-socket.md) · draft | How to switch a release, recover a lost answer and know when the old application can stop |
 | [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
 | [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
 
