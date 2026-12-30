@@ -67,7 +67,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] HTTP/3 ([#24](https://github.com/sokmo-io/pitu/issues/24), [design](rfcs/0006-http3.md)). It moved here on 26 December 2026: most Laravel sites need PHP-FPM, and every browser that speaks HTTP/3 also speaks HTTP/2
 - [ ] Active health checks and a status page ([#33](https://github.com/sokmo-io/pitu/issues/33))
 - [ ] Custom redirects ([#34](https://github.com/sokmo-io/pitu/issues/34))
-- [ ] Load balancers and Unix sockets ([#35](https://github.com/sokmo-io/pitu/issues/35))
+- [ ] Load balancers, Unix sockets and limits per site ([#35](https://github.com/sokmo-io/pitu/issues/35), [draft](rfcs/0014-connections.md))
 - [ ] Protected dashboards and a server behind its CDN ([#36](https://github.com/sokmo-io/pitu/issues/36))
 - [ ] Request IDs ([#37](https://github.com/sokmo-io/pitu/issues/37))
 - [ ] Tell the agent when errors rise after a switch ([#52](https://github.com/sokmo-io/pitu/issues/52))
