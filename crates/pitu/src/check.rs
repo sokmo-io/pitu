@@ -76,6 +76,7 @@ fn probe(path: &Path, options: Options) -> Result<Report, Diagnostic> {
         Ok(result) => result,
         Err(RecvTimeoutError::Timeout) => Err(Diagnostic {
             kind: Kind::Timeout,
+            unknown_key: None,
             level: Level::Error,
             at: None,
             message: format!(
@@ -126,12 +127,14 @@ struct Diagnostic {
     level: Level,
     at: Option<Location>,
     message: String,
+    unknown_key: Option<String>,
 }
 
 impl Diagnostic {
     fn server(error: impl std::fmt::Display) -> Self {
         Self {
             kind: Kind::Server,
+            unknown_key: None,
             level: Level::Error,
             at: None,
             message: error.to_string(),
@@ -140,15 +143,16 @@ impl Diagnostic {
 
     fn file(error: LoadError) -> Self {
         let cause = error.source();
-        let at = cause
-            .and_then(|e| e.downcast_ref::<ConfigError>())
-            .and_then(ConfigError::location);
+        let config = cause.and_then(|e| e.downcast_ref::<ConfigError>());
         let denied = cause
             .and_then(|e| e.downcast_ref::<io::Error>())
             .is_some_and(|e| e.kind() == io::ErrorKind::PermissionDenied);
         Self {
             kind: Kind::Configuration,
-            at,
+            at: config.and_then(ConfigError::location),
+            unknown_key: config
+                .and_then(ConfigError::unknown_key_message)
+                .map(str::to_owned),
             level: Level::Error,
             message: if denied {
                 access(error)
@@ -168,12 +172,15 @@ impl Serialize for Diagnostic {
             result: &'a Level,
             line: Option<usize>,
             column: Option<usize>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            message: Option<&'a str>,
         }
         Entry {
             kind: self.kind,
             result: &self.level,
             line: self.at.map(|at| at.line),
             column: self.at.map(|at| at.column),
+            message: self.unknown_key.as_deref(),
         }
         .serialize(serializer)
     }
@@ -191,6 +198,7 @@ impl Report {
             level,
             at,
             message: message.into(),
+            unknown_key: None,
         });
     }
 

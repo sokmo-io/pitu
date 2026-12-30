@@ -1,7 +1,7 @@
 //! Serde supplies the names. Read just the field declarations for the
 //! descriptions and types, which the deserializer cannot tell us.
 
-use super::names::names;
+use crate::names::names;
 use crate::{
     Acme, ApplicationClient, Config, Limits, Php, ProxyHeader, Server, Site, TrustedProxies,
     VisitorEngine,

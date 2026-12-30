@@ -68,10 +68,17 @@ fn other_path_settings_are_unknown() {
     for key in ["users", "websockets", "sensitive_paths"] {
         let input = format!("{SITE}prefix = '/a'\nblock = true\n{key} = true");
         let error = Config::parse(&input).unwrap_err();
-        assert!(
-            error.message().contains(&format!("unknown field `{key}`")),
-            "{error}"
-        );
+        if key == "sensitive_paths" {
+            assert_eq!(
+                error.message(),
+                "`sensitive_paths` is no setting here. It belongs directly below `[[sites]]`."
+            );
+        } else {
+            assert_eq!(
+                error.message(),
+                toml::from_str::<Config>(&input).unwrap_err().message()
+            );
+        }
         assert_eq!(error.location(), Some(Location { line: 7, column: 1 }));
     }
 }

@@ -3,7 +3,6 @@
 #[path = "../documentation/examples.rs"]
 mod examples;
 
-mod names;
 mod types;
 mod validate;
 
@@ -286,5 +285,66 @@ fn maintenance_points_to_the_bad_setting() {
             error.message().contains(bad.split_once('=').unwrap().0),
             "{error}"
         );
+    }
+}
+
+#[test]
+fn every_schema_key_names_all_its_tables_when_misplaced() {
+    use std::collections::BTreeMap;
+
+    fn collect(schema: &Value, path: &str, keys: &mut BTreeMap<String, Vec<String>>) {
+        let items = schema.get("items");
+        let Some(properties) = items.unwrap_or(schema).get("properties") else {
+            return;
+        };
+        let table = if path.is_empty() {
+            String::new()
+        } else if items.is_some() {
+            format!("`[[{path}]]`")
+        } else {
+            format!("`[{path}]`")
+        };
+        for (name, child) in properties.as_table().unwrap() {
+            keys.entry(name.clone()).or_default().push(table.clone());
+            let nested = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}.{name}")
+            };
+            collect(child, &nested, keys);
+        }
+    }
+
+    let mut keys = BTreeMap::new();
+    collect(&generate(), "", &mut keys);
+    for (name, mut tables) in keys {
+        let at_the_top = tables.iter().any(String::is_empty);
+        let parent = if at_the_top { "[server]" } else { "" };
+        let error = Config::parse(&format!("{parent}\n{name} = 'hidden'")).unwrap_err();
+        let advice = if at_the_top {
+            assert_eq!(tables.len(), 1, "{name}");
+            let is_list = generate()["properties"][&name].get("items").is_some();
+            let header = if is_list {
+                format!("[[{name}]]")
+            } else {
+                format!("[{name}]")
+            };
+            format!("Write it as `{header}`.")
+        } else {
+            tables.sort();
+            tables.join(" or ")
+        };
+        let said = error.message();
+        let said = said.strip_prefix(&format!("`{name}` is no setting here. "));
+        let said = said.unwrap_or_else(|| panic!("{error}"));
+        if at_the_top {
+            assert_eq!(said, advice);
+        } else {
+            let places = said.strip_prefix("It belongs directly below ").unwrap();
+            let mut places: Vec<_> = places.trim_end_matches('.').split(" or ").collect();
+            places.sort_unstable();
+            assert_eq!(places.join(" or "), advice);
+        }
+        assert!(!error.message().contains("hidden"));
     }
 }

@@ -25,6 +25,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [x] Configuration, routing and request checks
   - [x] [Help in the editor](configuration.md#help-in-the-editor) for `pitu.toml` ([#225](https://github.com/sokmo-io/pitu/issues/225))
   - [x] [Say what kind of value an option takes](configuration.md#checking-a-file) ([#263](https://github.com/sokmo-io/pitu/issues/263))
+  - [x] [Suggest the spelling or table for an unknown key](configuration.md#checking-a-file) ([#308](https://github.com/sokmo-io/pitu/issues/308))
 - [x] HTTP/1.1 server with a streaming proxy and reload
   - [x] Help at the first start and when checking a file ([#200](https://github.com/sokmo-io/pitu/issues/200))
   - [x] [Check the server before the first start](configuration.md#checking-the-server) ([#215](https://github.com/sokmo-io/pitu/issues/215))

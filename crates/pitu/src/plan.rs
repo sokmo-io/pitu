@@ -94,7 +94,7 @@ fn file_error(
     Ok(ExitCode::FAILURE)
 }
 
-// Diagnostics can quote keys, values and paths. Only the position is public.
+// Only a key that looks like a setting is safe to repeat. Anything else can be a path or a value.
 fn file_problem(error: &LoadError) -> String {
     let Some(invalid) = error
         .source()
@@ -102,6 +102,9 @@ fn file_problem(error: &LoadError) -> String {
     else {
         return "Cannot read the configuration file.".into();
     };
+    if invalid.unknown_key_message().is_some() {
+        return invalid.to_string();
+    }
     match invalid.location() {
         Some(at) => format!(
             "The configuration is invalid at line {}, column {}.",

@@ -1,6 +1,7 @@
 //! The `pitu --serve` command and its signals.
 
 mod idle;
+mod unknown_keys;
 
 use std::fs;
 use std::io::{BufRead, BufReader};
