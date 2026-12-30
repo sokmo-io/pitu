@@ -284,6 +284,8 @@ impl Certificates {
 
 #[cfg(test)]
 mod tests {
+    use rustls::CipherSuite::*;
+
     use super::*;
 
     #[test]
@@ -311,5 +313,31 @@ mod tests {
             NamedGroup::secp256r1,
         ];
         assert_eq!(offered, expected);
+    }
+
+    /// RFC 9113, appendix A, lists the ones that HTTP/2 does not want.
+    #[test]
+    fn every_cipher_suite_is_good_for_http2() {
+        let handshakes = Handshakes::new().unwrap();
+        for provider in [&handshakes.first, &handshakes.others] {
+            let suites = provider
+                .cipher_suites
+                .iter()
+                .map(rustls::SupportedCipherSuite::suite);
+            let mut offered: Vec<_> = suites.collect();
+            offered.sort_by_key(|&suite| u16::from(suite));
+            let expected = [
+                TLS13_AES_128_GCM_SHA256,
+                TLS13_AES_256_GCM_SHA384,
+                TLS13_CHACHA20_POLY1305_SHA256,
+                TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+                TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+                TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+                TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+                TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+                TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+            ];
+            assert_eq!(offered, expected);
+        }
     }
 }

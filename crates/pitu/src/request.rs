@@ -296,7 +296,8 @@ mod tests {
             let request = request(version, target, &headers);
             assert_eq!(validate(&request), Err(expected), "{request:?}");
         }
-        for other in ["shop.example.com", "example.com:8443"] {
+        // The last one would be the same after RFC 3986, section 6.2.3.
+        for other in ["shop.example.com", "example.com:8443", "example.com:80"] {
             for version in [Version::HTTP_11, Version::HTTP_2] {
                 let request = request(version, full, &[("host", other)]);
                 assert_eq!(validate(&request), Err(Refusal::ConflictingHost));

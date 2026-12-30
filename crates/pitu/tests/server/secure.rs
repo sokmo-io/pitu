@@ -9,11 +9,11 @@ use std::sync::Arc;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{
-    ClientConfig, ClientConnection, HandshakeKind, NamedGroup, RootCertStore,
+    CipherSuite, ClientConfig, ClientConnection, HandshakeKind, NamedGroup, RootCertStore,
     SupportedProtocolVersion,
 };
 
-use crate::issue::{KINDS, issue};
+use crate::issue::{KINDS, issue, issue_rsa};
 use crate::support::{Proxy, Socket, Wire, file};
 
 /// A folder with certificates for one test.
@@ -30,7 +30,16 @@ impl Certificates {
 
     /// Issue a certificate for one site, and return a client that trusts it.
     pub fn issue(&self, site: &str, names: &[&str]) -> Client {
-        let (der, certificate, key) = issue(&KINDS[0], names);
+        self.trust(site, issue(&KINDS[0], names))
+    }
+
+    /// The same with an RSA key.
+    pub fn issue_rsa(&self, site: &str, names: &[&str]) -> Client {
+        self.trust(site, issue_rsa(names))
+    }
+
+    fn trust(&self, site: &str, issued: (Vec<u8>, String, String)) -> Client {
+        let (der, certificate, key) = issued;
         self.write(site, &certificate, &key);
         let mut roots = RootCertStore::empty();
         roots.add(CertificateDer::from(der)).unwrap();
@@ -68,6 +77,8 @@ pub struct Client {
     pub versions: Vec<&'static SupportedProtocolVersion>,
     pub protocols: &'static [&'static str],
     pub groups: Option<Vec<NamedGroup>>,
+    /// The only cipher suite that it offers.
+    pub suite: Option<CipherSuite>,
 }
 
 impl Default for Client {
@@ -77,6 +88,7 @@ impl Default for Client {
             versions: rustls::ALL_VERSIONS.to_vec(),
             protocols: &[],
             groups: None,
+            suite: None,
         }
     }
 }
@@ -89,6 +101,9 @@ impl Client {
             let find = |name| known.iter().find(|group| group.name() == name);
             let groups = groups.iter().map(|&name| *find(name).unwrap());
             provider.kx_groups = groups.collect();
+        }
+        if let Some(suite) = self.suite {
+            provider.cipher_suites.retain(|own| own.suite() == suite);
         }
         let mut config = ClientConfig::builder_with_provider(Arc::new(provider))
             .with_protocol_versions(&self.versions)

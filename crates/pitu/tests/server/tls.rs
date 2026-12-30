@@ -5,7 +5,7 @@ use std::io::Write;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use rustls::NamedGroup;
+use rustls::{CipherSuite, NamedGroup};
 use rustls::version::{TLS12, TLS13};
 
 use crate::frames::{Http2, fields};
@@ -185,6 +185,45 @@ fn the_key_exchange_follows_our_own_order_without_p_384() {
     };
     let wire = old.connect(&proxy, "example.com").unwrap();
     assert_eq!(wire.group(), secp256r1);
+}
+
+/// RFC 9113, section 9.2.2. Every deployment has this suite with P-256, so that a client
+/// and a server always have one in common.
+#[test]
+fn http2_works_with_the_cipher_suite_that_everybody_has() {
+    let app = App::echo("");
+    let certificates = Certificates::new("suite");
+    let client = certificates.issue_rsa("example.com", NAMES);
+    let proxy = Proxy::secured(&site(app.port, ""), certificates.path(), PATIENCE);
+    let suite = CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256;
+    let client = Client {
+        versions: vec![&TLS12],
+        groups: Some(vec![NamedGroup::secp256r1]),
+        suite: Some(suite),
+        ..client
+    };
+    let mut http2 = Http2::open(&client, &proxy);
+    assert_eq!(http2.status(&fields("GET", "/")), Some(200));
+    let session = http2.wire.session();
+    let chosen = session.negotiated_cipher_suite().unwrap().suite();
+    assert_eq!((chosen, http2.wire.group()), (suite, NamedGroup::secp256r1));
+}
+
+/// RFC 9113, section 3.3. The preface alone does not start HTTP/2.
+#[test]
+fn http2_needs_an_agreement_in_the_handshake() {
+    let app = App::echo("");
+    let (proxy, client, _certificates) = secured("agreement", app.port);
+    for protocols in [&[][..], &["http/1.1"]] {
+        let client = Client {
+            protocols,
+            ..client.clone()
+        };
+        let mut wire = client.connect(&proxy, "example.com").unwrap();
+        wire.send("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+        wire.assert_closed();
+    }
+    assert_eq!(app.requests(), [""; 0]);
 }
 
 #[test]

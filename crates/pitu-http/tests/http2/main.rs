@@ -10,6 +10,8 @@ mod hostile;
 mod hpack;
 mod invariants;
 mod request;
+mod rfc9113;
+mod sequences;
 mod server;
 mod streams;
 mod traffic;

@@ -235,6 +235,37 @@ fn the_other_headers() {
     assert_eq!(pseudo, Err(Refusal::Trailer));
 }
 
+/// RFC 9113, section 8.2.1, with every byte. Pitu refuses more control characters than
+/// it has to.
+#[test]
+fn every_byte_of_a_name_and_a_value() {
+    let takes = |name: &[u8], value: &[u8]| {
+        let mut gather = Gather::default();
+        for (name, value) in GET {
+            gather.add(name.as_bytes(), value.as_bytes(), false);
+        }
+        gather.add(name, value, false);
+        let request = gather.finish(Version::HTTP_2).map(drop);
+        let trailer = check_trailer(name, value);
+        assert_eq!(request.is_ok(), trailer.is_ok(), "{name:?}: {value:?}");
+        request.is_ok()
+    };
+    for byte in 0..=u8::MAX {
+        let is_name =
+            matches!(byte, b'a'..=b'z' | b'0'..=b'9') || b"!#$%&'*+-.^_`|~".contains(&byte);
+        for name in [[byte, b'a', b'a'], [b'a', byte, b'a'], [b'a', b'a', byte]] {
+            assert_eq!(takes(&name, b"a"), is_name, "name with {byte:#04x}");
+        }
+        let is_control = byte.is_ascii_control();
+        let inside = byte == b'\t' || !is_control;
+        assert_eq!(takes(b"a", &[b'a', byte, b'a']), inside, "{byte:#04x}");
+        let outside = byte != b' ' && !is_control;
+        for value in [&[byte, b'a'][..], &[b'a', byte], &[byte]] {
+            assert_eq!(takes(b"a", value), outside, "{value:?}");
+        }
+    }
+}
+
 #[test]
 fn the_length_of_the_body() {
     let length = "content-length";
