@@ -2,6 +2,7 @@ mod access;
 mod applications;
 mod command;
 mod cores;
+mod deferred;
 mod failures;
 mod files;
 mod fpm;

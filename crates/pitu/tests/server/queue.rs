@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::command::Pitu;
-use crate::fpm::{Asked, Fpm, socket};
+use crate::fpm::{Asked, Fpm, record, socket};
 use crate::frames::{CANCEL, Http2, RESET, fields};
 use crate::php::{Place, behind, post};
 use crate::secure::Certificates;
@@ -32,7 +32,7 @@ fn with(processes: usize, config: &str) -> String {
 }
 
 /// A site that believes this machine who the visitor is.
-fn site(place: &Place, fpm: &Fpm, processes: usize) -> String {
+pub(super) fn site(place: &Place, fpm: &Fpm, processes: usize) -> String {
     with(processes, &behind("127.0.0.0/8", place, &fpm.socket, ""))
 }
 
@@ -41,7 +41,7 @@ fn from(visitor: &str, target: &str) -> String {
 }
 
 /// Ask for a page and do not wait for it.
-fn send(proxy: &Proxy, visitor: &str, target: &str) -> Wire {
+pub(super) fn send(proxy: &Proxy, visitor: &str, target: &str) -> Wire {
     let mut wire = proxy.connect();
     wire.send(from(visitor, target));
     wire
@@ -1024,8 +1024,8 @@ fn a_script_that_has_answered_is_not_one_too_many() {
         asked.body();
         asked.say("Content-Length: 4\r\n\r\ndone");
         let _ = wait.lock().unwrap().recv();
-        // Only an open connection takes both.
-        let is_open = asked.say("") && asked.say("");
+        // Only an open connection takes both, and a line for the log is no part of the answer.
+        let is_open = asked.raw(record(7, b"one")) && asked.raw(record(7, b"two"));
         ended.lock().unwrap().send(is_open).unwrap();
     });
     let proxy = Proxy::serve(&site(&place, &fpm, 4), PATIENCE);

@@ -1,6 +1,7 @@
 //! Each rule for a request to PHP-FPM and for its answer.
 
 use std::collections::VecDeque;
+use std::io::{self, IoSlice};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
@@ -225,6 +226,99 @@ fn an_upload_that_breaks_off_never_has_the_end_of_a_body() {
     assert!(!new(b"abc", None, 2));
     assert!(!new(b"abc", None, 4));
     assert!(!new(b"abc", Some(Parts::new([])), 2));
+}
+
+/// A socket that takes everything offered in one write and has no answer yet.
+#[derive(Default)]
+struct Writes {
+    calls: Vec<Vec<u8>>,
+    closed: bool,
+}
+
+impl tokio::io::AsyncRead for Writes {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        _: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        assert!(
+            !self.calls.is_empty(),
+            "PHP is still waiting for the request"
+        );
+        Poll::Pending
+    }
+}
+
+impl tokio::io::AsyncWrite for Writes {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.poll_write_vectored(cx, &[IoSlice::new(bytes)])
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        parts: &[IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        assert!(!self.closed);
+        let bytes: Vec<_> = parts.iter().flat_map(|part| part.iter().copied()).collect();
+        let size = bytes.len();
+        self.calls.push(bytes);
+        Poll::Ready(Ok(size))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        true
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.closed = true;
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[test]
+fn the_head_and_first_record_leave_in_one_write_before_the_answer() {
+    let head = [
+        record(1, &[0, 1, 0, 0, 0, 0, 0, 0]),
+        record(4, b"\x0e\x04REQUEST_METHODPOST"),
+        record(4, b""),
+    ]
+    .concat();
+    let body = record(5, b"abc");
+    let last = record(5, b"");
+    let later = Some(Parts::new([Ok(b"de")]));
+    for (ready, rest, length, first, following) in [
+        (&b""[..], None, 0, last.clone(), vec![]),
+        (
+            b"abc",
+            None,
+            3,
+            [body.clone(), last.clone()].concat(),
+            vec![],
+        ),
+        (b"abc", later, 5, body, [record(5, b"de"), last].concat()),
+    ] {
+        let mut params = Params::new();
+        params.add(b"REQUEST_METHOD", b"POST").unwrap();
+        let mut socket = Writes::default();
+        let ready = Bytes::from_static(ready);
+        let settings = Settings::default();
+        let exchange = Exchange::new(&mut socket, params, false, ready, rest, length, settings);
+        let mut exchange = exchange.unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(exchange.poll_head(&mut cx).is_pending());
+        assert_eq!(socket.calls[0], [head.clone(), first].concat());
+        assert_eq!(socket.calls[1..].concat(), following);
+        assert!(socket.closed);
+    }
 }
 
 /// A socket that takes so many bytes and then breaks.
