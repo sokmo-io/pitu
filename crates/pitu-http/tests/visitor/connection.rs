@@ -1,5 +1,7 @@
 //! A whole connection, with visitors that are slow, leave, or do not wait.
 
+mod writing;
+
 use std::cell::{Cell, RefCell};
 use std::convert::Infallible;
 use std::future::pending;
@@ -1345,11 +1347,9 @@ async fn a_new_limit_counts_after_the_arrival_and_a_refusal_has_a_date() {
         .await
         .unwrap();
     let rest = "connection: close\r\ncontent-length: 0\r\n\r\n";
-    let expected = format!(
-        "HTTP/1.1 431 Request Header Fields Too Large\r\ndate: now\r\n{rest}\
-         HTTP/1.1 502 Bad Gateway\r\ndate: now\r\n{rest}"
-    );
-    let mut heard = vec![0; expected.len()];
-    visitor.read_exact(&mut heard).await.unwrap();
-    assert_eq!(String::from_utf8(heard).unwrap(), expected);
+    drop(connection);
+    let mut heard = String::new();
+    visitor.read_to_string(&mut heard).await.unwrap();
+    let expected = format!("HTTP/1.1 431 Request Header Fields Too Large\r\ndate: now\r\n{rest}");
+    assert_eq!(heard, expected);
 }

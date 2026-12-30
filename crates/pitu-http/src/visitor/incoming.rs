@@ -1,27 +1,13 @@
 //! Reads the body of a request from the connection.
 
-use std::io;
-use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use bytes::{Bytes, BytesMut};
 use tokio::io::AsyncWrite;
 
-use super::Error;
 use super::upload::{End, Feed, Upload};
+use super::{Error, Output};
 use crate::request::{Body, Framing};
-
-const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
-
-/// `100 Continue`, without which the visitor may never send its body.
-#[derive(Debug, Clone, Copy)]
-enum Word {
-    /// Nobody waits for it, or it left.
-    Done,
-    Owed,
-    /// What is left to write of it. The stream may still hold the rest.
-    Leaving(&'static [u8]),
-}
 
 /// What is left of a request.
 #[derive(Debug)]
@@ -29,7 +15,7 @@ pub(super) struct Incoming {
     body: Body,
     /// `None` when nobody gets another part.
     feed: Option<Feed>,
-    word: Word,
+    expects_continue: bool,
     broken: bool,
 }
 
@@ -44,11 +30,7 @@ impl Incoming {
         let incoming = Self {
             body: Body::new(framing),
             feed,
-            word: if expects_continue {
-                Word::Owed
-            } else {
-                Word::Done
-            },
+            expects_continue,
             broken: false,
         };
         (incoming, upload)
@@ -74,14 +56,10 @@ impl Incoming {
         feed.map_or(Poll::Ready(()), |feed| feed.poll_dropped(cx))
     }
 
-    /// The answer begins, and nothing may come between its bytes. Returns what is left
-    /// of a word that began, or `None` if the visitor never hears it.
-    pub(super) fn end_word(&mut self) -> Option<&'static [u8]> {
-        match std::mem::replace(&mut self.word, Word::Done) {
-            Word::Done => Some(b""),
-            Word::Leaving(rest) if rest.len() < CONTINUE.len() => Some(rest),
-            Word::Owed | Word::Leaving(_) => None,
-        }
+    /// Once the answer begins, only a word already started can reach the visitor.
+    /// Returns whether the visitor knows to go on.
+    pub(super) fn end_word(&mut self, output: &Output) -> bool {
+        !std::mem::take(&mut self.expects_continue) || matches!(output, Output::Continue(_))
     }
 
     /// Wait until the application wants a part and has room for it.
@@ -94,31 +72,21 @@ impl Incoming {
     pub(super) fn poll_word<S: AsyncWrite + Unpin>(
         &mut self,
         io: &mut S,
+        output: &mut Output,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), Error>> {
-        if matches!(self.word, Word::Owed) {
-            self.word = Word::Leaving(CONTINUE);
+        if !self.expects_continue {
+            return Poll::Ready(Ok(()));
         }
-        while let Word::Leaving(rest) = &mut self.word {
-            if rest.is_empty() {
-                ready!(Pin::new(&mut *io).poll_flush(cx).map_err(Error::Io))?;
-                self.word = Word::Done;
-                break;
-            }
-            let written = Pin::new(&mut *io).poll_write(cx, rest);
-            let written = ready!(written.map_err(Error::Io))?;
-            if written == 0 {
-                return Poll::Ready(Err(Error::Io(io::ErrorKind::WriteZero.into())));
-            }
-            *rest = &rest[written..];
-        }
+        ready!(output.poll_continue(io, cx))?;
+        self.expects_continue = false;
         Poll::Ready(Ok(()))
     }
 
     /// Take what belongs to the body from the start of `bytes`, and hand it over. An
     /// empty slice means that the visitor left. Returns how many bytes are left.
     pub(super) fn take(&mut self, bytes: &[u8]) -> usize {
-        self.word = Word::Done;
+        self.expects_continue = false;
         let mut rest = bytes;
         let mut part = BytesMut::new();
         let end = loop {
@@ -154,7 +122,7 @@ impl Incoming {
         let part = bytes.split_to(bytes.len().min(most)).freeze();
         *left -= part.len() as u64;
         let end = (*left == 0).then_some(End::Whole);
-        self.word = Word::Done;
+        self.expects_continue = false;
         self.hand_over(part, end);
         true
     }
