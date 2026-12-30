@@ -6,6 +6,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Pitu checks each core once a second and [logs](docs/configuration.md#when-a-request-fails) a warning if it has stood still for at least five seconds. When the core resumes, Pitu logs how long it stood still ([#28](https://github.com/sokmo-io/pitu/issues/28)).
+
 - Pitu can send a [compressed file beside the original](docs/configuration.md#precompressed-files) when the visitor accepts zstd, Brotli or gzip ([#32](https://github.com/sokmo-io/pitu/issues/32)).
 - The [configuration check](docs/configuration.md#checking-a-file) points out unused settings on paths covered by a blocked prefix or the list of sensitive paths ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - The [configuration check](docs/configuration.md#checking-a-file) warns when you set a connection or request limit for one visitor above `max_connections` ([#215](https://github.com/sokmo-io/pitu/issues/215)).
