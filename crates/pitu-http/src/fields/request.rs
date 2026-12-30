@@ -28,9 +28,9 @@ pub struct Gather {
     /// Every value behind the one before.
     text: Vec<u8>,
     fields: Vec<Field>,
-    /// The parts of the cookie. RFC 9113, section 8.2.3, joins them.
-    cookie: Vec<u8>,
-    has_cookie: bool,
+    first_cookie: Option<Range<usize>>,
+    /// Only further parts need joining. See RFC 9113, section 8.2.3.
+    more_cookie: Vec<u8>,
     is_cookie_secret: bool,
     method: Option<Method>,
     scheme: Option<Range<usize>>,
@@ -75,11 +75,12 @@ impl Gather {
         }
         let name = check(name, value)?;
         if name == header::COOKIE {
-            if self.has_cookie {
-                self.cookie.extend_from_slice(b"; ");
+            if self.first_cookie.is_some() {
+                self.more_cookie.extend_from_slice(b"; ");
+                self.more_cookie.extend_from_slice(value);
+            } else {
+                self.first_cookie = Some(self.keep(value));
             }
-            self.cookie.extend_from_slice(value);
-            self.has_cookie = true;
             self.is_cookie_secret |= is_secret;
             return Ok(());
         }
@@ -94,7 +95,7 @@ impl Gather {
 
     /// RFC 9113, section 8.3. `:protocol` belongs here when there are tunnels.
     fn read_pseudo(&mut self, name: &[u8], value: &[u8]) -> Result<(), Refusal> {
-        if !self.fields.is_empty() || self.has_cookie {
+        if !self.fields.is_empty() || self.first_cookie.is_some() {
             return Err(Refusal::Pseudo);
         }
         if name == b"method" {
@@ -141,28 +142,44 @@ impl Gather {
     pub fn clear(&mut self) {
         self.text.clear();
         self.fields.clear();
-        self.cookie.clear();
+        self.more_cookie.clear();
         *self = Self {
             text: std::mem::take(&mut self.text),
             fields: std::mem::take(&mut self.fields),
-            cookie: std::mem::take(&mut self.cookie),
+            more_cookie: std::mem::take(&mut self.more_cookie),
             ..Self::default()
         };
+    }
+
+    fn join_cookie(&mut self) {
+        let Some(mut value) = self.first_cookie.take() else {
+            return;
+        };
+        // Join once, even when other fields came between the parts.
+        if !self.more_cookie.is_empty() {
+            let extra = self.more_cookie.len();
+            self.text.extend_from_slice(&self.more_cookie);
+            self.text[value.end..].rotate_right(extra);
+            for field in &mut self.fields {
+                if field.value.start >= value.end {
+                    field.value.start += extra;
+                    field.value.end += extra;
+                }
+            }
+            value.end += extra;
+        }
+        self.fields.push(Field {
+            name: header::COOKIE,
+            value,
+            is_secret: self.is_cookie_secret,
+        });
     }
 
     fn head(&mut self, version: Version) -> Result<Head, Refusal> {
         if let Some(refusal) = self.refusal {
             return Err(refusal);
         }
-        if self.has_cookie {
-            let start = self.text.len();
-            self.text.extend_from_slice(&self.cookie);
-            self.fields.push(Field {
-                name: header::COOKIE,
-                value: start..self.text.len(),
-                is_secret: self.is_cookie_secret,
-            });
-        }
+        self.join_cookie();
         if self.fields.len() > MOST_HEADERS {
             return Err(Refusal::TooManyHeaders);
         }
@@ -271,4 +288,76 @@ fn memory(headers: usize) -> usize {
     }
     let places = (headers + headers / 3).next_power_of_two();
     places * 4 + (places - places / 4) * ENTRY
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_cookie_needs_no_join_buffer() {
+        let mut gather = Gather::default();
+        let cookie = format!("session={}", "a".repeat(592));
+        for value in ["", &cookie] {
+            gather.add(b":method", b"GET", false);
+            gather.add(b":scheme", b"https", false);
+            gather.add(b":path", b"/", false);
+            gather.add(b"cookie", value.as_bytes(), true);
+            gather.add(b"accept", b"*/*", false);
+            let head = gather.finish(Version::HTTP_2).unwrap();
+            let field = &head.request.headers()[header::COOKIE];
+            assert_eq!(field, value);
+            assert!(field.is_sensitive());
+            // Only a second field needs space outside the other values.
+            assert_eq!(gather.more_cookie.capacity(), 0);
+        }
+    }
+
+    #[test]
+    fn one_secret_part_makes_the_whole_cookie_secret() {
+        for secrets in [[true, false], [false, true]] {
+            let mut gather = Gather::default();
+            gather.add(b":method", b"GET", false);
+            gather.add(b":scheme", b"https", false);
+            gather.add(b":path", b"/", false);
+            for (value, is_secret) in ["a=1", "b=2"].into_iter().zip(secrets) {
+                gather.add(b"cookie", value.as_bytes(), is_secret);
+            }
+            let head = gather.finish(Version::HTTP_2).unwrap();
+            assert!(head.request.headers()[header::COOKIE].is_sensitive());
+        }
+    }
+
+    #[test]
+    fn joining_cookies_keeps_every_other_field_in_place() {
+        let mut gather = Gather::default();
+        for first in ["", "a=1"] {
+            for last in ["", "b=2"] {
+                for (name, value) in [
+                    (":method", "GET"),
+                    (":scheme", "https"),
+                    (":path", "/orders"),
+                    ("accept", "*/*"),
+                    ("cookie", first),
+                    ("content-length", "42"),
+                    ("cookie", ""),
+                    ("x-empty", ""),
+                    ("cookie", last),
+                    ("x-after", "value"),
+                ] {
+                    gather.add(name.as_bytes(), value.as_bytes(), name == "x-after");
+                }
+                let head = gather.finish(Version::HTTP_2).unwrap();
+                let fields = head.request.headers();
+                assert_eq!(head.length, Some(42));
+                assert_eq!(fields["accept"], "*/*");
+                assert_eq!(fields["x-empty"], "");
+                assert_eq!(fields["x-after"], "value");
+                assert!(fields["x-after"].is_sensitive());
+                assert_eq!(fields["cookie"], format!("{first}; ; {last}"));
+                assert!(!fields["cookie"].is_sensitive());
+                assert_eq!(fields.keys().last(), Some(&header::COOKIE));
+            }
+        }
+    }
 }

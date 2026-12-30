@@ -245,21 +245,22 @@ fn framing(is_new: bool, headers: &mut HeaderMap) -> Result<Framing, Refusal> {
         if !is_new {
             return Err(Refusal::OpenCoding);
         }
-        let is_chunked = |coding: &[u8]| coding.eq_ignore_ascii_case(b"chunked");
-        let mut codings: Vec<_> = members(headers, header::TRANSFER_ENCODING).collect();
-        let last = codings.pop().is_some_and(is_chunked);
-        return if !last || codings.iter().any(|coding| is_chunked(coding)) {
-            Err(Refusal::OpenCoding)
-        } else if codings.is_empty() {
-            Ok(Framing::Chunked)
-        } else {
-            Err(Refusal::TransferCoding)
-        };
+        return transfer_coding(members(headers, header::TRANSFER_ENCODING));
     }
     Ok(match stated_length(headers)? {
         None | Some(0) => Framing::Empty,
         Some(length) => Framing::Length(length),
     })
+}
+
+fn transfer_coding<'a>(mut codings: impl Iterator<Item = &'a [u8]>) -> Result<Framing, Refusal> {
+    let chunked = codings.position(|coding| coding.eq_ignore_ascii_case(b"chunked"));
+    match chunked {
+        None => Err(Refusal::OpenCoding),
+        Some(_) if codings.next().is_some() => Err(Refusal::OpenCoding),
+        Some(0) => Ok(Framing::Chunked),
+        Some(_) => Err(Refusal::TransferCoding),
+    }
 }
 
 /// The length that a request states, once in its headers after this. The rule is the
@@ -339,5 +340,18 @@ impl Body {
                 Ok(Some(piece).filter(|piece| !piece.is_empty()))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_after_chunked_needs_a_list() {
+        // The first member after chunked already makes the end ambiguous.
+        let mut codings = [b"chunked".as_slice(), b"gzip", b"chunked"].into_iter();
+        assert_eq!(transfer_coding(&mut codings), Err(Refusal::OpenCoding));
+        assert_eq!(codings.next(), Some(b"chunked".as_slice()));
     }
 }

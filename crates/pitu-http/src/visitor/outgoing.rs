@@ -147,7 +147,8 @@ impl Outgoing {
             line(head, "connection", b"keep-alive");
         }
         if let Some(length) = length {
-            line(head, "content-length", length.to_string().as_bytes());
+            // Writing to a vector cannot fail.
+            let _ = write!(head, "content-length: {length}\r\n");
         } else if framing == Framing::Chunked {
             line(head, "transfer-encoding", b"chunked");
         }
@@ -321,6 +322,29 @@ mod tests {
     use std::task::Waker;
 
     use super::*;
+
+    #[test]
+    fn a_known_length_needs_no_more_room_for_the_answer() {
+        let asked = Asked {
+            method: Method::GET,
+            old: false,
+        };
+        let (answer, ()) = http::Response::new(()).into_parts();
+        // Only small bodies share the 512-byte head. Larger ones leave in place.
+        for (size, limit) in [(1024, 1536), (100_000, 512)] {
+            let exact = Some(size as u64);
+            let (mut sent, _) = Outgoing::new(&answer, exact, &asked, true).unwrap();
+            let head = sent.head.as_ptr();
+            let body = Bytes::from(vec![0; size]);
+            let data = body.as_ptr();
+            sent.add(body, true).unwrap();
+            assert_eq!(sent.head.as_ptr(), head);
+            assert!(sent.head.capacity() <= limit);
+            if size > limit {
+                assert_eq!(sent.part.as_ptr(), data);
+            }
+        }
+    }
 
     /// A socket that has room for a few bytes now and then.
     #[derive(Default)]
