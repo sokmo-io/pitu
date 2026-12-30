@@ -1097,6 +1097,8 @@ The time is when Pitu writes the line, so messages after it can have an earlier 
 
 Lines that the disk refuses are lost separately and do not count here. If a request failure goes on, there is a new line about it within a minute after there is room again.
 
+Each reason also has a number in the [server counter](rfcs/0013-metrics.md#why-requests-failed) `pitu_failures_total`, for all sites together. It has every failure, also those without a line of their own, and survives a reload. Like the counter above, nothing outside Pitu can read it yet.
+
 With PHP-FPM, the same lines say `PHP-FPM` in place of `the application on port …`.
 
 | The log says | What to do |

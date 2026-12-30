@@ -4,6 +4,8 @@
 //! the test server of Let's Encrypt, if there is one.
 
 mod authority;
+#[path = "../reasons/mod.rs"]
+mod counted;
 #[path = "../issue/mod.rs"]
 mod issue;
 mod pebble;

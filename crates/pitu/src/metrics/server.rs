@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use pitu_http::http2::Capacity;
 
-use crate::failures::Failures;
+use crate::failures::{FailureTotals, Failures};
 use crate::live::Live;
 use crate::load::Load;
 
@@ -54,6 +54,7 @@ pub struct ServerTotals {
     pub refused_without_site: u64,
     pub http2_stream_limit: u64,
     pub http2_header_limit: u64,
+    pub failures: FailureTotals,
     pub failure_messages_lost: u64,
     pub rate_table_full: u64,
     pub reload_success: u64,
@@ -90,6 +91,7 @@ impl Live {
             refused_without_site: counts.refused.get(),
             http2_stream_limit: counts.streams.get(),
             http2_header_limit: counts.headers.get(),
+            failures: log.map(Failures::totals).unwrap_or_default(),
             failure_messages_lost: log.map_or(0, Failures::messages_lost),
             rate_table_full: load.rate_table_full(),
             reload_success: counts.success.get(),
@@ -105,6 +107,7 @@ impl Live {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::failures::Reason;
 
     #[test]
     fn metrics_counts_saturate() {
@@ -133,5 +136,14 @@ mod tests {
             log.say("message");
         }
         assert_eq!(totals().failure_messages_lost, 1);
+        assert_eq!(totals().failures, FailureTotals::default());
+        for _ in 0..5 {
+            log.note(Some("shop"), Reason::Closed, 8001);
+        }
+        let failures = totals().failures;
+        let closed = failures
+            .iter()
+            .find(|(reason, _)| *reason == Reason::Closed);
+        assert_eq!(closed, Some((Reason::Closed, 5)));
     }
 }

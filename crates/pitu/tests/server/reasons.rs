@@ -7,7 +7,8 @@ use std::thread;
 use std::time::Duration;
 
 use crate::support::{
-    App, PATIENCE, Proxy, Wire, eventually, file, free_port, get, site, status, write_config,
+    App, PATIENCE, Proxy, Wire, eventually, file, free_port, get, measure, site, status,
+    write_config,
 };
 
 const POST: &str = "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\n\r\nabc";
@@ -342,6 +343,37 @@ fn a_line_has_nothing_of_the_request() {
     proxy.assert_log(&[expected]);
 }
 
+/// Also when the site leaves and returns in between, and after a reload that Pitu refuses.
+#[test]
+fn a_reload_keeps_the_numbers() {
+    let port = free_port();
+    let config = site(port, "restart_wait_seconds = 0");
+    measure();
+    let proxy = Proxy::serve(&config, PATIENCE);
+    let failed = || {
+        let totals = proxy.live.server_metrics(&proxy.load, Some(&proxy.failures));
+        let failures = totals.unwrap().failures;
+        let failed = failures.iter().filter(|(_, count)| *count > 0);
+        failed.map(|(reason, count)| (reason.label(), count)).collect::<Vec<_>>()
+    };
+    assert_eq!(failed(), []);
+    assert_eq!(proxy.connect().ask(get("/")).0, 502);
+    assert_eq!(failed(), [("not_listening", 1)]);
+    let path = file("numbers.toml");
+    for (next, is_published) in [
+        ("[[sites]]\nhost = 'other'\nport = 1\n", true),
+        ("nonsense", false),
+        (&config[..], true),
+    ] {
+        write_config(&path, next);
+        assert_eq!(proxy.live.reload(&path).is_ok(), is_published, "{next}");
+        assert_eq!(failed(), [("not_listening", 1)], "{next}");
+    }
+    assert_eq!(proxy.connect().ask(get("/")).0, 502);
+    assert_eq!(failed(), [("not_listening", 2)]);
+}
+
+/// The end of the log says how many there were, and the counter has the same number.
 #[test]
 fn a_burst_has_a_few_lines_and_a_count() {
     let port = free_port();

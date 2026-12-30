@@ -1,6 +1,8 @@
 mod access;
 mod applications;
 mod command;
+#[path = "../reasons/mod.rs"]
+mod counted;
 mod cores;
 mod deferred;
 mod failures;
