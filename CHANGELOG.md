@@ -7,6 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - The tests limit the number of allocations and bytes allocated for one more request on a warm HTTP/1.1 or HTTP/2 connection in `pitu-http` ([#160](https://github.com/sokmo-io/pitu/issues/160)).
+- Pitu can reuse [hashed build files](docs/configuration.md#files) such as fonts and pictures larger than 64 KiB and up to 256 KiB. All sites share 2 MiB ([#221](https://github.com/sokmo-io/pitu/issues/221)).
 - The [configuration check](docs/configuration.md#checking-a-file) warns when `public = true` has no effect on a path such as `/a b` or `/café`, because browsers send it in another spelling ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - For an unknown key in `pitu.toml`, Pitu [suggests the spelling or names the right table](docs/configuration.md#checking-a-file). Reports in JSON have the same sentence in `message` ([#308](https://github.com/sokmo-io/pitu/issues/308)).
 - The [failure log](docs/configuration.md#when-a-request-fails) now says how many messages Pitu dropped when too many were waiting ([#19](https://github.com/sokmo-io/pitu/issues/19)).

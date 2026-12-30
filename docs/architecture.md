@@ -349,7 +349,7 @@ passes, only that request is reset. These limits are for the
 | What | Limit |
 | --- | --- |
 | Open requests | 100. More are refused, and the client can send them again. |
-| Data held for one request | 64 KiB of its body, and 64 KiB of its response |
+| Data held for one request | 64 KiB of its body, and 64 KiB of its response. A complete copy of a file counts in the room that all copies share: [2 MiB](rfcs/0008-public-files.md#the-disk-memory-and-open-files) for build files and [16 MiB](rfcs/0012-compression.md#files) for compressed ones. |
 | Request bodies held for the connection | 1 MiB. While that is used up, no upload on it counts as slow. |
 | Headers of a request | `header_kib` |
 | Answers that wait for the client | At least 30,000 bytes in 60 seconds if a window is the reason, and in 180 seconds if the socket is. If the window of one request is the reason, that request ends, and otherwise the connection. Meanwhile the time of each single request goes on at a tenth of its speed. |

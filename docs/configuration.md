@@ -310,10 +310,14 @@ With `public`, Pitu sends the files in this folder itself after checking [sensit
 - `ETag`, `Last-Modified`, the four conditions and one range for each request work as in RFC 9110. The site’s [response headers](#response-headers) also apply to files.
 - Pitu opens the folders at the start and at a reload. After a deploy, [reload it](#reloading).
 - Links on the way to the folder are followed, such as `current`. The first place on the way that belongs neither to root nor to the user of Pitu decides: the folder must have the same owner. A folder with `artisan` or `.env` in it is refused, because it is the whole application.
-- A file that needs more than one part counts for `max_connections` in the same way as a connection to an application.
+- A file that needs more than one part counts for `max_connections` in the same way as a connection to an application, unless Pitu has a complete copy of it in memory.
 - When both wait for the disk, looking up a file and reading the next part of a download [take turns](rfcs/0008-public-files.md#the-disk-memory-and-open-files). If 1,024 jobs are already waiting, a new request for a file goes to the application.
 - A file lookup has five seconds, including the wait for a disk thread and the first read. If time runs out, Pitu logs the delay and sends the request to the application. The application then has its usual time to answer.
 - A request such as `GET /orders` skips the lookup even when all disk threads are busy. A lookup still in line when time runs out gives back its place at once. One that a thread has started keeps its place until the disk answers.
+
+**Build files.** For a full GET without conditions or a range, Pitu can keep the original bytes of a hashed public file under a [prefix in `response.immutable`](#response-headers). This applies to types outside the compression list, such as WOFF2 and PNG, larger than 64 KiB and up to 256 KiB. The file’s change time must be at least two seconds behind the server clock. Pitu still opens the file and checks it on every request. A new release gets its own copies after a reload.
+
+All sites share 2 MiB for these copies, separate from the compressed copies. The files of one public folder take at most half of that. The least recently used files go first, and only if that makes enough room. A copy still going to a visitor counts until the visitor lets it go. While one visitor’s request reads a file into memory, others get it from the disk as usual. Set `immutable = []` to turn off both this reuse and the year-long browser policy for the site. Files in `storage` never enter this cache.
 
 ## PHP
 

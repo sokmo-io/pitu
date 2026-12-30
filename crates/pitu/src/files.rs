@@ -35,6 +35,14 @@ pub struct Question {
 }
 
 impl Question {
+    /// Only an unconditional GET can use the whole original without deciding a range or condition.
+    pub(crate) fn whole_build(&self, wanted: &Wanted, prefixes: &[String]) -> bool {
+        !self.is_head
+            && self.headers.is_empty()
+            && !wanted.in_storage
+            && kind::is_hashed(&wanted.path, prefixes)
+    }
+
     /// Take what matters out of a request.
     pub fn new(method: &Method, headers: &HeaderMap) -> Self {
         let mut own = HeaderMap::new();

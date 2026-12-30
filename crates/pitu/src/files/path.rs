@@ -24,7 +24,7 @@ pub struct Wanted {
     /// It lies in the storage folder, and not in the public one.
     pub in_storage: bool,
     /// The decoded names with `/` in between, without one in front.
-    path: Vec<u8>,
+    pub(super) path: Vec<u8>,
 }
 
 impl Wanted {

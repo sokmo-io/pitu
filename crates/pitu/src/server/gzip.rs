@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
-pub(super) use copies::{Copies, CopyOf};
+pub(super) use copies::{Copies, CopyOf, settled};
 use encoder::Action;
 use http::Response;
 use http_body_util::Full;
