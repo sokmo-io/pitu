@@ -217,9 +217,10 @@ fn slow_streams_share_the_limit_and_cancel_returns_a_compressor() {
     let place = Place::new();
     let page = "hello".repeat(200);
     place.write("public/small.txt", &page);
-    // More compressed bytes than the engine may queue for a stream with a closed window.
+    // Above the copy limit, so every stream needs a loan even when they all want the
+    // same file. More output than the engine can queue with a closed window.
     let mut seed = 1_u32;
-    let large: String = (0..262_144)
+    let large: String = (0..1_048_577)
         .map(|_| {
             seed ^= seed << 13;
             seed ^= seed >> 17;
@@ -268,7 +269,7 @@ fn slow_streams_share_the_limit_and_cancel_returns_a_compressor() {
             h2.send(RESET, 0, stream, CANCEL.to_be_bytes());
         }
         for stream in [0, last] {
-            h2.send(WINDOW, 0, stream, 524_288_u32.to_be_bytes());
+            h2.send(WINDOW, 0, stream, 2_097_152_u32.to_be_bytes());
         }
         let answer = h2.answer(last);
         assert!(answer.ended);
@@ -281,13 +282,64 @@ fn slow_streams_share_the_limit_and_cancel_returns_a_compressor() {
         let changed = h2.get(&get(name, "/changed.txt"));
         assert_eq!(h2.first_status(changed), Some(200));
         place.write("public/changed.txt", "");
-        h2.send(WINDOW, 0, changed, 524_288_u32.to_be_bytes());
+        h2.send(WINDOW, 0, changed, 2_097_152_u32.to_be_bytes());
         let cut = h2.answer(changed);
         assert!(!cut.ended && cut.reset.is_some());
         assert!(
             large
                 .as_bytes()
                 .starts_with(&decode(encoding, &cut.body, large.len(), false))
+        );
+    }
+}
+
+#[test]
+fn a_warm_public_file_has_a_length_and_the_same_tag_as_the_stream() {
+    let place = Place::new();
+    let content = "body { color: red }".repeat(10000);
+    place.write("public/style.css", &content);
+    let fpm = Fpm::page(1, "missing");
+    let certs = Certificates::new("copies");
+    let client = certs.issue("example.com", &["example.com"]);
+    let proxy = Proxy::secured(&place.config(&fpm.socket), certs.path(), PATIENCE);
+    let mut h2 = Http2::open(&client, &proxy);
+    for encoding in Encoding::ALL {
+        let name = encoding.name();
+        let mut wire = client.connect(&proxy, "example.com").unwrap();
+        let request = request(name, "/style.css");
+        wire.send(&request);
+        let first = wire.head().unwrap();
+        assert_eq!(header(&first, "content-length"), None);
+        let tag = header(&first, "etag").unwrap();
+        let streamed = wire.body(&first).unwrap();
+        assert_eq!(
+            decode(encoding, &streamed, content.len(), true),
+            content.as_bytes()
+        );
+        let mut ready = Vec::new();
+        eventually("a copy with a known length", || {
+            wire.send(&request);
+            let head = wire.head().unwrap();
+            assert_eq!(header(&head, "etag"), Some(tag));
+            assert_eq!(header(&head, "vary"), Some("Accept-Encoding"));
+            assert_eq!(header(&head, "content-encoding"), Some(name));
+            ready = wire.body(&head).unwrap();
+            let Some(length) = header(&head, "content-length") else {
+                return false;
+            };
+            assert_eq!(length.parse::<usize>().unwrap(), ready.len());
+            true
+        });
+        assert_eq!(
+            decode(encoding, &ready, content.len(), true),
+            content.as_bytes()
+        );
+        let stream = h2.get(&get(name, "/style.css"));
+        let answer = h2.answer(stream);
+        assert!(answer.ended && answer.reset.is_none());
+        assert_eq!(
+            decode(encoding, &answer.body, content.len(), true),
+            content.as_bytes()
         );
     }
 }

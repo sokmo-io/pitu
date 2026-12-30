@@ -25,8 +25,8 @@ struct Idle {
     sweeping: bool,
 }
 
-struct Compressor {
-    encoder: Encoder,
+pub(super) struct Compressor {
+    pub(super) encoder: Encoder,
     place: Taken,
 }
 
@@ -81,6 +81,21 @@ impl Pool {
             core,
             compressor: Some(compressor),
         })
+    }
+
+    // A file can use a different level. It must never enter the stream pool.
+    pub(super) fn for_file(&self, encoding: Encoding) -> Option<Compressor> {
+        // Leave the last place to visitors, even if an idle encoder holds it.
+        let place = self.count.take(LIMIT - 1).or_else(|| {
+            let mut idle = self.idle.try_lock().ok()?;
+            if self.count.count().saturating_sub(idle.entries.len()) >= LIMIT - 1 {
+                return None;
+            }
+            Some(idle.entries.pop()?.2.place)
+        })?;
+        let mut encoder = Encoder::for_file(encoding)?;
+        encoder.start()?;
+        Some(Compressor { encoder, place })
     }
 
     fn keep(self: &Arc<Self>, core: usize, compressor: Compressor) {
@@ -165,6 +180,25 @@ mod tests {
             assert_eq!(kept, ["gzip", "zstd"]);
             assert_eq!(pool.count.count(), KEEP);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_file_counts_towards_the_limit_and_leaves_the_last_loan_for_visitors() {
+        let pool = Arc::new(Pool::default());
+        let mut busy: Vec<_> = (0..LIMIT - 1)
+            .map(|_| pool.take(0, Encoding::Gzip).unwrap())
+            .collect();
+        // Check the vacant last place as well as one held by an idle encoder.
+        assert!(pool.for_file(Encoding::Zstd).is_none());
+        drop(pool.take(0, Encoding::Gzip).unwrap());
+        assert!(pool.for_file(Encoding::Zstd).is_none());
+        busy.pop();
+        let file = pool.for_file(Encoding::Zstd).unwrap();
+        let last = pool.take(0, Encoding::Gzip).unwrap();
+        assert!(pool.take(0, Encoding::Gzip).is_none());
+        drop(file);
+        assert!(pool.take(0, Encoding::Gzip).is_some());
+        drop(last);
     }
 
     #[tokio::test(start_paused = true)]

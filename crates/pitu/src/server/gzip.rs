@@ -1,5 +1,6 @@
 //! Compression below Reply. Only bytes handed to the engine count as progress.
 
+mod copies;
 mod encoder;
 mod pool;
 
@@ -10,6 +11,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker, ready};
 use std::time::Duration;
 
+pub(super) use copies::Copies;
 use encoder::Action;
 use http::Response;
 use http_body_util::Full;
@@ -18,7 +20,11 @@ use tokio::time::Instant;
 
 use super::reply::{Part, poll_data};
 use super::{Answer, BoxError, Gateway, php};
-use crate::compression::{Offer, encoded};
+use crate::compression::{Encoding, Offer, encoded};
+use crate::config::Site;
+use crate::files::answer::Facts;
+use crate::files::folder::Folder;
+use crate::files::path::Wanted;
 use crate::load::Gauge;
 use crate::watch::Alarm;
 use pool::Loan;
@@ -31,13 +37,45 @@ const INTERVAL: Duration = Duration::from_millis(100);
 impl Gateway {
     pub(super) fn compress(&self, response: &mut Response<Answer>, offer: Option<&Offer>) {
         let Some(offer) = offer else { return };
-        let size = response.body().size_hint().exact();
-        let Some(encoding) = offer.prepare(response, size) else {
+        let length = response.body().size_hint().exact();
+        let Some(encoding) = offer.prepare(response, length) else {
             return;
         };
         if response.body().is_end_stream() {
             return;
         }
+        self.encode(response, encoding);
+    }
+
+    pub(super) fn compress_file(
+        &self,
+        response: &mut Response<Answer>,
+        offer: &Offer,
+        site: &Site,
+        folder: &Arc<Folder>,
+        wanted: &Wanted,
+        facts: Facts,
+    ) {
+        let length = response.body().size_hint().exact();
+        let Some(encoding) = offer.prepare(response, length) else {
+            return;
+        };
+        match self.copies.find(site, folder, wanted, facts, encoding) {
+            Some(copies::CopyOf::Plain) => {}
+            Some(copies::CopyOf::Encoded(output)) => {
+                encoded(response.headers_mut(), encoding, Some(output.len()));
+                *response.body_mut() = Answer::Compressed(Box::new(Compressed {
+                    source: Answer::Text(Full::default()),
+                    stream: None,
+                    output,
+                    room: usize::MAX,
+                }));
+            }
+            None => self.encode(response, encoding),
+        }
+    }
+
+    fn encode(&self, response: &mut Response<Answer>, encoding: Encoding) {
         let Some(loan) = self.compressors.take(self.core, encoding) else {
             return;
         };

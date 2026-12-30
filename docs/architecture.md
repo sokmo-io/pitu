@@ -72,7 +72,9 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
 
 [Compression](rfcs/0012-compression.md) is part of the response body inside `Reply`. The watch counts a part when the engine takes it. It never counts the source parts consumed to produce it. Both visitor engines get the compressed length for a whole answer and an unknown length for a stream. Pitu finishes a gzip member or a zstd frame only after the source ends cleanly.
 
-Pitu uses `zlib-rs` directly for gzip at level 4. This keeps the benchmark dependencies from selecting a different compressor. For zstd it sets level 1 and a 32 KiB window. Pitu takes all the memory of a compressor before it sends the headers, so the original bytes can still leave when there is none. Both formats share a limit of 64 compressors, including idle ones. A core can keep two idle compressors for ten seconds, and one of each format when both are in use. Another core can borrow one.
+Pitu uses `zlib-rs` directly for gzip so the benchmark dependencies cannot select a different compressor. Answers compressed during a request use gzip level 4. One background thread reads public files and makes [reusable copies](rfcs/0012-compression.md#files) at gzip level 6. It only works on files whose change time is at least two seconds behind the server clock. Both paths use zstd level 1 with a 32 KiB window.
+
+Pitu takes all the memory of a compressor before it sends the headers, so the original bytes can still leave when there is none. Both formats share a limit of 64 compressors, including idle ones. A core can keep two idle compressors for ten seconds, and one of each format when both are in use. Another core can borrow one.
 
 ### Request checks
 

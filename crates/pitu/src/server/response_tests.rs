@@ -510,3 +510,44 @@ async fn access_refusals_count_as_requests_of_the_visitor() {
     let (status, _) = ask(&gateway, "example.com", "/", true, false, &[]).await;
     assert_eq!(status, 429);
 }
+
+#[tokio::test]
+async fn both_visitors_send_the_length_once_the_file_worker_finishes() {
+    let folder = std::env::temp_dir().join(format!("pitu-warm-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("page.txt"), "a".repeat(100_000)).unwrap();
+    for (engine, h2) in [("hyper", false), ("pitu-http", false), ("pitu-http", true)] {
+        let server = gateway(engine, &format!("public = '{}'", folder.display()));
+        let _worker = server.copies.start(Arc::clone(&server.compressors));
+        for name in Encoding::ALL.map(Encoding::name) {
+            let accept = [("accept-encoding", name)];
+            let get = || ask(&server, "example.com", "/page.txt", false, h2, &accept);
+            let (_, cold) = get().await;
+            assert!(!cold.contains_key(header::CONTENT_LENGTH));
+            let ready = async {
+                loop {
+                    let (status, headers) = get().await;
+                    assert_eq!(status, 200);
+                    if headers.contains_key(header::CONTENT_LENGTH) {
+                        break headers;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            };
+            let warm = tokio::time::timeout(std::time::Duration::from_secs(5), ready)
+                .await
+                .unwrap();
+            assert_eq!(warm[header::ETAG], cold[header::ETAG]);
+            assert_eq!(warm[header::CONTENT_ENCODING], name);
+            assert!(
+                warm[header::CONTENT_LENGTH]
+                    .to_str()
+                    .unwrap()
+                    .parse::<usize>()
+                    .unwrap()
+                    < 100_000
+            );
+        }
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}

@@ -186,11 +186,14 @@ impl Server {
         let pools: Arc<[_]> = load.cores.iter().map(|_| Pool::default()).collect();
         let room = Arc::new(Room::new(load.cores.len()));
         let compressors = Arc::new(gzip::Pool::default());
+        let copies = gzip::Copies::new(std::time::SystemTime::now);
+        let worker = copies.start(Arc::clone(&compressors));
         let mut cores = Cores::start(&load.cores, drain, |core, later| {
             let gateway = Arc::new(Gateway {
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
                 pools: Arc::clone(&pools),
+                copies: Arc::clone(&copies),
                 compressors: Arc::clone(&compressors),
                 room: Arc::clone(&room),
                 disk: Arc::clone(&self.disk),
@@ -217,9 +220,7 @@ impl Server {
                 () = &mut shutdown => break,
                 error = cores.failed() => return Err(error),
                 now = idle_check.tick() => {
-                    if let Some(limit) = now.checked_sub(IDLE_LIMIT) {
-                        pools.iter().for_each(|pool| pool.expire(limit));
-                    }
+                    idle_tick(now, &live, &copies, &pools);
                     continue;
                 }
                 accepted = accept(&listeners, &mut next) => accepted,
@@ -264,8 +265,22 @@ impl Server {
                 place,
             });
         }
-        drop(listeners);
+        drop((worker, listeners));
         cores.stop().await
+    }
+}
+
+fn idle_tick(
+    now: tokio::time::Instant,
+    live: &Live,
+    copies: &gzip::Copies,
+    pools: &[Pool<Route, application::Application>],
+) {
+    copies.sweep(live.current().folders());
+    if let Some(limit) = now.checked_sub(IDLE_LIMIT) {
+        for pool in pools {
+            pool.expire(limit);
+        }
     }
 }
 

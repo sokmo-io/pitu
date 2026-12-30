@@ -5,7 +5,7 @@ use http::{Request, header};
 use http_body_util::BodyExt;
 #[path = "../../../tests/encoding/mod.rs"]
 mod decoding;
-use decoding::decode;
+pub(super) use decoding::decode;
 
 use super::*;
 
@@ -60,7 +60,7 @@ fn begin(
     .0
 }
 
-fn generated(len: usize) -> Bytes {
+pub(super) fn generated(len: usize) -> Bytes {
     let mut state = 12345_u32;
     (0..len)
         .map(|_| {

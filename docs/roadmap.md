@@ -49,6 +49,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] Staging sign-in ([#20](https://github.com/sokmo-io/pitu/issues/20))
 - [ ] Response rules ([#22](https://github.com/sokmo-io/pitu/issues/22))
   - [x] [Gzip and zstd](configuration.md#gzip-and-zstd) with a shared limit and cache validators
+  - [x] [Reuse compressed public files](rfcs/0012-compression.md#files)
 - [ ] Maintenance mode ([#23](https://github.com/sokmo-io/pitu/issues/23))
   - [x] [Serve a maintenance page](configuration.md#maintenance-mode) while the application is stopped
 - [ ] Files from the public directory ([design](rfcs/0008-public-files.md), [#32](https://github.com/sokmo-io/pitu/issues/32))
