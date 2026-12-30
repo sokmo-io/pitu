@@ -6,6 +6,8 @@
 //!
 //! [RFC 0009]: https://github.com/sokmo-io/pitu/blob/main/docs/rfcs/0009-php-fpm.md
 
+mod reading;
+
 use std::collections::VecDeque;
 use std::future::poll_fn;
 use std::io::{self, ErrorKind};
@@ -43,7 +45,7 @@ use crate::cores::Working;
 use crate::failures::{AnswerFault, Reason};
 use crate::forwarding::strip_hop_by_hop;
 use crate::live::Revision;
-use crate::load::{Held, Taken};
+use crate::load::{Ahead, Gauge, Held, Taken};
 use crate::proxy::Destination;
 use crate::turns::{LONGEST_WAIT, Turn, Turns};
 use crate::watch::{Alarm, Watch};
@@ -105,6 +107,7 @@ pub(super) struct Program {
     socket: PathBuf,
     /// The queue at the socket, if there is one.
     turns: Option<Arc<Turns>>,
+    ahead: Arc<Gauge>,
 }
 
 impl Program {
@@ -115,6 +118,7 @@ impl Program {
             folder: Arc::clone(&folder.real),
             socket: socket.to_owned(),
             turns: of_site.turns().cloned(),
+            ahead: Arc::clone(of_site.ahead.as_ref()?),
         })
     }
 
@@ -202,7 +206,7 @@ impl Gateway {
         let own = caller.program.take();
         // Nobody should send a large file only to hear that there is no program.
         let found = self.program(destination.site, own.as_ref(), &AtomicBool::new(false));
-        found.map_err(Failure::Application)?;
+        let ahead = found.map_err(Failure::Application)?.ahead;
         let body = self.collect(body, destination.limits(), watch).await?;
         let owner = Owner::of(destination);
         let asking = Asking {
@@ -232,7 +236,8 @@ impl Gateway {
             };
             return Ok(response.map(|()| answer));
         }
-        let waiting = Arc::new(Waiting::default());
+        let ahead = Ahead::new(&self.load.for_php, &ahead);
+        let waiting = Arc::new(Waiting::new(ahead.empty()));
         let answer = FromPhp {
             size: exchange.size_hint(),
             most: usize::MAX,
@@ -244,6 +249,7 @@ impl Gateway {
         // server that stops has to know of the work by then.
         let working = exchange.is_end_stream().then(|| self.later.begin());
         let reading = Reading {
+            ahead,
             exchange,
             turn,
             first,
@@ -696,7 +702,9 @@ struct Waiting(Mutex<State>);
 
 #[derive(Debug, Default)]
 struct State {
-    parts: VecDeque<(Bytes, Held)>,
+    ahead: Ahead,
+    /// Parts that came with the head or on demand keep their own count.
+    parts: VecDeque<(Bytes, Option<Held>)>,
     bytes: usize,
     /// How the answer ended, after its last part.
     end: Option<Result<(), Error>>,
@@ -709,6 +717,19 @@ struct State {
 }
 
 impl Waiting {
+    fn new(ahead: Ahead) -> Self {
+        Self(Mutex::new(State {
+            ahead,
+            parts: VecDeque::new(),
+            bytes: 0,
+            end: None,
+            is_gone: false,
+            is_dropped: false,
+            visitor: None,
+            reading: None,
+        }))
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -820,79 +841,9 @@ impl FromPhp {
     }
 }
 
-impl Body for FromPhp {
-    type Data = Bytes;
-    type Error = Error;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Error>>> {
-        let waiting = Arc::clone(&self.waiting);
-        let mut state = waiting.state();
-        if let Some((first, held)) = state.parts.front_mut() {
-            let part = take(first, self.most);
-            held.shrink(first.len());
-            let is_gone = first.is_empty();
-            state.bytes -= part.len();
-            // Room for more is there with whole parts, so the task sleeps until then.
-            let reading = if is_gone {
-                state.parts.pop_front();
-                state.reading.take()
-            } else {
-                None
-            };
-            drop(state);
-            if let Some(reading) = reading {
-                reading.wake();
-            }
-            if let Some(left) = self.size.exact() {
-                self.size.set_exact(left.saturating_sub(length(&part)));
-            }
-            // An engine can hold it for as long as the visitor takes nothing.
-            let held = self.gateway.load.passing.hold(part.len());
-            let part = counted(part, held);
-            return Poll::Ready(Some(Ok(Frame::data(part))));
-        }
-        if let Some(end) = &mut state.end {
-            return Poll::Ready(std::mem::replace(end, Ok(())).err().map(Err));
-        }
-        state.visitor = Some(cx.waker().clone());
-        // Nothing may be read ahead now, but whoever asks for a part gets it.
-        let reading = state.reading.take();
-        drop(state);
-        if let Some(reading) = reading {
-            reading.wake();
-        }
-        Poll::Pending
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.size.exact() == Some(0)
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.size
-    }
-}
-
-impl Drop for FromPhp {
-    fn drop(&mut self) {
-        let mut state = self.waiting.state();
-        state.is_gone = true;
-        let parts = std::mem::take(&mut state.parts);
-        state.is_dropped = !parts.is_empty();
-        let reading = state.reading.take();
-        drop(state);
-        drop(parts);
-        if let Some(reading) = reading {
-            reading.wake();
-        }
-    }
-}
-
 /// Takes an answer as fast as PHP writes it, so that a slow visitor holds no process.
 struct Reading {
+    ahead: Ahead,
     exchange: Box<Exchange>,
     /// Its place among the processes. The connection closes first.
     turn: Option<Turn>,
@@ -912,7 +863,7 @@ impl Reading {
     /// After the answer, PHP has `rest` to take some more of the request, and `idle` for the
     /// work of a script that has all of it.
     async fn run(mut self, rest: Duration, idle: Duration) {
-        let is_whole = poll_fn(|cx| self.poll_answer(cx)).await;
+        let is_whole = self.read().await;
         // Without this, a script that writes after its answer would be stopped.
         if is_whole && !self.exchange.is_over() {
             // The visitor can leave now, also when the server stops.
@@ -984,84 +935,15 @@ impl Reading {
         self.report(true);
     }
 
-    /// Make room for one more part before it is read, and say how large that may be. Without
-    /// room, it waits at PHP.
-    fn room(&self, state: &State) -> Option<(Held, usize)> {
-        let for_php = &self.gateway.load.for_php;
-        if state.parts.is_empty() && state.visitor.is_some() {
-            // Whoever asks for a part always gets it, or nothing would ever go on. It leaves at
-            // once, so it does not count.
-            return Some((for_php.hold(0), PART));
-        }
-        let most = AHEAD.saturating_sub(state.bytes).min(PART);
-        if most == 0 {
-            return None;
-        }
-        let others = self.gateway.load.passing.count();
-        let held = for_php.try_hold(most, FOR_ANSWERS.saturating_sub(others))?;
-        Some((held, most))
-    }
-
-    /// Read until the end of the answer. Returns whether the visitor can have all of it.
-    fn poll_answer(&mut self, cx: &mut Context<'_>) -> Poll<bool> {
-        loop {
-            // Before the look at the visitor, who leaves with the last byte.
-            if self.exchange.is_end_stream() {
-                return Poll::Ready(self.end(Ok(())));
-            }
-            let first = self.first.take();
-            let mut state = self.waiting.state();
-            if state.is_gone {
-                return Poll::Ready(false);
-            }
-            // For when a part leaves, and for when the visitor does.
-            state.reading = Some(cx.waker().clone());
-            // What came with the head is here already.
-            let first = first.map(|held| (held, PART));
-            let room = first.or_else(|| self.room(&state));
-            drop(state);
-            let Some((mut held, most)) = room else {
-                let sent = advance(&mut *self.exchange, &self.transfer, cx, |exchange, cx| {
-                    exchange.poll_upload(cx)
-                });
-                return match sent {
-                    Poll::Ready(Err(error)) => Poll::Ready(self.end(Err(error))),
-                    _ => Poll::Pending,
-                };
-            };
-            self.exchange.limit_parts(most);
-            let part = advance(&mut *self.exchange, &self.transfer, cx, |exchange, cx| {
-                exchange.poll_data(cx)
-            });
-            self.report(false);
-            match ready!(part) {
-                Some(Ok(part)) => {
-                    held.shrink(part.len());
-                    self.waiting.change(|state| {
-                        state.bytes += part.len();
-                        state.parts.push_back((part, held));
-                    });
-                }
-                Some(Err(error)) => return Poll::Ready(self.end(Err(error))),
-                None => return Poll::Ready(self.end(Ok(()))),
-            }
-        }
-    }
-
-    fn end(&self, end: Result<(), Error>) -> bool {
-        let is_whole = end.is_ok();
-        self.waiting.change(|state| {
-            state.end = Some(end);
-        });
-        is_whole
-    }
-
     /// Pass on what PHP wrote for the log, and with `is_last` also a line without an end.
     fn report(&mut self, is_last: bool) {
         let said = self.exchange.take_said(is_last);
         self.gateway.log.wrote(&self.owner, &said);
     }
 }
+
+#[cfg(test)]
+mod ahead;
 
 #[cfg(test)]
 mod tests {
