@@ -37,6 +37,7 @@ pub struct SiteLocations {
     pub path_ports: Vec<Option<Location>>,
     /// The public exception of each path rule, when set, in file order.
     pub path_public: Vec<Option<Location>>,
+    path_keys: Vec<Vec<(&'static str, Location)>>,
     /// The public folder, when set.
     pub public: Option<Location>,
     /// The storage folder, when set.
@@ -130,8 +131,58 @@ impl SiteLocations {
                 .iter()
                 .map(|rule| rule.is_public().then_some(start))
                 .collect(),
+            path_keys: vec![Vec::new(); site.paths.len()],
             public: site.public.as_ref().map(|_| start),
             storage: site.storage.as_ref().map(|_| start),
+        }
+    }
+
+    /// Point to each setting that a block keeps Pitu from using.
+    pub fn advise_blocked_paths(&self, site: &Site, mut advise: impl FnMut(Location, &str)) {
+        for (rule, keys) in site.paths.iter().zip(&self.path_keys) {
+            if keys.is_empty() || !site.never_uses(rule) {
+                continue;
+            }
+            for &(key, at) in keys {
+                advise(
+                    at,
+                    &format!(
+                        "A block or the list of sensitive paths covers this path, so Pitu answers 404 and never uses {key}. \
+                         Remove this path rule or choose another path."
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn locate_path_keys<'a>(
+    document: &DeTable<'_>,
+    site: usize,
+    paths: &'a mut [Vec<(&'static str, Location)>],
+    start: Location,
+    places: &mut Vec<(usize, &'a mut Location)>,
+) {
+    let table = |index: usize| {
+        let site = document.get("sites")?.get_ref().get(site)?.get_ref();
+        site.get("paths")?
+            .get_ref()
+            .get(index)?
+            .get_ref()
+            .as_table()
+    };
+    for (index, keys) in paths.iter_mut().enumerate() {
+        let Some(table) = table(index) else { continue };
+        // A dotted key or a table header can put the value on another line.
+        for key in ["port", "limits", "rate", "access"] {
+            if table.contains_key(key) {
+                keys.push((key, start));
+            }
+        }
+        for (key, position) in keys {
+            if let Some((name, _)) = table.get_key_value(*key) {
+                places.push((name.span().start, position));
+            }
         }
     }
 }
@@ -215,6 +266,7 @@ impl Locations {
                 Field::Port
             };
             places.push((value(upstream), &mut at.upstream));
+            locate_path_keys(document, i, &mut at.path_keys, start, &mut places);
             for (key, positions) in [
                 ("port", &mut at.path_ports),
                 ("public", &mut at.path_public),
