@@ -254,10 +254,14 @@ fn absent_empty_and_missing_sockets_do_not_prevent_service() {
 fn a_receiver_that_never_reads_cannot_hold_up_a_reload_or_stop() {
     let path = socket("full");
     let _receiver = UnixDatagram::bind(&path).unwrap();
-    let sender = UnixDatagram::unbound().unwrap();
-    sender.set_nonblocking(true).unwrap();
-    sender.send_to(b".", &path).unwrap();
-    let full = (0..65536).any(|_| sender.send_to(b".", &path).is_err());
+    // On Linux a sender can run out of room before the receiver does. It is full when a new sender
+    // cannot send anything.
+    let full = (0..1000).any(|_| {
+        let sender = UnixDatagram::unbound().unwrap();
+        sender.set_nonblocking(true).unwrap();
+        let sent = (0..65536).take_while(|_| sender.send_to(b".", &path).is_ok());
+        sent.count() == 0
+    });
     assert!(full);
     serves_without_a_reader(Some(&path), "full");
     fs::remove_file(path).unwrap();
