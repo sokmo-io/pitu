@@ -238,7 +238,13 @@ impl Gateway {
         let builds = question
             .whole_build(&wanted, &site.response.immutable)
             .then(|| Arc::clone(&self.builds));
+        #[cfg(test)]
+        let wait = slow::NEXT.take();
         let lookup = Arc::new(move |place| {
+            #[cfg(test)]
+            if let Some(wait) = &wait {
+                wait();
+            }
             look(
                 &folder,
                 &wanted,
@@ -411,6 +417,9 @@ impl Body for Sending {
         SizeHint::with_exact(first + (self.end - self.at))
     }
 }
+
+#[cfg(test)]
+mod slow;
 
 #[cfg(test)]
 mod tests {
