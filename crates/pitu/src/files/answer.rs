@@ -26,7 +26,7 @@ pub(super) const ASKED: [HeaderName; 6] = [
 const LAST: u64 = 253_402_300_799;
 
 /// What the disk says about an open file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Facts {
     /// Its size in bytes.
     pub length: u64,

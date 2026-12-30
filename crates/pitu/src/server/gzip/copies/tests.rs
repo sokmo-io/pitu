@@ -1,6 +1,7 @@
 //! Drive the worker one job at a time here. The tests in `response_tests` use its real thread.
 
 mod budget;
+mod siblings;
 mod worker;
 
 use std::fmt::Write;

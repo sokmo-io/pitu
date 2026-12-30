@@ -3,7 +3,8 @@
 
 mod store;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, RandomState};
 use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,9 +13,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{Pool, buffer, encoder::Action};
-use crate::compression::Encoding;
+use crate::compression::{Encoding, Sibling, Weights};
 use crate::files::answer::Facts;
-use crate::files::folder::{Folder, Folders, facts};
+use crate::files::folder::{Folder, Folders, Parent, facts};
 use crate::files::path::Wanted;
 pub(in crate::server) use store::CopyOf;
 use store::Store;
@@ -45,8 +46,14 @@ struct Job {
     wanted: Wanted,
 }
 
+const MOST_MISSES: usize = 1024;
+
 #[derive(Default)]
 struct State {
+    /// The copies that a file does not have, or that Pitu cannot use, as flags. The key is a
+    /// hash of the folder, the path and the facts of the original. Two that share one could only
+    /// hide a copy until the next sweep.
+    misses: HashMap<u64, u8>,
     store: Store,
     active: Option<Key>,
     waiting: VecDeque<Job>,
@@ -54,6 +61,8 @@ struct State {
 
 pub(in crate::server) struct Copies {
     clock: fn() -> SystemTime,
+    /// Random, so that nobody outside can aim at the same hash.
+    names: RandomState,
     state: Mutex<State>,
     work: Condvar,
     stopped: AtomicBool,
@@ -83,10 +92,19 @@ pub(in crate::server) fn settled(file: Facts, now: SystemTime) -> bool {
         )
 }
 
+// gzip, brotli and zstd give the copy the time of the original. Some versions cut it to
+// microseconds or whole seconds, and then the copy looks older.
+fn is_as_new(copy: Facts, original: Facts) -> bool {
+    let (second, nanos) = original.written;
+    let is_cut = |unit| copy.written == (second, nanos - nanos % unit);
+    copy.written >= original.written || [1_000, 1_000_000, 1_000_000_000].into_iter().any(is_cut)
+}
+
 impl Copies {
     pub(in crate::server) fn new(clock: fn() -> SystemTime) -> Arc<Self> {
         Arc::new(Self {
             clock,
+            names: RandomState::new(),
             state: Mutex::default(),
             work: Condvar::new(),
             stopped: AtomicBool::new(false),
@@ -114,6 +132,42 @@ impl Copies {
             .waiting
             .retain(|job| folders.keeps(&job.release.site, &job.release.folder));
         state.store.sweep(Instant::now(), folders);
+        state.misses.clear();
+    }
+
+    pub(in crate::server) fn sibling(
+        &self,
+        folder: &Arc<Folder>,
+        wanted: &Wanted,
+        parent: &Parent<'_>,
+        file: Facts,
+        weights: Weights,
+    ) -> Option<(Sibling, std::fs::File, Facts)> {
+        let key = self.names.hash_one((Arc::as_ptr(folder), wanted, file));
+        let known = self.lock().misses.get(&key).copied().unwrap_or(0);
+        let mut absent = known;
+        let mut found = None;
+        let candidates = weights.siblings().into_iter().flatten();
+        for coding in candidates.filter(|coding| known & coding.flag() == 0) {
+            if let Ok(Some((source, facts))) = parent.sibling(coding) {
+                // Until it has settled, a program can still be writing the rest of it.
+                if (1..file.length).contains(&facts.length)
+                    && is_as_new(facts, file)
+                    && settled(facts, (self.clock)())
+                {
+                    found = Some((coding, source, facts));
+                    break;
+                }
+            }
+            absent |= coding.flag();
+        }
+        if absent != known {
+            let mut state = self.lock();
+            if state.misses.len() < MOST_MISSES || state.misses.contains_key(&key) {
+                *state.misses.entry(key).or_default() |= absent;
+            }
+        }
+        found
     }
 
     pub(in crate::server) fn find(

@@ -320,7 +320,7 @@ fn revalidated_files_use_the_type_and_length_of_the_get() {
                     .unwrap()
                     .into_parts()
                     .0;
-                let offer = Offer::file(&parts).unwrap();
+                let offer = Offer::file(&parts, false).unwrap();
                 let mut head = Head {
                     status: StatusCode::NOT_MODIFIED,
                     headers: HeaderMap::new(),
@@ -376,6 +376,36 @@ fn a_quoted_cache_parameter_is_not_a_directive() {
                 &[TYPE, ("cache-control", value)],
             );
             assert_eq!(yes, allowed, "{value}");
+        }
+    }
+}
+
+#[test]
+fn an_application_answer_stays_as_it_is_for_a_visitor_who_only_takes_brotli() {
+    let accept = [("accept-encoding", "br")];
+    let (yes, headers) = answer(Method::GET, Version::HTTP_11, &accept, 200, &[TYPE, TAG]);
+    assert!(!yes);
+    assert_eq!(headers[ETAG], TAG.1);
+}
+
+#[test]
+fn no_file_coding_is_refused_or_below_a_format_pitu_can_make() {
+    for zstd in ["0", "0.5", "1"] {
+        for br in ["0", "0.5", "1"] {
+            for gzip in ["0", "0.5", "1"] {
+                let line = format!("zstd;q={zstd}, br;q={br}, gzip;q={gzip}");
+                let choices = weights([line.as_bytes()]).unwrap().siblings();
+                let mut previous = "1";
+                for coding in choices.into_iter().flatten() {
+                    let q = match coding {
+                        Sibling::Encoded(Encoding::Zstd) => zstd,
+                        Sibling::Brotli => br,
+                        Sibling::Encoded(Encoding::Gzip) => gzip,
+                    };
+                    assert!(q > "0" && q <= previous && q >= zstd && q >= gzip, "{line}");
+                    previous = q;
+                }
+            }
         }
     }
 }

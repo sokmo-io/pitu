@@ -42,6 +42,12 @@ Files come after every check of a request. A file wins against the application, 
 
 A file that becomes shorter while it is sent ends the connection, or the request over HTTP/2, so nobody takes a part for the whole. The same happens if the size or the date of the content changed before the last part, because then the visitor could have a mixture of two versions. If it changed before the first part has left, Pitu looks at the file again and sends the new version with its own tag. This is a net and no promise: somebody can write into a file and set its old date again. So an upload has to be replaced and not overwritten, as the guide says.
 
+### Precompressed files
+
+For an eligible public `GET` with `compress` on, [RFC 0012](0012-compression.md#files) chooses among accepted `.zst`, `.br` and `.gz` copies. Only after opening the original does the disk thread try a copy from the same open parent folder, with the same rules for links and plain files. The copy must be nonempty, smaller and at least as new as the original. The time of the original cut to microseconds, milliseconds or whole seconds is new enough, because some programs copy it that way. The copy's change time must be at least two seconds behind the server clock, or a visitor could get, and keep for a year, the first part of a copy that a program is still writing. Pitu counts both open files against the limit during the lookup. Without room for both, it skips the copy. The first read of the copy and the recheck of the original share the five-second limit. Only the file being sent stays open.
+
+The original decides the type, cache policy, date, conditions and ranges. When Pitu sends the copy, it uses `Vary: Accept-Encoding`, the weak form of the original tag and the copy’s length. There is no search for uploads, for a missing original or for a page such as `/`.
+
 ## The disk, memory and open files
 
 - **Threads.** No thread that serves connections opens or reads a file. There is a small pool for the whole server, with one thread for each core and at least four, which start when there is work. It is our own and not `spawn_blocking` of tokio: that one panics if the system has no thread left, and it waits for a disk that hangs when Pitu ends.
@@ -58,6 +64,5 @@ With one thread and 1,024 missing files in line, the next part of a download wai
 
 ## Next
 
-- Files with `.br`, `.zst` and `.gz` beside them, with `Vary: Accept-Encoding`.
 - Build files of earlier releases, for pages that were open during a deploy: not in Pitu. The deploy [links them into the new release](../guides/files.md#pages-that-are-open-during-a-deploy). That costs nothing for a request, needs no setting, and Pitu never sends a file from a release that is not live.
 - Linux can say whether something is in memory already, without waiting for the disk. That can save a thread for small files, if a measurement shows a need.
