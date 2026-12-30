@@ -71,7 +71,7 @@ impl Drop for Worker {
 }
 
 // Two writes of the same length can share every fact within one tick of the disk.
-fn settled(file: Facts, now: SystemTime) -> bool {
+pub(in crate::server) fn settled(file: Facts, now: SystemTime) -> bool {
     let Ok(since_epoch) = now.duration_since(UNIX_EPOCH) else {
         return false;
     };

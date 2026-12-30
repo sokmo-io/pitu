@@ -92,6 +92,9 @@ hsts_seconds = 31536000
 # It still opens the file and checks its facts on each request.
 compress = true
 # Only files with a hash in the name. Use [] to turn this off.
+# Under these prefixes browsers can keep files for a year. For types such as
+# WOFF2 and PNG, Pitu can also reuse files over 64 KiB and up to 256 KiB.
+# All sites share 2 MiB for these copies.
 immutable = ["/build/assets"]
 
 [sites.limits]

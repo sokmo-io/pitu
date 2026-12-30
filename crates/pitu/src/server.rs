@@ -109,6 +109,7 @@ pub struct Server {
     patience: Longest,
     log: Log,
     disk: Arc<Disk>,
+    builds: Arc<files::Builds>,
     uploads: Arc<Store>,
 }
 
@@ -121,6 +122,7 @@ impl Server {
             live,
             load,
             disk: Arc::new(Disk::new(cores.max(DISK_THREADS))),
+            builds: Arc::new(files::Builds::new(std::time::SystemTime::now)),
             uploads: Arc::new(Store::new(uploads::FOLDER.into())),
             patience: Longest::default(),
             log: Log::new(None),
@@ -195,6 +197,7 @@ impl Server {
                 load: Arc::clone(&load),
                 pools: Arc::clone(&pools),
                 copies: Arc::clone(&copies),
+                builds: Arc::clone(&self.builds),
                 compressors: Arc::clone(&compressors),
                 room: Arc::clone(&room),
                 disk: Arc::clone(&self.disk),
@@ -221,6 +224,7 @@ impl Server {
                 () = &mut shutdown => break,
                 error = cores.failed() => return Err(error),
                 now = idle_check.tick() => {
+                    self.builds.sweep();
                     idle_tick(now, &live, &copies, &pools);
                     continue;
                 }

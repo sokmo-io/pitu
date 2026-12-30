@@ -144,6 +144,7 @@ pub(super) struct Gateway {
     pub(super) view: View,
     pub(super) load: Arc<Load>,
     pub(super) copies: Arc<super::gzip::Copies>,
+    pub(super) builds: Arc<super::files::Builds>,
     pub(super) compressors: Arc<super::gzip::Pool>,
     /// The unused connections of every core. A core uses only its own, but can
     /// close any of them to stay below the cap.
@@ -761,13 +762,13 @@ pub(super) mod tests {
         let text = format!("[server]\n{server}\n[[sites]]\nhost = 'shop'\nport = {port}\n");
         let config = crate::config::Config::parse(&text).unwrap();
         let site = config.sites[0].clone();
+        let clock = || std::time::SystemTime::now() + Duration::from_secs(10);
         let gateway = Gateway {
             view: View::new(Arc::new(Live::new(config).unwrap())),
             load: Arc::new(Load::new(2)),
             // Newly written fixtures can be copied without waiting for the disk clock.
-            copies: super::super::gzip::Copies::new(|| {
-                std::time::SystemTime::now() + Duration::from_secs(10)
-            }),
+            builds: Arc::new(super::super::files::Builds::new(clock)),
+            copies: super::super::gzip::Copies::new(clock),
             compressors: Arc::default(),
             pools: [Pool::default(), Pool::default()].into(),
             room: Arc::new(Room::new(2)),

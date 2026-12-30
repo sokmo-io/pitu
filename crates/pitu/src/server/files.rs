@@ -1,8 +1,11 @@
 //! Answers from the public folder of a site.
 //!
 //! One piece of work on a [`Disk`](crate::disk::Disk) looks for the file, decides about it and
-//! takes a kept copy or reads its first part. The next part of a larger file is read when the
-//! engine has passed on the last, so a slow visitor holds one part and not the file.
+//! uses or fills a shared copy, or reads the first part. For a streamed file the next part
+//! waits until the engine has passed on the last.
+
+mod builds;
+pub(super) use builds::Builds;
 
 use std::fs::File;
 use std::io::{self, ErrorKind};
@@ -102,15 +105,24 @@ fn look(
     part: usize,
     place: Taken,
     compression: Option<&Compression>,
+    builds: Option<&Builds>,
 ) -> io::Result<Option<Found>> {
     let Some((file, facts)) = folder.file(wanted)? else {
         return Ok(None);
     };
-    let source = Source {
+    let mut source = Source {
         file,
         facts,
         _place: place,
     };
+    if let Some(builds) = builds {
+        if let Some(bytes) = builds.read(folder, wanted, &mut source)? {
+            return Ok(Some(Found {
+                head: answer::describe(wanted, question, &source.facts),
+                content: Content::Copy(bytes),
+            }));
+        }
+    }
     let offer = compression.map(|c| &c.offer);
     let find = |file, encoding| {
         let c = compression?;
@@ -223,6 +235,9 @@ impl Gateway {
             None
         };
         let part = if many { FIRST_PART } else { ANSWER_BUFFER };
+        let builds = question
+            .whole_build(&wanted, &site.response.immutable)
+            .then(|| Arc::clone(&self.builds));
         let lookup = Arc::new(move |place| {
             look(
                 &folder,
@@ -231,6 +246,7 @@ impl Gateway {
                 part,
                 place,
                 compression.as_ref(),
+                builds.as_deref(),
             )
         });
         let take = || self.load.files.take(usize::MAX);
@@ -581,3 +597,6 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 }
+
+#[cfg(test)]
+mod build_tests;
