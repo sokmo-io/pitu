@@ -1020,31 +1020,37 @@ fn answers_that_wait_stay_with_the_application() {
     let count = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&count);
     let app = App::start(move |wire, _| {
-        seen.fetch_add(1, Ordering::Relaxed);
         // More than Pitu reads at once, and little enough for the buffers of the system.
         wire.send("HTTP/1.1 200 OK\r\nContent-Length: 10000000\r\n\r\n");
         wire.send(vec![b'a'; 80_000]);
+        seen.fetch_add(1, Ordering::Relaxed);
         true
     });
     let certificates = Certificates::new("waiting");
     let client = certificates.issue("example.com", &["example.com"]);
     let (pitu, address) = secured("waiting", app.port, &certificates);
-    let before = memory(&pitu);
-    // Each answer has a window, and the connection has the usual one, for all of them.
-    let open: Vec<_> = (1..=CONNECTIONS)
-        .map(|connections| {
+    // Pitu announces the listeners before it starts the cores.
+    let mut open: Vec<_> = (0..CONNECTIONS)
+        .map(|_| {
             let mut http2 = Http2::connect(&client, address, &[(4, 1 << 20)]);
-            for _ in 0..REQUESTS {
-                http2.get(&fields("GET", "/"));
-            }
-            // The system refuses more than 128 connections that nobody accepted yet.
-            eventually("the requests are with the application", || {
-                count.load(Ordering::Relaxed) == connections * REQUESTS
-            });
+            http2.settle();
             http2
         })
         .collect();
-    thread::sleep(Duration::from_secs(1));
+    let before = memory(&pitu);
+    for (index, http2) in open.iter_mut().enumerate() {
+        let streams: Vec<_> = (0..REQUESTS)
+            .map(|_| http2.get(&fields("GET", "/")))
+            .collect();
+        // The system refuses more than 128 connections that nobody accepted yet.
+        eventually("the application sent each answer's first part", || {
+            count.load(Ordering::Relaxed) == (index + 1) * REQUESTS
+        });
+        // Wait for Pitu to forward every head without enlarging the shared window.
+        for stream in streams {
+            assert_eq!(http2.first_status(stream), Some(200));
+        }
+    }
     let each = memory(&pitu).saturating_sub(before) / (CONNECTIONS * REQUESTS);
     println!("{each} KiB for each answer that waits");
     // The other engines read 64 KiB of each.
