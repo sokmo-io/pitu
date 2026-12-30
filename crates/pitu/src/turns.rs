@@ -139,6 +139,12 @@ impl State {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoTurn {
+    Full,
+    Expired,
+}
+
 /// The queue of one PHP-FPM, for all cores together.
 #[derive(Debug, Default)]
 pub struct Turns(Mutex<State>);
@@ -184,20 +190,29 @@ impl Turns {
         in_front: bool,
         longest: Duration,
     ) -> Option<Turn> {
+        self.admit(who, in_front, longest).await.ok()
+    }
+
+    pub(crate) async fn admit(
+        self: &Arc<Self>,
+        who: IpAddr,
+        in_front: bool,
+        longest: Duration,
+    ) -> Result<Turn, NoTurn> {
         let mut place = {
             let mut state = self.state();
             // Whoever waits beside a free place is held back.
             if state.running < state.processes && !state.is_held_back(who) {
                 state.running += 1;
                 drop(state);
-                return Some(self.turn(who, false));
+                return Ok(self.turn(who, false));
             }
             if in_front && !state.is_front_taken {
                 state.is_front_taken = true;
                 drop(state);
-                return Some(self.turn(who, true));
+                return Ok(self.turn(who, true));
             }
-            let (id, told) = state.join(who)?;
+            let (id, told) = state.join(who).ok_or(NoTurn::Full)?;
             Place {
                 turns: self,
                 who,
@@ -205,11 +220,13 @@ impl Turns {
                 told: Some(told),
             }
         };
-        let told = timeout(longest, place.told.as_mut()?).await;
+        let told = timeout(longest, place.told.as_mut().ok_or(NoTurn::Full)?).await;
         // Without the time, `place` gives back what it has or gets in this moment.
-        let is_next = told.ok()?.is_ok();
+        let next = told.map_err(|_| NoTurn::Expired)?;
         place.told = None;
-        is_next.then(|| self.turn(who, false))
+        // A shorter line displaced this request.
+        next.map_err(|_| NoTurn::Full)?;
+        Ok(self.turn(who, false))
     }
 
     fn turn(self: &Arc<Self>, who: IpAddr, is_front: bool) -> Turn {
@@ -407,6 +424,21 @@ mod tests {
         }
         drop((each, turn));
         assert_eq!(turns.count(), (0, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failure_reasons_for_a_full_queue_and_a_long_wait() {
+        let turns = Arc::new(Turns::new(1));
+        let _turn = ask(&turns, 9, false).await.ok().unwrap();
+        let mut waiting = Vec::new();
+        for _ in 0..FOR_EACH {
+            waiting.push(ask(&turns, 1, false).await.unwrap_err());
+        }
+        let full = turns.admit(visitor(1), false, LONGEST_WAIT).await;
+        drop(waiting);
+        let late = turns.admit(visitor(1), false, LONGEST_WAIT).await;
+        assert_eq!(full.unwrap_err(), NoTurn::Full);
+        assert_eq!(late.unwrap_err(), NoTurn::Expired);
     }
 
     #[tokio::test(start_paused = true)]

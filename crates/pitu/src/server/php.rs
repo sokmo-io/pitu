@@ -40,9 +40,8 @@ use super::{
 use crate::client::Client;
 use crate::config::{Limits, Site};
 use crate::cores::Working;
-use crate::failures::Reason;
+use crate::failures::{AnswerFault, Reason};
 use crate::forwarding::strip_hop_by_hop;
-use crate::limits::lacks_files;
 use crate::live::Revision;
 use crate::load::{Held, Taken};
 use crate::proxy::Destination;
@@ -176,14 +175,13 @@ const LOST: ErrorKind = ErrorKind::AddrNotAvailable;
 /// Why PHP-FPM did not take a connection, and whether that passes.
 fn why_not(error: &io::Error) -> (Reason, bool) {
     match error.kind() {
-        _ if lacks_files(error) => (Reason::NoFile, false),
         // Without a socket, PHP-FPM starts again just now.
-        ErrorKind::ConnectionRefused | ErrorKind::NotFound => (Reason::NotListening, true),
+        ErrorKind::NotFound => (Reason::SocketMissing, true),
+        ErrorKind::ConnectionRefused => (Reason::NotListening, true),
         // Its queue is full.
         ErrorKind::WouldBlock => (Reason::Busy, true),
-        ErrorKind::PermissionDenied => (Reason::SocketRefused, false),
         LOST => (Reason::PortMoved, true),
-        _ => (Reason::Unreachable, false),
+        _ => (Reason::of_dial(error), false),
     }
 }
 
@@ -227,12 +225,7 @@ impl Gateway {
         let first = exchange.ready_bytes();
         let first = (first > 0).then(|| self.load.passing.hold(first));
         if exchange.is_over() {
-            // Everything is here already, in one part.
-            let mut body = Bytes::new();
-            while let Some(part) = exchange.data().await {
-                // Nothing but an answer that is shorter than it says can go wrong now.
-                body = part.map_err(|_| Failure::Application(Reason::InvalidAnswer))?;
-            }
+            let body = whole(&mut exchange).await?;
             let answer = match first {
                 Some(held) if !body.is_empty() => Answer::Whole(Whole::new(body, held)),
                 _ => Answer::Text(Full::default()),
@@ -280,7 +273,7 @@ impl Gateway {
         };
         let left = LONGEST_WAIT.saturating_sub(queueing.waited);
         let start = Instant::now();
-        let mut waits = pin!(turns.wait(queueing.who, queueing.in_front, left));
+        let mut waits = pin!(turns.admit(queueing.who, queueing.in_front, left));
         // Most requests have a turn at once, and do not have to hear of a reload.
         let at_once = poll_fn(|cx| {
             Poll::Ready(match waits.as_mut().poll(cx) {
@@ -306,11 +299,11 @@ impl Gateway {
         // Nobody tried to connect meanwhile.
         wait.put_off(waited);
         match told {
-            Some(None) => {
+            Some(Err(why)) => {
                 let processes = u32::try_from(turns.processes());
-                Err(Failure::AllBusy(processes.unwrap_or(u32::MAX)))
+                Err(Failure::AllBusy(processes.unwrap_or(u32::MAX), why))
             }
-            Some(turn) => Ok(turn),
+            Some(Ok(turn)) => Ok(Some(turn)),
             None => Ok(None),
         }
     }
@@ -707,8 +700,6 @@ struct State {
     bytes: usize,
     /// How the answer ended, after its last part.
     end: Option<Result<(), Error>>,
-    /// It ended because the disk did not give the body of the request back.
-    is_unsaved: bool,
     /// Nobody wants the rest.
     is_gone: bool,
     /// There was some of it left then.
@@ -739,6 +730,17 @@ impl Waiting {
             visitor.wake();
         }
     }
+}
+
+/// Everything came with the head. Only an answer shorter than it says can fail now.
+async fn whole<S: AsyncRead + AsyncWrite + Unpin>(
+    exchange: &mut pitu_http::fastcgi::Exchange<S, Rest>,
+) -> Result<Bytes, Failure> {
+    let mut body = Bytes::new();
+    while let Some(part) = exchange.data().await {
+        body = part.map_err(|_| Failure::Application(Reason::Refused(AnswerFault::Short)))?;
+    }
+    Ok(body)
 }
 
 /// The body of an answer that came with its head. It counts until all of it left.
@@ -808,12 +810,7 @@ pub(super) struct FromPhp {
 
 impl FromPhp {
     /// The answer ends too early.
-    pub(super) fn note_cut_off(&self) {
-        let reason = if self.waiting.state().is_unsaved {
-            Reason::NotSaved
-        } else {
-            Reason::CutOff
-        };
+    pub(super) fn note_cut_off(&self, reason: Reason) {
         self.gateway.log.failed(&self.owner, reason);
     }
 
@@ -946,7 +943,7 @@ impl Reading {
                 if let Poll::Ready(end) = end {
                     if matches!(end, Err(Error::Upload(_))) {
                         // The visitor has the whole answer, and PHP a part of the body.
-                        self.gateway.log.failed(&self.owner, Reason::NotSaved);
+                        self.gateway.log.failed(&self.owner, Reason::LostUpload);
                     }
                     return Poll::Ready(());
                 }
@@ -1054,7 +1051,6 @@ impl Reading {
     fn end(&self, end: Result<(), Error>) -> bool {
         let is_whole = end.is_ok();
         self.waiting.change(|state| {
-            state.is_unsaved = matches!(end, Err(Error::Upload(_)));
             state.end = Some(end);
         });
         is_whole
@@ -1077,6 +1073,106 @@ mod tests {
     use crate::config::Server;
 
     const SECOND: Duration = Duration::from_secs(1);
+
+    #[tokio::test]
+    async fn failure_reasons_after_the_php_head_keep_the_status() {
+        use crate::failures::Writer;
+        use crate::metrics::{End, SiteMetrics};
+        use crate::server::observation::Guard;
+        use crate::server::{Log, Reply, transfer::Reservation};
+        use http_body_util::BodyExt;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let writer = Writer::start(move |line| tx.send(line.to_owned()).unwrap()).unwrap();
+        let (mut gateway, ..) = crate::server::gateway::tests::gateway_at("", 8001);
+        gateway.log = Log::new(Some(writer.failures()));
+        let gateway = Arc::new(gateway);
+        let waiting = Arc::new(Waiting::default());
+        waiting.change(|state| {
+            state.end = Some(Err(Error::Upload("private".into())));
+        });
+        let response = Response::new(Answer::Php(Box::new(FromPhp {
+            waiting,
+            most: PART,
+            size: SizeHint::with_exact(9),
+            gateway: Arc::clone(&gateway),
+            owner: Owner {
+                site: "shop".into(),
+                port: 0,
+            },
+        })));
+        let row = Arc::new(SiteMetrics::default());
+        let watch = gateway.watch();
+        let guard = Box::new(Guard::new(Arc::clone(&row), Instant::now(), &watch));
+        let guard = guard.handoff(&response, false);
+        let mut reply = Reply::new(
+            response.into_body(),
+            watch,
+            Reservation::Direct(None),
+            crate::drops::Pending::default(),
+            None,
+            false,
+            guard,
+        );
+        assert!(reply.frame().await.unwrap().is_err());
+        drop(reply);
+        assert_eq!(row.requests(), 1);
+        assert_eq!(row.responses(Some(StatusCode::OK)), 1);
+        assert_eq!(row.answers(End::Unknown), 1);
+        writer.finish().await;
+        let lines: Vec<_> = rx.try_iter().collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("disk"));
+        assert!(
+            !lines[0].contains("503") && !lines[0].contains("private"),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn failure_reasons_for_a_short_buffered_answer() {
+        let (near, mut far) = tokio::io::duplex(1024);
+        let mut exchange = pitu_http::fastcgi::Exchange::new(
+            near,
+            Params::new(),
+            false,
+            Bytes::new(),
+            None,
+            0,
+            Settings::default(),
+        )
+        .unwrap();
+        let data = b"Content-Length: 9\r\n\r\nshort";
+        let mut answer = vec![1, 6, 0, 1, 0, u8::try_from(data.len()).unwrap(), 0, 0];
+        answer.extend_from_slice(data);
+        answer.extend_from_slice(&[1, 3, 0, 1, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        far.write_all(&answer).await.unwrap();
+        far.shutdown().await.unwrap();
+        exchange.head().await.unwrap();
+        assert!(exchange.is_over());
+        let failure = whole(&mut exchange).await.unwrap_err();
+        assert_eq!(failure.response().status(), StatusCode::BAD_GATEWAY);
+        assert!(matches!(
+            failure,
+            Failure::Application(Reason::Refused(AnswerFault::Short))
+        ));
+    }
+
+    #[test]
+    fn failure_reasons_for_php_connections() {
+        let dial = |kind: ErrorKind| why_not(&kind.into());
+        assert_eq!(dial(ErrorKind::TimedOut), (Reason::NotAccepted, false));
+        assert_ne!(
+            dial(ErrorKind::NotFound),
+            dial(ErrorKind::ConnectionRefused)
+        );
+        assert!(dial(ErrorKind::NotFound).1 && dial(ErrorKind::ConnectionRefused).1);
+        assert_eq!(
+            dial(ErrorKind::PermissionDenied),
+            (Reason::SocketRefused, false)
+        );
+        assert_eq!(dial(ErrorKind::WouldBlock), (Reason::Busy, true));
+    }
 
     /// A reload can come between the turn and the connection.
     #[tokio::test]

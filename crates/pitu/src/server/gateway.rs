@@ -454,9 +454,13 @@ impl Gateway {
             Failure::Application(reason) => {
                 self.application_failed(&Owner::of(destination), reason);
             }
-            Failure::AllBusy(processes) => {
+            Failure::AllBusy(processes, why) => {
+                let reason = match why {
+                    crate::turns::NoTurn::Full => Reason::QueueFull,
+                    crate::turns::NoTurn::Expired => Reason::AllBusy,
+                };
                 self.log
-                    .note(Some(&destination.site.id()), Reason::AllBusy, processes);
+                    .note(Some(&destination.site.id()), reason, processes);
             }
             Failure::Client(_) | Failure::Refused(_) => {}
         }

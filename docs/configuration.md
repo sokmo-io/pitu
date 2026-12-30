@@ -1017,8 +1017,8 @@ If Pitu cannot write a message to standard error, the message is lost. This does
 | 429 | The visitor reached a [rate limit](#rate-limits), has `max_requests_per_ip` open requests already, or [dropped too many](architecture.md#dropped-requests) behind a trusted proxy. `Retry-After` says when to come back |
 | 431 | The headers are larger than `header_kib`, or there are more than 100, or one is too large for [PHP](#php) |
 | 501 | Pitu does not support the method `CONNECT` or this transfer coding |
-| 502 | The application did not accept the connection, or broke it before it answered. [The log](#when-a-request-fails) has the reason |
-| 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address, or there is no room for the body of a request for [PHP](#php), or all its processes are busy. Only the last one has `Retry-After: 10` |
+| 502 | Pitu could not connect to the application or get a valid answer from it. [The log](#when-a-request-fails) has the reason |
+| 503 | There are already `max_connections` connections or requests, or `max_connections_per_ip` connections from this address, or there is no room for the body of a request for [PHP](#php), or all its processes are busy. Only a full queue in Pitu or a wait of 10 seconds there gives `Retry-After: 10` |
 | 504 | The application did not answer within `response_seconds`, or did not get the whole body in time. [The log](#when-a-request-fails) says which |
 
 Over HTTP/1.1, the connection closes after 400, 403, 404, 408, 413, 421, 429, 431, 501 and 503. Over HTTP/2 only the request ends. A request that breaks the rules of HTTP/2 itself is reset without a status.
@@ -1038,7 +1038,7 @@ If a request fails and it is not the fault of the visitor, `pitu --serve` writes
 2026-12-26T03:15:05Z Site shop: the application does not listen on port 8001 (502), and 1,240 more in the last minute
 ```
 
-It has the time in UTC, the `id` of the site, the reason and the status that Pitu chose. A visitor who left can still cause a line, if Pitu did not notice it yet. For each site and reason, the first three failures have a line of their own. While it goes on, one line a minute has the number of the others. After a minute without that failure, the next three have a line again. A reload that changes the port starts anew too, so a line always names the port that failed. The two about a trusted proxy and the last three in the table below have one line at first. The last two have no number either.
+It has the time in UTC, the `id` of the site, the reason and the status that Pitu chose. If the answer already began, the line has no status. A complete 502 from the application itself gets no failure line. A visitor who left can still cause a line, if Pitu did not notice it yet. For each site and reason, the first three failures have a line of their own. While it goes on, one line a minute has the number of the others. After a minute without that failure, the next three have a line again. A reload that changes the port starts anew too, so a line always names the port that failed. The two about a trusted proxy and the last three in the table below have one line at first. The last two have no number either.
 
 After a failure on an application port, the first complete answer from that application gets one line:
 
@@ -1066,35 +1066,43 @@ With PHP-FPM, the same lines say `PHP-FPM` in place of `the application on port 
 | --- | --- |
 | the application does not listen on port … | Is the application running? If it is, compare the port on which it listens with `port` of the site. A restart that takes longer than `restart_wait_seconds` shows up here too, and so do more than 1,000 requests that wait for one. |
 | the application on port … did not take the connection in time | It runs, and is too busy to take connections, or it hangs. Look at its processor time and its number of workers, and restart it if it hangs. The time is `connect_seconds`. |
-| the application on port … cannot be reached | The system refuses the connection. Look at the rules of the firewall for 127.0.0.1. |
+| Pitu has no right to connect to the application on port … | Check which connections the system allows the service to open. |
+| the application on port … cannot be reached | The connection failed for another reason. Look at the rules of the firewall for 127.0.0.1. |
 | its port … belongs to another site now | A reload gave the port away while requests still waited for it. It ends by itself. |
 | its socket belongs to another site now | The same for a site that has no PHP any more. |
 | the system has no free port left to connect to the application on port … | Very many short connections. An application that keeps its connections open needs fewer of them. |
 | the system has no file left to connect to the application on port … | Raise the number of files that Pitu may open (`LimitNOFILE` in systemd, `ulimit -n` in a shell), or that the whole system may open. |
-| the application on port … closed the connection before it answered, or spoke before the request | It crashed or was stopped during the request. Its own log has the error. Memory that ran out is a common reason. If it runs and its log has nothing, something else can listen on that port that speaks first, such as a mail server or a database. |
+| Pitu could not use the connection to the application on port … to send the request | The connection ended before the first byte left. Check whether the application restarts, or closes each connection at once. |
+| the application on port … closed the connection before it answered | It crashed or was stopped during the request. Look in its log for the error. |
+| an answer of the application on port … broke off in the headers | The answer began but its headers never ended. Look in the application log for a crash or restart. |
 | the application on port … sent too many headers, or too large ones | There can be 100 of them, with 64 KiB together. With `application_client = "hyper"`, it is at least 400 KiB over HTTP/1.1. Look for very long cookies or a header for debugging. |
-| the application on port … did not send a valid HTTP answer | Check that the port speaks plain HTTP. A service that expects HTTPS can cause this. If the port is right, check the status line and headers. |
+| the application on port … did not send a valid HTTP answer | Check that the port speaks plain HTTP. A service that expects HTTPS can cause this, or one that speaks first, such as a mail server. If the port is right, check the status line and headers. |
 | the application on port … sent an invalid or conflicting Content-Length | Send one length in decimal digits. Repeated lengths must agree. Never send a length together with `Transfer-Encoding`. |
 | the application on port … tried to switch protocols without agreement | Check that the application sends 101 only for a protocol the visitor asked for. WebSockets need `application_client = "pitu-http"`. |
 | Pitu could not send an answer over HTTP/1.1 | Only with `visitor_engine = "pitu-http"`. A mistake in Pitu. Please [report it](https://github.com/sokmo-io/pitu/issues). |
+| PHP-FPM sent less than its Content-Length | The whole answer came with the headers, so Pitu could still send a 502. Check the length the script sets. |
 | Pitu refused the answer of PHP-FPM | Look in the PHP log for a broken response or headers that contradict each other. |
 | Pitu could not pass a request on to the application on port … | A mistake in Pitu. Please [report it](https://github.com/sokmo-io/pitu/issues). |
 | the request did not reach the application on port … in time | Usually the application hangs in the middle of an upload. Over HTTP/2, all uploads of a visitor share one limit, so it can also be another upload, whose application takes nothing. The time is `stream_idle_seconds`. |
 | the application on port … did not answer in time | It works on the request for longer than `response_seconds`. Move long work to a queue, or raise the limit. |
-| an answer of the application on port … broke off in the middle | It crashed or was stopped while it answered, or a part of the answer was not valid HTTP. Its own log has the error. The visitor already had the status, and sees a page or a download that ends too early. |
+| an answer of the application on port … broke off in the middle | The connection ended before the body was complete. Check the application log for a crash or restart. The visitor already had the status, and sees a page or a download that ends too early. |
+| the application on port … sent an invalid body | Check the chunks and trailers of the HTTP answer, or the records from PHP-FPM. The visitor already had the status. |
 | Pitu has no right to read a file of the public folder, so the application on port … got the request | Give the user of Pitu the right to read the files, and to go through every folder on the way. A deploy has to do that for each release. |
 | the disk did not find a file of the public folder in time, so the application on port … got the request | The disk is very slow or hangs. Look at its load, and at the network if the folder is on another server. |
 | Pitu could not read a file of the public folder, so the application on port … got the request | Usually Pitu has no file handle left. Raise the number as above. If that is not it, look for errors of the disk in the log of the system. |
 | a file of the public folder changed or could not be read any more while it was sent | Something wrote into a file that visitors load. [Write a new file instead](guides/files.md#uploads). The visitor sees a download that ends too early. |
+| Pitu could not find the socket of PHP-FPM | Check that PHP-FPM started and that the path in `socket` exists. |
 | PHP-FPM does not listen on its socket | Is PHP-FPM running? If it is, compare `socket` with `listen` in the file of its pool. |
 | Pitu has no right to open the socket of PHP-FPM | Look at `listen.owner`, `listen.group` and `listen.mode` in the file of the pool. |
 | every process of PHP-FPM is busy, and its queue is full | Look for slow pages first. If they are as fast as usual, raise `pm.max_children` if the server has the memory for it. |
-| all 8 PHP processes are busy | The same. Requests waited for 10 seconds, or the queue of Pitu was full. If you change `pm.max_children`, change `processes` too. There is one line and then a count for each minute. |
+| the queue for 8 PHP processes is full | Pitu had no place for the request. Look for slow pages first. Then check that `processes` matches `pm.max_children`. There is one line and then a count for each minute. |
+| a request waited 10 seconds in the queue for 8 PHP processes | The request had a place but its turn never came. Look for slow pages. This has its own line and count. |
 | processes is not the same as for site …, and … is the same socket | Two paths lead to one socket. Give both sites the same number, the `pm.max_children` of its pool. Until then the smallest one counts for both. |
 | the socket or the public folder with its index.php cannot be used, see the last reload | The line of the last reload or start says why. |
 | slow visitors of PHP sites hold as much memory as they may, and there is no room for another body | Very many visitors read or send slowly at the same time. It ends by itself. If it does not, look for one address with many connections. |
 | the disk has no room for a large body … | Make room on the disk with the folder for uploads, or name a folder on another one with `--uploads`. If the disk has much room, very many uploads arrive at the same time, and it ends by itself. |
 | one visitor has several large bodies on the disk … | Usually somebody sends very much at once, and then the limit does its work. If it is a proxy or a CDN, [name it](guides/proxies.md). |
+| Pitu could not read the request body from disk after PHP-FPM answered | Check the disk that holds uploads. PHP-FPM started its answer before it got the whole request. |
 | Pitu could not keep a large body on the disk, or not in time … | At a start and a reload, Pitu looks at the folder for uploads and says what is wrong with it. If there is no such line, the disk fails or is very slow. |
 | No room for another connection or request: max_connections is … | The visitor got a 503. A new connection over HTTPS was closed without an answer. Raise `max_connections` if the server has the memory for it. If the number of visitors is usual, look for an application that became slow, because its requests stay open for longer. |
 | No room for another connection from one address: max_connections_per_ip is … | Often a proxy or a CDN that you did not name, which has connections for many visitors. [Name it](guides/proxies.md). Or somebody opens very many connections, and then the limit does its work. |

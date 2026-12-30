@@ -22,13 +22,15 @@ fn line(text: &str, port: u16) -> String {
 
 #[test]
 fn an_answer_that_never_came_has_one_line_with_its_reason() {
-    let closed = "the application on port PORT closed the connection before it answered, \
-        or spoke before the request (502)";
+    let closed = "the application on port PORT closed the connection before it answered (502)";
     let invalid = "the application on port PORT did not send a valid HTTP answer (502)";
     let upgrade = "the application on port PORT tried to switch protocols without agreement (502)";
     for (answer, expected) in [
         ("", closed),
-        ("HTTP/1.1 200", closed),
+        (
+            "HTTP/1.1 200",
+            "an answer of the application on port PORT broke off in the headers (502)",
+        ),
         ("nonsense\r\n\r\n", invalid),
         (
             "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
@@ -49,6 +51,25 @@ fn an_answer_that_never_came_has_one_line_with_its_reason() {
         assert_eq!(proxy.connect().ask(POST).0, 502, "{answer:?}");
         proxy.assert_log(&[line(expected, app.port)]);
     }
+}
+
+/// What came on the connection before says nothing about this answer.
+#[test]
+fn a_used_connection_that_ends_before_the_next_answer_was_closed() {
+    let app = App::start(|wire, head| {
+        wire.body(head).unwrap();
+        let first = head.starts_with("POST /first ");
+        if first {
+            wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        }
+        first
+    });
+    let proxy = Proxy::start(app.port);
+    let first = POST.replace("POST /", "POST /first");
+    assert_eq!(proxy.connect().ask(&first), (200, "ok".into()));
+    assert_eq!(proxy.connect().ask(POST).0, 502);
+    let closed = "the application on port PORT closed the connection before it answered (502)";
+    proxy.assert_log(&[line(closed, app.port)]);
 }
 
 const LENGTH: &str =
@@ -212,7 +233,6 @@ fn an_answer_that_breaks_off_has_a_line() {
     for (header, part) in [
         ("Content-Length: 10", "abc"),
         ("Transfer-Encoding: chunked", "3\r\nabc\r\n"),
-        // The visitor has the status already, so this is the same for them.
         ("Transfer-Encoding: chunked", "3\r\nabc\r\nnonsense\r\n"),
     ] {
         // Also before the end of the request.
@@ -227,7 +247,11 @@ fn an_answer_that_breaks_off_has_a_line() {
             let head = client.head().unwrap();
             assert_eq!(status(&head), 200);
             assert!(client.body(&head).is_err(), "{part:?}");
-            let expected = "an answer of the application on port PORT broke off in the middle";
+            let expected = if part.contains("nonsense") {
+                "the application on port PORT sent an invalid body"
+            } else {
+                "an answer of the application on port PORT broke off in the middle"
+            };
             proxy.assert_log(&[line(expected, app.port)]);
         }
     }

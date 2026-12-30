@@ -432,3 +432,53 @@ async fn metrics_http2_at_both_limits_and_out_of_reset_credit() {
     live.reload(&file).unwrap();
     assert_eq!(live.server_metrics(&gateway.load, None).unwrap(), totals);
 }
+
+#[tokio::test]
+async fn both_queue_failures_keep_the_same_answer_and_separate_counts_in_the_log() {
+    use crate::failures::Writer;
+    use crate::metrics::SiteMetrics;
+    use crate::server::observation::Guard;
+    use crate::turns::NoTurn;
+    use http_body_util::BodyExt;
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let writer = Writer::start(move |line| tx.send(line.to_owned()).unwrap()).unwrap();
+    let (mut gateway, site, _) = tests::gateway_at("", 8001);
+    gateway.log = Log::new(Some(writer.failures()));
+    let row = Arc::new(SiteMetrics::default());
+    for cause in [NoTurn::Full, NoTurn::Expired] {
+        let watch = gateway.watch();
+        let guard = Box::new(Guard::new(Arc::clone(&row), Instant::now(), &watch));
+        let response = gateway.failed(
+            &Destination::from(&site),
+            Failure::AllBusy(8, cause),
+            Pending::default(),
+        );
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "10");
+        let guard = guard.handoff(&response, false);
+        let reply = Reply::new(
+            response.into_body(),
+            watch,
+            Reservation::Direct(None),
+            Pending::default(),
+            None,
+            true,
+            guard,
+        );
+        assert_eq!(
+            reply.collect().await.unwrap().to_bytes(),
+            "503 Service Unavailable\n"
+        );
+    }
+    assert_eq!(row.requests(), 2);
+    assert_eq!(row.responses(Some(StatusCode::SERVICE_UNAVAILABLE)), 2);
+    assert_eq!(row.answers(End::Complete), 2);
+    writer.finish().await;
+    let lines: Vec<_> = rx.try_iter().collect();
+    assert_eq!(lines.len(), 2);
+    assert!(lines[0].ends_with("Site shop: the queue for 8 PHP processes is full (503)"));
+    assert!(lines[1].ends_with(
+        "Site shop: a request waited 10 seconds in the queue for 8 PHP processes (503)"
+    ));
+}

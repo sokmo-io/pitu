@@ -339,6 +339,9 @@ where
                 }));
             }
             match ready!(self.poll_read(cx)) {
+                Err(Error::Io(_)) if !self.unread.is_empty() => {
+                    return Poll::Ready(Err(Error::Cut));
+                }
                 Err(Error::Cut) if self.unread.is_empty() => {
                     return Poll::Ready(Err(Error::Closed));
                 }

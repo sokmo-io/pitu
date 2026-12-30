@@ -122,7 +122,7 @@ There is no other setting. The numbers below follow from `processes`, or are the
 | And when it is full? | The visitor with the longest line loses the newest request of it, if the new one belongs to somebody with a shorter line. PHP never saw that request. So one address cannot fill the queue for the others. |
 | Where is the body of a request that waits? | In memory or on the disk, and it counts for the [limits](#uploads) there until PHP has it. The queue adds no room of its own. |
 | How long? | 10 seconds. After that most visitors are gone. |
-| What does a visitor see who waited for nothing? | A 503 with `Retry-After: 10`. The log says `all 8 PHP processes are busy`, once in a burst and then a count for each minute. |
+| What does a visitor see who waited for nothing? | A 503 with `Retry-After: 10`. The [log](../configuration.md#when-a-request-fails) distinguishes a full queue from a wait of 10 seconds. Each gets one line in a burst and then a count for each minute. |
 | A visitor who leaves the queue? | The request is dropped, and PHP never hears of it. |
 | A reload? | Everybody keeps their place if the socket stays, and a new number counts as soon as the new configuration does. If the site has another socket now, a request that waits stays with the release where it began. It moves to the queue of the new socket when the old one belongs to another site or is gone, and its 10 seconds go on. If nobody else has the old socket and its last processes are still busy, Pitu learns that it is gone only at the next turn, so somebody can wait there until the 10 seconds are over. |
 | A reload that sets `processes` for the first time? | Uploads that began before it go to PHP without a turn, and so do not count. That is over when the last of them is. |

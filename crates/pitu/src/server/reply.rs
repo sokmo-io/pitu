@@ -185,11 +185,12 @@ impl Body for Reply {
         if let Some(Err(error)) = frame {
             this.reading = Reading::Broken;
             let cut = this.transfer.as_ref().and_then(|t| t.cut());
+            let (evidence, reason) = super::observation::failure(this.source(), &error, cut);
             if let Some(mut guard) = this.guard.take() {
-                guard.broken(this.source(), &error, cut);
+                guard.broken(evidence);
             }
             if cut.is_none() {
-                this.note_cut_off();
+                this.note_cut_off(reason);
             }
             this.error = Some(error);
             cx.waker().wake_by_ref();
@@ -309,16 +310,17 @@ impl Reply {
     }
 
     /// The answer ends too early and Pitu did not cut off the request.
-    fn note_cut_off(&mut self) {
+    fn note_cut_off(&mut self, reason: Option<Reason>) {
         mem::take(&mut self.pending).let_go();
-        match self.source() {
-            Answer::Php(body) => body.note_cut_off(),
-            Answer::File(body) => body.note_cut_off(),
-            _ => {
+        match (self.source(), reason) {
+            (Answer::File(body), _) => body.note_cut_off(),
+            (Answer::Php(body), Some(reason)) => body.note_cut_off(reason),
+            (_, Some(reason)) => {
                 if let Some((gateway, owner)) = self.application() {
-                    gateway.application_failed(owner, Reason::CutOff);
+                    gateway.application_failed(owner, reason);
                 }
             }
+            (_, None) => {}
         }
     }
 

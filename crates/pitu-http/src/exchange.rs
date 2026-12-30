@@ -281,9 +281,13 @@ where
                 unread.extend_from_slice(bytes);
                 bytes.len()
             });
-            if ready!(arrived).map_err(Error::Io)? == 0 {
-                let nothing = self.unread.is_empty() && self.interim == 0;
-                return Poll::Ready(Err(if nothing { Error::Closed } else { Error::Cut }));
+            match ready!(arrived) {
+                Ok(1..) => {}
+                _ if !self.unread.is_empty() || self.interim != 0 => {
+                    return Poll::Ready(Err(Error::Cut));
+                }
+                Ok(0) => return Poll::Ready(Err(Error::Closed)),
+                Err(error) => return Poll::Ready(Err(Error::Io(error))),
             }
         }
     }

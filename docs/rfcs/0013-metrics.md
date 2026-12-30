@@ -29,7 +29,7 @@ Use one pure decision for both engines. A proven end wins. Otherwise use a singl
 | End | Evidence |
 | --- | --- |
 | `complete` | The engine took the last part. Use clean EOF, or `is_end_stream()` with the last successful part, as in [Reply::end](../../crates/pitu/src/server/reply.rs). Check for an empty body at handoff too. HEAD, 204 and 304 have zero body bytes. A whole 408, 502 or 504 counts here. |
-| `application` | An HTTP or PHP source broke the answer. Look for a read error in [Own::poll_frame](../../crates/pitu/src/server/exchange.rs), `Answer::Incoming` or [FromPhp::poll_frame](../../crates/pitu/src/server/php.rs). A short application body qualifies. A PHP upload storage error (`is_unsaved`) gives `unknown`. |
+| `application` | An HTTP or PHP source broke the answer. Look for a read error in [Own::poll_frame](../../crates/pitu/src/server/exchange.rs), `Answer::Incoming` or [FromPhp::poll_frame](../../crates/pitu/src/server/php.rs). A short application body qualifies. A PHP upload storage error (`Error::Upload`) gives `unknown`. |
 | `limit` | Pitu stopped the answer. Check [Transfer::cut](../../crates/pitu/src/server/transfer.rs) for a [size or pace limit](../../crates/pitu/src/server/upload.rs) that caused the break. `Unreadable` proves neither. Record an expired deadline before cancellation, only for the affected request. |
 | `left` | [Reply::drop](../../crates/pitu/src/server/reply.rs) or `Reply::end` abandons a still open body for another reason. This says nothing about who closed the connection. |
 | `unknown` | No answer yet when cancelled without a known cause, a local file or encoder error, an ambiguous failure, or no reliable end. |

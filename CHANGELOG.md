@@ -119,6 +119,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The [failure log](docs/configuration.md#when-a-request-fails) says where an answer broke off and tells a full PHP queue from a request that waited too long ([#138](https://github.com/sokmo-io/pitu/issues/138)).
 - HTTP/2 uploads can take turns at 500 bytes per second per waiting upload (45 KB per second for 90 uploads). After a shortfall, an upload can still get 408 until the connection makes up the missing bytes ([#165](https://github.com/sokmo-io/pitu/issues/165)).
 - The [rate limit](docs/configuration.md#rate-limits) warning names the rule that ran out of places and says how many are in use. `Server::load().rate_table_full()` counts these events. The warning repeats only after half the table has been free for a full second ([#21](https://github.com/sokmo-io/pitu/issues/21)).
 - One [rate limit](docs/configuration.md#rate-limits) can hold at most three quarters of the address table. A crowd at one site leaves room for the others, including a site added by a reload ([#291](https://github.com/sokmo-io/pitu/issues/291)).

@@ -11,6 +11,7 @@ use tokio::time::Instant;
 use super::transfer::Cut;
 use super::{Answer, Arriving, BoxError};
 use crate::config::Site;
+use crate::failures::Reason;
 use crate::metrics::{Evidence, Index, SiteMetrics};
 use crate::request::announced_length;
 use crate::watch::Watch;
@@ -119,8 +120,8 @@ impl Guard {
         });
     }
 
-    pub(super) fn broken(&mut self, source: &Answer, error: &BoxError, cut: Option<Cut>) {
-        self.end = Some(failure(source, error, cut));
+    pub(super) fn broken(&mut self, evidence: Evidence) {
+        self.end = Some(evidence);
     }
 }
 
@@ -151,25 +152,44 @@ impl Drop for Guard {
     }
 }
 
-fn failure(source: &Answer, error: &BoxError, cut: Option<Cut>) -> Evidence {
+/// Use the same evidence for the log even when the metrics index is off.
+pub(super) fn failure(
+    source: &Answer,
+    error: &BoxError,
+    cut: Option<Cut>,
+) -> (Evidence, Option<Reason>) {
     use Evidence::{Limit, SourceFailed, Uncertain};
     use pitu_http::Error;
+    use std::io::{self, ErrorKind};
+
     let upload = match cut {
         Some(Cut::TooLarge | Cut::TooSlow) => Limit,
         Some(Cut::Unreadable) | None => Uncertain,
     };
     if matches!(source, Answer::Incoming(_)) && error.is::<hyper::Error>() {
-        return if cut.is_some() { upload } else { SourceFailed };
+        if cut.is_some() {
+            return (upload, None);
+        }
+        // hyper wraps the chunk decoder's error in a body read error.
+        let invalid = error
+            .source()
+            .and_then(|e| e.downcast_ref::<io::Error>())
+            .is_some_and(|e| matches!(e.kind(), ErrorKind::InvalidInput | ErrorKind::InvalidData));
+        let reason = if invalid {
+            Reason::InvalidBody
+        } else {
+            Reason::CutOff
+        };
+        return (SourceFailed, Some(reason));
     }
     match error.downcast_ref::<Error>() {
-        Some(Error::Upload(_) | Error::UploadLength) => upload,
-        Some(Error::Cut | Error::Refused(_)) if cut.is_none() => SourceFailed,
-        Some(Error::Io(_))
-            if matches!(source, Answer::Own(_) | Answer::Php(_)) && cut.is_none() =>
-        {
-            SourceFailed
+        Some(Error::Upload(_)) if matches!(source, Answer::Php(_)) => {
+            (Uncertain, Some(Reason::LostUpload))
         }
-        _ => Uncertain,
+        Some(Error::Upload(_) | Error::UploadLength) => (upload, None),
+        Some(Error::Refused(_)) if cut.is_none() => (SourceFailed, Some(Reason::InvalidBody)),
+        Some(Error::Cut | Error::Io(_)) if cut.is_none() => (SourceFailed, Some(Reason::CutOff)),
+        _ => (Uncertain, None),
     }
 }
 

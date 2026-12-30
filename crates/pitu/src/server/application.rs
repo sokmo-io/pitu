@@ -211,7 +211,11 @@ impl Gateway {
                     // The application closed an unused connection. hyper gives
                     // the request back only if it did not write any of it.
                     Some(unsent) if reused => request = unsent,
-                    _ => return Err(transfer.broken(of_hyper(error.error()))),
+                    Some(_) => return Err(transfer.broken(Reason::Unsent)),
+                    None => {
+                        let reason = of_hyper(error.error(), connection.current.began());
+                        return Err(transfer.broken(reason));
+                    }
                 },
             }
         }
@@ -365,7 +369,7 @@ impl Gateway {
         let (sender, connection) = builder
             .handshake(TokioIo::new(socket))
             .await
-            .map_err(|error| Failure::Application(of_hyper(&error)))?;
+            .map_err(|error| Failure::Application(of_hyper(&error, false)))?;
         let task = tokio::spawn(async move {
             let _ = connection.await;
             drop(place);

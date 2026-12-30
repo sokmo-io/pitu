@@ -25,13 +25,20 @@ struct State {
     transfer: Mutex<Weak<Transfer>>,
     /// The socket did not take the last bytes that it was given.
     is_held: AtomicBool,
+    /// hyper reports the same EOF before and during the head.
+    began: AtomicBool,
 }
 
 impl Current {
     pub(super) fn set(&self, transfer: &Arc<Transfer>) {
+        self.0.began.store(false, Ordering::Relaxed);
         *self.lock() = Arc::downgrade(transfer);
         // It can have waited on another connection before.
         transfer.progress().collects = false;
+    }
+
+    pub(super) fn began(&self) -> bool {
+        self.0.began.load(Ordering::Relaxed)
     }
 
     fn lock(&self) -> MutexGuard<'_, Weak<Transfer>> {
@@ -102,7 +109,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for Reported<S> {
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.socket).poll_read(cx, buffer)
+        let before = buffer.filled().len();
+        let read = Pin::new(&mut self.socket).poll_read(cx, buffer);
+        if buffer.filled().len() > before && !self.current.began() {
+            self.current.0.began.store(true, Ordering::Relaxed);
+        }
+        read
     }
 }
 
