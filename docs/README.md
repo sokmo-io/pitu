@@ -61,6 +61,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [RFC 0013: Metrics](rfcs/0013-metrics.md) · draft | What Pitu hands to the connection, how answers end and what the agent can read over a private Unix socket |
 | [RFC 0014: Connections](rfcs/0014-connections.md) · draft | Who may name a visitor, how to reach an application on a Unix socket and what to count for one site |
 | [RFC 0015: The control socket](rfcs/0015-control-socket.md) · draft | How to switch a release, recover a lost answer and know when the old application can stop |
+| [RFC 0016: Certificate alerts](rfcs/0016-certificate-alerts.md) · draft | When to tell the owner and how to try one site again after a repair |
 | [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
 | [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
 | [HTTP/1.1 in Pitu](research/rfc9112.md) | Which tests cover the server and gateway rules in RFC 9112 |
