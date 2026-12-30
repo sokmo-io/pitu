@@ -96,6 +96,7 @@ enum Kind {
     Configuration,
     TestIssuer,
     AcmeName,
+    VisitorLimit,
     PublicBlocked,
     PublicReadings,
     PublicSpelling,
@@ -269,6 +270,9 @@ fn load(
 ) -> Result<(Config, Locations), LoadError> {
     let (config, locations) =
         Config::load_for_check(path, |at, message| advise(Kind::TestIssuer, at, message))?;
+    locations.advise_visitor_limits(&config.server, |at, message| {
+        advise(Kind::VisitorLimit, at, message);
+    });
     for site in &config.sites {
         let Some(at) = locations.sites.get(site.id().as_ref()) else {
             continue;

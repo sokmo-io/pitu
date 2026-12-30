@@ -379,6 +379,51 @@ fn public_advice_starts_beyond_the_longest_request_target() {
 }
 
 #[test]
+fn visitor_limits_only_warn_for_explicit_values_above_the_total() {
+    let path = Path::new("../../target/check-visitor-limits.toml");
+    for total in [None, Some(1), Some(200), Some(1000), Some(1_000_000)] {
+        for value in [1, 199, 200, 201, 999, 1000, 1001, 10_000, 10_001, 1_000_000] {
+            for key in ["max_connections_per_ip", "max_requests_per_ip"] {
+                let mut input =
+                    format!("# max_connections_per_ip=999999\nserver.'{key}'={value}\n");
+                if let Some(number) = total {
+                    writeln!(input, "server.max_connections={number}").unwrap();
+                }
+                input.push_str("[[sites]]\nhost='example.com'\nport=8001");
+                fs::write(path, &input).unwrap();
+                let mut lines = Vec::new();
+                load(path, |_, at, _| lines.push(at.line)).unwrap();
+                let expected = (value > total.unwrap_or(10_000)).then_some(2);
+                assert_eq!(lines, expected.as_slice(), "{input}");
+            }
+        }
+    }
+}
+
+#[test]
+fn visitor_limits_in_json_keep_both_locations_and_success() {
+    let path = Path::new("../../target/check-json-visitor-limits.toml");
+    fs::write(
+        path,
+        "[server]\nmax_requests_per_ip=1000000\nmax_connections_per_ip=2\nmax_connections=1\n\
+         [[sites]]\nhost='example.com'\nport=8001",
+    )
+    .unwrap();
+    let mut report = Report::default();
+    load(path, |kind, at, message| {
+        report.add(kind, Level::Advice, Some(at), message);
+    })
+    .unwrap();
+    assert_eq!(
+        json(report, ExitCode::SUCCESS),
+        serde_json::json!({"version":1, "ok":true, "diagnostics":[
+            {"kind":"visitor_limit", "result":"advice", "line":2, "column":21},
+            {"kind":"visitor_limit", "result":"advice", "line":3, "column":24}
+        ]})
+    );
+}
+
+#[test]
 fn public_advice_in_json_points_to_each_exception_and_keeps_paths_private() {
     let path = Path::new("../../target/check-json-public.toml");
     fs::write(

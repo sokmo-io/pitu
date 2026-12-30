@@ -967,3 +967,6 @@ fn server_check_names_the_user_who_could_not_read_the_file() {
 
 #[path = "cli/server_json.rs"]
 mod server_json;
+
+#[path = "cli/visitor_limits.rs"]
+mod visitor_limits;
