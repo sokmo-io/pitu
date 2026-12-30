@@ -723,3 +723,32 @@ fn a_reload_changes_the_client_without_losing_a_request() {
     }
     bystander.assert_served();
 }
+
+#[test]
+fn a_get_can_have_a_body_between_two_empty_requests() {
+    let app = App::echo("");
+    let certificates = Certificates::new("get-body");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let proxy = Proxy::secured(&site(app.port, ""), certificates.path(), PATIENCE);
+    let mut http1 = client.connect(&proxy, "example.com").unwrap();
+    for (headers, data, expected) in [
+        ("", "", ""),
+        ("Content-Length: 3\r\n", "abc", "abc"),
+        ("Transfer-Encoding: chunked\r\n", "0\r\n\r\n", ""),
+        ("", "", ""),
+    ] {
+        let get = request("GET /", headers);
+        assert_eq!(http1.ask(get + data), (200, expected.into()));
+    }
+    let mut http2 = Http2::open(&client, &proxy);
+    let get = fields("GET", "/");
+    assert_eq!(http2.status(&get), Some(200));
+    for data in ["abc", ""] {
+        let stream = http2.start(&get);
+        http2.send(DATA, END, stream, data);
+        let answer = http2.answer(stream);
+        assert_eq!(answer.status, Some(200));
+        assert_eq!(answer.body, data.as_bytes());
+    }
+    assert_eq!(http2.status(&get), Some(200));
+}

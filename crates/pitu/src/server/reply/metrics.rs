@@ -34,7 +34,7 @@ fn measured(response: Response<Answer>, row: &Arc<SiteMetrics>) -> Reply {
     Reply::new(
         response.into_body(),
         watch,
-        None,
+        Reservation::Direct(None),
         Pending::default(),
         None,
         false,

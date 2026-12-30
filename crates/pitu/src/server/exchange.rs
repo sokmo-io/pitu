@@ -14,18 +14,18 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use http::{Request, Response, StatusCode, Version};
-use http_body_util::Full;
+use http_body_util::{Either, Empty, Full};
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 use hyper::ext::ReasonPhrase;
 use pitu_http::answer::Reason;
-use pitu_http::{Connection, Error, Idle, Refusal, Settings, Stage};
+use pitu_http::{Connection, Error, Idle, Refusal, Stage};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
+use super::transfer::Reservation;
 use super::tunnel::Tunnel;
-use super::{Agreed, Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Owner, Transfer};
+use super::{Answer, Arriving, Failure, Gateway, IDLE_CHECK, IDLE_LIMIT, Owner, Transfer};
 use super::{BoxError, Upload, amount, overdue, rest, seconds};
 use crate::config::ApplicationClient;
 use crate::failures::{AnswerFault, Reason as Why};
@@ -36,7 +36,14 @@ use crate::proxy::Destination;
 use crate::room::Room;
 use crate::watch::{Alarm, Watch};
 
-type Exchange = pitu_http::Exchange<Socket, Upload<Arriving>>;
+type Outgoing = Either<Empty<Bytes>, Upload<Arriving>>;
+type Exchange = pitu_http::Exchange<Socket, Outgoing>;
+
+#[cfg(not(test))]
+type Transport = tokio::net::TcpStream;
+/// The same pool can lend an in-memory connection to a gateway test.
+#[cfg(test)]
+type Transport = Box<dyn crate::watch::ClientSocket + Send + Sync>;
 
 thread_local! {
     /// The unused connections of this core, by the application. A task looks after
@@ -55,9 +62,12 @@ const FEW: usize = 4;
 
 /// A socket to an application that is counted for as long as it is open.
 #[derive(Debug)]
-pub(super) struct Socket<S = TcpStream> {
+pub(super) struct Socket<S = Transport> {
     stream: S,
     _place: Taken,
+    // Keep the request size test at least as strict as with a real socket.
+    #[cfg(test)]
+    _padding: [u8; size_of::<tokio::net::TcpStream>() - size_of::<Transport>()],
 }
 
 impl<S> Socket<S> {
@@ -65,6 +75,8 @@ impl<S> Socket<S> {
         Self {
             stream,
             _place: place,
+            #[cfg(test)]
+            _padding: Default::default(),
         }
     }
 }
@@ -116,57 +128,48 @@ impl Gateway {
     /// An `async fn` would keep the request twice: as it came, and as it is now.
     pub(super) fn exchange(
         self: &Arc<Self>,
-        mut request: Request<Upload<Arriving>>,
+        mut request: Request<Outgoing>,
         destination: &Destination<'_>,
-        many: bool,
-        settings: Settings,
-        agreed: Option<&Agreed>,
+        facts: &super::Facts<'_>,
         watch: &Watch,
+        reservation: &mut Reservation,
     ) -> impl Future<Output = Result<Response<Answer>, Failure>> {
+        let agreed = facts.agreed;
         if agreed.is_some() {
             name_websocket(request.headers_mut());
         }
         // Over HTTP/2 the requests of a connection are together already.
         let few = FEW_CLIENTS * self.load.cores.len();
-        let takes_turns = !many && self.load.connections.count() <= few;
-        let transfer = Arc::clone(&request.body().transfer);
+        let settings = super::settings(facts.many, facts.tells_room);
+        let takes_turns = !facts.many && self.load.connections.count() <= few;
         let owner = Owner::of(destination);
         async move {
             let (mut exchange, head) = loop {
-                let unused = with_unused(|unused| unused.take(&owner)).flatten();
-                let reused = unused.is_some();
-                let connection = match unused {
-                    Some(connection) => connection,
+                let (connection, reused) = match with_unused(|pool| pool.take(&owner)).flatten() {
+                    Some(connection) => (connection, true),
                     // On the heap, because few requests need a new one.
-                    None => Box::pin(self.dial(destination)).await?,
+                    None => (Box::pin(self.dial(destination)).await?, false),
                 };
-                transfer.moved();
+                let since = Instant::now();
+                let transfer = reservation.transfer();
+                if let Some(transfer) = transfer {
+                    transfer.moved();
+                }
                 let exchange = connection.send(request, settings);
                 // On the heap, because every future on the way would keep room for it.
                 let mut exchange =
-                    Box::new(exchange.map_err(|error| transfer.broken(http_failure(&error)))?);
+                    Box::new(exchange.map_err(|error| reservation.broken(http_failure(&error)))?);
                 if takes_turns {
                     others_first().await;
                 }
-                let mut alarm = Alarm::default();
-                let head = poll_fn(|cx| {
-                    let head = advance(&mut *exchange, &transfer, cx, |exchange, cx| {
-                        exchange.poll_head(cx)
-                    });
-                    if let Poll::Ready(head) = head {
-                        return Poll::Ready(Ok(head));
-                    }
-                    let (limit, failure) = overdue(exchange.stage(), destination.limits());
-                    ready!(alarm.poll(cx, transfer.progress().since + limit));
-                    Poll::Ready(Err(transfer.blame(failure, watch)))
-                });
+                let head = wait_for_head(&mut exchange, transfer, since, destination, watch);
                 match head.await? {
                     Ok(head) => break (exchange, head),
                     // The application closed an unused connection. Nothing of the
                     // request left, or this would not give it back.
                     Err(error) => match exchange.into_request().filter(|_| reused) {
                         Some(unsent) => request = unsent,
-                        None => return Err(transfer.broken(http_failure(&error))),
+                        None => return Err(reservation.broken(http_failure(&error))),
                     },
                 }
             };
@@ -177,12 +180,7 @@ impl Gateway {
             let mut response = head;
             strip_hop_by_hop(response.headers_mut());
             *response.version_mut() = Version::HTTP_11;
-            if let Some(reason) = response.extensions_mut().remove::<Reason>() {
-                // Both allow the same characters.
-                if let Ok(reason) = ReasonPhrase::try_from(reason.as_bytes()) {
-                    response.extensions_mut().insert(reason);
-                }
-            }
+            reason_phrase(&mut response);
             if response.status() == StatusCode::SWITCHING_PROTOCOLS {
                 // `exchange` refuses this answer if nobody asked for it.
                 let (Some(agreed), Some((socket, unread))) = (agreed, exchange.into_tunnel())
@@ -191,7 +189,7 @@ impl Gateway {
                 };
                 name_websocket(response.headers_mut());
                 let idle = seconds(destination.limits().stream_idle_seconds);
-                let tunnel = Box::new(Tunnel::new(socket, unread, idle, transfer));
+                let tunnel = Box::new(Tunnel::new(socket, unread, idle, reservation.share()));
                 *agreed.lock().unwrap_or_else(PoisonError::into_inner) = Some(tunnel);
                 return Ok(response.map(|()| self.empty_answer(&owner)));
             }
@@ -205,6 +203,7 @@ impl Gateway {
                     })
                 }));
             }
+            let transfer = reservation.share();
             let announced = exchange.size_hint();
             let rest = rest(destination.limits());
             if exchange.is_end_stream() {
@@ -231,9 +230,17 @@ impl Gateway {
         Answer::Text(Full::default())
     }
 
+    #[cfg(test)]
+    pub(super) fn keep_test(self: &Arc<Self>, owner: Owner, stream: tokio::io::DuplexStream) {
+        let place = self.load.upstreams.take(10).unwrap();
+        self.keep(owner, Connection::new(Socket::new(Box::new(stream), place)));
+    }
+
     /// Open a connection to the application.
     async fn dial(&self, destination: &Destination<'_>) -> Result<Connection<Socket>, Failure> {
         let (stream, place) = self.open(destination).await?;
+        #[cfg(test)]
+        let stream: Transport = Box::new(stream);
         Ok(Connection::new(Socket::new(stream, place)))
     }
 
@@ -293,6 +300,44 @@ impl Gateway {
             }
         }
     }
+}
+
+fn reason_phrase(response: &mut Response<()>) {
+    if let Some(reason) = response.extensions_mut().remove::<Reason>() {
+        // Both allow the same characters.
+        if let Ok(reason) = ReasonPhrase::try_from(reason.as_bytes()) {
+            response.extensions_mut().insert(reason);
+        }
+    }
+}
+
+fn wait_for_head(
+    exchange: &mut Exchange,
+    transfer: Option<&Transfer>,
+    mut since: Instant,
+    destination: &Destination<'_>,
+    watch: &Watch,
+) -> impl Future<Output = Result<Result<Response<()>, Error>, Failure>> {
+    let mut alarm = Alarm::default();
+    poll_fn(move |cx| {
+        let head = if let Some(transfer) = transfer {
+            advance(exchange, transfer, cx, Exchange::poll_head)
+        } else {
+            let sent = exchange.sent_bytes();
+            let head = exchange.poll_head(cx);
+            if exchange.sent_bytes() != sent {
+                since = Instant::now();
+            }
+            head
+        };
+        if let Poll::Ready(head) = head {
+            return Poll::Ready(Ok(head));
+        }
+        let (limit, failure) = overdue(exchange.stage(), destination.limits());
+        let last = transfer.map_or(since, |t| t.progress().since);
+        ready!(alarm.poll(cx, last + limit));
+        Poll::Ready(Err(transfer.map_or(failure, |t| t.blame(failure, watch))))
+    })
 }
 
 fn tidy_unused<S: AsyncRead + Unpin>(
@@ -518,10 +563,10 @@ pub(super) trait Way {
     fn sent_bytes(&self) -> u64;
 }
 
-impl<S, B> Way for pitu_http::Exchange<S, Upload<B>>
+impl<S, B> Way for pitu_http::Exchange<S, B>
 where
     S: AsyncRead + AsyncWrite + Unpin,
-    B: Body<Data = Bytes> + Unpin,
+    B: Body<Data = Bytes, Error = BoxError> + Unpin,
 {
     fn stage(&self) -> Stage {
         self.stage()
@@ -570,12 +615,12 @@ pub(super) fn advance<E: Way, T>(
 /// Let the application read the rest of a request that it answered already, for as
 /// long as it takes some of it every `rest`.
 pub(super) async fn finish<S, B>(
-    exchange: &mut pitu_http::Exchange<S, Upload<B>>,
+    exchange: &mut pitu_http::Exchange<S, B>,
     transfer: &Transfer,
     rest: Duration,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
-    B: Body<Data = Bytes> + Unpin,
+    B: Body<Data = Bytes, Error = BoxError> + Unpin,
 {
     let answered = Instant::now();
     let mut alarm = Alarm::default();
@@ -723,6 +768,7 @@ mod tests {
             watch: Arc::new(Watch::new(gateway.view.current().server())),
             is_refusal: false,
             transfer: None,
+            _place: None,
             pending: Pending::default(),
         });
     }
@@ -893,7 +939,7 @@ mod metrics {
             let mut reply = Reply::new(
                 response.into_body(),
                 watch,
-                Some(transfer),
+                Reservation::Shared(transfer),
                 Pending::default(),
                 None,
                 false,

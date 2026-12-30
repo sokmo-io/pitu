@@ -132,8 +132,6 @@ pub(super) enum Cut {
 #[derive(Debug)]
 pub(crate) struct Transfer {
     progress: Mutex<Progress>,
-    /// What the answer needs after the application has taken the request headers.
-    pub(super) offer: Option<crate::compression::Offer>,
     /// Tells who waits that the request is over, or that the application took some of it.
     pub(super) done: Notify,
     pub(super) cut: OnceLock<Cut>,
@@ -142,9 +140,48 @@ pub(crate) struct Transfer {
     place: Option<Place>,
 }
 
+/// A head alone needs no shared progress. Even then an early answer can leave
+/// two tasks responsible for the same place.
+pub(super) enum Reservation {
+    Direct(Option<Place>),
+    Shared(Arc<Transfer>),
+}
+
+impl Reservation {
+    pub(super) fn local(place: Option<Place>) -> Self {
+        match place {
+            Some(place) => Self::Shared(Transfer::shared(Some(place))),
+            None => Self::Direct(None),
+        }
+    }
+
+    pub(super) fn share(&mut self) -> Arc<Transfer> {
+        match self {
+            Self::Shared(shared) => Arc::clone(shared),
+            Self::Direct(place) => {
+                let shared = Transfer::shared(place.take());
+                *self = Self::Shared(Arc::clone(&shared));
+                shared
+            }
+        }
+    }
+
+    pub(super) fn transfer(&self) -> Option<&Transfer> {
+        match self {
+            Self::Direct(_) => None,
+            Self::Shared(shared) => Some(shared),
+        }
+    }
+
+    pub(super) fn broken(&self, why: Reason) -> Failure {
+        self.transfer()
+            .map_or(Failure::Application(why), |t| t.broken(why))
+    }
+}
+
 /// The place of a request in all counts.
 #[derive(Debug)]
-pub(super) struct Place {
+pub(crate) struct Place {
     _all: Taken,
     /// `None` until Pitu knows who the visitor is.
     visitor: Option<Asked>,
@@ -214,22 +251,16 @@ impl Transfer {
         };
         Self {
             progress: Mutex::new(progress),
-            offer: None,
             done: Notify::new(),
             cut: OnceLock::new(),
             place,
         }
     }
 
-    pub(super) fn for_application(
-        place: Option<Place>,
-        parts: &http::request::Parts,
-        compress: bool,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            offer: crate::compression::Offer::application(parts, compress),
-            ..Self::new(place)
-        })
+    fn shared(place: Option<Place>) -> Arc<Self> {
+        #[cfg(test)]
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
+        Arc::new(Self::new(place))
     }
 
     /// Who sent the request.
@@ -250,6 +281,8 @@ impl Transfer {
     }
 
     pub(super) fn progress(&self) -> MutexGuard<'_, Progress> {
+        #[cfg(test)]
+        LOCKS.set(LOCKS.get() + 1);
         self.progress.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -513,4 +546,10 @@ mod tests {
         transfer.finish();
         assert!(!transfer.waits_for_client(time()), "all of it arrived");
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ALLOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

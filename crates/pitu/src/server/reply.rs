@@ -16,6 +16,7 @@ use pitu_http::http2::Why;
 use super::exchange::{EarlyAnswer, Own};
 use super::files::Sending;
 use super::php::{FromPhp, Whole};
+use super::transfer::Reservation;
 use super::{BoxError, Gateway, Lease, Origin, Transfer};
 use crate::drops::Pending;
 use crate::failures::Reason;
@@ -153,6 +154,8 @@ pub(super) struct Reply {
     pub(super) is_refusal: bool,
     /// Has the place of the request, unless there was none.
     pub(super) transfer: Option<Arc<Transfer>>,
+    /// Only the reply needs the place when nothing else can outlive it.
+    pub(super) _place: Option<super::Place>,
     /// Counts the request if it ends before the answer does.
     pub(super) pending: Pending,
 }
@@ -230,16 +233,25 @@ impl Reply {
     pub(super) fn new(
         body: Answer,
         watch: Arc<Watch>,
-        transfer: Option<Arc<Transfer>>,
+        reservation: Reservation,
         pending: Pending,
         lease: Option<Box<Lease>>,
         is_refusal: bool,
         guard: Option<Box<super::observation::Guard>>,
     ) -> Self {
+        let (transfer, place) = match (reservation, watch.waiting()) {
+            (Reservation::Shared(transfer), _) => (Some(transfer), None),
+            (Reservation::Direct(Some(place)), Some(waiting)) => {
+                let _ = waiting.place.set(place);
+                (None, None)
+            }
+            (Reservation::Direct(place), _) => (None, place),
+        };
         Self {
             body,
             watch,
             transfer,
+            _place: place,
             pending,
             lease,
             is_refusal,

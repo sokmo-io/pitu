@@ -752,3 +752,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod empty;

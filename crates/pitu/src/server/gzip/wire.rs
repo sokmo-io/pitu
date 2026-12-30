@@ -72,6 +72,7 @@ fn late(encoding: Encoding, release: oneshot::Receiver<()>) -> Response<Late> {
         watch,
         is_refusal: false,
         transfer: None,
+        _place: None,
         pending: crate::drops::Pending::default(),
     };
     Response::builder()

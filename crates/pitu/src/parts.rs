@@ -14,7 +14,7 @@ use hyper::body::{Body, Buf, Bytes, Frame, Incoming, SizeHint};
 use pitu_http::patience::Patience;
 use tokio::time::Instant;
 
-use crate::server::Transfer;
+use crate::server::{Place, Transfer};
 use crate::streams::Streams;
 use crate::watch::{Moment, Watch};
 
@@ -27,6 +27,8 @@ pub struct Waiting {
     state: Mutex<State>,
     /// The upload of the same request, if it has one.
     upload: OnceLock<Weak<Mutex<Held>>>,
+    /// Every queued part already keeps this stream's watch alive.
+    pub(crate) place: OnceLock<Place>,
 }
 
 #[derive(Debug, Default)]
@@ -50,6 +52,7 @@ impl Waiting {
             streams,
             state: Mutex::default(),
             upload: OnceLock::new(),
+            place: OnceLock::new(),
         }
     }
 
@@ -94,6 +97,8 @@ impl Waiting {
 
     /// Keep hold of the upload of this request, so that it can end with the request.
     pub fn hold(&self, body: Incoming) -> Upload {
+        #[cfg(test)]
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
         let upload = Arc::new(Mutex::new(Held {
             body: Some(body),
             ..Held::default()
@@ -186,6 +191,8 @@ struct Held {
 }
 
 fn held(upload: &Mutex<Held>) -> MutexGuard<'_, Held> {
+    #[cfg(test)]
+    LOCKS.set(LOCKS.get() + 1);
     upload.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -391,4 +398,10 @@ mod tests {
         assert!(waiting.state().waker.is_none());
         assert!(waiting.poll_empty(&cx).is_ready());
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ALLOCATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
