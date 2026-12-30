@@ -225,7 +225,7 @@ Tests here are in [`connection.rs`](../../crates/pitu-http/tests/visitor/connect
 | **204**, and 2xx to CONNECT | No body and no length | 9110, 8.6 | the same |
 | A body with a known length | `Content-Length` | 6.2 | the same |
 | Pitu has given the last part of the body | The engine drops the body at once, so a slow visitor does not hold the connection to the application | | `the_body_is_dropped_before_…` |
-| A body without one | Chunks. In HTTP/1.0 the end of the connection | 7.1, 6.3 | the same |
+| A body without a known length | Each chunk ends with CRLF before the next size leaves, even if the stream stops between the two bytes. In HTTP/1.0 the connection ends the body | 7.1, 6.3 | `the_answer_has_the_form_…`, [`a_chunked_answer_can_stop_at_every_byte`](../../crates/pitu-http/tests/visitor/connection/writing.rs) |
 | `Content-Length` and the body differ | Known before: nothing of it leaves, and Pitu answers 502. Found on the way: never a byte too many, and the connection closes | 6.3 | `an_answer_with_two_readings_never_leaves` |
 | Keeping the connection | HTTP/1.1 unless `close` is there. HTTP/1.0 only with `keep-alive`. `close` wins over everything | 9.3, 9.6 | `whether_another_request_follows` |
 | The visitor closes its sending side while Pitu works | It left, and the work stops. This is what Pitu does today. The RFC says that it need not mean that | 9.6 | `the_work_stops_…` |
@@ -249,7 +249,13 @@ Some answers need a `Date` header (RFC 9110, section 6.6.1). hyper adds it today
 
 ### Time
 
-The engine has no clock. Every wait can be dropped and asked for again without losing a byte (`waiting_for_a_head_can_be_given_up_and_taken_up_again`). Pitu needs to know what a connection or a stream waits for, and today it [learns that from the socket](../../crates/pitu/src/watch.rs). In HTTP/2 the socket says nothing about one stream, and in HTTP/3 there is none, so these events are part of the border:
+The engine has no clock. A caller can stop waiting for `head()` and ask again without losing a byte. If a refusal has started, `head()`, `refuse()` or `close()` finishes it once. The next `head()` reports the original reason, even if another request arrived in the meantime. A refusal from the caller keeps its first status too. See the [tests at every byte](../../crates/pitu-http/tests/visitor/connection/writing.rs).
+
+Dropping `answer()` stops the application and drops the body. The connection keeps the bytes already on their way. A partial `100 Continue` ends before a refusal. Once a final answer has started, no refusal can follow it for that request. As soon as `arrival()` sees the next request, the caller can refuse that one.
+
+`close()` reads and discards incoming bytes while it finishes pending writes. Otherwise a visitor who finishes sending before reading can leave both sides waiting. Bytes whose write or flush failed are not handed to the stream again. When the visitor can no longer be read, what is on its way still leaves.
+
+Pitu needs to know what a connection or a stream waits for, and today it [learns that from the socket](../../crates/pitu/src/watch.rs). In HTTP/2 the socket says nothing about one stream, and in HTTP/3 there is none, so these events are part of the border:
 
 | Event | HTTP/1.1 | HTTP/2 and HTTP/3 | Limit that it moves |
 | --- | --- | --- | --- |

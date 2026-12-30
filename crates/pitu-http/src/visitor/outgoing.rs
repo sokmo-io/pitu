@@ -96,6 +96,15 @@ impl Outgoing {
         }
     }
 
+    pub(super) fn discard(&mut self) {
+        self.unflushed = false;
+    }
+
+    pub(super) fn take_pending(&mut self) -> Option<Self> {
+        self.unflushed
+            .then(|| std::mem::replace(self, Self::with(Framing::Empty)))
+    }
+
     /// Write the head. `exact` is the length of the body if it is known. Also returns
     /// whether the connection can go on after the answer.
     pub(super) fn new(
