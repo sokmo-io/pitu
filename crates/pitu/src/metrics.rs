@@ -1,87 +1,240 @@
-//! In-memory counters for a single site and observation window.
-//!
-//! Record one observation when the response finishes. The planned exporter
-//! will combine worker histograms before estimating percentiles.
+//! Counts for one site on one worker, as in RFC 0013.
+//! Only tests collect them for now.
 
-use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
+
+use http::StatusCode;
 
 /// Inclusive upper limits in microseconds. The final bucket has no limit.
 pub const BOUNDS_US: [u64; 12] = [
     100, 250, 500, 1_000, 2_000, 5_000, 10_000, 25_000, 50_000, 100_000, 500_000, 1_000_000,
 ];
 
-/// Non-cumulative counts, with one extra bucket for slow requests.
-#[derive(Debug, Default)]
-pub struct LatencyHistogram {
-    buckets: [u64; BOUNDS_US.len() + 1],
+const SEPARATE: [u16; 17] = [
+    101, 200, 201, 204, 206, 301, 302, 304, 308, 400, 403, 404, 429, 500, 502, 503, 504,
+];
+const NONE: usize = SEPARATE.len() + 5;
+
+/// The five remaining classes follow the individual codes. A nonstandard
+/// status still proves there was a head, even though it shares the last slot.
+fn slot(status: Option<StatusCode>) -> usize {
+    let Some(code) = status.map(|status| status.as_u16()) else {
+        return NONE;
+    };
+    match SEPARATE.binary_search(&code) {
+        Ok(index) => index,
+        Err(_) if code <= 599 => SEPARATE.len() + usize::from(code / 100) - 1,
+        Err(_) => NONE,
+    }
 }
 
-impl LatencyHistogram {
-    /// Count a duration in the first bucket whose limit includes it.
-    pub fn observe(&mut self, latency: Duration) {
-        let index = BOUNDS_US.partition_point(|&us| Duration::from_micros(us) < latency);
-        self.buckets[index] += 1;
+/// What Pitu knows about an answer before it lets go of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Evidence {
+    /// The final head handed to the engine. Omit interim heads.
+    Head(StatusCode),
+    /// An empty body at handoff, clean EOF or a successful part known to be last.
+    /// An exhausted reader after an error does not prove this.
+    BodyEnded,
+    /// A proven HTTP or PHP answer failure, excluding upload errors.
+    SourceFailed,
+    /// A limit of Pitu stopped this request.
+    Limit,
+    /// The engine abandoned a body known to be open.
+    Left,
+    /// A local failure, lost attribution or a possibly final part.
+    Uncertain,
+}
+
+/// How the handoff to the visitor engine ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// The engine took all of the answer, even if the visitor received nothing.
+    Complete,
+    /// The application broke off the answer.
+    Application,
+    /// Pitu stopped the exchange.
+    Limit,
+    /// An open body was abandoned.
+    Left,
+    /// No reliable end or single cause.
+    Unknown,
+}
+
+/// One answer, including a cancellation before its head.
+#[derive(Debug)]
+pub struct Answer<'a> {
+    row: Option<&'a SiteMetrics>,
+    head: Option<StatusCode>,
+    end: Option<End>,
+    received: u64,
+    sent: u64,
+    elapsed: Duration,
+}
+
+impl Answer<'_> {
+    /// Keep the first final head even if the engine substitutes a different one.
+    pub fn note(&mut self, evidence: Evidence) {
+        if self.row.is_none() {
+            return;
+        }
+        let next = match evidence {
+            Evidence::Head(status) => {
+                self.head.get_or_insert(status);
+                return;
+            }
+            Evidence::BodyEnded => End::Complete,
+            Evidence::SourceFailed => End::Application,
+            Evidence::Limit => End::Limit,
+            Evidence::Left => End::Left,
+            Evidence::Uncertain => End::Unknown,
+        };
+        self.end = Some(combine(self.end, next));
     }
 
-    /// Counts in ascending order of latency, including overflow.
-    pub fn buckets(&self) -> &[u64] {
-        &self.buckets
+    /// Supply the body byte totals and elapsed time so far.
+    pub fn measure(&mut self, received: u64, sent: u64, elapsed: Duration) {
+        if self.row.is_some() {
+            self.received = received;
+            self.sent = sent;
+            self.elapsed = elapsed;
+        }
+    }
+
+    /// Record exactly once. Without other evidence, dropping a handed-off
+    /// open body means abandonment. Before handoff there is no such evidence.
+    pub fn finish(&mut self) -> End {
+        let end = *self.end.get_or_insert(if self.head.is_some() {
+            End::Left
+        } else {
+            End::Unknown
+        });
+        if let Some(row) = self.row.take() {
+            row.record(self, end);
+        }
+        end
     }
 }
 
-/// Totals for a primary host and all its aliases.
+impl Drop for Answer<'_> {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+/// RFC 0013 counts handoff. A proven last part wins even if a failure
+/// follows. Otherwise only a single cause is reliable: the order in which
+/// two sides report failure cannot tell us which one broke the answer.
+fn combine(previous: Option<End>, next: End) -> End {
+    match (previous, next) {
+        (Some(End::Complete), _) | (_, End::Complete) => End::Complete,
+        (Some(other), _) if other != next => End::Unknown,
+        _ => next,
+    }
+}
+
+/// One site's counters. Only the owning worker writes its row. Readers
+/// can see a request in one count before it appears in another.
 #[derive(Debug, Default)]
+#[repr(align(128))]
 pub struct SiteMetrics {
-    /// Completed requests.
-    pub requests: u64,
-    /// Response body bytes sent to clients.
-    pub bytes_sent: u64,
-    /// Completed requests by HTTP status code.
-    pub statuses: BTreeMap<u16, u64>,
-    /// Elapsed time from request arrival to response completion.
-    pub latency: LatencyHistogram,
+    statuses: [AtomicU64; NONE + 1],
+    ends: [AtomicU64; 5],
+    received: AtomicU64,
+    sent: AtomicU64,
+    buckets: [AtomicU64; BOUNDS_US.len() + 1],
+    duration_us: AtomicU64,
 }
 
 impl SiteMetrics {
-    /// Record one completed response.
-    pub fn record(&mut self, status: u16, bytes_sent: u64, latency: Duration) {
-        self.requests += 1;
-        self.bytes_sent += bytes_sent;
-        *self.statuses.entry(status).or_default() += 1;
-        self.latency.observe(latency);
+    /// Start one observation. Dropping it records whatever is known.
+    pub fn answer(&self) -> Answer<'_> {
+        Answer {
+            row: Some(self),
+            head: None,
+            end: None,
+            received: 0,
+            sent: 0,
+            elapsed: Duration::ZERO,
+        }
     }
+
+    fn record(&self, answer: &Answer<'_>, end: End) {
+        let elapsed = answer.elapsed;
+        let bucket = BOUNDS_US.partition_point(|&us| Duration::from_micros(us) < elapsed);
+        add(&self.statuses[slot(answer.head)], 1);
+        add(&self.ends[end as usize], 1);
+        add(&self.received, answer.received);
+        add(&self.sent, answer.sent);
+        add(&self.buckets[bucket], 1);
+        add(
+            &self.duration_us,
+            u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX),
+        );
+    }
+
+    /// Responses in the RFC 0013 slot shared by this status.
+    pub fn responses(&self, status: Option<StatusCode>) -> u64 {
+        self.statuses[slot(status)].load(Relaxed)
+    }
+
+    /// Answers with this end.
+    pub fn answers(&self, end: End) -> u64 {
+        self.ends[end as usize].load(Relaxed)
+    }
+
+    /// Request body bytes read by the end of the answer.
+    pub fn received_bytes(&self) -> u64 {
+        self.received.load(Relaxed)
+    }
+
+    /// Response body bytes handed to the engine.
+    pub fn response_body_bytes(&self) -> u64 {
+        self.sent.load(Relaxed)
+    }
+
+    /// Sum of elapsed times in whole microseconds.
+    pub fn duration_us(&self) -> u64 {
+        self.duration_us.load(Relaxed)
+    }
+
+    /// Disjoint counts in ascending order of latency, including overflow.
+    pub fn buckets(&self) -> [u64; BOUNDS_US.len() + 1] {
+        self.buckets.each_ref().map(|cell| cell.load(Relaxed))
+    }
+
+    /// All ended requests, including cancellations and the overflow bucket.
+    pub fn requests(&self) -> u64 {
+        self.buckets().into_iter().fold(0, u64::saturating_add)
+    }
+
+    fn cells(&self) -> impl Iterator<Item = &AtomicU64> {
+        self.statuses
+            .iter()
+            .chain(&self.ends)
+            .chain(&self.buckets)
+            .chain([&self.received, &self.sent, &self.duration_us])
+    }
+}
+
+// Read each worker cell once. The buckets stay disjoint until publication.
+impl<'a> std::iter::Sum<&'a SiteMetrics> for SiteMetrics {
+    fn sum<I: Iterator<Item = &'a Self>>(workers: I) -> Self {
+        let total = Self::default();
+        for worker in workers {
+            for (to, from) in total.cells().zip(worker.cells()) {
+                add(to, from.load(Relaxed));
+            }
+        }
+        total
+    }
+}
+
+// The sole writer can saturate without a compare-and-swap loop.
+fn add(cell: &AtomicU64, amount: u64) {
+    cell.store(cell.load(Relaxed).saturating_add(amount), Relaxed);
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_responses_per_site() {
-        let mut shop = SiteMetrics::default();
-        let mut blog = SiteMetrics::default();
-        shop.record(200, 120, Duration::from_millis(2));
-        shop.record(200, 80, Duration::from_millis(4));
-        shop.record(503, 0, Duration::from_secs(2));
-        blog.record(404, 10, Duration::ZERO);
-        assert_eq!(shop.requests, 3);
-        assert_eq!(shop.bytes_sent, 200);
-        assert_eq!(shop.statuses, BTreeMap::from([(200, 2), (503, 1)]));
-        assert_eq!(shop.latency.buckets().iter().sum::<u64>(), shop.requests);
-        assert_eq!(blog.requests, 1);
-    }
-
-    #[test]
-    fn boundaries_are_inclusive_without_rounding() {
-        let mut histogram = LatencyHistogram::default();
-        histogram.observe(Duration::ZERO);
-        for bound in BOUNDS_US {
-            let limit = Duration::from_micros(bound);
-            histogram.observe(limit);
-            histogram.observe(limit + Duration::from_nanos(1));
-        }
-        assert_eq!(histogram.buckets()[..BOUNDS_US.len()], [2; BOUNDS_US.len()]);
-        assert_eq!(histogram.buckets().last(), Some(&1));
-    }
-}
+mod tests;

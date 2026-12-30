@@ -24,7 +24,7 @@ Move the guard from the future to `Reply`. Record the end once, even on cancella
 
 ## How an answer ended
 
-Use one pure decision for both engines. A proven end wins. Otherwise use a single proven cause. Conflicting evidence gives `unknown`.
+Use one pure decision for both engines. A proven end wins. Otherwise use a single proven cause. Conflicting evidence gives `unknown`, and so does a proven cause beside a failure nobody can attribute.
 
 | End | Evidence |
 | --- | --- |

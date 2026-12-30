@@ -707,23 +707,26 @@ The access log ([#18](https://github.com/sokmo-io/pitu/issues/18)) and the metri
 ## Metrics
 
 The server counts how often a rule finds no room in the [rate table](#rate-limits).
-The per-site response metrics ([#19](https://github.com/sokmo-io/pitu/issues/19)) still have only types.
+Only tests collect [per-site metrics](rfcs/0013-metrics.md) today.
+Each [`SiteMetrics`](../crates/pitu/src/metrics.rs) row covers one site on
+one worker. The plan uses the site's `id` across reloads. Aliases and
+redirects share its counters. An unknown host must never create a series.
 
-Each [`SiteMetrics`](../crates/pitu/src/metrics.rs) instance covers one site
-for one observation period. The primary name identifies the site. Aliases
-and redirects share its counters. Unknown hosts must never create a new
-series based on a client-supplied name.
+An answer adds one status and one end, even when dropped. A 200 can
+count alongside `application` if the source breaks off halfway through.
+A clean end means the visitor engine took the whole answer. It says
+nothing about how much reached the visitor. Without a clean end, a
+single proven cause wins and conflicting causes give `unknown`. Dropping
+an open body counts as `left` unless another cause is known or the last
+part might have been final. Cancellation without a head or a known
+cause counts as `unknown`.
 
-The current types count completed requests, responses by status code and
-response body bytes. The latency histogram records one observation per
-response in disjoint buckets with inclusive limits from 100 µs to 1 s and
-a final overflow bucket.
-
-The planned local endpoint will aggregate worker counts over the last
-minute and hour. To estimate p50, p95 and p99, sum corresponding buckets
-across workers and time intervals, then find the bucket containing each
-rank. Averaging worker percentiles would give quiet workers the same
-weight as busy ones.
+The row also counts request and response body bytes and elapsed
+microseconds. Each answer goes into one latency bucket with an inclusive
+limit from 100 µs to 1 s, or the overflow bucket. The sum of the buckets
+gives the request count. All counters and sums saturate at the largest
+unsigned 64-bit value. The planned reader will take differences between
+totals.
 
 ## Security model
 
