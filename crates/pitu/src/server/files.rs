@@ -223,7 +223,13 @@ impl Gateway {
             None
         };
         let part = if many { FIRST_PART } else { ANSWER_BUFFER };
+        #[cfg(test)]
+        let wait = slow::NEXT.take();
         let lookup = Arc::new(move |place| {
+            #[cfg(test)]
+            if let Some(wait) = &wait {
+                wait();
+            }
             look(
                 &folder,
                 &wanted,
@@ -395,6 +401,9 @@ impl Body for Sending {
         SizeHint::with_exact(first + (self.end - self.at))
     }
 }
+
+#[cfg(test)]
+mod slow;
 
 #[cfg(test)]
 mod tests {
