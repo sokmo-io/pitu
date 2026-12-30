@@ -62,7 +62,7 @@ fn members(value: &[u8]) -> impl Iterator<Item = &[u8]> {
 /// An answer that could send something now.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Candidate {
-    pub(super) stream: u32,
+    pub(super) index: usize,
     pub(super) priority: Priority,
     /// The number of the last frame that it sent, or of the last one before it came.
     pub(super) served: u64,
@@ -80,21 +80,22 @@ pub(super) fn choose(
     candidates: impl Iterator<Item = Candidate>,
     number: u64,
     has_priorities: bool,
-) -> Option<u32> {
-    let is_fair = !has_priorities || number % FAIR == 0;
-    let first = candidates.min_by_key(|candidate| {
-        let Priority {
-            urgency,
-            is_incremental,
-        } = candidate.priority;
-        let turn = if is_incremental { candidate.served } else { 0 };
-        if is_fair {
-            (0, false, candidate.served, candidate.stream)
-        } else {
-            (urgency, is_incremental, turn, candidate.stream)
-        }
-    });
-    first.map(|candidate| candidate.stream)
+) -> Option<usize> {
+    // Streams come in order of their IDs. On a tie keep the first.
+    let first = if !has_priorities || number % FAIR == 0 {
+        candidates.min_by_key(|candidate| candidate.served)
+    } else {
+        let key = |candidate: Candidate| {
+            let Priority {
+                urgency,
+                is_incremental,
+            } = candidate.priority;
+            let turn = if is_incremental { candidate.served } else { 0 };
+            (urgency, is_incremental, turn)
+        };
+        candidates.reduce(|best, next| if key(next) < key(best) { next } else { best })
+    };
+    first.map(|candidate| candidate.index)
 }
 
 #[cfg(test)]
@@ -163,12 +164,13 @@ mod tests {
     /// Streams with their priority and the frames that they have. Returns who sends.
     fn order(streams: &[(u32, &str, usize)]) -> Vec<u32> {
         let has_priorities = streams.iter().any(|(_, value, _)| !value.is_empty());
-        let mut streams: Vec<_> = streams
+        let mut answers: Vec<_> = streams
             .iter()
-            .map(|&(stream, value, frames)| {
+            .enumerate()
+            .map(|(index, &(_, value, frames))| {
                 let priority = Priority::read(value.as_bytes());
                 let candidate = Candidate {
-                    stream,
+                    index,
                     priority,
                     served: 0,
                 };
@@ -177,13 +179,12 @@ mod tests {
             .collect();
         let mut order = Vec::new();
         for number in 1.. {
-            let ready = streams.iter().filter(|(_, frames)| *frames > 0);
+            let ready = answers.iter().filter(|(_, frames)| *frames > 0);
             let Some(next) = choose(ready.map(|(one, _)| *one), number, has_priorities) else {
                 break;
             };
-            order.push(next);
-            let next = streams.iter_mut().find(|(one, _)| one.stream == next);
-            let (candidate, frames) = next.unwrap();
+            order.push(streams[next].0);
+            let (candidate, frames) = &mut answers[next];
             candidate.served = number;
             *frames -= 1;
         }

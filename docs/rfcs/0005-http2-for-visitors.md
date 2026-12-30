@@ -142,7 +142,7 @@ A usual visitor is far below this. A browser with 20 open requests and answers t
 4. The others take turns, one frame each.
 5. **Every eighth frame goes to the stream that waited longest**, whatever its urgency. So nothing starves, not even a tunnel. Section 11 asks to think of them.
 
-There are at most 100 streams, so this is one pass over a list and needs no tree. An application cannot change the priority with a header of its answer in the first version.
+In [one pass over at most 100 streams](../../bench/results/2026-12-31-http2-streams), Pitu keeps the place of the next answer and counts how many can send. A tie goes to the first in the list, which has the lowest stream number. The count tells Pitu when an answer can have the rest of the batch to itself because no other answer is ready. An application cannot change the priority with a header of its answer in the first version.
 
 Priorities only decide about what is in Pitu. What is in the kernel already cannot be overtaken, which is why less there may be worth it.
 
