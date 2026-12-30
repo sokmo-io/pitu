@@ -33,6 +33,8 @@ pub struct Gather {
     more_cookie: Vec<u8>,
     is_cookie_secret: bool,
     method: Option<Method>,
+    /// Whether the method is HEAD. It is known for one that is refused, too.
+    is_head: Option<bool>,
     scheme: Option<Range<usize>>,
     authority: Option<Range<usize>>,
     path: Option<Range<usize>>,
@@ -99,6 +101,7 @@ impl Gather {
             return Err(Refusal::Pseudo);
         }
         if name == b"method" {
+            self.is_head = Some(value == b"HEAD");
             if value.len() > MOST_METHOD {
                 return Err(Refusal::Method);
             }
@@ -149,6 +152,12 @@ impl Gather {
             more_cookie: std::mem::take(&mut self.more_cookie),
             ..Self::default()
         };
+    }
+
+    /// Whether the method is HEAD, until [`clear`](Self::clear). `None` when it did not
+    /// arrive, such as in a head that is too large before it.
+    pub(crate) fn is_head(&self) -> Option<bool> {
+        self.is_head
     }
 
     fn join_cookie(&mut self) {

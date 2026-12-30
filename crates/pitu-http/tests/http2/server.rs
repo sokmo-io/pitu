@@ -19,7 +19,8 @@ use http::{Request, Response};
 use http_body::{Body, Frame as Part, SizeHint};
 use pitu_http::http2::frame::{Head, MOST_PAYLOAD, PREFACE, Setting, write};
 use pitu_http::http2::hpack::{Decoder, Encoder, Indexing};
-use pitu_http::http2::{Connection, Error, Limits};
+use pitu_http::http2::{Connection, Error, Limits, Unserved};
+use pitu_http::request::status;
 use pitu_http::visitor::Upload;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
@@ -204,6 +205,8 @@ pub struct Server {
     pub now: Instant,
     pub ended: Option<Result<(), Error>>,
     pub encoder: Encoder,
+    /// The text for a request that breaks a rule.
+    pub words: Option<&'static [u8]>,
     decoder: Decoder,
 }
 
@@ -243,6 +246,7 @@ impl Server {
             now,
             ended: None,
             encoder: Encoder::default(),
+            words: None,
             decoder: Decoder::default(),
         };
         server.run();
@@ -275,7 +279,18 @@ impl Server {
         }
         let waker = Waker::from(Arc::clone(&self.flag));
         let mut cx = Context::from_waker(&waker);
-        if let Poll::Ready(result) = self.connection.poll(&mut cx, self.now) {
+        let words = |reason| {
+            let Unserved::Rule(refusal) = reason else {
+                return None;
+            };
+            let mut answer = Response::new(Bytes::from_static(self.words?));
+            *answer.status_mut() = status(refusal)?;
+            Some(answer)
+        };
+        let polled = self
+            .connection
+            .poll_with_events(&mut cx, self.now, |_| {}, words);
+        if let Poll::Ready(result) = polled {
             self.ended = Some(result);
         }
         true

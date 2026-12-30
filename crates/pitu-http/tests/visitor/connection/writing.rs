@@ -9,7 +9,7 @@ use bytes::Bytes;
 use http::{Response, StatusCode};
 use http_body_util::{BodyExt, Full};
 use pitu_http::Refusal;
-use pitu_http::request::Limits;
+use pitu_http::request::{Limits, status};
 use pitu_http::visitor::{Connection, Error, Next};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, duplex};
 
@@ -178,6 +178,60 @@ fn a_kept_connection_can_refuse_the_next_arrival_once() {
     finish(connection.close()).unwrap();
     let first = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
     assert_eq!(heard, [first.as_slice(), TIMEOUT].concat());
+}
+
+/// The answer of a caller who words them.
+fn worded(refusal: Refusal) -> Option<Response<Bytes>> {
+    let status = status(refusal)?;
+    let mut answer = Response::new(Bytes::from(format!("{}!", status.as_str())));
+    *answer.status_mut() = status;
+    Some(answer)
+}
+
+#[test]
+fn a_refused_request_is_reported_once_and_answered_in_the_words_of_the_caller() {
+    let start = "HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 4\r\n\r\n";
+    let first_head = GET.replace("GET", "HEAD");
+    // A HEAD gets no words, also in several parts, and the request after one does.
+    for (request, is_worded, rule) in [
+        (BAD.to_owned(), true, Refusal::Host),
+        (BAD.replace("GET", "HEAD"), false, Refusal::Host),
+        (
+            format!("\r\n{}", BAD.replace("GET", "HEAD")),
+            false,
+            Refusal::Host,
+        ),
+        (format!("{first_head}{BAD}"), true, Refusal::Host),
+        (format!("{first_head}@"), true, Refusal::RequestLine),
+    ] {
+        for stop in [0, 10, usize::MAX] {
+            let room = Cell::new(usize::MAX);
+            let mut heard = Vec::new();
+            let mut connection = connection(&request, &room, &mut heard);
+            if request.starts_with(&first_head) {
+                let parsed = finish(connection.head()).unwrap().unwrap();
+                let next = finish(connection.answer(parsed, |_| async { text("") })).unwrap();
+                assert_eq!(next, Next::Request);
+            }
+            room.set(stop);
+            let mut reported = Vec::new();
+            // The caller stops waiting, and asks again.
+            let mut refused = |refusal| {
+                reported.push(refusal);
+                worded(refusal)
+            };
+            let _ = once(connection.head_with_events(&mut refused));
+            room.set(usize::MAX);
+            let again = finish(connection.head_with_events(&mut refused));
+            assert!(matches!(again, Err(Error::Refused(refusal)) if refusal == rule));
+            assert_eq!(reported, [rule], "{request:?} {stop}");
+            finish(connection.close()).unwrap();
+            let words = if is_worded { "400!" } else { "" };
+            let heard = String::from_utf8(heard).unwrap();
+            let last = &heard[heard.rfind("HTTP/1.1").unwrap()..];
+            assert_eq!(last, format!("{start}{words}"), "{request:?} {stop}");
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

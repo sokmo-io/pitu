@@ -418,7 +418,12 @@ pub(super) fn refuse(code: StatusCode) -> Response<Answer> {
 }
 
 pub(super) fn status(code: StatusCode) -> Response<Answer> {
-    let mut response = Response::new(Answer::Text(Full::from(format!("{code}\n"))));
+    short(code).map(|text| Answer::Text(Full::from(text)))
+}
+
+/// The text of an answer of Pitu itself. The engine for visitors uses it too.
+pub(super) fn short(code: StatusCode) -> Response<Bytes> {
+    let mut response = Response::new(Bytes::from(format!("{code}\n")));
     *response.status_mut() = code;
     let plain = HeaderValue::from_static("text/plain; charset=utf-8");
     response.headers_mut().insert(header::CONTENT_TYPE, plain);

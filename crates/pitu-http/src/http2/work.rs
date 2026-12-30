@@ -134,6 +134,25 @@ impl<B: Body> Head<B> {
     }
 }
 
+impl<B> Head<B> {
+    /// The same with the words of the caller, which do not follow a HEAD.
+    pub(super) fn worded(
+        answer: Response<Bytes>,
+        date: Option<HeaderValue>,
+        is_head: bool,
+    ) -> Self {
+        let (mut parts, text) = answer.into_parts();
+        if let Some(date) = date {
+            parts.headers.entry(header::DATE).or_insert(date);
+        }
+        Self {
+            parts,
+            length: Some(text.len() as u64),
+            body: (!is_head && !text.is_empty()).then(|| Outgoing::text(text)),
+        }
+    }
+}
+
 /// Tells the body of an answer how many bytes it should give at most.
 pub(super) type Tell<B> = fn(Pin<&mut B>, usize);
 /// Tells the body of an answer that nobody asks it for more.
@@ -222,6 +241,18 @@ impl<B> Outgoing<B> {
             is_read: false,
             part: Bytes::new(),
             missing,
+            is_broken: false,
+            has_begun: false,
+        }
+    }
+
+    /// A body that is here already.
+    fn text(part: Bytes) -> Self {
+        Self {
+            body: None,
+            is_read: true,
+            part,
+            missing: None,
             is_broken: false,
             has_begun: false,
         }

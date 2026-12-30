@@ -29,18 +29,23 @@ use super::output::Output;
 use super::streams::{MOST_OPEN, Stream, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
 use super::work::{Answer, Head, Incoming, Read, Supply, Tell, Why, Work};
 use crate::patience::{Longest, Patience};
-use crate::room;
 use crate::visitor::{Goodbye, Upload};
+use crate::{Refusal, room};
 use incoming::Block;
 
-/// Which limit kept a new request from reaching the application.
+/// What kept a new request from reaching the application.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Capacity {
+pub enum Unserved {
     /// The connection already has the maximum number of open streams.
     Streams,
     /// The outstanding request heads would take too much memory.
     Headers,
+    /// The request breaks this rule.
+    Rule(Refusal),
 }
+
+/// Hears about each request that the application does not see.
+type Refused<'a> = &'a dyn Fn(Unserved) -> Option<Response<Bytes>>;
 
 /// After this many bytes that one poll read, or wrote, other connections of the core go
 /// first. The last read has room for two [`RECORD`]s, so a poll reads less than 96 KiB.
@@ -357,11 +362,13 @@ where
         now: Instant,
         expired: impl FnMut(Deadline<'_, B>),
     ) -> Poll<Result<(), Error>> {
-        self.poll_with_events(cx, now, expired, |_| {})
+        self.poll_with_events(cx, now, expired, |_| None)
     }
 
     /// Like [`Self::poll_with_deadlines`], also reporting refused requests
     /// before spending reset credit, even when the reset ends the connection.
+    /// The caller can give the whole answer to one that breaks a rule. Without that it
+    /// has no body, and most of them are reset without an answer.
     ///
     /// # Errors
     ///
@@ -371,7 +378,7 @@ where
         cx: &mut Context<'_>,
         now: Instant,
         expired: impl FnMut(Deadline<'_, B>),
-        refused: impl Fn(Capacity),
+        refused: impl Fn(Unserved) -> Option<Response<Bytes>>,
     ) -> Poll<Result<(), Error>> {
         self.news.begin(cx.waker());
         let result = self.turn(cx, now, expired, &refused);
@@ -391,7 +398,7 @@ where
         cx: &mut Context<'_>,
         now: Instant,
         mut expired: impl FnMut(Deadline<'_, B>),
-        refused: &dyn Fn(Capacity),
+        refused: Refused<'_>,
     ) -> Poll<Result<(), Error>> {
         if matches!(self.stage, Stage::Open) && self.goodbye.poll_said(cx).is_ready() {
             self.leave(now);

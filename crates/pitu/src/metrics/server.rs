@@ -2,7 +2,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
-use pitu_http::http2::Capacity;
+use pitu_http::http2::Unserved;
 
 use crate::failures::{FailureTotals, Failures};
 use crate::live::Live;
@@ -40,10 +40,11 @@ impl Counter {
 }
 
 impl Counts {
-    pub(crate) fn refused(&self, limit: Capacity) {
+    pub(crate) fn refused(&self, limit: Unserved) {
         match limit {
-            Capacity::Streams => self.streams.add(1),
-            Capacity::Headers => self.headers.add(1),
+            Unserved::Streams => self.streams.add(1),
+            Unserved::Headers => self.headers.add(1),
+            Unserved::Rule(_) => self.refused.add(1),
         }
     }
 }

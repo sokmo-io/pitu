@@ -77,7 +77,7 @@ At [Job::settle](../../crates/pitu/src/acme/order.rs) use the time of the attemp
 
 | Series | Labels | Where and why |
 | --- | --- | --- |
-| `pitu_refused_without_site_total` | — | `Gateway::receiver` refused before finding a site, including a full server. Exclude handshakes, reader errors and cancellations without a decision. |
+| `pitu_refused_without_site_total` | — | `Gateway::receiver` refused before finding a site, including a full server. With `pitu-http` also each request that the engine for visitors refuses because it breaks a rule. The two limits below have their own counters. Exclude handshakes, errors of a whole connection, what hyper refuses itself and cancellations without a decision. |
 | `pitu_http2_stream_limit_total` | — | [Connection::headers](../../crates/pitu-http/src/http2/connection/incoming.rs) got `TooMany` at 100 open streams. `pitu-http` only. |
 | `pitu_http2_header_limit_total` | — | `Connection::begin` would exceed 2 MiB of outstanding heads. Equality fits. `pitu-http` only. |
 | `pitu_failures_total` | `reason` | [Failures::note and failed](../../crates/pitu/src/failures.rs) record [why requests failed](#why-requests-failed), with or without a line in the log. |

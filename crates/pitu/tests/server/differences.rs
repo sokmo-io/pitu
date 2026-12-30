@@ -1,0 +1,511 @@
+//! Requests that the two engines for visitors answer in another way, with both answers
+//! beside each other. `docs/configuration.md` has the same differences in words.
+
+use std::sync::Mutex;
+use std::sync::mpsc::channel;
+use std::thread::sleep;
+use std::time::Duration;
+
+use pitu_http::fields::Limits;
+use pitu_http::http2::hpack::Decoder;
+
+use crate::fpm::Fpm;
+use crate::frames::{DATA, END, HEADERS, Http2, fields, frame};
+use crate::php::Place;
+use crate::secure::{Certificates, Client};
+use crate::support::{
+    App, PATIENCE, Proxy, get, header, is_own_visitor, measure, site, status,
+};
+
+/// What a visitor gets, and what Pitu counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Seen<'a> {
+    /// The first line. Over HTTP/2 the status, or nothing after a reset.
+    line: &'a str,
+    /// The `Connection` header, which HTTP/2 does not have.
+    connection: &'a str,
+    length: &'a str,
+    kind: &'a str,
+    has_date: bool,
+    body: &'a str,
+    /// By how much `pitu_refused_without_site_total` grew.
+    refused: u64,
+}
+
+const TEXT: &str = "text/plain; charset=utf-8";
+const RESET: Seen<'_> = Seen {
+    line: "",
+    connection: "",
+    length: "",
+    kind: "",
+    has_date: false,
+    body: "",
+    refused: 0,
+};
+const BAD: Seen<'_> = text("HTTP/1.1 400 Bad Request", "16", "400 Bad Request\n");
+const NOT_IMPLEMENTED: Seen<'_> = text(
+    "HTTP/1.1 501 Not Implemented",
+    "20",
+    "501 Not Implemented\n",
+);
+
+/// A refusal with its short text, before a site was known.
+const fn text<'a>(line: &'a str, length: &'a str, body: &'a str) -> Seen<'a> {
+    Seen {
+        line,
+        connection: "close",
+        length,
+        kind: TEXT,
+        has_date: true,
+        body,
+        refused: 1,
+    }
+}
+
+/// The same over HTTP/2.
+const fn text2<'a>(status: &'a str, length: &'a str, body: &'a str) -> Seen<'a> {
+    Seen {
+        connection: "",
+        ..text(status, length, body)
+    }
+}
+
+/// An answer of the application.
+const fn served<'a>(line: &'a str, connection: &'a str, length: &'a str) -> Seen<'a> {
+    Seen {
+        line,
+        connection,
+        length,
+        body: "ok",
+        has_date: true,
+        ..RESET
+    }
+}
+
+const fn counted(seen: Seen<'_>, refused: u64) -> Seen<'_> {
+    Seen { refused, ..seen }
+}
+
+fn refused(proxy: &Proxy) -> u64 {
+    let totals = proxy.live.server_metrics(&proxy.load, None);
+    totals.unwrap().refused_without_site
+}
+
+/// Answers `ok`. `/599` has a status without a reason, `/open` has no length, and `/304` has
+/// the length of what it leaves out.
+fn application() -> App {
+    App::start(|wire, head| {
+        if wire.body(head).is_err() {
+            return false;
+        }
+        let path = head.split_whitespace().nth(1).unwrap();
+        if path == "/304" {
+            wire.send("HTTP/1.1 304 Not Modified\r\nContent-Length: 2\r\n\r\n");
+            return true;
+        }
+        let (status, length) = match path {
+            "/599" => ("599 ", "Content-Length: 2\r\n"),
+            "/open" => ("200 OK", "Connection: close\r\n"),
+            _ => ("200 OK", "Content-Length: 2\r\n"),
+        };
+        wire.send(format!("HTTP/1.1 {status}\r\n{length}\r\nok"));
+        path != "/open"
+    })
+}
+
+/// Returns what is not as expected, so that one row does not hide the next.
+fn over_http1(proxy: &Proxy, request: &str, expected: Seen<'_>) -> Option<String> {
+    let before = refused(proxy);
+    let mut visitor = proxy.connect();
+    visitor.send(request);
+    let head = visitor.head().unwrap();
+    let of = |name| header(&head, name).unwrap_or_default();
+    let body = if request.starts_with("HEAD ") || status(&head) == 304 {
+        Vec::new()
+    } else if of("content-length").is_empty() && expected.length.is_empty() {
+        visitor.exactly(2).unwrap()
+    } else {
+        visitor.body(&head).unwrap()
+    };
+    if of("connection").contains("close") {
+        visitor.assert_closed();
+    }
+    let seen = Seen {
+        line: head.split("\r\n").next().unwrap(),
+        connection: of("connection"),
+        length: of("content-length"),
+        kind: of("content-type"),
+        has_date: header(&head, "date").is_some(),
+        body: std::str::from_utf8(&body).unwrap(),
+        refused: refused(proxy) - before,
+    };
+    (seen != expected).then(|| format!("{request:.90?}\n{seen:?}\n{expected:?}\n"))
+}
+
+#[test]
+#[expect(clippy::too_many_lines, reason = "one table")]
+fn over_http1_each_engine_answers_as_the_table_says() {
+    let app = application();
+    measure();
+    let proxy = Proxy::start(app.port);
+    let host = "Host: example.com\r\n";
+    let post = format!("POST / HTTP/1.1\r\n{host}");
+    let bare = |line| Seen {
+        kind: "",
+        ..text(line, "0", "")
+    };
+    let old = served("HTTP/1.0 200 OK", "", "2");
+    let mut wrong = String::new();
+    // The request, then what it gets with hyper and with `pitu-http`.
+    for (request, hyper, own) in [
+        // Refused before a site is known, by Pitu with hyper and by the other engine itself.
+        ("GET / HTTP/1.1\r\n\r\n".to_owned(), BAD, BAD),
+        (format!("GET / HTTP/1.1\r\n{host}{host}\r\n"), BAD, BAD),
+        (format!("GET * HTTP/1.1\r\n{host}\r\n"), BAD, BAD),
+        (
+            "HEAD / HTTP/1.1\r\n\r\n".to_owned(),
+            Seen { body: "", ..BAD },
+            Seen { body: "", ..BAD },
+        ),
+        (
+            format!("{post}Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"),
+            NOT_IMPLEMENTED,
+            NOT_IMPLEMENTED,
+        ),
+        // Pitu refuses these with both, so they count once.
+        (
+            "GET / HTTP/1.1\r\nHost: example.com/\r\n\r\n".to_owned(),
+            BAD,
+            BAD,
+        ),
+        (
+            "GET / HTTP/1.1\r\nHost: example.net\r\n\r\n".to_owned(),
+            text(
+                "HTTP/1.1 421 Misdirected Request",
+                "24",
+                "421 Misdirected Request\n",
+            ),
+            text(
+                "HTTP/1.1 421 Misdirected Request",
+                "24",
+                "421 Misdirected Request\n",
+            ),
+        ),
+        // hyper refuses these itself, and Pitu does not hear about it.
+        (
+            format!("{post}Content-Length: 1\r\nContent-Length: 2\r\n\r\nab"),
+            counted(bare("HTTP/1.1 400 Bad Request"), 0),
+            BAD,
+        ),
+        (
+            format!("GET / HTTP/1.1\r\n{host}{}\r\n", "a: 1\r\n".repeat(100)),
+            counted(bare("HTTP/1.1 431 Request Header Fields Too Large"), 0),
+            text(
+                "HTTP/1.1 431 Request Header Fields Too Large",
+                "36",
+                "431 Request Header Fields Too Large\n",
+            ),
+        ),
+        // The version and the `Connection` header for HTTP/1.0.
+        (
+            format!("GET / HTTP/1.0\r\n{host}\r\n"),
+            old,
+            served("HTTP/1.1 200 OK", "close", "2"),
+        ),
+        (
+            format!("GET / HTTP/1.0\r\n{host}Connection: keep-alive\r\n\r\n"),
+            Seen {
+                connection: "keep-alive",
+                ..old
+            },
+            served("HTTP/1.1 200 OK", "keep-alive", "2"),
+        ),
+        (
+            format!("GET /open HTTP/1.0\r\n{host}Connection: keep-alive\r\n\r\n"),
+            served("HTTP/1.0 200 OK", "keep-alive", ""),
+            served("HTTP/1.1 200 OK", "close", ""),
+        ),
+        // The empty reason of the application stays. PHP can give none, see below.
+        (
+            get("/599"),
+            served("HTTP/1.1 599 ", "", "2"),
+            served("HTTP/1.1 599 ", "", "2"),
+        ),
+        // The length of what a 304 leaves out.
+        (
+            get("/304"),
+            Seen { body: "", ..served("HTTP/1.1 304 Not Modified", "", "") },
+            Seen { body: "", ..served("HTTP/1.1 304 Not Modified", "", "2") },
+        ),
+        (
+            format!("{post}Content-Length: 9223372036854775808\r\n\r\n"),
+            counted(
+                text(
+                    "HTTP/1.1 413 Payload Too Large",
+                    "22",
+                    "413 Payload Too Large\n",
+                ),
+                0,
+            ),
+            BAD,
+        ),
+        (
+            format!("{post}Content-Length: 18446744073709551615\r\n\r\n"),
+            counted(bare("HTTP/1.1 431 Request Header Fields Too Large"), 0),
+            BAD,
+        ),
+        (
+            format!("{post}Transfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n"),
+            NOT_IMPLEMENTED,
+            BAD,
+        ),
+    ] {
+        let expected = if is_own_visitor() { own } else { hyper };
+        wrong.extend(over_http1(&proxy, &request, expected));
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    // Nothing about bytes that are no request.
+    let before = refused(&proxy);
+    let mut visitor = proxy.connect();
+    visitor.send("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    visitor.assert_closed();
+    assert_eq!(refused(&proxy), before);
+}
+
+fn serve(test: &str, config: &str) -> (Proxy, Client, Certificates) {
+    let certificates = Certificates::new(test);
+    let client = certificates.issue("example.com", &["example.com"]);
+    let proxy = Proxy::secured(config, certificates.path(), PATIENCE);
+    (proxy, client, certificates)
+}
+
+fn over_http2(
+    (proxy, client): (&Proxy, &Client),
+    what: &str,
+    request: &[(&str, &str)],
+    expected: Seen<'_>,
+) -> Option<String> {
+    let before = refused(proxy);
+    let mut http2 = Http2::open(client, proxy);
+    let stream = http2.get(request);
+    let mut head = Vec::new();
+    loop {
+        let answer = http2.answers.entry(stream).or_default();
+        if answer.ended || answer.reset.is_some() {
+            break;
+        }
+        // A lost connection is no reset.
+        let frame = http2.frame().expect(what);
+        if (frame.kind, frame.stream) == (HEADERS, stream) {
+            let limits = Limits {
+                bytes: 1 << 20,
+                fields: 100,
+            };
+            let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+            Decoder::default()
+                .read(&frame.payload, &limits, &mut Vec::new(), |field| {
+                    head.push((text(field.name), text(field.value)));
+                })
+                .unwrap();
+        }
+    }
+    let of = |name: &str| {
+        let found = head.iter().find(|(known, _)| known == name);
+        found.map_or("", |(_, value)| value)
+    };
+    let seen = Seen {
+        line: of(":status"),
+        connection: of("connection"),
+        length: of("content-length"),
+        kind: of("content-type"),
+        has_date: !of("date").is_empty(),
+        body: std::str::from_utf8(&http2.answers[&stream].body).unwrap(),
+        refused: refused(proxy) - before,
+    };
+    (seen != expected).then(|| format!("{what}\n{seen:?}\n{expected:?}\n"))
+}
+
+#[test]
+fn over_http2_each_engine_answers_as_the_table_says() {
+    let app = application();
+    measure();
+    let (proxy, client, _certificates) = serve(
+        "differences",
+        &format!("[server]\nheader_kib = 8\n{}", site(app.port, "")),
+    );
+    let plain = fields("GET", "/");
+    let with = |more: &[(&'static str, &'static str)]| [&plain[..], more].concat();
+    let many = |method| [fields(method, "/"), vec![("a", "1"); 101]].concat();
+    let long = "x".repeat(9_000);
+    let long = [&plain[..], &[("a", long.as_str())]].concat();
+    let ok = served("200", "", "2");
+    let bad = text2("400", "16", "400 Bad Request\n");
+    let large = text2("431", "36", "431 Request Header Fields Too Large\n");
+    let broken = counted(RESET, 1);
+    let method = "A".repeat(33);
+    let mut wrong = String::new();
+    for (what, request, hyper, own) in [
+        (
+            "no host",
+            plain
+                .iter()
+                .copied()
+                .filter(|field| field.0 != ":authority")
+                .collect(),
+            bad,
+            bad,
+        ),
+        ("101 headers", many("GET"), large, large),
+        (
+            "101 headers and HEAD",
+            many("HEAD"),
+            Seen { body: "", ..large },
+            Seen { body: "", ..large },
+        ),
+        (
+            "a head that is too large",
+            long,
+            Seen {
+                line: "431",
+                ..RESET
+            },
+            large,
+        ),
+        ("another target", fields("GET", "*"), bad, broken),
+        ("a fragment", fields("GET", "/a#b"), ok, broken),
+        (
+            "the same length twice",
+            with(&[("content-length", "0"), ("content-length", "0")]),
+            bad,
+            ok,
+        ),
+        (
+            "two lengths",
+            with(&[("content-length", "0"), ("content-length", "5")]),
+            RESET,
+            broken,
+        ),
+        (
+            "a long method",
+            fields(&method, "/"),
+            ok,
+            text2("501", "20", "501 Not Implemented\n"),
+        ),
+    ] {
+        let expected = if is_own_visitor() { own } else { hyper };
+        wrong.extend(over_http2((&proxy, &client), what, &request, expected));
+    }
+    assert!(wrong.is_empty(), "{wrong}");
+    // Without the end of the request, or its length would be wrong for another reason.
+    let before = refused(&proxy);
+    let mut http2 = Http2::open(&client, &proxy);
+    let mut request = fields("POST", "/");
+    request.push(("content-length", "9223372036854775808"));
+    let stream = http2.start(&request);
+    let status = http2.answer(stream).status;
+    let expected = if is_own_visitor() {
+        (None, 1)
+    } else {
+        (Some(413), 0)
+    };
+    assert_eq!((status, refused(&proxy) - before), expected);
+}
+
+/// RFC 9110, section 8.6: refuse it, or send it on once.
+#[test]
+fn a_length_that_is_repeated_never_reaches_the_application_twice() {
+    let app = App::echo("");
+    let (proxy, client, _certificates) = serve("repeated", &site(app.port, ""));
+    let mut http1 = client.connect(&proxy, "example.com").unwrap();
+    let length = "Content-Length: 3\r\n";
+    let request = format!("POST / HTTP/1.1\r\nHost: example.com\r\n{length}{length}\r\nabc");
+    assert_eq!(http1.ask(request), (200, "abc".into()));
+
+    let mut http2 = Http2::open(&client, &proxy);
+    let mut request = fields("POST", "/");
+    request.extend([("content-length", "3"); 2]);
+    let stream = http2.start(&request);
+    http2.send(DATA, END, stream, "abc");
+    let answer = http2.answer(stream);
+    let status = if is_own_visitor() { 200 } else { 400 };
+    assert_eq!(answer.status, Some(status));
+
+    let heads = app.heads();
+    assert_eq!(heads.len(), if is_own_visitor() { 2 } else { 1 });
+    for head in heads {
+        let lines = head.to_ascii_lowercase();
+        assert_eq!(lines.matches("content-length:").count(), 1, "{head}");
+        assert_eq!(header(&head, "content-length"), Some("3"));
+    }
+}
+
+#[test]
+fn a_status_of_php_without_a_reason_has_two_forms() {
+    let place = Place::new();
+    let fpm = Fpm::start(1, |asked| {
+        asked.body();
+        asked.answer("Status: 599\r\n\r\nok");
+    });
+    let proxy = place.serve(&fpm);
+    let mut visitor = proxy.connect();
+    visitor.send(get("/"));
+    let head = visitor.head().unwrap();
+    let expected = if is_own_visitor() {
+        "HTTP/1.1 599 "
+    } else {
+        "HTTP/1.1 599 <none>"
+    };
+    assert_eq!(head.split("\r\n").next(), Some(expected));
+}
+
+/// Only a whole value counts with hyper, and only the last line.
+#[test]
+fn an_expectation_among_others_gets_its_word_from_one_engine() {
+    let app = App::echo("");
+    let proxy = Proxy::start(app.port);
+    for expect in [
+        "Expect: 100-continue, other\r\n",
+        "Expect: 100-continue\r\nExpect: other\r\n",
+    ] {
+        let mut visitor = proxy.connect();
+        visitor.send(format!(
+            "POST / HTTP/1.1\r\nHost: example.com\r\n{expect}Content-Length: 3\r\n\r\n"
+        ));
+        if is_own_visitor() {
+            assert_eq!(status(&visitor.head().unwrap()), 100, "{expect}");
+        } else {
+            // A word that came by now would be in front of the answer.
+            sleep(Duration::from_millis(300));
+        }
+        visitor.send("abc");
+        assert_eq!(visitor.response(), Some((200, "abc".into())), "{expect}");
+    }
+}
+
+/// A head that never ends takes the other requests with it, because nothing else can
+/// arrive on that connection. hyper has no limit while a request is open.
+#[test]
+fn half_a_head_beside_an_open_request_ends_the_connection_with_one_engine() {
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, _| {
+        released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        true
+    });
+    let config = format!("[server]\nheader_seconds = 1\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("half", &config);
+    let mut http2 = Http2::open(&client, &proxy);
+    let slow = http2.get(&fields("GET", "/"));
+    app.wait_for_request();
+    http2.wire.send(&frame(HEADERS, 0, slow + 2, &[0; 50])[..20]);
+    if is_own_visitor() {
+        let answer = http2.answer(slow);
+        assert_eq!((answer.status, http2.leaving.is_some()), (None, true));
+        release.send(()).unwrap();
+        return;
+    }
+    sleep(Duration::from_secs(3));
+    release.send(()).unwrap();
+    assert_eq!(http2.answer(slow).status, Some(200));
+}

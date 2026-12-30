@@ -136,6 +136,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- With `visitor_engine = "pitu-http"`, a request that breaks a rule of HTTP gets the same short text as with hyper, and it counts in `pitu_refused_without_site_total`. The documentation [lists the differences](docs/configuration.md#the-engine-for-visitors) that stay ([#351](https://github.com/sokmo-io/pitu/issues/351)).
 - Over HTTP/2 with `pitu-http`, a padded part of an upload that arrives in several pieces costs the same as one that arrives whole. Before, Pitu could close the connection of an honest visitor ([#348](https://github.com/sokmo-io/pitu/issues/348)).
 - Over HTTPS, a client that is still sending when Pitu refuses its upload now gets the answer, such as 413. Before, the connection could break first ([#347](https://github.com/sokmo-io/pitu/issues/347)).
 - With `visitor_engine = "pitu-http"`, an empty HTTP/2 answer without a length now ends at once even when the visitor allows no more bytes. It could time out after 60 seconds ([#101](https://github.com/sokmo-io/pitu/issues/101)).

@@ -546,6 +546,13 @@ All limits in this file are the same with both. These are the differences on pur
 | Lines that end in a line feed alone, a `#` in the address, or more than one empty line before a request | Accepted | 400 |
 | A visitor who leaves while Pitu waits for an application that restarts | Noticed at once, or after the wait if a part of the body is missing | Noticed at once, unless more than 4 KiB of the body wait to be read |
 | A visitor who stops sending in the middle of a body and still listens | 400 | The connection closes without an answer |
+| The first line of an answer to a visitor with HTTP/1.0 | `HTTP/1.0 200 OK` | `HTTP/1.1 200 OK`, which the standard allows |
+| The `Connection` header for HTTP/1.0 | Can be missing, or say `keep-alive` on a connection that closes | Always there, and says what happens |
+| A status without a usual reason, such as 599, from PHP that gives no reason | `599 <none>` | `599` and no reason |
+| `Content-Length` above 9,223,372,036,854,775,807 | 413, or 431 when it is above 18,446,744,073,709,551,613 | 400 |
+| `Transfer-Encoding: chunked, chunked` | 501 | 400 |
+| `Expect: 100-continue` in a list, or before another `Expect` line | Pitu sends no `100 Continue` | Pitu sends it |
+| The length on a 304 of an application | Left out | Kept |
 
 [RFC 0007](rfcs/0007-http1-for-visitors.md#what-a-request-may-look-like) has the answer to every other malformed request. And over HTTP/2:
 
@@ -555,8 +562,18 @@ All limits in this file are the same with both. These are the differences on pur
 | A malformed name or value of a header | The connection closes, with all its requests | Only that request ends |
 | A space at the start or end of a value | Accepted | That request ends |
 | An address that is not a path, such as `GET *` | 400 | That request ends |
+| A `#` in the address | Dropped with what follows it | That request ends |
+| The same `Content-Length` twice | 400 | Accepted, and sent on once |
+| `Content-Length` above 9,223,372,036,854,775,807 | 413, or that request ends when it has more than 19 digits | That request ends |
+| A method with more than 32 characters | Sent to the application | 501 |
+| `Expect: 100-continue` | Pitu sends no `100 Continue` | Pitu sends it |
+| Headers that are larger than `header_kib` | 431 without a text or a date | 431 with both |
+| Headers several times larger than `header_kib` | The connection can close | The connection closes when they arrive with more than twice that size |
+| Headers, or another frame that is no part of a body, that stay incomplete for `header_seconds` while other requests are open | No limit until those end | The connection closes, with all its requests, because nothing else can arrive on it |
 | A scheme other than `http` or `https` in a request that names its host only in `Host` | Accepted as if it were `https`, because the h2 library does not pass the scheme on | That request ends |
 | Many frames that do nothing, such as `PING` | Accepted | The connection closes after [1,000 of them](rfcs/0005-http2-for-visitors.md#limits), with 10 more for each second |
+
+A request that is refused before Pitu knows its site counts in `pitu_refused_without_site_total`. What hyper refuses by itself, such as two different lengths, is missing there, and its answer has no text. `"pitu-http"` counts each request that breaks a rule. A request above its [limits for one connection](architecture.md#limits-over-http2) counts in `pitu_http2_stream_limit_total` or `pitu_http2_header_limit_total`. Neither counts a connection that ends because its bytes make no sense as HTTP/2.
 
 With `visitor_engine = "pitu-http"`, an HTTP/2 answer without a length can end even when the visitor allows no more bytes. Only body bytes wait for a [window](rfcs/0005-http2-for-visitors.md#flow-control).
 

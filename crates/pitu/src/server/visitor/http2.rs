@@ -10,13 +10,13 @@ use std::task::{Poll, ready};
 use std::time::Duration;
 
 use http::Request;
-use pitu_http::http2::{Connection, Deadline, Limits};
+use pitu_http::http2::{Connection, Deadline, Limits, Unserved};
 use pitu_http::visitor::Upload;
 use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::super::{Facts, Farewell, Gateway, Origin, Reply, amount, seconds};
-use super::Arriving;
+use super::{Arriving, words};
 use crate::dates;
 use crate::watch::{Alarm, ClientSocket, Uploads, Watch};
 
@@ -80,9 +80,13 @@ impl Gateway {
                         Deadline::Stream(reply) => reply.watch.expire(),
                         Deadline::Connection => uploads.expire_connection(),
                     },
-                    |limit| {
+                    |reason| {
                         if let Some(counts) = &self.view.live().counts {
-                            counts.refused(limit);
+                            counts.refused(reason);
+                        }
+                        match reason {
+                            Unserved::Rule(refusal) => words(refusal),
+                            Unserved::Streams | Unserved::Headers => None,
                         }
                     },
                 );
