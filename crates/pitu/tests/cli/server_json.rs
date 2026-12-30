@@ -81,7 +81,8 @@ fn a_server_report_keeps_advice_and_errors_in_file_order() {
          access.allow=['192.0.2.1']\n\
          [[sites.paths]]\nprefix='/private'\nblock=true\n\
          [[sites.paths]]\nexact='/private/up'\npublic=true\n\
-         [[sites.paths]]\nexact='/index.php/up'\npublic=true",
+         [[sites.paths]]\nexact='/index.php/up'\npublic=true\n\
+         [[sites.paths]]\nexact='/a b'\npublic=true",
         busy.local_addr().unwrap()
     );
     let args = [
@@ -106,6 +107,7 @@ fn a_server_report_keeps_advice_and_errors_in_file_order() {
         ("public", "error", 7),
         ("public_blocked", "advice", 15),
         ("public_readings", "advice", 18),
+        ("public_spelling", "advice", 21),
     ] {
         assert!(
             diagnostics

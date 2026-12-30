@@ -97,6 +97,7 @@ enum Kind {
     AcmeName,
     PublicBlocked,
     PublicReadings,
+    PublicSpelling,
     DnsMissing,
     DnsAddress,
     DnsUnknown,
@@ -288,6 +289,15 @@ fn load(
                 advise(Kind::PublicBlocked, position, message);
                 continue;
             }
+            if !can_spell(raw) {
+                advise(
+                    Kind::PublicSpelling,
+                    position,
+                    "A browser sends this path with percent signs, as in %20 for a space, so public = true has no effect. \
+                     Use a short path such as /up.",
+                );
+                continue;
+            }
             let restricted = site.access.is_some()
                 || (site.paths.iter())
                     .any(|rule| rule.access().is_some() && rule.matches_any(&readings));
@@ -307,6 +317,12 @@ fn load(
         }
     }
     Ok((config, locations))
+}
+
+fn can_spell(path: &[u8]) -> bool {
+    // Browsers escape UTF-8 even though Pitu accepts it raw. For ASCII, some
+    // clients send punctuation unchanged, so use the request parser's rules.
+    path.is_ascii() && http::uri::PathAndQuery::try_from(path).is_ok()
 }
 
 fn acme_names<'a>(

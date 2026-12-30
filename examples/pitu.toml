@@ -121,6 +121,7 @@ limits = { body_mib = 16 }
 
 # Only this spelling of the health check skips address rules and maintenance.
 # The check warns if a block covers the path or Pitu reads it another way.
+# Avoid spaces and non-ASCII letters here. A browser sends a space as %20.
 [[sites.paths]]
 exact = "/up"
 public = true
