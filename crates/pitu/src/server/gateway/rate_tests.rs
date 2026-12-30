@@ -40,7 +40,7 @@ fn ask(gateway: &Gateway, host: &str, path: &str, ip: &str) -> (u16, Option<u64>
     let revision = gateway.view.current();
     let mut place = gateway.place(100);
     let result = gateway.receiver(
-        &revision,
+        (&revision, &revision),
         &mut parts,
         &origin,
         &mut place,

@@ -566,7 +566,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// A revision with a second count, for the requests of one core only. Cores that
 /// change the same count slow each other down.
-type Held = Arc<Arc<Revision>>;
+pub(crate) type Held = Arc<Arc<Revision>>;
+/// The same for the routes alone, which keep no folder open.
+type Routes = Arc<Arc<Router<'static>>>;
 
 /// A version and its revision. Its core takes the lock, and a reload for a moment, so nobody
 /// waits for long.
@@ -576,6 +578,7 @@ type Seen = Mutex<Cached>;
 struct Cached {
     version: u32,
     revision: Held,
+    routes: Routes,
     index: Option<Arc<Index>>,
 }
 
@@ -596,7 +599,8 @@ fn refreshed<T>(seen: &Seen, live: &Live, read: impl FnOnce(&Cached) -> T) -> T 
 /// The current revision as one core reads it.
 ///
 /// Cores that change one shared count with every request slow each other down.
-/// With a view they share only a version, which they read.
+/// With a view they share only a version, which they read. A view counts the routes on their own,
+/// so a request that waits can let go of the revision and its folders.
 #[derive(Debug)]
 pub struct View {
     live: Arc<Live>,
@@ -621,6 +625,7 @@ impl View {
         Cached {
             version,
             revision: Arc::new(Arc::clone(&current.revision)),
+            routes: Arc::new(Arc::clone(&current.revision.router)),
             index: current.index.clone(),
         }
     }
@@ -653,9 +658,10 @@ impl View {
         refreshed(&self.seen, &self.live, |seen| Arc::clone(&seen.revision))
     }
 
-    pub(crate) fn for_request(&self) -> (Held, Option<Arc<Index>>) {
+    pub(crate) fn for_request(&self) -> (Held, Routes, Option<Arc<Index>>) {
         refreshed(&self.seen, &self.live, |seen| {
-            (Arc::clone(&seen.revision), seen.index.clone())
+            let routes = Arc::clone(&seen.routes);
+            (Arc::clone(&seen.revision), routes, seen.index.clone())
         })
     }
 }

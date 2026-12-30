@@ -480,7 +480,7 @@ pitu.toml:3:8: Site 1: "example.com" cannot use port 80, because Pitu itself lis
 pitu.toml: [server]: max_connections = 10000 needs 20064 open files, and the system allows 4096. Raise that limit (LimitNOFILE in systemd, ulimit -n in a shell) or set at most 2016 connections.
 ```
 
-A request that waits for its application keeps the folders of its time open until the answer begins. So after several deploys within a few minutes there can be more of them. If a reload finds no room for a folder, the site keeps the last one, and the log says so.
+Once Pitu has looked for a file, a request that waits for its application or PHP-FPM keeps no folder of a site open. A lookup in progress does, and a download keeps only its own file open. If a reload finds no room for a folder, the site keeps the last one, and the log says so.
 
 Only [`--check` with `--server`](#checking-the-server) checks this limit. The service can have a different `LimitNOFILE` from your shell.
 

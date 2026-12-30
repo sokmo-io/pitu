@@ -154,7 +154,7 @@ One [priority search tree](../crates/pitu/src/rate/clients.rs) serves every rule
 
 Before giving a client a new place, Pitu checks whether its rule holds fewer than three times the number of places still free. It checks again for each match, counting any places just taken. A rule on its own can take 49,152 of the 65,536 places. Several crowds can use them all, especially if they arrive one after another. Nobody loses a place to make room. A place lasts at least until the allowance refills, and a rule that refuses a client keeps its place through the promised retry.
 
-Each place holds one weak reference to its rule. The number of weak references gives the count directly under the table lock. Moving an entry in the tree leaves that count alone and freeing it returns one place. Only matching rules take part in the decision. A reload keeps the same rule and count when the rate is unchanged. A changed or removed rule can still hold places until its old counts expire. When the last revision using it goes, Pitu frees the shared allowances. The rule’s allocation stays until the last place expires.
+Each place holds one weak reference to its rule. The number of weak references gives the count directly under the table lock. Moving an entry in the tree leaves that count alone and freeing it returns one place. Only matching rules take part in the decision. A reload keeps the same rule and count when the rate is unchanged. A changed or removed rule can still hold places until its old counts expire. When the last revision or waiting request using it goes, Pitu frees the shared allowances. The rule’s allocation stays until the last place expires.
 
 A client without a place uses one of its rule’s 256 [shared allowances](../crates/pitu/src/rate/shared.rs). A random hash of the IPv4 /24 or IPv6 /48 chooses which one. Several networks can land together, and very many networks can use up all 256. If a place opens, it carries over the shared debt. Going the other way is possible only after the private allowance has refilled.
 
@@ -536,7 +536,7 @@ can differ after many connections of one core close. New ones fill that gap firs
 | --- | --- |
 | Slots for connections, requests and connections to applications | Client connections |
 | Places in the queue of a restarting application | Unused connections to applications |
-| The revision in use and its version, with the certificates | A reference to that revision |
+| The revision in use and its version, with the certificates | A reference to that revision, and one to its settings |
 | The keys for session tickets | |
 
 Slots are atomic numbers, so every limit is exact for the whole process. Each
@@ -585,9 +585,11 @@ changing different ones.
   `header_kib` with hyper. A turn that brings nothing new ends this, so nothing waits for
   the client.
 - **Reload.** Pitu publishes the new revision and then a new version number. A core
-  compares the number at every request, and a request keeps the revision that it
-  started with. After a reload has finished, no core starts a request with the old
-  revision.
+  compares the number at every request, and a request starts with one revision.
+  After looking for a file, it keeps only the settings of that revision, without
+  the open folders. For PHP it also keeps the real path of the release with its
+  socket and queue. After a reload has finished, no core starts a request with the
+  old revision.
 - **Stop.** All cores drain at the same time, within one limit of 30 seconds.
 - **Failure.** Pitu opens every address and starts every core before it accepts a
   connection, and exits if one of them fails. A panic in a request ends only its

@@ -70,6 +70,26 @@ fn there_are_never_more_than_allowed() {
 }
 
 #[test]
+fn tidy_checks_each_occupied_port_once() {
+    use std::cell::Cell;
+
+    let now = Instant::now();
+    let checks = [const { Cell::new(0) }; 20];
+    let mut idle = Idle::new(160);
+    for port in 0..checks.len() {
+        for _ in 0..8 {
+            idle.put(port, now, wire(0, []));
+        }
+    }
+    idle.tidy(now, |&port| {
+        checks[port].set(checks[port].get() + 1);
+        port % 2 == 0
+    });
+    assert_eq!(checks.map(Cell::into_inner), [1; 20]);
+    assert_eq!(idle.len(), 80);
+}
+
+#[test]
 fn lowering_the_limit_does_not_copy_a_port_for_each_connection_closed() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

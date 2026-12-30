@@ -420,6 +420,129 @@ mod tests {
 
     const SECOND: Duration = Duration::from_secs(1);
 
+    async fn kept_application(
+        gateway: &Arc<Gateway>,
+        owner: Owner,
+        own: bool,
+    ) -> tokio::io::DuplexStream {
+        let (near, app) = tokio::io::duplex(4096);
+        if own {
+            gateway.keep_test(owner, near);
+            return app;
+        }
+        let current = Current::default();
+        let socket = Reported::new(near, current.clone());
+        let (sender, connection) = client::handshake(TokioIo::new(socket)).await.unwrap();
+        let task = tokio::spawn(async move { connection.await.unwrap() });
+        let connection = Application {
+            sender,
+            current,
+            task: Some(task),
+        };
+        gateway.pools[0].put(Route { owner, many: false }, Instant::now(), connection);
+        app
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_request_releases_other_sites_folders() {
+        for client in ["hyper", "pitu-http"] {
+            releases(client).await;
+        }
+    }
+
+    async fn releases(client: &str) {
+        use crate::config::Config;
+        use crate::files::path::find;
+        use crate::live::Live;
+        use std::fs;
+        use tokio::io::{AsyncBufReadExt, BufReader, duplex};
+
+        let root = crate::maintenance::test_folder();
+        let next = root.path().join("next.toml");
+        let config = |release: u8| {
+            let public = root.path().join(release.to_string());
+            fs::create_dir(&public).unwrap();
+            format!(
+                "[server]\napplication_client='{client}'\n\
+                 [networks]\nfront=['192.0.2.1']\n\
+                 [[sites]]\nhost='example.com'\nport=8001\n\
+                 trusted_proxies={{from=['front'],header='x-forwarded-for'}}\n\
+                 response={{immutable=['/build'],hsts_seconds=1234}}\n\
+                 [[sites.paths]]\nprefix='/build'\nport=8003\n\
+                 [[sites]]\nhost='other.example.com'\nport=8002\npublic={public:?}\n"
+            )
+        };
+        let live = Arc::new(
+            Live::new(Config::parse(&config(0)).unwrap())
+                .unwrap()
+                .with_metrics(1),
+        );
+        let (gateway, origin) = crate::server::gateway::metrics::gateway(&live, 0);
+        let owner = Owner {
+            site: "example.com".into(),
+            port: 8003,
+        };
+        let mut app = kept_application(&gateway, owner, client == "pitu-http").await;
+        let (mut client, socket) = duplex(4096);
+        let (_tx, stopping) = tokio::sync::watch::channel(false);
+        let server = gateway.http1(socket, &origin, stopping);
+        let visit = async {
+            let request = b"GET /build/app-BkX3f9aZ.js HTTP/1.1\r\nHost: example.com\r\n\
+                X-Forwarded-For: 192.0.2.2\r\nX-Forwarded-Proto: https\r\nConnection: close\r\n\r\n";
+            client.write_all(request).await.unwrap();
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).await.unwrap();
+            assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+            assert!(reply.contains(crate::response::FOREVER), "{reply}");
+            assert!(
+                reply.contains("strict-transport-security: max-age=1234"),
+                "{reply}"
+            );
+        };
+        let wait = async {
+            let mut request = BufReader::new(&mut app).lines();
+            let first = request.next_line().await.unwrap().unwrap();
+            assert!(first.starts_with("GET "), "{first}");
+            while !request.next_line().await.unwrap().unwrap().is_empty() {}
+            let folder = || {
+                let now = live.current();
+                assert!(now.folders().problems().is_empty());
+                let site = now.folders().of(&now.config().sites[1]).unwrap();
+                Arc::downgrade(site.holding(&find("/a.js", false).unwrap()).unwrap())
+            };
+            let old = Arc::downgrade(&live.current());
+            let mut folders = vec![folder()];
+            let mut counts = vec![];
+            for release in 1..=4 {
+                fs::write(&next, config(release)).unwrap();
+                live.reload(&next).unwrap();
+                folders.push(folder());
+                counts.push(folders.iter().filter(|f| f.strong_count() > 0).count());
+            }
+            let held = old.strong_count();
+            // A file lookup that still uses a folder must survive the next reload.
+            let lookup = folder().upgrade().unwrap();
+            // Change the waiting site's own policy only after the four measurements.
+            fs::write(&next, "[[sites]]\nhost='example.com'\nport=8001\n").unwrap();
+            live.reload(&next).unwrap();
+            assert_eq!(folders[4].strong_count(), 1);
+            drop(lookup);
+            assert_eq!(folders[4].strong_count(), 0);
+            app.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            (counts, held, folders)
+        };
+        let exchange = async { tokio::join!(server, visit, wait) };
+        let ((), (), (counts, held, folders)) = timeout(SECOND, exchange).await.unwrap();
+        assert_eq!(live.metrics("example.com").unwrap().requests(), 1);
+        assert!(folders.iter().all(|f| f.strong_count() == 0));
+        assert_eq!(counts, [1; 4], "owners of the old revision: {held}");
+        assert_eq!(held, 0);
+    }
+
     /// Send a request through `pitu-http` or hyper until it is complete or cut off.
     async fn send_through(
         client: ApplicationClient,
