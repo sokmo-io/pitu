@@ -12,7 +12,7 @@ Install Pitu as a service on a Linux server, so that it starts with the server a
 
 ## 1. Build and install it
 
-There are no finished packages yet, so you build Pitu from its source. You can do that on the server or on another machine with the same system. It needs about 2 GB of memory and a few minutes, and Git, a C compiler, `make` and [Rust](https://rustup.rs) 1.85 or newer.
+On Ubuntu you can [build and install the Debian package](debian.md), which includes the service. For a manual install, build Pitu on the server or on another machine with the same system. It needs about 2 GB of memory and a few minutes, and Git, a C compiler, `make` and [Rust](https://rustup.rs) 1.85 or newer.
 
 ```sh
 git clone https://github.com/sokmo-io/pitu.git
@@ -27,13 +27,16 @@ pitu --version
 Pitu needs no rights of its own on the server, so it gets a user that can do nothing else:
 
 ```sh
-sudo useradd --system --home-dir /var/lib/pitu --shell /usr/sbin/nologin pitu
-sudo mkdir -p /etc/pitu
+sudo useradd --system --user-group --home-dir /var/lib/pitu --shell /usr/sbin/nologin pitu
+sudo install -d -o root -g pitu -m 0750 /etc/pitu
+if sudo test ! -e /etc/pitu/pitu.toml; then
+    sudo install -o root -g pitu -m 0640 /dev/null /etc/pitu/pitu.toml
+fi
 ```
 
 ## 3. Describe your sites
 
-Save this as `/etc/pitu/pitu.toml`, with your own domain and port:
+Use `sudoedit /etc/pitu/pitu.toml` to write this with your own domain and port.
 
 ```toml
 [acme]
@@ -61,7 +64,6 @@ Type=notify-reload
 User=pitu
 ExecStartPre=/usr/local/bin/pitu --check /etc/pitu/pitu.toml
 ExecStart=/usr/local/bin/pitu --serve /etc/pitu/pitu.toml
-ExecReload=/usr/local/bin/pitu --check /etc/pitu/pitu.toml
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=40
@@ -84,13 +86,14 @@ What the less common lines do:
 
 | Line | Why |
 | --- | --- |
-| `Type` | `systemctl start` waits until Pitu takes connections, and fails if a port is in use. `systemctl reload` waits until Pitu has read the file |
-| `ExecReload` | `systemctl reload` fails if the [check](reload.md#if-the-file-has-a-mistake) refuses the file. It needs no `kill`, because systemd sends the signal itself |
+| `Type` | `systemctl start` waits until Pitu takes connections, and fails if a port is in use. `systemctl reload` sends SIGHUP and waits for Pitu to report the result |
 | `AmbientCapabilities` | Lets Pitu use ports 80 and 443 without being root |
 | `StateDirectory` | Creates `/var/lib/pitu` for the certificates and for large uploads to [PHP](php.md#uploads). Only the user `pitu` can read it. |
 | `LimitNOFILE` | Room for 10,000 connections, which need two open files each, or three with a PHP site |
 | `TimeoutStopSec` | Longer than the 30 seconds that open requests get when Pitu stops |
 | `ProtectSystem` and the lines below | Pitu can write only into its own folder, and sees no home folders. For [files](files.md) below `/home`, write `ProtectHome=read-only` |
+
+Before a [reload](reload.md), run `sudo -u pitu pitu --check /etc/pitu/pitu.toml`, then look for `Reload refused` in `systemctl status pitu` after the reload.
 
 ## 5. Check DNS and open the firewall
 

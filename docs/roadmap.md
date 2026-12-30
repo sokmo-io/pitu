@@ -62,6 +62,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 ## Phase 2: Sokmo integration
 
 - [ ] A package and a hardened service ([#28](https://github.com/sokmo-io/pitu/issues/28))
+  - [x] [Build and install a local Debian package](guides/debian.md) with the service
 - [ ] The agent writes the configuration ([#29](https://github.com/sokmo-io/pitu/issues/29))
 - [ ] Moving a server from Caddy to Pitu and back ([#30](https://github.com/sokmo-io/pitu/issues/30))
 - [ ] Wildcard hosts, DNS-01 and uploaded certificates ([#31](https://github.com/sokmo-io/pitu/issues/31))

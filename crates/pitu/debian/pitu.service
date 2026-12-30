@@ -1,0 +1,26 @@
+[Unit]
+Description=Pitu web server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify-reload
+User=pitu
+ExecStartPre=/usr/bin/pitu --check /etc/pitu/pitu.toml
+ExecStart=/usr/bin/pitu --serve /etc/pitu/pitu.toml
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=40
+LimitNOFILE=65536
+StateDirectory=pitu
+StateDirectoryMode=0700
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -43,9 +43,9 @@ Pitu checks the whole file before it changes anything. If one line is wrong, it 
 /etc/pitu/pitu.toml:13:8: Site 2: choose a port between 1 and 65535.
 ```
 
-With the service, `systemctl reload` fails too, and the line is in the log. Repair the file and reload again.
+Even when `systemctl reload` succeeds, Pitu can refuse the file. Run `--check` first and look for `Reload refused` in `systemctl status pitu` afterwards. The log says why.
 
-Some files pass the check and only the running Pitu refuses them, for example with a missing [maintenance page](../configuration.md#maintenance-mode) or an address that [needs a restart](#what-needs-a-restart). `systemctl reload` succeeds then. `systemctl status pitu` says that the reload was refused, and the log says why.
+Some files pass the check and only the running Pitu refuses them, for example with a missing [maintenance page](../configuration.md#maintenance-mode) or an address that [needs a restart](#what-needs-a-restart).
 
 ## What happens to visitors
 

@@ -1,8 +1,10 @@
 #:schema https://pitu.sokmo.io/schema/0.0.2/pitu.json
+# The Debian service reads /etc/pitu/pitu.toml. Set your own names and paths first.
 # Before the first start, run pitu --check pitu.toml --server as the service user.
 # For the panel, run pitu --check pitu.toml --server --json.
 # Compare the open file limit with LimitNOFILE for the service.
-# Run pitu --check pitu.toml to check without a network.
+# Run pitu --check pitu.toml before reloading. It needs no network.
+# After a reload, look for "Reload refused" in systemctl status pitu.
 # For an unknown key, check the spelling and the table named in the error.
 # To preview a change, edit a copy called next.toml and run pitu plan pitu.toml next.toml.
 # For the panel, run pitu plan pitu.toml next.toml --json.

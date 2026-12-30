@@ -16,19 +16,18 @@ const WAIT: Duration = Duration::from_secs(20);
 const SITE: &str = "[[sites]]\nhost = 'example.com'\nport = 8001\n";
 
 #[test]
-fn the_service_checks_the_file_and_leaves_the_signal_to_the_manager() {
+fn the_service_checks_before_start_and_leaves_reload_to_the_manager() {
     let guide = include_str!("../../../docs/guides/server.md");
     let (_, service) = guide.split_once("[Service]\n").unwrap();
     let (service, _) = service.split_once("[Install]").unwrap();
     assert!(service.lines().any(|line| line == "Type=notify-reload"));
-    // The check makes `systemctl reload` fail for a broken file. The manager sends SIGHUP itself.
-    let reload = service
-        .lines()
-        .filter(|line| line.starts_with("ExecReload"));
-    assert_eq!(
-        reload.collect::<Vec<_>>(),
-        ["ExecReload=/usr/local/bin/pitu --check /etc/pitu/pitu.toml"]
+    assert!(
+        service
+            .lines()
+            .any(|line| line == "ExecStartPre=/usr/local/bin/pitu --check /etc/pitu/pitu.toml")
     );
+    // On systemd 255 a reload command can finish before the first notification.
+    assert!(!service.lines().any(|line| line.starts_with("ExecReload")));
 }
 
 struct Service {
