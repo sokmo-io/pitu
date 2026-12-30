@@ -279,3 +279,80 @@ fn a_split_frame_never_reserves_past_its_end() {
     answer(&take(&mut io), 1, SMALL);
     assert_eq!(connection.open(), 0);
 }
+
+#[test]
+fn one_event_stream_after_a_busy_page() {
+    for page in [30, 60, 99] {
+        let (peak, after) = bursts(&[page, page]);
+        assert!(
+            after < peak / 2,
+            "{page}: still holds {after} of {peak} bytes"
+        );
+    }
+}
+
+#[test]
+fn repeated_pages_need_no_new_room() {
+    bursts(&[20, 20, 20, 20, 19]);
+}
+
+fn bursts(pages: &[u32]) -> (usize, usize) {
+    let (mut io, server) = duplex(2 * LARGE);
+    let now = Instant::now();
+    let event = b"data: hello\n\n";
+    let mut connection = http2::Connection::new(server, http2::Limits::default(), now, |request| {
+        let response = if request.uri().path() == "/events" {
+            Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(Full::new(Bytes::from_static(event)))
+                .unwrap()
+        } else {
+            Response::new(Full::new(Bytes::from_static(b"x")))
+        };
+        std::future::ready(response)
+    });
+    let mut send = |bytes: &[u8], open| {
+        finish(io.write_all(bytes)).unwrap();
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(connection.poll(&mut cx, now).is_pending());
+        assert_eq!(connection.open(), open);
+        connection.memory()
+    };
+    // A window for each answer lets us sample after every open and close.
+    let mut start = PREFACE.to_vec();
+    write::settings(&mut start, &[Setting::InitialWindowSize(0)]);
+    start.extend(headers(1, "GET", "/events", ""));
+    let mut after = send(&start, 1);
+    let mut peak = after;
+    let mut first = 3;
+    for (page, &count) in pages.iter().enumerate() {
+        let before = after;
+        let mut changes = 0;
+        for n in 0..count {
+            let held = send(&headers(first + 2 * n, "GET", "/", ""), n as usize + 2);
+            changes += usize::from(held != after);
+            after = held;
+        }
+        peak = after;
+        for n in 0..count {
+            let mut window = Vec::new();
+            write::window_update(&mut window, first + 2 * n, 1);
+            let held = send(&window, (count - n) as usize);
+            changes += usize::from(held != after);
+            after = held;
+        }
+        if page > 0 {
+            assert_eq!(changes, 0, "{before} -> {after} bytes");
+        }
+        first += 2 * count;
+    }
+    // Then only the event stream is left, and the visitor sends a sign of life now and then.
+    for _ in 0..32 {
+        after = send(&[0, 0, 8, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1);
+    }
+    let mut last = Vec::new();
+    write::window_update(&mut last, 1, 100);
+    send(&last, 0);
+    assert!(take(&mut io).ends_with(event));
+    (peak, after)
+}

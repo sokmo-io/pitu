@@ -268,6 +268,11 @@ impl<B> Outgoing<B> {
     fn advance(&mut self, mut taken: usize) {
         let framing = taken.min(self.framing.len() - self.written);
         self.written += framing;
+        // Only chunks need the buffer again. A body part can still be waiting.
+        if framing > 0 && self.written == self.framing.len() && self.left.is_some() {
+            self.framing = Vec::new();
+            self.written = 0;
+        }
         taken -= framing;
         while let Some(part) = self.parts.front_mut() {
             if taken < part.len() {
@@ -481,6 +486,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_long_upload_releases_the_head() {
+        long_upload(false);
+    }
+
+    #[test]
+    fn a_long_upload_releases_the_head_after_a_short_write() {
+        long_upload(true);
+    }
+
+    fn long_upload(split: bool) {
+        const PART: &[u8] = &[b'x'; 128 * 1024];
+        let length = 8 * PART.len();
+        let cookie = "a".repeat(8192);
+        let head = format!(
+            "POST / HTTP/1.1\r\nhost: example.com\r\ncookie: {cookie}\r\ncontent-length: {length}\r\n\r\n"
+        );
+        let (body, feed) = crate::visitor::Upload::new(Some(length as u64));
+        let feed = feed.unwrap();
+        let (mut parts, body) = Request::post("/")
+            .header("host", "example.com")
+            .header("cookie", &cookie)
+            .body(body)
+            .unwrap()
+            .into_parts();
+        let mut sent = Outgoing::new(&mut parts, body).unwrap();
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        feed.give(Bytes::from_static(PART), None);
+        sent.join_head(&mut cx);
+        let reserved = sent.framing.capacity();
+        let queue = sent.parts.capacity();
+        let mut wire = vec![0; head.len()];
+        let cut = if split { head.len() - 1 } else { 0 };
+        if split {
+            let mut first = io::Cursor::new(&mut wire[..cut]);
+            assert!(matches!(
+                sent.poll_write(&mut first, &mut cx),
+                Poll::Ready(Ok(()))
+            ));
+            assert_eq!(&wire[..cut], &head.as_bytes()[..cut]);
+            assert_eq!(sent.framing.capacity(), reserved);
+        }
+        // The socket takes the rest of the head while the first part is still queued.
+        let mut last = io::Cursor::new(&mut wire[cut..]);
+        assert!(matches!(
+            sent.poll_write(&mut last, &mut cx),
+            Poll::Ready(Ok(()))
+        ));
+        assert_eq!(wire, head.as_bytes());
+        let mut output = Vec::with_capacity(length);
+        let during = sent.framing.capacity();
+        for n in 0..8 {
+            if n > 0 {
+                feed.give(Bytes::from_static(PART), None);
+                assert!(matches!(sent.poll_parts(&mut cx), Poll::Ready(Ok(()))));
+            }
+            assert_eq!(sent.framing.capacity(), during);
+            assert_eq!(sent.parts.capacity(), queue);
+            assert!(matches!(
+                sent.poll_write(&mut output, &mut cx),
+                Poll::Ready(Ok(()))
+            ));
+        }
+        assert_eq!(output.len(), length);
+        assert!(output.iter().all(|&byte| byte == b'x'));
+        assert_eq!(during, 0);
+    }
+
+    #[test]
     fn the_first_chunk_size_fits_behind_the_head() {
         let (body, feed) = crate::visitor::Upload::new(None);
         feed.unwrap().give(
@@ -498,6 +571,9 @@ mod tests {
         assert_eq!(first, sent.framing.len() + 2 * size_of::<usize>() + 2);
         sent.join_head(&mut Context::from_waker(std::task::Waker::noop()));
         assert!(sent.framing.ends_with(b"chunked\r\n\r\n186a0\r\n"));
+        assert_eq!(sent.framing.capacity(), first);
+        // The size of the next chunk goes into the same buffer.
+        sent.advance(sent.framing.len());
         assert_eq!(sent.framing.capacity(), first);
     }
 
