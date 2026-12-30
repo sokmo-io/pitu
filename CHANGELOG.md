@@ -136,6 +136,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Over HTTP/2 with `pitu-http`, a padded part of an upload that arrives in several pieces costs the same as one that arrives whole. Before, Pitu could close the connection of an honest visitor ([#348](https://github.com/sokmo-io/pitu/issues/348)).
 - With `visitor_engine = "pitu-http"`, an empty HTTP/2 answer without a length now ends at once even when the visitor allows no more bytes. It could time out after 60 seconds ([#101](https://github.com/sokmo-io/pitu/issues/101)).
 - When a visitor asks for part of a PHP answer and takes only a slice, Pitu now counts the bytes still in the queue when deciding how much to read ahead ([#101](https://github.com/sokmo-io/pitu/issues/101)).
 - One [PHP site](docs/rfcs/0009-php-fpm.md#a-new-connection-for-each-request) with many slow visitors no longer takes all the memory in which Pitu reads answers ahead. PHP of your other sites is done sooner ([#39](https://github.com/sokmo-io/pitu/issues/39)).

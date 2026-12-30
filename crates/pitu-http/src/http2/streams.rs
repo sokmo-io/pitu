@@ -312,6 +312,7 @@ mod tests {
         Data {
             stream,
             text: &TEXT[..length],
+            frame_text: length,
             counted: u32::try_from(length).unwrap(),
             starts_frame: true,
             ends_frame: true,

@@ -324,6 +324,8 @@ impl Reading {
                 text.extend_from_slice(data.text);
                 *counted += data.counted;
                 *ends_stream = data.ends_stream;
+                assert!(text.len() <= data.frame_text);
+                assert!(!data.ends_frame || text.len() == data.frame_text);
                 self.is_open = !data.ends_frame;
                 return;
             }

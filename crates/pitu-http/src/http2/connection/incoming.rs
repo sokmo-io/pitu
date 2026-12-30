@@ -277,12 +277,12 @@ where
             self.open_window(data.counted);
             place?;
             // The rest of an upload that Pitu answered early can be on its way.
-            let price = if data.text.is_empty() {
+            let price = if data.frame_text == 0 {
                 FRAME
             } else {
                 SMALL_FRAME
             };
-            return self.charge(if data.starts_frame { price } else { 0 }, now);
+            return self.charge(if data.ends_frame { price } else { 0 }, now);
         };
         let text = u32::try_from(data.text.len()).unwrap_or(u32::MAX);
         let stream = &mut self.streams[index];
@@ -292,10 +292,13 @@ where
         }
         // The visitor did not wait for the word.
         stream.work.word = Word::Done;
-        // A frame in several parts is as long as a read, or cut by the end of one.
-        let is_small = data.text.len() < SMALL && data.starts_frame && !data.ends_stream;
-        let had_bytes = std::mem::replace(&mut stream.had_bytes, text > 0);
-        let is_idle = text == 0 && !had_bytes;
+        // A frame in several parts counts once, with its last one. Before that, its price
+        // could come back while its bytes still wait.
+        let is_small = data.frame_text < SMALL && data.ends_frame && !data.ends_stream;
+        let is_idle = data.frame_text == 0 && !stream.had_bytes;
+        if data.ends_frame {
+            stream.had_bytes = data.frame_text > 0;
+        }
         if let Some(upload) = &mut stream.work.upload {
             if text > 0 {
                 upload.add(data.text);
