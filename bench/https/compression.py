@@ -7,6 +7,9 @@ peak of the load. The client reads each answer whole, counts its bytes, and deco
 one of every connection. `plain` counts the answers that came without compression, and
 `after` is the memory after <rest> seconds without a request, with all connections open.
 Pitu runs a second time with a client that accepts zstd, which nginx does not have.
+
+With PUBLIC=1 the web server sends the files itself. `nginx-prepared` then has a finished
+.gz file (gzip -9) beside each one and sends that, so it compresses nothing.
 """
 import json, os, shutil, socket, ssl, subprocess, sys, threading, time, zlib
 
@@ -14,6 +17,8 @@ import run
 from memory import memory
 
 HOST = "example.com"
+PUBLIC = os.environ.get("PUBLIC") == "1"
+FOLDER = f"{run.STATE}/files"
 TYPES = "gzip_types text/css application/javascript application/json; gzip_proxied any; "
 APP = """user www-data; daemon off; worker_processes 1; pid /run/pitu-bench/app.pid;
 error_log /run/pitu-bench/app-error.log error;
@@ -76,9 +81,26 @@ class Client:
         return b"".join(parts)
 
 
+def serve_files(server):
+    """Changes the saved configuration of a server, so that it sends the files itself."""
+    if server.startswith("nginx"):
+        path, old = f"{run.STATE}/nginx-8443.conf", "location / { proxy_pass http://app; }"
+        new = f"root {FOLDER}; include /etc/nginx/mime.types; sendfile on;"
+        # A finished file and compression while sending are two ways, so only one is on.
+        new += " gzip off; gzip_static on;" if server == "nginx-prepared" else ""
+    else:
+        path, old = f"{run.STATE}/pitu-8443.toml", "port = 8001\n"
+        new = f'port = 8001\npublic = "{FOLDER}"\n'
+    text = open(path).read()
+    assert text.count(old) == 1
+    open(path, "w").write(text.replace(old, new))
+
+
 def start(server):
     run.stop()
-    command = run.command(server, gzip=True)
+    command = run.command("nginx" if server == "nginx-prepared" else server, gzip=True)
+    if PUBLIC:
+        serve_files(server)
     if server.startswith("nginx"):
         path = f"{run.STATE}/nginx-8443.conf"
         text = open(path).read()
@@ -141,7 +163,12 @@ if __name__ == "__main__":
     run.sh(f"systemctl stop {run.APP}")
     os.makedirs(f"{run.STATE}/certs", exist_ok=True)
     # Its workers are not root and may not look into the folder of this script.
-    shutil.copytree(f"{run.HERE}/files", f"{run.STATE}/files", dirs_exist_ok=True)
+    shutil.copytree(f"{run.HERE}/files", FOLDER, dirs_exist_ok=True)
+    if "nginx-prepared" in servers.split(","):
+        assert PUBLIC, "nginx-prepared needs PUBLIC=1"
+        for name in os.listdir(FOLDER):
+            if not name.endswith(".gz"):
+                assert run.sh(f"gzip -9 -kf {FOLDER}/{name}").returncode == 0
     run.certificate(HOST)
     run.unit(run.APP, 1, f"/usr/sbin/nginx -c {run.save('app.conf', APP % (run.STATE + '/files'))}")
     run.opens(8001)

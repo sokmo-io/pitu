@@ -117,7 +117,7 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 | `report.py` | Medians of `run.py`, and ratios of runs that are neighbours |
 | `duel.py` | Small differences between builds or settings, which take turns every few seconds (A B B A) and start again before each run |
 | `check.py` | Every byte of every answer and upload, while the configuration changes and clients leave |
-| `compression.py` | What gzip at level 4 costs nginx and Pitu, and what zstd costs Pitu: processor time and bytes of an answer, and memory. It serves the files in a folder `files` beside it ([last run](results/2026-12-30-compression/README.md)) |
+| `compression.py` | What gzip at level 4 costs nginx and Pitu, and what zstd costs Pitu: processor time and bytes of an answer, and memory. It serves the files in a folder `files` beside it, through an application ([last run](results/2026-12-30-compression/README.md)) or, with `PUBLIC=1`, from the web server itself ([last run](results/2026-12-30-file-copies/README.md)) |
 | `memory.py` | Memory of all processes: quiet, busy and slow connections, 400 sites, and one minute after the load |
 | `waves.py` | Whether memory grows when the same clients come again and again |
 | `reload.py` | Latency and lost requests while the configuration changes ten times |
