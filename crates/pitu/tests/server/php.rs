@@ -1081,7 +1081,7 @@ fn point(current: &Path, release: &str) {
     fs::rename(next, current).unwrap();
 }
 
-/// A process that answers with the program that it runs, and once waits before it does.
+/// The slow script has already started when the release changes. It includes its page later.
 fn names_its_program(started: Sender<()>, go: std::sync::mpsc::Receiver<()>) -> Fpm {
     let both = Mutex::new((started, go));
     Fpm::start(2, move |asked| {
@@ -1094,40 +1094,52 @@ fn names_its_program(started: Sender<()>, go: std::sync::mpsc::Receiver<()>) -> 
         } else {
             asked.say("\r\n");
         }
-        asked.say(asked.names["SCRIPT_FILENAME"].clone());
+        let root = Path::new(&asked.names["DOCUMENT_ROOT"]);
+        let script = &asked.names["SCRIPT_FILENAME"];
+        assert_eq!(Path::new(script), root.join("index.php"));
+        let page = match fs::read_to_string(root.join("page.php")) {
+            Ok(page) => page,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing".into(),
+            Err(error) => panic!("could not read page.php: {error}"),
+        };
+        asked.say(format!("{script} {page}"));
         asked.end();
     })
 }
 
 #[test]
 fn a_request_stays_with_the_release_where_it_began() {
-    let place = Place::new();
-    let current = releases(&place);
-    let (started, starts) = channel();
-    let (go, waits) = channel();
-    let fpm = names_its_program(started, waits);
-    let config = config(&current.join("public"), &fpm.socket, "");
-    let proxy = Proxy::serve(&config, PATIENCE);
-    let program = |release: u8| {
-        let path = place.0.join(format!("releases/{release}/public/index.php"));
-        path.to_str().unwrap().to_owned()
-    };
-    let mut slow = proxy.connect();
-    slow.send(get("/slow"));
-    starts.recv_timeout(PATIENCE).unwrap();
-    let mut client = proxy.connect();
-    assert_eq!(client.ask(get("/")).1, program(1));
-    point(&current, "releases/2");
-    // PHP never sees the link, so only the reload is the switch.
-    assert_eq!(client.ask(get("/")).1, program(1));
-    let path = file("next.toml");
-    write_config(&path, &config);
-    proxy.live.reload(&path).unwrap();
-    assert_eq!(client.ask(get("/")).1, program(2));
-    go.send(()).unwrap();
-    let head = slow.head().unwrap();
-    let body = String::from_utf8(slow.body(&head).unwrap()).unwrap();
-    assert_eq!(body, format!("old {}", program(1)));
+    for new in [Some("second"), None] {
+        let place = Place::new();
+        let current = releases(&place);
+        place.write("releases/1/public/page.php", "first");
+        if let Some(page) = new {
+            place.write("releases/2/public/page.php", page);
+        }
+        let (started, starts) = channel();
+        let (go, waits) = channel();
+        let fpm = names_its_program(started, waits);
+        let config = config(&current.join("public"), &fpm.socket, "");
+        let proxy = Proxy::serve(&config, PATIENCE);
+        let old = format!("{} first", program(&place, "1"));
+        let next = format!("{} {}", program(&place, "2"), new.unwrap_or("missing"));
+        let mut slow = proxy.connect();
+        slow.send(get("/slow"));
+        starts.recv_timeout(PATIENCE).unwrap();
+        let mut client = proxy.connect();
+        assert_eq!(client.ask(get("/")).1, old);
+        point(&current, "releases/2");
+        // PHP never sees the link, so only the reload is the switch.
+        assert_eq!(client.ask(get("/")).1, old);
+        let path = file("next.toml");
+        write_config(&path, &config);
+        proxy.live.reload(&path).unwrap();
+        assert_eq!(client.ask(get("/")).1, next);
+        go.send(()).unwrap();
+        let head = slow.head().unwrap();
+        let body = String::from_utf8(slow.body(&head).unwrap()).unwrap();
+        assert_eq!(body, format!("old {old}"));
+    }
 }
 
 /// Answers with its program and the body.

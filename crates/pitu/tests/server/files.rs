@@ -740,14 +740,15 @@ fn a_visitor_who_leaves_gives_everything_back_while_the_disk_hangs() {
     let proxy = Proxy::serve(&place.config(free_port()), PATIENCE);
     let mut slow = proxy.connect();
     slow.send(get("/film.mp4"));
-    let head = slow.head().unwrap();
+    assert_eq!(status(&slow.head().unwrap()), 200);
     let release = hang(&proxy);
     let mut waits = proxy.connect();
     waits.send(get("/app.css"));
-    eventually("the second request waits", || proxy.load.files.count() == 2);
-    // Its next part waits for the disk too.
-    let _ = slow.exactly(LARGE / 100);
-    drop((head, slow, waits));
+    // The disk can stop before another part of the film reaches the visitor.
+    eventually("both requests hold a file place", || {
+        proxy.load.files.count() == 2 && proxy.load.requests.count() == 2
+    });
+    drop((slow, waits));
     proxy.assert_settles(0);
     drop(release);
 }
