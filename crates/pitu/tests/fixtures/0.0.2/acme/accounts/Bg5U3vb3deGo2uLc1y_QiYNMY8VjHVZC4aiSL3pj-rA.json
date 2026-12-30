@@ -1,0 +1,7 @@
+{
+  "directory": "https://example.com/directory",
+  "email": null,
+  "is_email_open": false,
+  "key": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgFCjrnZiewhDxDl9N\nWW3ooPli4xtIA9M0U2A7zUv+JBqhRANCAATRr7JI2smbnUa1fPaZz+eIgHPXjUK4\nh2CxWHkhpUvwOYH/ltLX1RxpBqvrFcMbf6r1L7ueFd02kfPQQlUEufFh\n-----END PRIVATE KEY-----\n",
+  "url": "https://example.com/account/1"
+}

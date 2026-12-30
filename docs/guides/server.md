@@ -127,17 +127,68 @@ The answer comes from your application, or it is a 308 to HTTPS as soon as the c
 
 ## Update Pitu
 
-Build the new version, put it in place and restart the service. Read the [changelog](../../CHANGELOG.md) first: settings can still change.
+Read the [changelog](../../CHANGELOG.md) first: settings can still change. A restart waits up to 30 seconds for open requests, and nobody can connect during that time. Choose a quiet moment.
+
+### What to keep
+
+Pitu keeps everything in two folders. This copies both, with their owners and permissions:
+
+```sh
+sudo sh -c 'umask 077 && tar -czf /root/pitu-backup.tar.gz -C / --exclude=var/lib/pitu/uploads etc/pitu var/lib/pitu'
+```
+
+| Folder | What is in it | When it is lost |
+| --- | --- | --- |
+| `/etc/pitu` | The configuration | Pitu cannot start. |
+| `/var/lib/pitu/certs` | Certificates that you put there | These sites have no HTTPS. With `[acme]`, Pitu orders new ones. |
+| `/var/lib/pitu/acme` | Certificates from `[acme]`, their keys and your account | Pitu makes a new account and orders every certificate again. Until they arrive the sites have no HTTPS, and the limits of the issuer count these orders. |
+| `/var/lib/pitu/pages` | Your maintenance pages | Visitors see a short text instead. |
+
+The copy holds private keys, so keep it where nobody else can read it. If your configuration or the service names other folders for certificates, copy those too. The files of your sites belong to your applications and are not in this copy.
+
+To put everything back on a server that has the user `pitu`:
+
+```sh
+sudo tar -xzpf /root/pitu-backup.tar.gz -C /
+sudo systemctl restart pitu
+```
+
+### Install the new version
+
+Keep the program that works, and its configuration:
+
+```sh
+sudo cp -p /usr/local/bin/pitu /usr/local/bin/pitu.previous
+sudo cp -p /etc/pitu/pitu.toml /etc/pitu/pitu.toml.previous
+```
+
+Build the new one, and let it check your configuration before the restart:
 
 ```sh
 cd pitu
 git pull
 cargo build --release --locked -p pitu
-sudo install -m 755 target/release/pitu /usr/local/bin/pitu
-sudo systemctl restart pitu
+sudo target/release/pitu --check /etc/pitu/pitu.toml
 ```
 
-A restart waits up to 30 seconds for open requests, and nobody can connect during that time. Choose a quiet moment.
+If the check finds nothing wrong:
+
+```sh
+sudo install -m 755 target/release/pitu /usr/local/bin/pitu
+sudo systemctl restart pitu
+systemctl status pitu
+```
+
+### Go back to the version before
+
+An older version refuses a setting that it does not know, so its configuration goes back with it. Certificates stay as they are.
+
+```sh
+sudo install -m 755 /usr/local/bin/pitu.previous /usr/local/bin/pitu
+sudo cp -p /etc/pitu/pitu.toml.previous /etc/pitu/pitu.toml
+sudo systemctl restart pitu
+systemctl status pitu
+```
 
 ## Next
 

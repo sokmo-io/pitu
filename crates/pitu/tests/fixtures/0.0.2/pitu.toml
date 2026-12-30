@@ -1,0 +1,7 @@
+[acme]
+directory = "https://example.com/directory"
+
+[[sites]]
+id = "shop"
+host = "example.com"
+port = 8001
