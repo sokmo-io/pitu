@@ -60,6 +60,8 @@ fn http2(case: &Case) -> (usize, usize) {
     let _ = take(&mut io);
     let quiet = send(&mut io, &headers(1, "GET", "/", ""));
     answer(&take(&mut io), 1, SMALL);
+    // Neither side added a field to its header table.
+    assert_eq!(quiet, 0);
     let head = case.headers(3);
     let (mut changes, mut total, mut last) = (0, 0, 0);
     for byte in &head[..head.len() - 1] {

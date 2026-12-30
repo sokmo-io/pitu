@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use pitu_http::http2::frame::{PREFACE, Setting, flag, kind, write};
+use pitu_http::http2::frame::{HEAD_BYTES, PREFACE, Setting, flag, kind, write};
 use pitu_http::http2::{Connection, Limits};
 
 use crate::hostile::Random;
@@ -458,8 +458,7 @@ fn many_small_messages() {
 #[test]
 fn a_quiet_connection_is_small() {
     let mut server = Server::new(usual);
-    let fresh = server.connection.memory();
-    assert!(fresh < 1024, "{fresh}");
+    assert_eq!(server.connection.memory(), 0);
     for number in 0..300 {
         let id = number.to_string();
         server.request(2 * number + 1, "GET", "/size/20000", &[("x-request", &id)]);
@@ -511,6 +510,69 @@ fn little_waits_for_a_visitor_who_is_behind() {
             assert_eq!(server.body(id), (1_000_000, true), "{has_layer} {fast}");
         }
     }
+}
+
+#[test]
+fn a_visitor_who_takes_nothing_holds_one_batch() {
+    const RECORD: usize = 16 * 1024;
+    const PART: &[u8] = &[0; RECORD - HEAD_BYTES];
+    for parts in [2, 64, 1_024] {
+        let tap = Tap::with_length(parts * PART.len() as u64);
+        let taken = tap.clone();
+        let mut server = Server::new(move |_| std::future::ready(taken.answer()));
+        server.get(1, "/");
+        server.got();
+        // The request and its head are already accounted for. Each part fills one record.
+        let before = server.connection.memory();
+        server.set_room(0);
+        for _ in 0..parts {
+            tap.give(PART);
+        }
+        tap.finish();
+        for _ in 0..8 {
+            server.set_room(0);
+            assert_eq!(server.connection.memory() - before, RECORD);
+            assert_eq!(tap.asked(), 1);
+            assert!(!server.has_bytes());
+        }
+        server.set_room(RECORD);
+        assert_eq!(server.body(1), (PART.len(), false));
+        assert_eq!(tap.asked(), 2);
+    }
+}
+
+#[test]
+fn waiting_answers_take_nothing_more_from_the_application() {
+    let answers: Vec<_> = (0..100).map(|_| Tap::default()).collect();
+    let mut next = std::iter::once(whole(vec![0; 65_535]))
+        .chain(answers.clone().into_iter().map(|tap| tap.answer()));
+    let mut server = Server::new(move |_| std::future::ready(next.next().unwrap()));
+    // The first answer uses the whole window of the connection.
+    server.get(1, "/");
+    assert_eq!(server.body(1), (65_535, true));
+    for (id, tap) in (3..).step_by(2).zip(&answers) {
+        // Even the part that came with the head can stay with the application.
+        tap.give("first");
+        tap.give("next");
+        server.get(id, "/");
+        assert!(matches!(
+            server.got().as_slice(),
+            [Got::Head { status: 200, .. }]
+        ));
+    }
+    assert_eq!(server.connection.open(), answers.len());
+    for tap in &answers {
+        assert_eq!(tap.asked(), 0);
+    }
+    // Now only the windows of the streams are shut.
+    server.frame(|out| write::settings(out, &[Setting::InitialWindowSize(0)]));
+    server.open_window(0, 65_535);
+    for tap in &answers {
+        assert_eq!(tap.asked(), 0);
+    }
+    server.open_window(3, 1);
+    assert_eq!(server.body(3), (1, false));
+    assert_eq!(answers[0].asked(), 1);
 }
 
 /// Two parts that are ready together and need more than one record.
