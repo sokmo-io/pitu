@@ -22,12 +22,11 @@ impl Priority {
     /// Read the value of a `priority` header or a `PRIORITY_UPDATE` frame. Whatever
     /// cannot be read counts as not sent.
     ///
-    /// This is no complete reader for structured fields. A text with a comma inside can
-    /// look like two members, and all that depends on it is the order in which this
-    /// visitor gets its own answers.
+    /// This recognises the two keys without checking the whole dictionary. Only the
+    /// order in which this visitor gets its own answers depends on it.
     pub(super) fn read(value: &[u8]) -> Self {
         let mut priority = Self::default();
-        for member in value.split(|&byte| byte == b',') {
+        for member in members(value) {
             let member = member.split(|&byte| byte == b';').next();
             match member.unwrap_or_default().trim_ascii() {
                 [b'u', b'=', urgency @ b'0'..=b'7'] => priority.urgency = urgency - b'0',
@@ -38,6 +37,26 @@ impl Priority {
         }
         priority
     }
+}
+
+/// A comma in a quoted string belongs to the value, even for an unknown key.
+fn members(value: &[u8]) -> impl Iterator<Item = &[u8]> {
+    enum Place {
+        Outside,
+        Quoted,
+        Escaped,
+    }
+    let mut place = Place::Outside;
+    value.split(move |&byte| {
+        match (&place, byte) {
+            (Place::Outside, b',') => return true,
+            (Place::Outside, b'"') | (Place::Escaped, _) => place = Place::Quoted,
+            (Place::Quoted, b'\\') => place = Place::Escaped,
+            (Place::Quoted, b'"') => place = Place::Outside,
+            _ => {}
+        }
+        false
+    })
 }
 
 /// An answer that could send something now.
@@ -94,6 +113,12 @@ mod tests {
             ("u=1, u=2", 2, false),
             ("u=1;a=b, i;c", 1, true),
             ("x=\"y\", u=4", 4, false),
+            ("u=8, i", 3, true),
+            ("u=2, i=1", 2, false),
+            ("u=?1, i=\"true\"", 3, false),
+            // Only the last recognised value wins, even if the last key has another type.
+            ("u=0, u=8", 0, false),
+            ("i, i=1", 3, true),
             // Nothing of this is a priority.
             ("u=8", 3, false),
             ("u=-1", 3, false),
@@ -109,6 +134,29 @@ mod tests {
                 is_incremental,
             };
             assert_eq!(Priority::read(value.as_bytes()), expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn quoted_text_cannot_change_a_priority() {
+        for text in [",u=0,i,", r#"a\",u=0,i,b"#, r"\\,u=0,i,", ";,i,"] {
+            for member in [
+                format!("x=\"{text}\""),
+                format!("x;a=\"{text}\""),
+                format!("u=\"{text}\""),
+            ] {
+                assert_eq!(
+                    Priority::read(member.as_bytes()),
+                    Priority::default(),
+                    "{member}"
+                );
+                let value = format!("{member}, u=5");
+                assert_eq!(
+                    Priority::read(value.as_bytes()),
+                    Priority::read(b"u=5"),
+                    "{value}"
+                );
+            }
         }
     }
 

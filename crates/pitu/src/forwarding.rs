@@ -369,6 +369,17 @@ mod tests {
     }
 
     #[test]
+    fn priority_reaches_the_other_side_in_both_directions() {
+        let mut request = headers(&[("priority", "u=5, i")]);
+        prepare(&mut request, "example.com", &Client::direct(&PEER)).unwrap();
+        assert_eq!(request["priority"], "u=5, i");
+
+        let mut answer = headers(&[("priority", "u=1"), ("connection", "close")]);
+        strip_hop_by_hop(&mut answer);
+        assert_eq!(answer["priority"], "u=1");
+    }
+
+    #[test]
     fn an_expectation_stays_here() {
         for value in ["100-continue", "100-Continue, x", "teapot"] {
             let entries = prepared(&[("expect", value), ("accept", "a")], &PEER);
