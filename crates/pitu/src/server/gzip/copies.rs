@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,7 +16,7 @@ use crate::compression::Encoding;
 use crate::files::answer::Facts;
 use crate::files::folder::{Folder, Folders, facts};
 use crate::files::path::Wanted;
-pub(super) use store::CopyOf;
+pub(in crate::server) use store::CopyOf;
 use store::Store;
 
 const MOST: u64 = 1 << 20;
@@ -116,9 +116,9 @@ impl Copies {
         state.store.sweep(Instant::now(), folders);
     }
 
-    pub(super) fn find(
+    pub(in crate::server) fn find(
         &self,
-        site: &crate::config::Site,
+        site: &str,
         folder: &Arc<Folder>,
         wanted: &Wanted,
         file: Facts,
@@ -128,11 +128,9 @@ impl Copies {
             return None;
         }
         let key = Key { file, encoding };
-        let mut state = match self.state.try_lock() {
-            Ok(state) => state,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => return None,
-        };
+        // This runs on a disk thread, and nobody holds the lock while a disk or a compressor works.
+        // To go on without the copy would cost far more than this wait.
+        let mut state = self.lock();
         if self.stopped.load(Ordering::Acquire) {
             return None;
         }
@@ -147,7 +145,7 @@ impl Copies {
             state.waiting.push_back(Job {
                 key,
                 release: Release {
-                    site: site.id().into(),
+                    site: site.into(),
                     folder: Arc::downgrade(folder),
                 },
                 wanted: wanted.clone(),

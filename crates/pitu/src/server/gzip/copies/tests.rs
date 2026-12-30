@@ -56,7 +56,7 @@ impl Site {
         let folder = self.folder();
         let (_, file) = folder.file(&wanted).unwrap().unwrap();
         self.gateway.copies.find(
-            &revision.config().sites[0],
+            &revision.config().sites[0].id(),
             &folder,
             &wanted,
             file,
@@ -71,6 +71,10 @@ impl Site {
     }
 
     async fn ask(&self, request: http::request::Builder) -> Response<Answer> {
+        self.try_ask(request).await.unwrap()
+    }
+
+    async fn try_ask(&self, request: http::request::Builder) -> Option<Response<Answer>> {
         let parts = request.body(()).unwrap().into_parts().0;
         let revision = self.gateway.view.current();
         self.gateway
@@ -82,12 +86,21 @@ impl Site {
                 parts.version == Version::HTTP_2,
             )
             .await
-            .unwrap()
     }
 
     async fn get(&self, encoding: Encoding) -> Response<Answer> {
         self.ask(Request::get("/file.css").header(ACCEPT_ENCODING, encoding.name()))
             .await
+    }
+
+    // Each test gateway has its own single disk thread.
+    async fn reads(&self) -> usize {
+        self.gateway
+            .disk
+            .begin(|| crate::server::files::READS.replace(0))
+            .unwrap()
+            .await
+            .unwrap()
     }
 
     fn finish(&self) {
@@ -152,6 +165,59 @@ async fn bytes(answer: Response<Answer>) -> Bytes {
 }
 
 #[tokio::test]
+async fn a_warm_gzip_answer_does_not_read_the_original() {
+    let site = Site::new("reads");
+    let original = vec![7; 100_000];
+    fs::write(site.path.join("file.css"), &original).unwrap();
+    drop(site.get(Encoding::Gzip).await);
+    assert_eq!(site.reads().await, 1);
+    site.finish();
+    let warm = site.get(Encoding::Gzip).await;
+    assert_eq!(warm.headers()[CONTENT_ENCODING], "gzip");
+    assert!(warm.headers().contains_key(CONTENT_LENGTH));
+    assert_eq!(
+        decode(Encoding::Gzip, &bytes(warm).await, original.len(), true),
+        original
+    );
+    assert_eq!(site.reads().await, 0);
+}
+
+#[tokio::test]
+async fn a_kept_copy_still_needs_a_readable_public_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let site = assets("open", 1);
+    let path = site.path.join("0.css");
+    drop(asset(&site, 0).await);
+    site.finish();
+    assert!(asset(&site, 0).await.headers().contains_key(CONTENT_LENGTH));
+    let ask = || site.try_ask(Request::get("/0.css").header(ACCEPT_ENCODING, "gzip"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    // The administrator may still open it.
+    if fs::File::open(&path).is_err() {
+        assert!(ask().await.is_none());
+    }
+    fs::remove_file(path).unwrap();
+    assert!(ask().await.is_none());
+}
+
+#[tokio::test]
+async fn turning_compression_off_bypasses_a_kept_copy() {
+    let site = assets("disabled", 1);
+    drop(asset(&site, 0).await);
+    site.finish();
+    assert!(site.lookup(0).is_some());
+    site.reload(&format!(
+        "[[sites]]\nhost='example.com'\nport=8001\npublic='{}'\nresponse.compress=false",
+        site.path.display()
+    ));
+    let plain = asset(&site, 0).await;
+    assert!(!plain.headers().contains_key(CONTENT_ENCODING));
+    assert!(!plain.headers().contains_key(VARY));
+    assert_eq!(bytes(plain).await, vec![1; 100_000]);
+}
+
+#[tokio::test]
 async fn many_visitors_share_one_copy_per_coding() {
     let site = Site::new("share");
     let original = b"body {color: red}".repeat(10000);
@@ -165,6 +231,7 @@ async fn many_visitors_share_one_copy_per_coding() {
             original
         );
         site.finish();
+        assert!(site.reads().await > 0);
         let mut previous = Bytes::new();
         for version in [Version::HTTP_11, Version::HTTP_2].repeat(10) {
             let answer = site
@@ -192,6 +259,7 @@ async fn many_visitors_share_one_copy_per_coding() {
             }
             previous = body;
         }
+        assert_eq!(site.reads().await, 0, "{coding:?}");
     }
 }
 
@@ -441,6 +509,7 @@ async fn a_pending_file_never_delays_visitors_or_starts_twice() {
 async fn only_eligible_public_files_up_to_one_mib_enter_the_queue() {
     let site = Site::new("eligible");
     for (length, accept, expected) in [
+        (0, "gzip", false),
         (511, "gzip", false),
         (512, "gzip", true),
         (1 << 20, "zstd", true),

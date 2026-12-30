@@ -1,7 +1,7 @@
 //! Answers from the public folder of a site.
 //!
 //! One piece of work on a [`Disk`](crate::disk::Disk) looks for the file, decides about it and
-//! reads its first part. Most files end there. The next part of a larger one is read when the
+//! takes a kept copy or reads its first part. The next part of a larger file is read when the
 //! engine has passed on the last, so a slow visitor holds one part and not the file.
 
 use std::fs::File;
@@ -17,7 +17,9 @@ use http::request::Parts;
 use http_body_util::Full;
 use hyper::body::{Body, Bytes, Frame, SizeHint};
 
+use super::gzip::{Copies, CopyOf};
 use super::{ANSWER_BUFFER, Answer, BoxError, FIRST_PART, Gateway, Owner, amount, status};
+use crate::compression::{Encoding, Offer, encoded};
 use crate::config::Site;
 use crate::disk::Work;
 use crate::failures::Reason;
@@ -35,6 +37,11 @@ const LONGEST_LOOK: Duration = Duration::from_secs(5);
 /// So often a file is read again because somebody writes into it.
 const MOST_TRIES: usize = 3;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// An open file, which counts for as long as it is one.
 struct Source {
     file: File,
@@ -45,6 +52,8 @@ struct Source {
 impl Source {
     /// Read exactly these bytes. A file that became shorter is an error.
     fn read(&self, at: u64, size: usize) -> io::Result<Bytes> {
+        #[cfg(test)]
+        READS.set(READS.get() + 1);
         let mut bytes = vec![0; size];
         self.file.read_exact_at(&mut bytes, at)?;
         Ok(bytes.into())
@@ -65,22 +74,34 @@ impl Source {
     }
 }
 
-/// What the disk found.
-struct Found {
-    facts: Facts,
-    head: Head,
-    first: Bytes,
-    /// Absent if the first part was all of it.
-    rest: Option<Source>,
+struct Compression {
+    offer: Offer,
+    copies: Arc<Copies>,
+    site: Box<str>,
 }
 
-/// Look for a file and read its first part, of at most `part` bytes.
+/// What the disk found.
+struct Found {
+    head: Head,
+    content: Content,
+}
+
+enum Content {
+    Copy(Bytes),
+    Original {
+        first: Bytes,
+        rest: Option<Source>,
+        compress: Option<Encoding>,
+    },
+}
+
 fn look(
-    folder: &Folder,
+    folder: &Arc<Folder>,
     wanted: &Wanted,
     question: &Question,
     part: usize,
     place: Taken,
+    compression: Option<&Compression>,
 ) -> io::Result<Option<Found>> {
     let Some((file, facts)) = folder.file(wanted)? else {
         return Ok(None);
@@ -90,20 +111,49 @@ fn look(
         facts,
         _place: place,
     };
-    begin(source, wanted, question, part).map(Some)
+    let offer = compression.map(|c| &c.offer);
+    let find = |file, encoding| {
+        let c = compression?;
+        c.copies.find(&c.site, folder, wanted, file, encoding)
+    };
+    begin(source, wanted, question, part, offer, find).map(Some)
 }
 
-/// Decide about an open file and read its first part. If somebody wrote into it since its
-/// facts were read, there are new ones, because nothing has left yet.
+/// A change before the head leaves lets us start again on the same open file.
 fn begin(
     mut source: Source,
     wanted: &Wanted,
     question: &Question,
     part: usize,
+    offer: Option<&Offer>,
+    find: impl FnOnce(Facts, Encoding) -> Option<CopyOf>,
 ) -> io::Result<Found> {
+    // A failed recheck goes straight to the usual bounded reads, even if another
+    // copy has appeared in the meantime.
+    let mut lookup = Some(find);
     let mut tries = 1;
     loop {
-        let head = answer::describe(wanted, question, &source.facts);
+        let mut head = answer::describe(wanted, question, &source.facts);
+        let mut compress = offer.and_then(|offer| offer.prepare_file(&mut head));
+        if let (Some(encoding), Some(find)) = (compress, lookup.take()) {
+            match find(source.facts, encoding) {
+                Some(CopyOf::Encoded(bytes)) => {
+                    // find released the store lock. Even metadata can wait for the disk.
+                    let now = facts(&source.file.metadata()?);
+                    if now != source.facts {
+                        source.facts = now;
+                        continue;
+                    }
+                    encoded(&mut head.headers, encoding, Some(bytes.len()));
+                    return Ok(Found {
+                        head,
+                        content: Content::Copy(bytes),
+                    });
+                }
+                Some(CopyOf::Plain) => compress = None,
+                None => {}
+            }
+        }
         let length = head.bytes.end - head.bytes.start;
         let size = usize::try_from(length).unwrap_or(usize::MAX).min(part);
         let is_all = u64::try_from(size).unwrap_or(u64::MAX) == length;
@@ -112,10 +162,12 @@ fn begin(
         if source.is_as(&now) || tries == MOST_TRIES {
             source.check(&now)?;
             return Ok(Found {
-                facts: source.facts,
                 head,
-                first: first?,
-                rest: (!is_all).then_some(source),
+                content: Content::Original {
+                    first: first?,
+                    rest: (!is_all).then_some(source),
+                    compress,
+                },
             });
         }
         source.facts = now;
@@ -161,22 +213,36 @@ impl Gateway {
         many: bool,
     ) -> Option<Response<Answer>> {
         let question = Question::new(&request.method, &request.headers);
-        let asked = Arc::new((folder, wanted, question));
+        let compression = if site.response.compress {
+            Offer::file(request).map(|offer| Compression {
+                offer,
+                copies: Arc::clone(&self.copies),
+                site: site.id().into(),
+            })
+        } else {
+            None
+        };
         let part = if many { FIRST_PART } else { ANSWER_BUFFER };
+        let lookup = Arc::new(move |place| {
+            look(
+                &folder,
+                &wanted,
+                &question,
+                part,
+                place,
+                compression.as_ref(),
+            )
+        });
         let take = || self.load.files.take(usize::MAX);
         // It counts before Pitu looks whether there is room, or many at once would not see
         // each other.
         let mut first = take();
         let open = || {
             let place = first.take().or_else(take);
-            let asked = Arc::clone(&asked);
+            let lookup = Arc::clone(&lookup);
             async move {
                 let place = place.ok_or(io::Error::other("too many open files"))?;
-                let work = move || {
-                    let (folder, wanted, question) = &*asked;
-                    look(folder, wanted, question, part, place)
-                };
-                self.disk.begin(work)?.await?
+                self.disk.begin(move || lookup(place))?.await?
             }
         };
         // Like a connection to an application, it needs a file of the system.
@@ -193,40 +259,50 @@ impl Gateway {
                 return None;
             }
         };
-        let Found {
-            facts,
-            head,
-            first,
-            rest,
-        } = found;
-        let code = head.status;
-        let mut response = if code.is_client_error() {
-            status(code)
-        } else {
-            let body = match rest {
-                None => Answer::Text(Full::from(first)),
-                Some(source) => Answer::File(Box::new(Sending {
-                    at: head.bytes.start + length(&first),
-                    end: head.bytes.end,
-                    first: Some(first),
-                    source: Arc::new(source),
-                    part,
-                    reading: None,
-                    gateway: Arc::clone(self),
-                    owner: Owner::new(site),
-                })),
-            };
-            let mut response = Response::new(body);
-            *response.status_mut() = code;
-            response
-        };
-        response.headers_mut().extend(head.headers);
-        if site.response.compress {
-            if let Some(offer) = crate::compression::Offer::file(request, head.varies) {
-                self.compress_file(&mut response, &offer, site, &asked.0, &asked.1, facts);
-            }
+        Some(self.file_response(found, site, part))
+    }
+
+    fn file_response(
+        self: &Arc<Self>,
+        Found { head, content }: Found,
+        site: &Site,
+        part: usize,
+    ) -> Response<Answer> {
+        if head.status.is_client_error() {
+            let mut response = status(head.status);
+            response.headers_mut().extend(head.headers);
+            return response;
         }
-        Some(response)
+        let (body, compress) = match content {
+            Content::Copy(bytes) => (Answer::compressed_copy(bytes), None),
+            Content::Original {
+                first,
+                rest,
+                compress,
+            } => {
+                let body = match rest {
+                    None => Answer::Text(Full::from(first)),
+                    Some(source) => Answer::File(Box::new(Sending {
+                        at: head.bytes.start + length(&first),
+                        end: head.bytes.end,
+                        first: Some(first),
+                        source: Arc::new(source),
+                        part,
+                        reading: None,
+                        gateway: Arc::clone(self),
+                        owner: Owner::new(site),
+                    })),
+                };
+                (body, compress)
+            }
+        };
+        let mut response = Response::new(body);
+        *response.status_mut() = head.status;
+        *response.headers_mut() = head.headers;
+        if let Some(encoding) = compress {
+            self.encode(&mut response, encoding);
+        }
+        response
     }
 
     /// The files that are open for visitors and the connections to applications share the
@@ -331,6 +407,58 @@ mod tests {
     use crate::files::path::find;
     use crate::load::Gauge;
 
+    #[test]
+    fn a_change_during_lookup_discards_the_copy_and_its_headers() {
+        let path = std::env::temp_dir().join(format!("pitu-copy-{}.css", std::process::id()));
+        let wanted = find("/over.css", false).unwrap();
+        let parts = http::Request::get("/over.css")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let question = Question::new(&parts.method, &parts.headers);
+        let offer = Offer::file(&parts).unwrap();
+        for new_length in [0, 511, 512, 1024] {
+            fs::write(&path, [0; 1024]).unwrap();
+            let file = File::open(&path).unwrap();
+            let mut before = facts(&file.metadata().unwrap());
+            if new_length == 1024 {
+                // Only ctime differs, even on a disk whose clock has not ticked.
+                before.changed.0 -= 1;
+            }
+            let source = Source {
+                file,
+                facts: before,
+                _place: Arc::new(Gauge::default()).take(1).unwrap(),
+            };
+            let lookup = |file, encoding| {
+                assert_eq!(file, before);
+                assert_eq!(encoding, Encoding::Gzip);
+                if new_length != 1024 {
+                    fs::write(&path, vec![1; new_length]).unwrap();
+                }
+                Some(CopyOf::Encoded(Bytes::from_static(b"old copy")))
+            };
+            let found = begin(source, &wanted, &question, 1024, Some(&offer), lookup).unwrap();
+            let Content::Original {
+                first,
+                rest,
+                compress,
+            } = found.content
+            else {
+                panic!("sent the old copy");
+            };
+            assert_eq!(first, fs::read(&path).unwrap());
+            assert!(rest.is_none());
+            let now = facts(&fs::metadata(&path).unwrap());
+            let mut right = answer::describe(&wanted, &question, &now);
+            assert_eq!(compress, offer.prepare_file(&mut right));
+            assert_eq!(found.head.headers, right.headers);
+        }
+        fs::remove_file(path).unwrap();
+    }
+
     /// Somebody writes into the file after Pitu looked at it and before it reads.
     #[test]
     fn a_short_file_that_is_written_over_has_the_tag_of_its_new_content() {
@@ -360,10 +488,21 @@ mod tests {
                 headers.insert(header::RANGE, HeaderValue::from_static(range));
             }
             let question = Question::new(&Method::GET, &headers);
-            let found = begin(source, &wanted, &question, 1024).unwrap();
+            let found = begin(
+                source,
+                &wanted,
+                &question,
+                1024,
+                None,
+                |_, _| unreachable!(),
+            )
+            .unwrap();
             assert_eq!(found.head.status, StatusCode::from_u16(code).unwrap());
-            assert_eq!(found.first, expected);
-            assert!(found.rest.is_none());
+            let Content::Original { first, rest, .. } = found.content else {
+                panic!()
+            };
+            assert_eq!(first, expected);
+            assert!(rest.is_none());
             let now = facts(&fs::metadata(&path).unwrap());
             let right = answer::describe(&wanted, &question, &now).headers;
             assert_eq!(found.head.headers, right, "{new}");

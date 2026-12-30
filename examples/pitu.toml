@@ -88,6 +88,7 @@ hsts_seconds = 31536000
 # Use gzip or zstd for eligible answers. Set this to false to turn it off for the site.
 # Pitu can reuse compressed copies of public files up to 1 MiB once
 # their change time is at least two seconds behind the server clock.
+# It still opens the file and checks its facts on each request.
 compress = true
 # Only files with a hash in the name. Use [] to turn this off.
 immutable = ["/build/assets"]

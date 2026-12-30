@@ -99,7 +99,9 @@ In one turn it reads at most 64 KiB from the source. Then it lets others work.
 
 ## Files
 
-An eligible GET for a public file up to 1 MiB can ask one background thread for a copy. Eight different jobs fit, including the one running. Until a copy is ready, or when the table or queue is busy, the usual rules apply immediately. Storage uploads never enter the queue.
+An eligible GET for a public file up to 1 MiB can ask one background thread for a copy. Eight different jobs fit, including the one running. Until a copy is ready, or when the queue is full, the usual rules apply immediately. Storage uploads never enter the queue.
+
+The disk thread opens the file and uses its facts and the requested coding to look for a copy before reading the file’s contents. After taking a copy it releases the table lock, checks the open file’s facts again and reads the original in the same turn if they changed.
 
 Two writes of the same length can fall in one tick of the disk clock. Pitu queues a job only if the file’s change time (`ctime`) is at least two seconds behind the server clock. A future change time also rules it out. After reading, the worker checks the same limit against the time it began reading. If either check fails, Pitu keeps nothing and the next request can try again.
 
