@@ -54,6 +54,7 @@ The [phase 1 plan](plans/phase-1.md) describes each slice.
 - [ ] Maintenance mode ([#23](https://github.com/sokmo-io/pitu/issues/23))
   - [x] [Serve a maintenance page](configuration.md#maintenance-mode) while the application is stopped
 - [ ] Files from the public directory ([design](rfcs/0008-public-files.md), [#32](https://github.com/sokmo-io/pitu/issues/32))
+  - [x] [Serve precompressed public files](configuration.md#precompressed-files)
   - [x] Keep the port and public folder together on reload ([#227](https://github.com/sokmo-io/pitu/issues/227))
 - [ ] PHP sites through PHP-FPM, built in ([design](rfcs/0009-php-fpm.md), [#39](https://github.com/sokmo-io/pitu/issues/39)). Sites, large uploads and a queue in order [work](guides/php.md). [What nginx and Apache reach](research/engine-prototypes.md#php-behind-nginx-and-apache) is measured
 - [ ] Every parity check on a test server ([#25](https://github.com/sokmo-io/pitu/issues/25))

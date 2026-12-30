@@ -47,9 +47,16 @@ const FOLDER: OFlags = OFlags::PATH;
 #[cfg(not(target_os = "linux"))]
 const FOLDER: OFlags = OFlags::RDONLY;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Open a folder below another one, unless it is a link.
 fn step(folder: impl AsFd, name: &[u8]) -> rustix::io::Result<OwnedFd> {
     let flags = FOLDER | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    #[cfg(test)]
+    OPENS.set(OPENS.get() + 1);
     openat(folder, name, flags, Mode::empty())
 }
 
@@ -120,45 +127,86 @@ impl Folder {
     ///
     /// Returns an error if there is something, and the system does not let Pitu read it.
     pub fn file(&self, wanted: &Wanted) -> io::Result<Option<(File, Facts)>> {
-        match self.find(wanted) {
-            Ok(file) => {
-                // What was opened counts, because another file can take the name at any time.
-                let metadata = file.metadata()?;
-                Ok(metadata.is_file().then(|| (file, facts(&metadata))))
-            }
-            Err(
-                Errno::NOENT
-                | Errno::NOTDIR
-                | Errno::LOOP
-                // A socket.
-                | Errno::NXIO
-                | Errno::OPNOTSUPP
-                // Names that this disk cannot have.
-                | Errno::NAMETOOLONG
-                | Errno::INVAL
-                | Errno::ILSEQ,
-            ) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        let Some(parent) = self.parent(wanted)? else {
+            return Ok(None);
+        };
+        parent.original()
     }
 
-    fn find(&self, wanted: &Wanted) -> rustix::io::Result<File> {
+    pub(crate) fn parent<'a>(&'a self, wanted: &'a Wanted) -> io::Result<Option<Parent<'a>>> {
+        optional(self.find(wanted))
+    }
+
+    fn find<'a>(&'a self, wanted: &'a Wanted) -> rustix::io::Result<Parent<'a>> {
         let mut names = wanted.names().peekable();
         let mut last: Option<OwnedFd> = None;
         while let Some(name) = names.next() {
-            let from = last.as_ref().map_or(self.handle.as_fd(), AsFd::as_fd);
             if names.peek().is_none() {
-                // Without waiting for whoever writes to a pipe. A plain file does not mind.
-                let flags = OFlags::RDONLY
-                    | OFlags::NOFOLLOW
-                    | OFlags::NONBLOCK
-                    | OFlags::NOCTTY
-                    | OFlags::CLOEXEC;
-                return openat(from, name, flags, Mode::empty()).map(File::from);
+                return Ok(Parent {
+                    root: &self.handle,
+                    last,
+                    name,
+                });
             }
+            let from = last.as_ref().map_or(self.handle.as_fd(), AsFd::as_fd);
             last = Some(step(from, name)?);
         }
         Err(Errno::NOENT)
+    }
+}
+
+/// Both names must start at the same open directory, even across a rename.
+pub(crate) struct Parent<'a> {
+    root: &'a File,
+    last: Option<OwnedFd>,
+    name: &'a [u8],
+}
+
+impl Parent<'_> {
+    pub(crate) fn original(&self) -> io::Result<Option<(File, Facts)>> {
+        self.open(self.name)
+    }
+
+    pub(crate) fn sibling(
+        &self,
+        coding: crate::compression::Sibling,
+    ) -> io::Result<Option<(File, Facts)>> {
+        self.open(&[self.name, coding.suffix()].concat())
+    }
+
+    fn open(&self, name: &[u8]) -> io::Result<Option<(File, Facts)>> {
+        let from = self.last.as_ref().map_or(self.root.as_fd(), AsFd::as_fd);
+        // Without waiting for whoever writes to a pipe. A plain file does not mind.
+        let flags =
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY | OFlags::CLOEXEC;
+        #[cfg(test)]
+        OPENS.set(OPENS.get() + 1);
+        let Some(fd) = optional(openat(from, name, flags, Mode::empty()))? else {
+            return Ok(None);
+        };
+        // What was opened counts, because another file can take the name at any time.
+        let file = File::from(fd);
+        let metadata = file.metadata()?;
+        Ok(metadata.is_file().then(|| (file, facts(&metadata))))
+    }
+}
+
+fn optional<T>(result: rustix::io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(found) => Ok(Some(found)),
+        Err(
+            Errno::NOENT
+            | Errno::NOTDIR
+            | Errno::LOOP
+            // A socket.
+            | Errno::NXIO
+            | Errno::OPNOTSUPP
+            // Names that this disk cannot have.
+            | Errno::NAMETOOLONG
+            | Errno::INVAL
+            | Errno::ILSEQ,
+        ) => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 

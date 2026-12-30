@@ -22,7 +22,7 @@ use hyper::body::{Body, Bytes, Frame, SizeHint};
 
 use super::gzip::{Copies, CopyOf};
 use super::{ANSWER_BUFFER, Answer, BoxError, FIRST_PART, Gateway, Owner, amount, status};
-use crate::compression::{Encoding, Offer, encoded};
+use crate::compression::{Encoding, Offer, Sibling, Weights};
 use crate::config::Site;
 use crate::disk::Work;
 use crate::failures::Reason;
@@ -31,7 +31,7 @@ use crate::files::folder::{Folder, facts};
 use crate::files::path::Wanted;
 use crate::files::{self, Question};
 use crate::live::Revision;
-use crate::load::Taken;
+use crate::load::{Load, Taken};
 use crate::room;
 
 /// How long a request waits for the disk to say what there is. After that, the application
@@ -62,6 +62,22 @@ impl Source {
         Ok(bytes.into())
     }
 
+    fn first_part(self, part: usize) -> Option<(Content, u64)> {
+        let length = self.facts.length;
+        let size = usize::try_from(length).unwrap_or(usize::MAX).min(part);
+        let first = self.read(0, size).ok()?;
+        self.check(&facts(&self.file.metadata().ok()?)).ok()?;
+        let rest = (u64::try_from(size).ok()? < length).then_some(self);
+        Some((
+            Content::File {
+                first,
+                rest,
+                compress: None,
+            },
+            length,
+        ))
+    }
+
     /// Whether nobody wrote into the file since its facts were read. The time at which anything
     /// changed says less, because it is another one when the release is deleted.
     fn is_as(&self, now: &Facts) -> bool {
@@ -79,6 +95,8 @@ impl Source {
 
 struct Compression {
     offer: Offer,
+    load: Arc<Load>,
+    limit: usize,
     copies: Arc<Copies>,
     site: Box<str>,
 }
@@ -91,7 +109,7 @@ struct Found {
 
 enum Content {
     Copy(Bytes),
-    Original {
+    File {
         first: Bytes,
         rest: Option<Source>,
         compress: Option<Encoding>,
@@ -107,7 +125,10 @@ fn look(
     compression: Option<&Compression>,
     builds: Option<&Builds>,
 ) -> io::Result<Option<Found>> {
-    let Some((file, facts)) = folder.file(wanted)? else {
+    let Some(parent) = folder.parent(wanted)? else {
+        return Ok(None);
+    };
+    let Some((file, facts)) = parent.original()? else {
         return Ok(None);
     };
     let mut source = Source {
@@ -124,11 +145,27 @@ fn look(
         }
     }
     let offer = compression.map(|c| &c.offer);
+    let sibling = |file, weights| {
+        let c = compression.filter(|_| !wanted.in_storage)?;
+        let place = c
+            .load
+            .files
+            .take(c.limit.saturating_sub(c.load.applications()))?;
+        let (coding, file, facts) = c.copies.sibling(folder, wanted, &parent, file, weights)?;
+        Some((
+            coding,
+            Source {
+                file,
+                facts,
+                _place: place,
+            },
+        ))
+    };
     let find = |file, encoding| {
         let c = compression?;
         c.copies.find(&c.site, folder, wanted, file, encoding)
     };
-    begin(source, wanted, question, part, offer, find).map(Some)
+    begin(source, wanted, question, part, offer, sibling, find).map(Some)
 }
 
 /// A change before the head leaves lets us start again on the same open file.
@@ -138,32 +175,45 @@ fn begin(
     question: &Question,
     part: usize,
     offer: Option<&Offer>,
+    sibling: impl FnOnce(Facts, Weights) -> Option<(Sibling, Source)>,
     find: impl FnOnce(Facts, Encoding) -> Option<CopyOf>,
 ) -> io::Result<Found> {
     // A failed recheck goes straight to the usual bounded reads, even if another
     // copy has appeared in the meantime.
-    let mut lookup = Some(find);
+    let mut lookup = Some((sibling, find));
     let mut tries = 1;
     loop {
         let mut head = answer::describe(wanted, question, &source.facts);
-        let mut compress = offer.and_then(|offer| offer.prepare_file(&mut head));
-        if let (Some(encoding), Some(find)) = (compress, lookup.take()) {
-            match find(source.facts, encoding) {
-                Some(CopyOf::Encoded(bytes)) => {
-                    // find released the store lock. Even metadata can wait for the disk.
-                    let now = facts(&source.file.metadata()?);
-                    if now != source.facts {
-                        source.facts = now;
-                        continue;
+        let weights = offer.and_then(|offer| offer.prepare_file(&mut head));
+        let mut compress = weights.and_then(Weights::preferred);
+        if let (Some(weights), Some((sibling, find))) = (weights, lookup.take()) {
+            let disk = sibling(source.facts, weights).and_then(|(coding, other)| {
+                let (content, length) = other.first_part(part)?;
+                Some((coding, content, length))
+            });
+            let ready = disk.or_else(|| {
+                let encoding = compress?;
+                match find(source.facts, encoding)? {
+                    CopyOf::Encoded(bytes) => {
+                        let size = length(&bytes);
+                        Some((Sibling::Encoded(encoding), Content::Copy(bytes), size))
                     }
-                    encoded(&mut head.headers, encoding, Some(bytes.len()));
-                    return Ok(Found {
-                        head,
-                        content: Content::Copy(bytes),
-                    });
+                    CopyOf::Plain => {
+                        compress = None;
+                        None
+                    }
                 }
-                Some(CopyOf::Plain) => compress = None,
-                None => {}
+            });
+            if let Some((coding, content, length)) = ready {
+                // Both sources must still describe the same version of the original.
+                let now = facts(&source.file.metadata()?);
+                if now != source.facts {
+                    source.facts = now;
+                    continue;
+                }
+                coding.apply(&mut head.headers, length);
+                head.bytes = 0..length;
+                return Ok(Found { head, content });
             }
         }
         let length = head.bytes.end - head.bytes.start;
@@ -175,7 +225,7 @@ fn begin(
             source.check(&now)?;
             return Ok(Found {
                 head,
-                content: Content::Original {
+                content: Content::File {
                     first: first?,
                     rest: (!is_all).then_some(source),
                     compress,
@@ -226,7 +276,9 @@ impl Gateway {
     ) -> Option<Response<Answer>> {
         let question = Question::new(&request.method, &request.headers);
         let compression = if site.response.compress {
-            Offer::file(request).map(|offer| Compression {
+            Offer::file(request, wanted.in_storage).map(|offer| Compression {
+                load: Arc::clone(&self.load),
+                limit: amount(self.view.current().server().connections()),
                 offer,
                 copies: Arc::clone(&self.copies),
                 site: site.id().into(),
@@ -297,7 +349,7 @@ impl Gateway {
         }
         let (body, compress) = match content {
             Content::Copy(bytes) => (Answer::compressed_copy(bytes), None),
-            Content::Original {
+            Content::File {
                 first,
                 rest,
                 compress,
@@ -514,7 +566,7 @@ mod tests {
             .into_parts()
             .0;
         let question = Question::new(&parts.method, &parts.headers);
-        let offer = Offer::file(&parts).unwrap();
+        let offer = Offer::file(&parts, false).unwrap();
         for new_length in [0, 511, 512, 1024] {
             fs::write(&path, [0; 1024]).unwrap();
             let file = File::open(&path).unwrap();
@@ -536,8 +588,17 @@ mod tests {
                 }
                 Some(CopyOf::Encoded(Bytes::from_static(b"old copy")))
             };
-            let found = begin(source, &wanted, &question, 1024, Some(&offer), lookup).unwrap();
-            let Content::Original {
+            let found = begin(
+                source,
+                &wanted,
+                &question,
+                1024,
+                Some(&offer),
+                |_, _| None,
+                lookup,
+            )
+            .unwrap();
+            let Content::File {
                 first,
                 rest,
                 compress,
@@ -549,8 +610,34 @@ mod tests {
             assert!(rest.is_none());
             let now = facts(&fs::metadata(&path).unwrap());
             let mut right = answer::describe(&wanted, &question, &now);
-            assert_eq!(compress, offer.prepare_file(&mut right));
+            assert_eq!(
+                compress,
+                offer.prepare_file(&mut right).and_then(Weights::preferred)
+            );
             assert_eq!(found.head.headers, right.headers);
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_precompressed_copy_that_changes_before_its_first_part_is_not_sent() {
+        let path = std::env::temp_dir().join(format!("pitu-first-{}.br", std::process::id()));
+        for (new, is_sent) in [
+            ("one copy", true),
+            ("a longer copy", false),
+            ("short", false),
+        ] {
+            fs::write(&path, "one copy").unwrap();
+            let file = File::open(&path).unwrap();
+            let source = Source {
+                facts: facts(&file.metadata().unwrap()),
+                file,
+                _place: Arc::new(Gauge::default()).take(1).unwrap(),
+            };
+            if !is_sent {
+                fs::write(&path, new).unwrap();
+            }
+            assert_eq!(source.first_part(1024).is_some(), is_sent, "{new}");
         }
         fs::remove_file(path).unwrap();
     }
@@ -591,10 +678,11 @@ mod tests {
                 1024,
                 None,
                 |_, _| unreachable!(),
+                |_, _| unreachable!(),
             )
             .unwrap();
             assert_eq!(found.head.status, StatusCode::from_u16(code).unwrap());
-            let Content::Original { first, rest, .. } = found.content else {
+            let Content::File { first, rest, .. } = found.content else {
                 panic!()
             };
             assert_eq!(first, expected);

@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Pitu can send a [compressed file beside the original](docs/configuration.md#precompressed-files) when the visitor accepts zstd, Brotli or gzip ([#32](https://github.com/sokmo-io/pitu/issues/32)).
 - The [configuration check](docs/configuration.md#checking-a-file) points out unused settings on paths covered by a blocked prefix or the list of sensitive paths ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - The [configuration check](docs/configuration.md#checking-a-file) warns when you set a connection or request limit for one visitor above `max_connections` ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - The tests limit the number of allocations and bytes allocated for one more request on a warm HTTP/1.1 or HTTP/2 connection in `pitu-http` ([#160](https://github.com/sokmo-io/pitu/issues/160)).

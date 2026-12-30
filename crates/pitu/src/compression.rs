@@ -60,17 +60,72 @@ pub fn accepts_gzip<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> bool {
 
 /// The most wanted supported encoding, with zstd first on a tie.
 pub fn preferred<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Option<Encoding> {
-    let Weights { gzip, zstd } = weights(lines)?;
-    if gzip > zstd {
-        Some(Encoding::Gzip)
-    } else {
-        (zstd > 0).then_some(Encoding::Zstd)
+    weights(lines)?.preferred()
+}
+
+/// Brotli can only come from the build. It must never reach a compressor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Sibling {
+    Brotli,
+    Encoded(Encoding),
+}
+
+impl Sibling {
+    pub(crate) fn suffix(self) -> &'static [u8] {
+        match self {
+            Self::Brotli => b".br",
+            Self::Encoded(Encoding::Zstd) => b".zst",
+            Self::Encoded(Encoding::Gzip) => b".gz",
+        }
+    }
+
+    pub(crate) fn flag(self) -> u8 {
+        match self {
+            Self::Brotli => 1,
+            Self::Encoded(Encoding::Zstd) => 2,
+            Self::Encoded(Encoding::Gzip) => 4,
+        }
+    }
+
+    pub(crate) fn apply(self, fields: &mut HeaderMap, length: u64) {
+        let name = match self {
+            Self::Brotli => "br",
+            Self::Encoded(encoding) => encoding.name(),
+        };
+        set_encoding(fields, name, Some(length.into()));
     }
 }
 
-struct Weights {
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Weights {
     gzip: u16,
     zstd: u16,
+    br: u16,
+}
+
+impl Weights {
+    pub(crate) fn preferred(self) -> Option<Encoding> {
+        if self.gzip > self.zstd {
+            Some(Encoding::Gzip)
+        } else {
+            (self.zstd > 0).then_some(Encoding::Zstd)
+        }
+    }
+
+    pub(crate) fn siblings(self) -> [Option<Sibling>; 3] {
+        use Sibling::{Brotli, Encoded};
+        // A lower weight cannot beat a format that Pitu can make.
+        let best = self.zstd.max(self.gzip);
+        let mut order = [
+            (self.zstd, Encoded(Encoding::Zstd)),
+            (self.br, Brotli),
+            (self.gzip, Encoded(Encoding::Gzip)),
+        ];
+        if self.br > best {
+            order.swap(0, 1);
+        }
+        order.map(|(weight, coding)| (weight > 0 && weight >= best).then_some(coding))
+    }
 }
 
 fn weights<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Option<Weights> {
@@ -78,6 +133,7 @@ fn weights<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Option<Weights> {
     let mut left = 1024 + 1;
     let mut gzip = None;
     let mut zstd = None;
+    let mut br = None;
     let mut star = None;
     for line in lines {
         if line.len() >= left || line.iter().any(|&b| b < b' ' && b != b'\t') {
@@ -106,6 +162,8 @@ fn weights<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Option<Weights> {
                 &mut gzip
             } else if name.eq_ignore_ascii_case(b"zstd") {
                 &mut zstd
+            } else if name.eq_ignore_ascii_case(b"br") {
+                &mut br
             } else if name == b"*" {
                 &mut star
             } else {
@@ -118,6 +176,7 @@ fn weights<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> Option<Weights> {
     Some(Weights {
         gzip: gzip.or(star).unwrap_or(0),
         zstd: zstd.or(star).unwrap_or(0),
+        br: br.or(star).unwrap_or(0),
     })
 }
 
@@ -143,7 +202,7 @@ fn quality(weight: &[u8]) -> Option<u16> {
 /// fields that could identify a weak copy it is refreshing.
 #[derive(Debug)]
 pub(crate) struct Offer {
-    encoding: Option<Encoding>,
+    weights: Weights,
     head: bool,
     validators: Validators,
 }
@@ -161,23 +220,26 @@ impl Offer {
         }
         let headers = &parts.headers;
         let lines = headers.get_all(ACCEPT_ENCODING).iter();
-        let encoding = if [RANGE, IF_RANGE, IF_MATCH]
+        let weights = if [RANGE, IF_RANGE, IF_MATCH]
             .iter()
             .any(|name| headers.contains_key(name))
         {
             None
         } else {
-            preferred(lines.map(HeaderValue::as_bytes))
+            weights(lines.map(HeaderValue::as_bytes))
         };
         Some(Self {
-            encoding,
+            weights: weights.unwrap_or_default(),
             head: parts.method == Method::HEAD,
             validators: Validators::Application(None),
         })
     }
 
-    pub(crate) fn file(parts: &Parts) -> Option<Self> {
+    pub(crate) fn file(parts: &Parts, in_storage: bool) -> Option<Self> {
         let mut offer = Self::new(parts)?;
+        if in_storage {
+            offer.weights.br = 0;
+        }
         offer.validators = Validators::File;
         Some(offer)
     }
@@ -187,6 +249,7 @@ impl Offer {
             return None;
         }
         let mut offer = Self::new(parts)?;
+        offer.weights.br = 0;
         offer.validators = Validators::Application(weak_tags(&parts.headers));
         Some(offer)
     }
@@ -198,9 +261,10 @@ impl Offer {
         exact: Option<u64>,
     ) -> Option<Encoding> {
         self.prepare_fields(response.status(), response.headers_mut(), exact)
+            .and_then(Weights::preferred)
     }
 
-    pub(crate) fn prepare_file(&self, head: &mut Head) -> Option<Encoding> {
+    pub(crate) fn prepare_file(&self, head: &mut Head) -> Option<Weights> {
         if head.status == StatusCode::NOT_MODIFIED && !head.varies {
             return None;
         }
@@ -213,11 +277,12 @@ impl Offer {
         status: StatusCode,
         fields: &mut HeaderMap,
         exact: Option<u64>,
-    ) -> Option<Encoding> {
+    ) -> Option<Weights> {
+        let accepted = self.weights.preferred().is_some() || self.weights.br > 0;
         let cached = status == StatusCode::NOT_MODIFIED;
         let weak = if cached {
             match &self.validators {
-                Validators::File => self.encoding.is_some(),
+                Validators::File => accepted,
                 Validators::Application(lines) => lines.as_ref().is_some_and(|lines| {
                     tags(lines.as_bytes()).any(|(weak, tag)| {
                         weak && fields.get(ETAG).is_some_and(|v| v.as_bytes() == tag)
@@ -229,7 +294,7 @@ impl Offer {
             if !eligible(status, fields, length) {
                 return None;
             }
-            self.encoding.is_some()
+            accepted
         };
         vary(fields);
         if !weak {
@@ -240,7 +305,7 @@ impl Offer {
             fields.remove(CONTENT_LENGTH);
             return None;
         }
-        self.encoding
+        Some(self.weights)
     }
 }
 
@@ -356,10 +421,14 @@ fn weaken(fields: &mut HeaderMap) {
 }
 
 pub(crate) fn encoded(fields: &mut HeaderMap, encoding: Encoding, size: Option<usize>) {
+    set_encoding(fields, encoding.name(), size.map(HeaderValue::from));
+}
+
+fn set_encoding(fields: &mut HeaderMap, name: &'static str, size: Option<HeaderValue>) {
     fields.remove(ACCEPT_RANGES);
-    fields.insert(CONTENT_ENCODING, HeaderValue::from_static(encoding.name()));
+    fields.insert(CONTENT_ENCODING, HeaderValue::from_static(name));
     if let Some(size) = size {
-        fields.insert(CONTENT_LENGTH, size.into());
+        fields.insert(CONTENT_LENGTH, size);
     } else {
         fields.remove(CONTENT_LENGTH);
     }
