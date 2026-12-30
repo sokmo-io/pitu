@@ -711,6 +711,12 @@ fn a_connection_without_an_open_request_is_closed() {
     let elapsed = start.elapsed();
     assert!(elapsed > SECOND / 2, "{elapsed:?}");
     assert_eq!(unused.leaving, Some(0));
+    // Pitu gives the client a moment to close its side too.
+    let start = Instant::now();
+    while proxy.load.connections.count() > 1 {
+        assert!(start.elapsed() < SECOND * 4, "still counted");
+        sleep(SECOND / 50);
+    }
     // An open request keeps its connection, however long it takes.
     assert_eq!(proxy.load.connections.count(), 1);
     let start = Instant::now();

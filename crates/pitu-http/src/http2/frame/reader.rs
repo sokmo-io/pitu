@@ -138,6 +138,11 @@ impl Reader {
         }
     }
 
+    /// Whether a part of a `DATA` frame is still to come.
+    pub fn is_in_data(&self) -> bool {
+        self.data.is_some()
+    }
+
     /// Take the next frame from the start of `input`, or a part of a `DATA` frame.
     /// `None` needs more input.
     ///

@@ -8,11 +8,11 @@ use std::time::{Duration, Instant};
 use rustls::{CipherSuite, NamedGroup};
 use rustls::version::{TLS12, TLS13};
 
-use crate::frames::{Http2, fields};
+use crate::frames::{DATA, Http2, PING, fields};
 use crate::issue::issue_between;
 use crate::secure::{Certificates, Client, connect};
 use crate::support::{
-    App, PATIENCE, Proxy, Wire, eventually, free_port, get, header, site, write_config,
+    App, PATIENCE, Proxy, Wire, eventually, free_port, get, header, is_own_visitor, site, write_config,
 };
 
 const NAMES: &[&str] = &["example.com", "www.example.com"];
@@ -68,6 +68,72 @@ fn both_versions_of_tls_serve_http1_and_offer_http2() {
         ..client
     };
     assert!(client.connect(&proxy, "example.com").is_err());
+}
+
+#[test]
+fn a_client_that_sends_everything_first_can_still_read_the_refusal() {
+    let app = App::echo("");
+    let certificates = Certificates::new("refusal");
+    let client = certificates.issue("example.com", NAMES);
+    let config = site(app.port, "body_mib = 1");
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let body = vec![b'a'; 32 << 20];
+    let post = format!(
+        "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    for version in [&TLS12, &TLS13] {
+        let client = Client {
+            versions: vec![version],
+            ..client.clone()
+        };
+        let mut wire = client.connect(&proxy, "example.com").unwrap();
+        wire.send(&post);
+        wire.send(&body);
+        assert_eq!(wire.response().unwrap().0, 413);
+        wire.assert_closed();
+    }
+    assert_eq!(app.requests().len(), 0);
+}
+
+#[test]
+fn a_client_that_ignores_the_refusal_is_cut_off() {
+    let app = App::echo("");
+    let certificates = Certificates::new("ignores");
+    let client = certificates.issue("example.com", NAMES);
+    let config = site(app.port, "body_mib = 1");
+    let proxy = Proxy::secured(&config, certificates.path(), PATIENCE);
+    let mut wire = client.connect(&proxy, "example.com").unwrap();
+    let post = "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 99999999999\r\n\r\n";
+    assert_eq!(wire.ask(post).0, 413);
+    let start = Instant::now();
+    let block = vec![b'a'; 1 << 16];
+    while wire.try_send(&block).is_ok() {
+        assert!(start.elapsed() < PATIENCE, "still reading");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(start.elapsed() > Duration::from_secs(3), "cut off at once");
+    proxy.assert_settles(0);
+}
+
+#[test]
+fn a_client_that_sends_on_hears_why_the_http2_connection_closes() {
+    // hyper closes without waiting for the client.
+    if !is_own_visitor() {
+        return;
+    }
+    let app = App::echo("");
+    let (proxy, client, _certificates) = secured("goaway", app.port);
+    let mut http2 = Http2::open(&client, &proxy);
+    // A PING has eight bytes.
+    http2.send(PING, 0, 0, b"short");
+    let part = vec![0; 16_000];
+    for _ in 0..1_000 {
+        http2.send(DATA, 0, 1, &part);
+    }
+    http2.read_to_end();
+    // FRAME_SIZE_ERROR
+    assert_eq!(http2.leaving, Some(6));
 }
 
 #[test]

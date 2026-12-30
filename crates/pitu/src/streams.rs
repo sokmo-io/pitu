@@ -250,6 +250,8 @@ struct Requests {
     price: u32,
     /// Since when Pitu wants to close the connection.
     leaving: Option<Instant>,
+    /// Since when it sends nothing more.
+    shut: Option<Instant>,
     header: Duration,
     idle: Duration,
     /// The last request ended, and `idle` is still the limit from before that.
@@ -286,6 +288,7 @@ impl Requests {
             credit: MOST_CANCELLED,
             price: u32::from(!is_shared),
             leaving: None,
+            shut: None,
             header: Duration::from_secs(server.header_seconds.into()),
             idle,
             new_quiet: false,
@@ -463,6 +466,12 @@ impl Requests {
     /// first time, Pitu tells the client that it is leaving. The second time,
     /// it closes the connection.
     fn deadline(&self) -> Option<Instant> {
+        // No answer can leave any more, so an open request is no reason to stay.
+        if let Some(shut) = self.shut {
+            // The time of a connection without credit is fixed already.
+            let fixed = self.leaving.filter(|_| self.credit == 0);
+            return Some(fixed.map_or(shut, |leaving| leaving.min(shut)) + LINGER);
+        }
         let patience = self.taking.deadline().filter(|_| self.credit > 0);
         earlier(self.deadline_of_requests(), patience)
     }
@@ -615,10 +624,11 @@ impl Streams {
             .is_some()
     }
 
-    /// The client dropped too much or took too little, so Pitu closes the connection soon
-    /// and starts nothing new for it.
+    /// The client dropped too much or took too little, or Pitu sent its last byte. So it
+    /// closes the connection soon and starts nothing new for it.
     pub fn is_spent(&self) -> bool {
-        self.requests().credit == 0
+        let requests = self.requests();
+        requests.credit == 0 || requests.shut.is_some()
     }
 
     /// Count a request until the result is dropped.
@@ -674,7 +684,10 @@ impl Observe for Streams {
 
     fn closing(&self) -> bool {
         self.leave();
-        self.requests().halfway.is_some()
+        let mut requests = self.requests();
+        requests.shut.get_or_insert_with(Instant::now);
+        // The rest of a body has limits of its own, but it is on its way too.
+        requests.halfway.is_some() || requests.frames.left > 0
     }
 }
 
@@ -964,6 +977,33 @@ mod tests {
             streams.requests().received(now, &frame(8, 6, 0));
             assert!(!is_asked());
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_open_request_does_not_hold_a_connection_that_sends_nothing_more() {
+        let streams = Arc::new(Streams::new(&Server::default(), Longest::default(), false));
+        let cx = Context::from_waker(Waker::noop());
+        let deadline = || streams.deadline(&cx, || SECOND, || SECOND);
+        let _open = streams.upload();
+        // Pitu can have asked the client to go long before that.
+        streams.leave();
+        tokio::time::advance(LINGER * 3).await;
+        assert_eq!(deadline(), None);
+        assert!(!streams.is_spent());
+        let half = frame(50, 0, 0);
+        streams.received(&[PREFACE, &half[..30]].concat());
+        assert!(streams.closing(), "the client is still sending");
+        let shut = Instant::now();
+        assert_eq!(deadline(), Some(shut + LINGER));
+        assert!(streams.is_spent());
+        // Asked again, it has no more time.
+        tokio::time::advance(SECOND).await;
+        streams.received(&half[30..]);
+        assert!(!streams.closing());
+        assert_eq!(deadline(), Some(shut + LINGER));
+        // Without credit, the time began when Pitu asked the client to go.
+        streams.requests().credit = 0;
+        assert_eq!(deadline(), Some(shut - LINGER * 2));
     }
 
     #[tokio::test]
