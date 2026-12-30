@@ -21,7 +21,7 @@ use super::super::news::From;
 use super::super::priority::Priority;
 use super::super::streams::Headers;
 use super::super::work::{Answer, Head, Incoming, Word, Work};
-use super::{Began, Connection, GOODBYE, SMALL, Stage, waker};
+use super::{Began, Capacity, Connection, GOODBYE, SMALL, Stage, waker};
 use crate::fields::request::{self, Gather, check_trailer};
 use crate::fields::{self, Excess};
 use crate::request::status;
@@ -75,19 +75,25 @@ where
         cx: &mut Context<'_>,
         now: Instant,
         most: usize,
+        refused: &dyn Fn(Capacity),
     ) -> Poll<io::Result<usize>> {
         room::lend(|room| {
             let most = room.len().min(most);
             let mut buffer = ReadBuf::new(&mut room[..most]);
             ready!(Pin::new(&mut self.io).poll_read(cx, &mut buffer))?;
-            if let Err(error) = self.read(buffer.filled(), now) {
+            if let Err(error) = self.read(buffer.filled(), now, refused) {
                 self.fail(error, now);
             }
             Poll::Ready(Ok(buffer.filled().len()))
         })
     }
 
-    fn read(&mut self, mut bytes: &[u8], now: Instant) -> Result<(), Error> {
+    fn read(
+        &mut self,
+        mut bytes: &[u8],
+        now: Instant,
+        refused: &dyn Fn(Capacity),
+    ) -> Result<(), Error> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -98,12 +104,12 @@ where
             start.reserve_exact(more.len());
             start.extend_from_slice(more);
             bytes = rest;
-            let left = self.read_frames(&start, now)?.len();
+            let left = self.read_frames(&start, now, refused)?.len();
             start.drain(..start.len() - left);
             self.unread = start;
         }
         if self.unread.is_empty() {
-            self.unread = self.read_frames(bytes, now)?.to_vec();
+            self.unread = self.read_frames(bytes, now, refused)?.to_vec();
         }
         let is_halfway =
             !self.unread.is_empty() || self.block.is_some() || self.reader.is_skipping();
@@ -132,7 +138,12 @@ where
     }
 
     /// Handle all complete frames, and return what is behind them.
-    fn read_frames<'a>(&mut self, mut bytes: &'a [u8], now: Instant) -> Result<&'a [u8], Error> {
+    fn read_frames<'a>(
+        &mut self,
+        mut bytes: &'a [u8],
+        now: Instant,
+        refused: &dyn Fn(Capacity),
+    ) -> Result<&'a [u8], Error> {
         if !self.is_started {
             let read = read_preface(&mut bytes);
             let read = read.map_err(|error| Error::Refused(Rule::Frame(rule(error))))?;
@@ -148,7 +159,7 @@ where
             }
             let handled = match self.reader.next(&mut bytes) {
                 Ok(None) => return Ok(bytes),
-                Ok(Some(frame)) => self.handle(frame, now),
+                Ok(Some(frame)) => self.handle(frame, now, refused),
                 Err(error) => Err(error.into()),
             };
             match handled {
@@ -188,7 +199,12 @@ where
         spent.map_err(|_| Limit::Frames.into())
     }
 
-    fn handle(&mut self, frame: Frame<'_>, now: Instant) -> Result<(), Fault> {
+    fn handle(
+        &mut self,
+        frame: Frame<'_>,
+        now: Instant,
+        refused: &dyn Fn(Capacity),
+    ) -> Result<(), Fault> {
         match frame {
             Frame::Data(data) => return self.data(&data, now),
             Frame::Headers {
@@ -209,10 +225,10 @@ where
                 block,
                 ends_stream,
                 ..
-            } => return self.headers(stream, ends_stream, block, now),
+            } => return self.headers(stream, ends_stream, block, now, refused),
             Frame::Continuation {
                 block, ends_block, ..
-            } => return self.go_on_with_block(block, ends_block, now),
+            } => return self.go_on_with_block(block, ends_block, now, refused),
             Frame::Reset { stream, .. } => {
                 if let Some(index) = self.streams.known(stream)? {
                     return self.reset(index, now);
@@ -306,6 +322,7 @@ where
         more: &[u8],
         ends_block: bool,
         now: Instant,
+        refused: &dyn Fn(Capacity),
     ) -> Result<(), Fault> {
         // The reader passes on nothing else while a block is open.
         let Some(mut block) = self.block.take() else {
@@ -320,7 +337,7 @@ where
         }
         block.bytes.extend_from_slice(more);
         if ends_block {
-            return self.headers(block.stream, block.ends_stream, &block.bytes, now);
+            return self.headers(block.stream, block.ends_stream, &block.bytes, now, refused);
         }
         self.block = Some(block);
         Ok(())
@@ -334,6 +351,7 @@ where
         ends_stream: bool,
         block: &[u8],
         now: Instant,
+        refused: &dyn Fn(Capacity),
     ) -> Result<(), Fault> {
         let headers = self.streams.headers(id, ends_stream);
         let mut room = ROOM.try_with(Cell::take).unwrap_or_default();
@@ -366,10 +384,10 @@ where
         let over = over?;
         match headers? {
             Headers::Request => match head {
-                Ok(head) => self.begin(id, ends_stream, head),
+                Ok(head) => self.begin(id, ends_stream, head, refused),
                 Err(refusal) => self.refuse_request(id, ends_stream, refusal),
             },
-            Headers::TooMany => self.turn_away(id),
+            Headers::TooMany => self.turn_away(id, Capacity::Streams, refused),
             Headers::Late => self.charge(FRAME, now),
             Headers::Trailers(index) => {
                 let broken = |refusal| Fault::Stream(id, Rule::Request(refusal));
@@ -387,12 +405,18 @@ where
     }
 
     /// Give a request to the application.
-    fn begin(&mut self, id: u32, ends_stream: bool, head: request::Head) -> Result<(), Fault> {
+    fn begin(
+        &mut self,
+        id: u32,
+        ends_stream: bool,
+        head: request::Head,
+        refused: &dyn Fn(Capacity),
+    ) -> Result<(), Fault> {
         if ends_stream && head.length.is_some_and(|length| length > 0) {
             return self.refuse_request(id, ends_stream, Refusal::Length);
         }
         if self.head_bytes + head.memory > MOST_HEADS {
-            return self.turn_away(id);
+            return self.turn_away(id, Capacity::Headers, refused);
         }
         self.head_bytes += head.memory;
         self.frames.earn(FOR_REQUEST);
@@ -423,7 +447,13 @@ where
     }
 
     /// There is no room for another request. The visitor may send it again.
-    fn turn_away(&mut self, id: u32) -> Result<(), Fault> {
+    fn turn_away(
+        &mut self,
+        id: u32,
+        limit: Capacity,
+        refused: &dyn Fn(Capacity),
+    ) -> Result<(), Fault> {
+        refused(limit);
         write::reset(&mut self.output.control, id, Code::RefusedStream);
         let spent = self.resets.spend(1);
         spent.map_err(|_| Limit::Resets.into())

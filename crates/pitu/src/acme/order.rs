@@ -240,6 +240,7 @@ pub(super) struct Job {
     pub id: String,
     pub state: State,
     pub current: Option<Current>,
+    pub failure: Option<Arc<crate::metrics::LastFailure>>,
     /// The configuration changed, and nobody wants the certificate any more.
     pub is_stopped: bool,
 }
@@ -262,7 +263,7 @@ impl Job {
                     state: None,
                 };
             }
-            self.settle(result);
+            self.settle(result, self.shared.clock.now());
         }
         let now = self.shared.clock.now();
         if let Err(failure) = self.store.save_or_retry(&self.id, &mut self.state, now) {
@@ -315,8 +316,13 @@ impl Job {
     }
 
     /// Record the end of an attempt, and tell the operator.
-    fn settle(&mut self, result: Result<Option<Life>, Failure>) {
-        let now = self.shared.clock.now();
+    fn settle(&mut self, result: Result<Option<Life>, Failure>, now: u64) {
+        if let Some(failure) = &self.failure {
+            let refused = result.is_err() || !self.state.refused.is_empty();
+            if refused && !self.shared.live.provides(&self.id) {
+                failure.record(now);
+            }
+        }
         match result {
             Ok(new) => {
                 self.state.last_try = now;
@@ -1033,3 +1039,6 @@ mod tests {
         assert!(accepted(count - 2).is_ok());
     }
 }
+
+#[cfg(test)]
+mod metrics;

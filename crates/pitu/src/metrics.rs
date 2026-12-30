@@ -1,8 +1,14 @@
-//! Counts for one site on one worker, as in RFC 0013.
-//! Only tests collect them for now.
+//! Site and server metrics as in RFC 0013. Only tests enable the index.
 
+mod certificates;
 mod index;
+mod server;
+
+pub use certificates::CertificateMetrics;
+pub(crate) use certificates::{Dates, LastFailure};
 pub(crate) use index::Index;
+pub use server::ServerTotals;
+pub(crate) use server::{Counter, Counts};
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;

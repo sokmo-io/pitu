@@ -43,6 +43,7 @@ use self::store::{State, Store};
 pub(crate) use self::store::{certificate as certificate_file, earlier as earlier_file};
 use crate::config::{Acme, Site};
 use crate::live::{Live, Revision};
+use crate::metrics::{Dates, LastFailure};
 use crate::x509::Facts;
 
 /// How many sites may talk to the issuer at once.
@@ -226,6 +227,8 @@ struct Busy {
     /// The site.
     id: String,
     acme: Acme,
+    /// For a job that panics and cannot say so itself.
+    failure: Option<Arc<LastFailure>>,
     stop: AbortHandle,
 }
 
@@ -304,9 +307,18 @@ impl Rounds {
             Ok((id, _)) => *id,
             Err(error) => error.id(),
         };
-        let Some(Busy { id, acme, .. }) = self.busy.remove(&id) else {
+        let Some(busy) = self.busy.remove(&id) else {
             return;
         };
+        let Busy {
+            id, acme, failure, ..
+        } = busy;
+        let now = self.shared.clock.now();
+        if let (Err(error), Some(failure)) = (&done, failure) {
+            if !error.is_cancelled() {
+                failure.record(now);
+            }
+        }
         // The end of a job and a reload can come together. The other folder has a history of
         // its own, and this one is in the folder of the job.
         if acme.storage != self.folder {
@@ -326,7 +338,6 @@ impl Rounds {
                     return;
                 }
                 // A bug. The site waits like after any other failure.
-                let now = self.shared.clock.now();
                 let state = self.states.entry(id.clone()).or_default();
                 state.failed(&Failure::new("Pitu made a mistake"), now, share());
                 (self.shared.report)(&format!("Site {id}: Pitu made a mistake"));
@@ -336,7 +347,7 @@ impl Rounds {
 
     /// Start what is due. Returns the seconds until something else may be.
     fn round(&mut self) -> Result<u64, Failure> {
-        let revision = self.shared.live.current();
+        let (revision, dates) = self.shared.live.for_orders();
         let Some(acme) = &revision.config().acme else {
             self.states.clear();
             return Ok(HOUR);
@@ -399,28 +410,7 @@ impl Rounds {
         self.states.retain(|id, _| managed.contains_key(id));
         let status = self.write_status(&store, acme, &managed, now);
 
-        // First the sites without a certificate, then those with the least time.
-        due.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-        due.truncate(AT_ONCE.saturating_sub(self.jobs.len()));
-        if !due.is_empty() {
-            let http = Http::new(acme.directory_ca.as_deref())?;
-            for (_, id, current) in due {
-                let job = Job {
-                    shared: Arc::clone(&self.shared),
-                    http: http.clone(),
-                    store: store.clone(),
-                    before: self.before.clone(),
-                    acme: acme.clone(),
-                    state: self.states.get(&id).cloned().unwrap_or_default(),
-                    id: id.clone(),
-                    current,
-                    is_stopped: false,
-                };
-                let stop = self.jobs.spawn(job.run());
-                let acme = acme.clone();
-                self.busy.insert(stop.id(), Busy { id, acme, stop });
-            }
-        }
+        self.begin(due, &store, acme, dates.as_deref())?;
         // Only whoever reads that file misses something, and the next round tries again. No
         // certificate has to wait for the other folder.
         let said = |what: &'static str| move |failure: Failure| format!("{what}: {}", failure.why);
@@ -432,6 +422,47 @@ impl Rounds {
             Err(what) => self.trouble(what),
         }
         Ok(next.saturating_sub(now).max(1))
+    }
+
+    /// Order for these sites: the end of the certificate, the id and the certificate of now.
+    fn begin(
+        &mut self,
+        mut due: Vec<(u64, String, Option<Current>)>,
+        store: &Store,
+        acme: &Acme,
+        dates: Option<&Dates>,
+    ) -> Result<(), Failure> {
+        // First the sites without a certificate, then those with the least time.
+        due.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        due.truncate(AT_ONCE.saturating_sub(self.jobs.len()));
+        if !due.is_empty() {
+            let http = Http::new(acme.directory_ca.as_deref())?;
+            for (_, id, current) in due {
+                let failure = dates.and_then(|dates| dates.failure(&id));
+                let job = Job {
+                    shared: Arc::clone(&self.shared),
+                    http: http.clone(),
+                    store: store.clone(),
+                    before: self.before.clone(),
+                    acme: acme.clone(),
+                    state: self.states.get(&id).cloned().unwrap_or_default(),
+                    id: id.clone(),
+                    current,
+                    failure: failure.clone(),
+                    is_stopped: false,
+                };
+                let stop = self.jobs.spawn(job.run());
+                let acme = acme.clone();
+                let busy = Busy {
+                    id,
+                    acme,
+                    failure,
+                    stop,
+                };
+                self.busy.insert(busy.stop.id(), busy);
+            }
+        }
+        Ok(())
     }
 
     fn write_status(
@@ -509,7 +540,13 @@ mod tests {
                     ..Acme::default()
                 };
                 let id = "shop".to_owned();
-                rounds.busy.insert(stop.id(), Busy { id, acme, stop });
+                let busy = Busy {
+                    id,
+                    acme,
+                    failure: None,
+                    stop,
+                };
+                rounds.busy.insert(busy.stop.id(), busy);
                 rounds.jobs.join_next_with_id().await.unwrap()
             });
             rounds.finished(done);
@@ -572,6 +609,7 @@ mod tests {
             state,
             id: "shop".into(),
             current: None,
+            failure: None,
             is_stopped: false,
         };
         let mut rounds = Rounds::new(Arc::clone(&shared));

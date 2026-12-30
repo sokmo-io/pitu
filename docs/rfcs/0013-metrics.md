@@ -69,21 +69,32 @@ Use [BOUNDS_US](../../crates/pitu/src/metrics.rs) in seconds for `le`.
 0.0001  0.00025  0.0005  0.001  0.002  0.005  0.01  0.025  0.05  0.1  0.5  1  +Inf
 ```
 
-At publication retain leaf expiry dates as in [Current::of](../../crates/pitu/src/acme.rs). Include supplied and earlier certificates still serving names. [Certificate::end](../../crates/pitu/src/tls.rs) can be absent. Omit expiry if none serves or a needed date is unknown. At [Job::settle](../../crates/pitu/src/acme/order.rs) save the failure time, including partial refusal. Keep it through success. Omit it until a failure. Reset it on restart or changed issuer, storage or names. Ignore stale results.
+At publication keep the dates of the leaves selected for new handshakes, including supplied files and earlier certificates still serving a name. Read the first certificate of each chain as in [Current::of](../../crates/pitu/src/acme.rs). [Certificate::end](../../crates/pitu/src/tls.rs) is a separate, inclusive cutoff for serving a fallback. At the time of the read, skip a certificate only if its cutoff has passed. A current leaf can still be offered past expiry. Omit expiry if none serves or any serving leaf has an unknown date.
+
+At [Job::settle](../../crates/pitu/src/acme/order.rs) use the time of the attempt's end. An error counts, as does a partial refusal whether Pitu installed a new certificate or kept the old one. A job that ends with a mistake in Pitu counts too. A check of the renewal window alone never settles an order. An error before any job starts, such as an unusable `directory_ca`, belongs to no single site and is only in the log. Omit the date until a failure. Keep it through success, and while the operator supplies files for the same names: it says when the last failure was, not that something is wrong now. A job takes the site's failure gauge from the same publication as its configuration. Share it only across consecutive appearances of that id with the same issuer directory, storage and sorted names requested from the issuer. Restart or a change starts fresh, even if an old job finishes after the names return. Ignore results for names now supplied by the operator.
 
 ## Server totals
 
 | Series | Labels | Where and why |
 | --- | --- | --- |
 | `pitu_refused_without_site_total` | — | `Gateway::receiver` refused before finding a site, including a full server. Exclude handshakes, reader errors and cancellations without a decision. |
-| `pitu_http2_stream_limit_total` | — | [Connection::headers](../../crates/pitu-http/src/http2/connection/incoming.rs) got `TooMany` at 100 open streams. |
-| `pitu_http2_header_limit_total` | — | `Connection::begin` would exceed 2 MiB of outstanding heads. Equality fits. |
+| `pitu_http2_stream_limit_total` | — | [Connection::headers](../../crates/pitu-http/src/http2/connection/incoming.rs) got `TooMany` at 100 open streams. `pitu-http` only. |
+| `pitu_http2_header_limit_total` | — | `Connection::begin` would exceed 2 MiB of outstanding heads. Equality fits. `pitu-http` only. |
 | `pitu_failure_messages_lost_total` | — | [Failures::say and quote](../../crates/pitu/src/failures.rs) lost messages at 1,000 or nonempty lines at 500. Include skipped lines. Grouped events still count as recorded. |
 | `pitu_rate_table_full_total` | — | [State::notice](../../crates/pitu/src/rate.rs) counts shortages, including shared allowances. A second with half the table free rearms it. |
 | `pitu_reloads_total` | `result` | [reload](../../crates/pitu/src/main.rs) attempts. Publication gives `success` even with warnings. Errors and failed tasks give `failure`. Exclude renewals. |
 | `pitu_connections` | `side` | Open `visitor` and `application` places from [Load.connections and upstreams](../../crates/pitu/src/load.rs), including idle sockets and PHP work. |
 
-Count each HTTP/2 refusal once before `turn_away` spends reset credit. The stream limit wins. Both decisions precede the gateway. Only pitu-http exposes them. Keep totals across engine changes. Hyper contributes neither count. Its shutdown resets prove neither cause.
+### Where a count changes
+
+- [`Gateway::receiver`](../../crates/pitu/src/server/gateway.rs) returns immediately if there is no place. Otherwise it checks the owner from [the proxy decision](../../crates/pitu/src/proxy.rs) once, before the rate and per-address returns. Every successful action has an owner. A refusal with an owner goes to that site alone. Retries happen after this decision. A connection refused at accept never gets here.
+- HTTP/2 counts refused requests, and only `pitu-http` reports them. Hyper, the default for visitors, has its own limit of 100 streams and reports nothing, so both counts stay 0 there. That does not mean that nothing was refused. A browser can retry. Both a single block and the last continuation reach `headers` once. After successful decoding, `TooMany` goes straight to `turn_away`. Only a new request can reach `begin`, where the sum of the outstanding head sizes must exceed the bound. This gives the stream limit priority. The two calls to `turn_away` report one cause before spending reset credit, even on the last reset. Neither calls the gateway. Other resets, trailers and late streams give neither count. An individual head error alone counts for neither limit.
+- [`Failures`](../../crates/pitu/src/failures.rs) counts a rejected server message once. For a quotation the first line that cannot fit and the remaining nonempty lines count once each. The queue checks room again under its lock before insertion. Quoted lines bypass `say`, so the two limits cannot charge the same line. Truncation and events grouped in the ledger lose no message.
+- [`Table::take`](../../crates/pitu/src/rate.rs) passes at most one shortage to `State::notice` across all matched rules. Only a ready warning counts. Ordinary rate refusals and further shortages before recovery add nothing.
+- [`reload_attempt`](../../crates/pitu/src/main.rs) counts one result per joined reload task, before reporting warnings. Only a published configuration is a success. A load error or a task error is one failure. Startup, file checks and [certificate replacement](../../crates/pitu/src/live.rs) never take that path.
+- [`Entrance::new`](../../crates/pitu/src/server.rs) takes a visitor place and [`Gateway::reach`](../../crates/pitu/src/server/application.rs) takes an application place before dialing, including for PHP. Read the two existing gauges directly. Reuse transfers a place, and dropping its guard returns it on failure, cancellation or stop. Do not add the per-core counts or subtract PHP work kept after the visitor leaves.
+
+The server reads these totals from atomic cells without taking the routing, admission or log locks. They belong to the running server across changes of either engine.
 
 Compressor use can wait for tuning. A busy pool alone says nothing about failed requests. [ACME status](../../crates/pitu/src/acme/status.rs) gives the current error, so omit the renewal flag. The five [access log counts](0011-access-logs.md#when-writing-stops) can wait for their writer.
 
@@ -101,7 +112,7 @@ Give each [worker](../../crates/pitu/src/cores.rs) its own row per site. Align r
 
 Read each cell once. Sum disjoint buckets across workers before forming cumulative counts. Derive requests, count and `+Inf` from the same sum. Other totals can disagree briefly during traffic.
 
-Publish the index alongside the routing revision in [Live::publish](../../crates/pitu/src/live.rs). Keep it separate from the revision that requests hold across waits. Reuse rows by id from the immediately preceding revision only. A refused reload changes nothing. Server totals survive reloads. Restart clears counters.
+Publish the index alongside the routing revision in [Live::publish](../../crates/pitu/src/live.rs). Keep it separate from the revision that requests hold across waits. Reuse rows by id from the immediately preceding revision only. A refused reload leaves the index untouched and adds one failed attempt to the server totals. Server totals survive reloads. Restart clears counters.
 
 At lookup retain only the worker's row. Release the index before waiting. Apart from the current index, one being prepared and one reader, each retired row needs a request in flight. Thus at most one extra row per such request survives. No retired list. Removal hides the site on the next read. Returning ids start fresh even if old requests finish later.
 
@@ -121,7 +132,7 @@ Take one numeric snapshot and release the index before writing. Publish rate and
 
 ## Steps
 
-Each step can merge alone. Until the last step, collect only in tests and benchmarks.
+Each step can merge alone. Until the last step only tests and benchmarks enable the index. Without it, requests and streams do no metrics accounting, read no extra clock and allocate nothing for metrics. The log still counts lost messages and the rate table still counts shortages. Admission already counts connection places.
 
 1. Add the pure status mapping and end decision. Table-test every code, conflicting evidence and drops. Check that arbitrary inputs select only fixed slots.
 2. Add rows, guards and reloads. Test [all four engine pairs](../../crates/pitu/tests/server/support.rs) with empty, compressed, broken and dropped bodies, alarms, retries and interleaved streams. After draining, requests equal both sums by code and by end. Hold requests across removal and return.

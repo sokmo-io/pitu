@@ -615,9 +615,14 @@ struct State {
 pub struct Failures {
     state: Mutex<State>,
     news: Condvar,
+    lost: crate::metrics::Counter,
 }
 
 impl Failures {
+    pub(crate) fn messages_lost(&self) -> u64 {
+        self.lost.get()
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -669,22 +674,31 @@ impl Failures {
     /// site that writes a lot cannot push out the messages of the server.
     pub fn quote(&self, site: &str, text: &str) {
         let lines = text.lines().map(str::trim_end);
-        for line in lines.filter(|line| !line.is_empty()) {
-            if self.state().messages.len() >= MOST_QUOTED {
-                return;
+        let mut lines = lines.filter(|line| !line.is_empty());
+        while let Some(line) = lines.next() {
+            if !self.quote_line(site, line) {
+                self.lost.add((lines.count() as u64).saturating_add(1));
+                break;
             }
-            let line = line.strip_prefix("PHP message: ").unwrap_or(line);
-            let time = dates::utc(clock());
-            let mut message = format!("{time} Site {}: PHP wrote: ", site.escape_debug());
-            for character in line.chars() {
-                match character {
-                    '"' | '\'' | '\\' => message.push(character),
-                    // The end of a line or a colour of the terminal could look like another line.
-                    _ => message.extend(character.escape_debug()),
-                }
-            }
-            self.say(message);
         }
+    }
+
+    fn quote_line(&self, site: &str, line: &str) -> bool {
+        if self.state().messages.len() >= MOST_QUOTED {
+            return false;
+        }
+        let line = line.strip_prefix("PHP message: ").unwrap_or(line);
+        let time = dates::utc(clock());
+        let mut message = format!("{time} Site {}: PHP wrote: ", site.escape_debug());
+        for character in line.chars() {
+            match character {
+                '"' | '\'' | '\\' => message.push(character),
+                // The end of a line or a colour of the terminal could look like another line.
+                _ => message.extend(character.escape_debug()),
+            }
+        }
+        // Another writer may have taken the last place while we formatted the line.
+        self.enqueue(message, MOST_QUOTED)
     }
 
     /// The same, for something that is said only once. Returns whether the log keeps it. A
@@ -698,18 +712,25 @@ impl Failures {
     /// Write a message. This never waits for a file either. Of a long one, only the beginning
     /// is kept, where the place in the configuration is.
     pub fn say(&self, message: impl Into<String>) {
-        let mut message = message.into();
+        if !self.enqueue(message.into(), MOST_MESSAGES) {
+            self.lost.add(1);
+        }
+    }
+
+    fn enqueue(&self, mut message: String, limit: usize) -> bool {
         if message.len() > MOST_TEXT {
             let mut ends = (0..=MOST_TEXT).rev();
             let end = ends.find(|&end| message.is_char_boundary(end));
             message = [&message[..end.unwrap_or_default()], "..."].concat();
         }
         let mut state = self.state();
-        if state.messages.len() < MOST_MESSAGES {
-            state.messages.push(message);
+        if state.messages.len() >= limit {
+            return false;
         }
+        state.messages.push(message);
         drop(state);
         self.news.notify_one();
+        true
     }
 
     /// Hand each line to `report` until the end.
@@ -1506,5 +1527,33 @@ mod tests {
             lines[FEW].ends_with(", and 2 more in the last minute"),
             "{lines:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod metrics {
+    use super::*;
+
+    #[test]
+    fn metrics_lost_messages_include_the_rest_of_the_quote() {
+        let log = Failures::default();
+        for _ in 0..499 {
+            log.say("kept");
+        }
+        log.quote("shop", "last\n");
+        assert_eq!(log.messages_lost(), 0);
+        log.quote("shop", "one\r\n  \n\ntwo\nthree");
+        assert_eq!(log.messages_lost(), 3);
+        for _ in 0..500 {
+            log.say("kept");
+        }
+        assert_eq!(log.messages_lost(), 3);
+        log.say("lost");
+        log.quote("shop", "another\n");
+        for _ in 0..20 {
+            log.note(None, Reason::Full, 1);
+        }
+        let _held = log.state();
+        assert_eq!(log.messages_lost(), 5);
     }
 }

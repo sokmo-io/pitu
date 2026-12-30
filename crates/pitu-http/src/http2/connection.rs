@@ -33,6 +33,15 @@ use crate::room;
 use crate::visitor::{Goodbye, Upload};
 use incoming::Block;
 
+/// Which limit kept a new request from reaching the application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Capacity {
+    /// The connection already has the maximum number of open streams.
+    Streams,
+    /// The outstanding request heads would take too much memory.
+    Headers,
+}
+
 /// After this many bytes that one poll read, or wrote, other connections of the core go
 /// first. The last read has room for two [`RECORD`]s, so a poll reads less than 96 KiB.
 const TURN: usize = 64 * 1024;
@@ -347,8 +356,24 @@ where
         now: Instant,
         expired: impl FnMut(Deadline<'_, B>),
     ) -> Poll<Result<(), Error>> {
+        self.poll_with_events(cx, now, expired, |_| {})
+    }
+
+    /// Like [`Self::poll_with_deadlines`], also reporting refused requests
+    /// before spending reset credit, even when the reset ends the connection.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::poll`].
+    pub fn poll_with_events(
+        &mut self,
+        cx: &mut Context<'_>,
+        now: Instant,
+        expired: impl FnMut(Deadline<'_, B>),
+        refused: impl Fn(Capacity),
+    ) -> Poll<Result<(), Error>> {
         self.news.begin(cx.waker());
-        let result = self.turn(cx, now, expired);
+        let result = self.turn(cx, now, expired, &refused);
         if result.is_pending() {
             self.look_at_time(now);
             self.forget_unused();
@@ -365,6 +390,7 @@ where
         cx: &mut Context<'_>,
         now: Instant,
         mut expired: impl FnMut(Deadline<'_, B>),
+        refused: &dyn Fn(Capacity),
     ) -> Poll<Result<(), Error>> {
         if matches!(self.stage, Stage::Open) && self.goodbye.poll_said(cx).is_ready() {
             self.leave(now);
@@ -383,7 +409,7 @@ where
             }
             let mut is_moving = false;
             if can_read && read < TURN && self.output.control.len() < MOST_CONTROL {
-                match self.poll_read(cx, now, (TURN - read).max(2 * RECORD)) {
+                match self.poll_read(cx, now, (TURN - read).max(2 * RECORD), refused) {
                     Poll::Ready(Ok(0)) => return Poll::Ready(self.left()),
                     Poll::Ready(Err(error)) => return Poll::Ready(self.broken(error)),
                     Poll::Ready(Ok(bytes)) => {
