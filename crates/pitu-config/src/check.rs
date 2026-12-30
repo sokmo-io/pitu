@@ -7,12 +7,16 @@ use std::path::Path;
 
 use toml::de::DeTable;
 
-use crate::{Acme, Config, ConfigError, Field, Key, LoadError, Location, Site, read};
+use crate::{Acme, Config, ConfigError, Field, Key, LoadError, Location, Server, Site, read};
 
 /// Values in the file that the server checks after validation.
 pub struct Locations {
     /// The connection limit, or the server table for the default.
     pub connections: Location,
+    /// The connection limit for one address, when set.
+    pub connections_per_ip: Option<Location>,
+    /// The request limit for one visitor, when set.
+    pub requests_per_ip: Option<Location>,
     /// The listening addresses, including defaults.
     pub listeners: HashMap<SocketAddr, Location>,
     /// Sites by id.
@@ -133,10 +137,35 @@ impl SiteLocations {
 }
 
 impl Locations {
+    /// Only a limit written in the file can be a mistake by the operator.
+    pub fn advise_visitor_limits(&self, server: &Server, mut advise: impl FnMut(Location, &str)) {
+        let total = server.connections();
+        for (at, limit, key, effect) in [
+            (
+                self.connections_per_ip,
+                server.max_connections_per_ip,
+                "max_connections_per_ip",
+                "Pitu refuses new connections once max_connections is reached.",
+            ),
+            (
+                self.requests_per_ip,
+                server.max_requests_per_ip,
+                "max_requests_per_ip",
+                "Once the number of open requests reaches max_connections, Pitu answers 503 on the next request.",
+            ),
+        ] {
+            if let Some(at) = at.filter(|_| limit > total) {
+                advise(at, &format!("{effect} Set {key} to {total} or less."));
+            }
+        }
+    }
+
     fn new(config: &Config, input: &str, document: &DeTable<'_>) -> Self {
         let start = Location { line: 1, column: 1 };
         let mut result = Self {
             connections: start,
+            connections_per_ip: None,
+            requests_per_ip: None,
             listeners: HashMap::new(),
             sites: HashMap::new(),
             directory_ca: config
@@ -152,6 +181,14 @@ impl Locations {
             offset(Key::Server("max_connections")),
             &mut result.connections,
         ));
+        for (key, at) in [
+            ("max_connections_per_ip", &mut result.connections_per_ip),
+            ("max_requests_per_ip", &mut result.requests_per_ip),
+        ] {
+            if let Some(span) = Key::Server(key).span(document) {
+                places.push((span.start, at.insert(start)));
+            }
+        }
         if let Some(at) = &mut result.directory_ca {
             places.push((offset(Key::Acme("directory_ca")), at));
         }

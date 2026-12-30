@@ -680,6 +680,8 @@ With the [service](guides/server.md), run `sudo -u pitu pitu --check /etc/pitu/p
 
 The file can also be a pipe such as `/dev/stdin`, but only for the check. A server reads the file again with each reload, so it needs a plain file. In both cases it has at most 16 MiB.
 
+If you set `max_connections_per_ip` or `max_requests_per_ip` above [`max_connections`](#server) (10,000 by default), the check points to that value. Pitu refuses new connections or answers 503 for new requests before one visitor can reach the higher limit. This advice leaves the exit code unchanged.
+
 The check points to the line and column of `public = true` when an [access exception](#access-rules) cannot work. This advice leaves the exit code unchanged.
 
 - If a block covers the path or another reading of it, Pitu answers 404. For example, a block on the prefix `/private` also covers `/private/up`. Choose a path outside the block.
@@ -798,6 +800,7 @@ The panel gets one object on standard output, even if the file is missing or inv
 | --- | --- |
 | `configuration` | Reading and validating the file |
 | `test_issuer`, `acme_name` | The test issuer or a name for a public certificate |
+| `visitor_limit` | A limit for one visitor is above `max_connections` |
 | `public_blocked` | A block or the list of sensitive paths covers a path with `public = true` |
 | `public_readings` | A path with `public = true` has another reading |
 | `public_spelling` | A browser sends a path with `public = true` in another spelling, so the exception has no effect |
