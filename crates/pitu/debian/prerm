@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+[ "$1" = remove ] || exit 0
+
+unit=/usr/lib/systemd/system/pitu.service
+if [ -d /run/systemd/system ]; then
+    fragment=$(systemctl show -p FragmentPath --value pitu.service)
+    state=$(systemctl show -p LoadState --value pitu.service)
+    if [ "$state" = masked ]; then
+        # The fragment is the mask. Look beneath it in the manager's own order.
+        paths=$(systemctl show -p UnitPath --value)
+        for dir in $paths; do
+            [ -s "$dir/pitu.service" ] || continue
+            fragment=$dir/pitu.service
+            break
+        done
+    fi
+    [ "$fragment" -ef "$unit" ] || exit 0
+    deb-systemd-invoke stop pitu.service
+fi
+
+# Only the administrator enables Pitu, so deb-systemd-helper has no saved links.
+for base in /etc /run; do
+    link=$base/systemd/system/multi-user.target.wants/pitu.service
+    if [ -L "$link" ] && [ "$link" -ef "$unit" ]; then
+        unlink "$link"
+    fi
+done

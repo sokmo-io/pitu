@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+[ "$1" = configure ] || exit 0
+
+# StateDirectory makes the home with mode 0700 on the first start.
+addgroup --system pitu
+adduser --system --ingroup pitu --home /var/lib/pitu --no-create-home --shell /usr/sbin/nologin pitu
+# An existing system user can have another primary group.
+adduser --quiet pitu pitu
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
+if [ -n "${2:-}" ]; then
+    echo "If Pitu is running, it still uses the old program. Run systemctl restart pitu at a quiet time." >&2
+fi

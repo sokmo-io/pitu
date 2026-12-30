@@ -12,6 +12,23 @@ readme = "../../README.md"
 keywords = ["web-server", "reverse-proxy", "https", "laravel", "sokmo"]
 categories = ["web-programming::http-server", "network-programming"]
 
+[package.metadata.deb]
+maintainer = "Local Pitu build <root@localhost>"
+copyright = "2026 Asyraf Hussin"
+license-file = ["../../LICENSE", "0"]
+section = "httpd"
+priority = "optional"
+depends = "$auto, adduser, ca-certificates, systemd (>= 253)"
+maintainer-scripts = "debian"
+# Install the unit as a file. Only the administrator decides when to start Pitu.
+assets = [
+    ["target/release/pitu", "usr/bin/pitu", "755"],
+    ["debian/pitu.conf", "etc/needrestart/conf.d/pitu.conf", "644"],
+    ["debian/pitu.service", "usr/lib/systemd/system/pitu.service", "644"],
+    ["../../examples/pitu.toml", "usr/share/doc/pitu/examples/pitu.toml", "644"],
+    ["../../target/pitu-licences.txt", "usr/share/doc/pitu/licences.txt", "644"],
+]
+
 [dependencies]
 aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys"] }
 # hyper has it too. Only its error can tell hyper the code of a reset.

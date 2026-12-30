@@ -1,0 +1,48 @@
+name: Debian package
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/debian.yml
+      - crates/pitu/debian/**
+      - crates/pitu/Cargo.toml
+      - Cargo.toml
+      - Cargo.lock
+      - docs/guides/debian.md
+      - docs/guides/server.md
+      - examples/pitu.toml
+      - LICENSE
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/debian.yml
+      - crates/pitu/debian/**
+      - crates/pitu/Cargo.toml
+      - Cargo.toml
+      - Cargo.lock
+      - docs/guides/debian.md
+      - docs/guides/server.md
+      - examples/pitu.toml
+      - LICENSE
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Install, upgrade and remove on ${{ matrix.system }}
+    runs-on: ${{ matrix.system }}
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, ubuntu-26.04]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sh crates/pitu/debian/check.sh
+      - run: cargo install --locked cargo-deb
+      - run: bash crates/pitu/debian/build.sh
+      - run: bash crates/pitu/debian/test.sh target/pitu.deb

@@ -2,7 +2,7 @@
 
 Pitu reads one [TOML](https://toml.io) file that describes every site on the server. This page covers what works today. [RFC 0004](rfcs/0004-site-settings.md) describes the settings that are planned, such as sign-in. Each one is added here when it works.
 
-On a Sokmo server the agent will write this file. You can write it by hand to try Pitu.
+On a Sokmo server the agent will write this file. You can write it by hand to try Pitu. The service in the [Debian package](guides/debian.md) reads `/etc/pitu/pitu.toml`.
 
 A site needs a `host`, and either the `port` of its application or [`php`](#php) and `public`. Every other setting has a safe default. The [example file](../examples/pitu.toml) shows all of them.
 
@@ -964,7 +964,7 @@ Send `SIGHUP` to load the file again. Pitu checks the whole file first, then cha
 
 At startup and after a successful reload, the log gives the time in UTC and the number of sites. Each `[[sites]]` table counts once, however many names it has.
 
-With the [example service](guides/server.md#4-add-the-service), `systemctl status pitu` shows the same for the last start or reload. If Pitu refused the last reload, it shows when, and the line and column if the error has them. Pitu tells systemd this through the socket in `NOTIFY_SOCKET`, and tells nobody without it.
+With the [example service](guides/server.md#4-add-the-service), `systemctl status pitu` shows the same for the last start or reload. Even if `systemctl reload` succeeds, Pitu can refuse the file. The status then shows when, and the line and column if the error has them. Pitu tells systemd this through the socket in `NOTIFY_SOCKET`, and tells nobody without it.
 
 Pitu checks the file about once a minute. If it sees the same edit a minute later, it logs the edit time in UTC and the command to reload. Saving the same text again or changing permissions does not restart the wait or repeat the warning. Check the file before running the command. Pitu never reloads it on its own.
 

@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+# Even on purge the account must keep its number for the private keys.
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi

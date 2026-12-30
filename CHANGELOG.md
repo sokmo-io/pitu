@@ -6,13 +6,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The [Debian package](docs/guides/debian.md) leaves the first start and the restart after an upgrade to you. It asks Ubuntu’s `needrestart` to skip `pitu.service` ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - Pitu checks each core once a second and [logs](docs/configuration.md#when-a-request-fails) a warning if it has stood still for at least five seconds. When the core resumes, Pitu logs how long it stood still ([#28](https://github.com/sokmo-io/pitu/issues/28)).
-
 - Pitu can send a [compressed file beside the original](docs/configuration.md#precompressed-files) when the visitor accepts zstd, Brotli or gzip ([#32](https://github.com/sokmo-io/pitu/issues/32)).
 - The [HTTP/1.1 table](docs/research/rfc9112.md) lists the tests for each rule, including new checks at the limits of requests and answers ([#82](https://github.com/sokmo-io/pitu/issues/82)).
 - The [configuration check](docs/configuration.md#checking-a-file) points out unused settings on paths covered by a blocked prefix or the list of sensitive paths ([#215](https://github.com/sokmo-io/pitu/issues/215)).
 - The [configuration check](docs/configuration.md#checking-a-file) warns when you set a connection or request limit for one visitor above `max_connections` ([#215](https://github.com/sokmo-io/pitu/issues/215)).
-- With the new [example service](docs/guides/server.md#4-add-the-service), `systemctl start` waits until Pitu is ready and `systemctl reload` until the reload has ended. `systemctl status` shows the last reload, or the line where Pitu refused it. This needs systemd 253 or newer. An older Pitu never says that it is ready, so change your service after the update, and change it back before you go back ([#28](https://github.com/sokmo-io/pitu/issues/28)).
+- With the new [example service](docs/guides/server.md#4-add-the-service), `systemctl start` waits until Pitu is ready and `systemctl reload` until the reload has ended. Check the file first with `pitu --check` and look for a refusal in `systemctl status pitu` afterwards. This needs systemd 253 or newer. An older Pitu never says that it is ready, so change your service after the update, and change it back before you go back ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - The tests limit the number of allocations and bytes allocated for one more request on a warm HTTP/1.1 or HTTP/2 connection in `pitu-http` ([#160](https://github.com/sokmo-io/pitu/issues/160)).
 - The [server guide](docs/guides/server.md#update-pitu) says what to copy before an update and how to go back to the previous version ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - The [guide about files](docs/guides/files.md#pages-that-are-open-during-a-deploy) shows how a deploy keeps the scripts and styles of pages that are still open ([#32](https://github.com/sokmo-io/pitu/issues/32)).

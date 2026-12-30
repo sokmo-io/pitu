@@ -8,6 +8,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | --- | --- |
 | [Getting started](getting-started.md) | Build Pitu, serve a site on your own machine and reload it |
 | [Run Pitu on a server](guides/server.md) | Install it as a service on a server for tests, with HTTPS |
+| [Install the Debian package](guides/debian.md) | Build, install, upgrade and remove Pitu on Ubuntu |
 
 ## Guides
 
