@@ -7,6 +7,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - The [configuration check](docs/configuration.md#checking-a-file) warns when you set a connection or request limit for one visitor above `max_connections` ([#215](https://github.com/sokmo-io/pitu/issues/215)).
+- With the new [example service](docs/guides/server.md#4-add-the-service), `systemctl start` waits until Pitu is ready and `systemctl reload` until the reload has ended. `systemctl status` shows the last reload, or the line where Pitu refused it. This needs systemd 253 or newer. An older Pitu never says that it is ready, so change your service after the update, and change it back before you go back ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - The tests limit the number of allocations and bytes allocated for one more request on a warm HTTP/1.1 or HTTP/2 connection in `pitu-http` ([#160](https://github.com/sokmo-io/pitu/issues/160)).
 - The [server guide](docs/guides/server.md#update-pitu) says what to copy before an update and how to go back to the previous version ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - Pitu can reuse [hashed build files](docs/configuration.md#files) such as fonts and pictures larger than 64 KiB and up to 256 KiB. All sites share 2 MiB ([#221](https://github.com/sokmo-io/pitu/issues/221)).

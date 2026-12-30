@@ -22,9 +22,10 @@ Without a service, send the signal yourself:
 pkill -HUP pitu
 ```
 
-Then look at what Pitu says. `systemctl` only sends the signal, so whether Pitu took the new version stands in the log:
+Then look at what Pitu says:
 
 ```sh
+systemctl status pitu
 journalctl -u pitu -n 20
 ```
 
@@ -44,7 +45,7 @@ Pitu checks the whole file before it changes anything. If one line is wrong, it 
 
 With the service, `systemctl reload` fails too, and the line is in the log. Repair the file and reload again.
 
-A missing [maintenance page](../configuration.md#maintenance-mode) gives a warning during the file check. Pitu refuses the reload even if `systemctl reload` succeeds. Look in Pitu’s log with `sudo journalctl -u pitu -n 20` for the site and the line to fix. The log also explains refusals such as an address that cannot change without a restart.
+Some files pass the check and only the running Pitu refuses them, for example with a missing [maintenance page](../configuration.md#maintenance-mode) or an address that [needs a restart](#what-needs-a-restart). `systemctl reload` succeeds then. `systemctl status pitu` says that the reload was refused, and the log says why.
 
 ## What happens to visitors
 
