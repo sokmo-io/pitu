@@ -692,8 +692,11 @@ log says about them. [The guide](configuration.md#when-a-request-fails) has each
   goes on.
 - **All messages of a running server take this way**, also those about a reload, a
   certificate and the stop. One that wrote by itself would wait for the same log. At most
-  1,000 of them wait, and later ones are lost. A stop waits one second at most for the
-  last lines. Lines that the disk refuses are lost, because Pitu does not try them again.
+  1,000 of them wait, and later ones are lost. Once 500 wait, Pitu drops further lines
+  from PHP. The writer takes the count of missing messages with the queue and writes it
+  in place of the first missing message. This line takes no place in the queue. A stop
+  waits at most one second for the last lines. Lines that the disk refuses are lost,
+  because Pitu does not try them again.
 - **Nothing of a request is in a line.** The site and the numbers come from the
   configuration.
 - **The first complete answer after a failure** on an application port has a line of

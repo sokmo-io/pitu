@@ -1047,7 +1047,17 @@ After a failure on an application port, the first complete answer from that appl
 
 Any status from the application counts. A file that Pitu sends itself or an answer that breaks off does not. If the log has no room for a new entry, Pitu tries again on the next complete answer. If the application keeps coming and going, the same rule applies to these lines. The first three appear separately and Pitu counts the rest once a minute. A reload keeps track of the failure only if the site keeps its `id` and port.
 
-A line of Pitu has nothing of the request or the answer: no address, no path, no query and no header. What a [PHP](#php) script writes for the log gets lines of its own, which begin with `PHP wrote:`. They can have anything in them that the script puts there. Pitu passes on at most 8 KiB for each request, and drops these lines first when nobody reads the log. Requests never wait for the log to be written. If whoever reads it stands still, the failures are still counted, and the lines come when it goes on. A stop waits one second for that. Lines that cannot be written, because the disk is full, are lost. If the failure goes on, there is a new line within a minute after there is room again.
+A line of Pitu has nothing of the request or the answer: no address, no path, no query and no header. What a [PHP](#php) script writes for the log gets lines of its own, which begin with `PHP wrote:`. They can have anything in them that the script puts there. Pitu passes on at most 8 KiB for each request.
+
+Requests never wait for the log to be written. If whoever reads it stands still, Pitu keeps counting request failures. Other messages wait in a queue. Once 500 messages are waiting, Pitu drops further lines from PHP. At 1,000 it drops server messages too. When writing resumes, a line marks the first missing message.
+
+```text
+2026-12-30T09:00:00Z 312 log messages are missing because too many were waiting.
+```
+
+The time is when Pitu writes the line, so messages after it can have an earlier one. Each time the writer empties the queue, it writes at most one such line. The number includes each nonempty PHP line and each server message dropped since it last emptied the queue. A stop gives the writer up to one second to finish, including this line.
+
+Lines that the disk refuses are lost separately and do not count here. If a request failure goes on, there is a new line about it within a minute after there is room again.
 
 With PHP-FPM, the same lines say `PHP-FPM` in place of `the application on port …`.
 
