@@ -6,4 +6,5 @@ mod against_nginx;
 mod connection;
 mod hostile;
 mod invariants;
+mod rfc9112;
 mod rules;
