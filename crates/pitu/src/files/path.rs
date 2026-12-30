@@ -19,7 +19,7 @@ const WELL_KNOWN: &[u8] = b".well-known";
 const WITHOUT_ENDING: [&[u8]; 2] = [STORAGE, WELL_KNOWN];
 
 /// A file that a request can be for. Whether it exists is not known yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Wanted {
     /// It lies in the storage folder, and not in the public one.
     pub in_storage: bool,

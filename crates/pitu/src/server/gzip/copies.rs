@@ -4,6 +4,7 @@
 mod store;
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasher, RandomState};
 use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,19 +46,14 @@ struct Job {
     wanted: Wanted,
 }
 
-// Even the longest path is bounded by 32 names of at most 255 bytes.
-const MOST_MISSES: usize = 64;
-
-struct Miss {
-    folder: Weak<Folder>,
-    wanted: Wanted,
-    file: Facts,
-    absent: Vec<Sibling>,
-}
+const MOST_MISSES: usize = 1024;
 
 #[derive(Default)]
 struct State {
-    misses: HashMap<(u64, u64), Miss>,
+    /// The copies that a file does not have, or that Pitu cannot use, as flags. The key is a
+    /// hash of the folder, the path and the facts of the original. Two that share one could only
+    /// hide a copy until the next sweep.
+    misses: HashMap<u64, u8>,
     store: Store,
     active: Option<Key>,
     waiting: VecDeque<Job>,
@@ -65,6 +61,8 @@ struct State {
 
 pub(in crate::server) struct Copies {
     clock: fn() -> SystemTime,
+    /// Random, so that nobody outside can aim at the same hash.
+    names: RandomState,
     state: Mutex<State>,
     work: Condvar,
     stopped: AtomicBool,
@@ -94,10 +92,19 @@ pub(in crate::server) fn settled(file: Facts, now: SystemTime) -> bool {
         )
 }
 
+// gzip, brotli and zstd give the copy the time of the original. Some versions cut it to
+// microseconds or whole seconds, and then the copy looks older.
+fn is_as_new(copy: Facts, original: Facts) -> bool {
+    let (second, nanos) = original.written;
+    let is_cut = |unit| copy.written == (second, nanos - nanos % unit);
+    copy.written >= original.written || [1_000, 1_000_000, 1_000_000_000].into_iter().any(is_cut)
+}
+
 impl Copies {
     pub(in crate::server) fn new(clock: fn() -> SystemTime) -> Arc<Self> {
         Arc::new(Self {
             clock,
+            names: RandomState::new(),
             state: Mutex::default(),
             work: Condvar::new(),
             stopped: AtomicBool::new(false),
@@ -136,46 +143,31 @@ impl Copies {
         file: Facts,
         weights: Weights,
     ) -> Option<(Sibling, std::fs::File, Facts)> {
-        let release = Arc::downgrade(folder);
-        let same = |miss: &Miss| {
-            miss.file == file && miss.folder.ptr_eq(&release) && miss.wanted == *wanted
-        };
-        let candidates = {
-            let state = self.lock();
-            let known = state.misses.get(&file.id).filter(|m| same(m));
-            weights.siblings().map(|candidate| {
-                candidate.filter(|coding| known.is_none_or(|m| !m.absent.contains(coding)))
-            })
-        };
-        for coding in candidates.into_iter().flatten() {
-            let Ok(opened) = parent.sibling(coding) else {
-                continue;
-            };
-            if let Some((source, facts)) = opened {
-                if (1..file.length).contains(&facts.length) && facts.written >= file.written {
-                    return Some((coding, source, facts));
+        let key = self.names.hash_one((Arc::as_ptr(folder), wanted, file));
+        let known = self.lock().misses.get(&key).copied().unwrap_or(0);
+        let mut absent = known;
+        let mut found = None;
+        let candidates = weights.siblings().into_iter().flatten();
+        for coding in candidates.filter(|coding| known & coding.flag() == 0) {
+            if let Ok(Some((source, facts))) = parent.sibling(coding) {
+                // Until it has settled, a program can still be writing the rest of it.
+                if (1..file.length).contains(&facts.length)
+                    && is_as_new(facts, file)
+                    && settled(facts, (self.clock)())
+                {
+                    found = Some((coding, source, facts));
+                    break;
                 }
-                continue;
             }
-            // A different path to the same inode can have different neighbours.
+            absent |= coding.flag();
+        }
+        if absent != known {
             let mut state = self.lock();
-            if let Some(miss) = state.misses.get_mut(&file.id).filter(|m| same(m)) {
-                if !miss.absent.contains(&coding) {
-                    miss.absent.push(coding);
-                }
-            } else if state.misses.len() < MOST_MISSES {
-                state.misses.insert(
-                    file.id,
-                    Miss {
-                        folder: release.clone(),
-                        wanted: wanted.clone(),
-                        file,
-                        absent: vec![coding],
-                    },
-                );
+            if state.misses.len() < MOST_MISSES || state.misses.contains_key(&key) {
+                *state.misses.entry(key).or_default() |= absent;
             }
         }
-        None
+        found
     }
 
     pub(in crate::server) fn find(

@@ -842,6 +842,8 @@ fn a_precompressed_build_file_keeps_the_original_cache_policy_on_both_protocols(
     let data = text(40_000);
     place.write(&format!("public{path}"), text(100_000));
     place.write(&format!("public{path}.br"), &data);
+    // Pitu leaves a copy alone until two seconds after its last change.
+    std::thread::sleep(Duration::from_millis(2_100));
     let certificates = Certificates::new("siblings");
     let client = certificates.issue("example.com", &["example.com", "www.example.com"]);
     let proxy = Proxy::secured(&place.config(free_port()), certificates.path(), PATIENCE);

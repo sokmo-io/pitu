@@ -295,11 +295,13 @@ A file's 304 uses the same rules as its 200. For an application or PHP, Pitu add
 
 With `compress = true`, a build can put `app-BkX3f9aZ.css.br` beside `app-BkX3f9aZ.css`. A visitor who asks for the CSS and accepts Brotli can then get the smaller file without using a compressor. Pitu passes the bytes through. It cannot make or decode Brotli. Asking for the `.br` file itself still downloads it as an ordinary file.
 
-Keep both files in the same release of `public`. The original must meet the type and size rules above. Pitu skips `storage`, links, empty files and copies as large as the original or larger. **Rebuild the copy whenever you edit the original.** Pitu skips an older copy but cannot tell whether a copy with the same or a later modification time has the right contents.
+Keep both files in the same release of `public`. The original must meet the type and size rules above. Pitu skips `storage`, links, empty files and copies as large as the original or larger. **Rebuild the copy whenever you edit the original.** Pitu skips an older copy but cannot tell whether a copy with the same or a later modification time has the right contents. A copy whose time is that of the original, cut to microseconds, milliseconds or whole seconds, counts as the same, because some versions of `gzip`, `brotli` and `zstd` leave it so.
+
+Pitu uses a copy only once its change time is at least two seconds behind the server clock, so that a visitor does not get one that a program is still writing. A program that pauses for longer can still leave half a copy there. Compress the files before the release goes live, or write the copy under another name and rename it.
 
 The highest accepted `q` wins. At equal weights Pitu tries `.zst`, `.br` and `.gz` in that order before a copy it made itself. For example, `gzip, br;q=0.5` prefers gzip even if the build supplied only Brotli. The answer keeps the original type, cache policy and modification date, with `Vary: Accept-Encoding` and the original tag in weak form. `If-None-Match` can use that tag for a 304. Ranges always count the original bytes. Neither `HEAD` nor a 304 needs to open a copy.
 
-After opening the original, Pitu tries each candidate at most once in the same five-second lookup. It remembers missing copies for up to 64 originals across sites until the next five-second check. A repeat request for an unchanged file in that table skips the missing names. Once the table fills, Pitu checks other files again on each request. A copy added in place may therefore take one check to appear.
+After opening the original, Pitu tries each candidate at most once in the same five-second lookup. It remembers copies that are missing or that it cannot use, for up to 1,024 originals across sites, until the next five-second check. A repeat request for an unchanged file in that table skips those names. Once the table fills, Pitu checks other files again on each request. A copy added or repaired in place may therefore take up to five seconds longer to appear.
 
 ## Files
 

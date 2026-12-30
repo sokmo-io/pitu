@@ -619,6 +619,29 @@ mod tests {
         fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn a_precompressed_copy_that_changes_before_its_first_part_is_not_sent() {
+        let path = std::env::temp_dir().join(format!("pitu-first-{}.br", std::process::id()));
+        for (new, is_sent) in [
+            ("one copy", true),
+            ("a longer copy", false),
+            ("short", false),
+        ] {
+            fs::write(&path, "one copy").unwrap();
+            let file = File::open(&path).unwrap();
+            let source = Source {
+                facts: facts(&file.metadata().unwrap()),
+                file,
+                _place: Arc::new(Gauge::default()).take(1).unwrap(),
+            };
+            if !is_sent {
+                fs::write(&path, new).unwrap();
+            }
+            assert_eq!(source.first_part(1024).is_some(), is_sent, "{new}");
+        }
+        fs::remove_file(path).unwrap();
+    }
+
     /// Somebody writes into the file after Pitu looked at it and before it reads.
     #[test]
     fn a_short_file_that_is_written_over_has_the_tag_of_its_new_content() {

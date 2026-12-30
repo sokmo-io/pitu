@@ -381,6 +381,14 @@ fn a_quoted_cache_parameter_is_not_a_directive() {
 }
 
 #[test]
+fn an_application_answer_stays_as_it_is_for_a_visitor_who_only_takes_brotli() {
+    let accept = [("accept-encoding", "br")];
+    let (yes, headers) = answer(Method::GET, Version::HTTP_11, &accept, 200, &[TYPE, TAG]);
+    assert!(!yes);
+    assert_eq!(headers[ETAG], TAG.1);
+}
+
+#[test]
 fn no_file_coding_is_refused_or_below_a_format_pitu_can_make() {
     for zstd in ["0", "0.5", "1"] {
         for br in ["0", "0.5", "1"] {

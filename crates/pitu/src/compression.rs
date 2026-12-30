@@ -79,6 +79,14 @@ impl Sibling {
         }
     }
 
+    pub(crate) fn flag(self) -> u8 {
+        match self {
+            Self::Brotli => 1,
+            Self::Encoded(Encoding::Zstd) => 2,
+            Self::Encoded(Encoding::Gzip) => 4,
+        }
+    }
+
     pub(crate) fn apply(self, fields: &mut HeaderMap, length: u64) {
         let name = match self {
             Self::Brotli => "br",
