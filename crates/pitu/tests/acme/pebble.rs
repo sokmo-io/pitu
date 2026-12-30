@@ -179,7 +179,9 @@ fn pebble_issues_and_renews_six_day_certificates() {
 
     let second = setup.secured_by(&client, SHOP).unwrap().0;
     eventually("the next window is known", || {
-        renewal()["window"].is_array() && renewal()["at"] != renew
+        // Read once: the old window and the empty time of the new certificate are no answer.
+        let renewal = renewal();
+        renewal["window"].is_array() && renewal["at"] != renew
     });
     drop(pebble);
     // Pebble uses the real date, so the next renewal is close.
