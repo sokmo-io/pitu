@@ -59,6 +59,8 @@ pub struct Data<'a> {
     pub stream: u32,
     /// The bytes of the body.
     pub text: &'a [u8],
+    /// How many of them the whole frame has.
+    pub frame_text: usize,
     /// What this part takes from both windows. That is the text and the padding.
     pub counted: u32,
     /// It is the first part of its frame.
@@ -98,8 +100,10 @@ struct DataLeft {
     stream: u32,
     text: usize,
     padding: usize,
+    /// This and the next are small, because each connection keeps them.
+    frame_text: u32,
     /// Bytes that are read and not counted yet.
-    uncounted: usize,
+    uncounted: u8,
     starts_frame: bool,
     ends_stream: bool,
 }
@@ -304,6 +308,7 @@ impl Reader {
             stream: head.stream,
             text: head.length as usize,
             padding: 0,
+            frame_text: head.length,
             uncounted: 0,
             starts_frame: true,
             ends_stream: head.has(flag::END_STREAM),
@@ -317,6 +322,7 @@ impl Reader {
             left.padding = usize::from(padding);
             let text = (left.text - 1).checked_sub(left.padding);
             left.text = text.ok_or(Error::Connection(Rule::Padding))?;
+            left.frame_text = head.length - 1 - u32::from(padding);
         }
         *input = payload;
         Ok(self.read_data(left, input))
@@ -328,7 +334,7 @@ impl Reader {
         let (padding, rest) = rest.split_at(left.padding.min(rest.len()));
         left.padding -= padding.len();
         *input = rest;
-        let counted = left.uncounted + text.len() + padding.len();
+        let counted = usize::from(left.uncounted) + text.len() + padding.len();
         let is_whole = left.text + left.padding == 0;
         if counted == 0 && !is_whole {
             self.data = Some(left);
@@ -337,6 +343,7 @@ impl Reader {
         let data = Data {
             stream: left.stream,
             text,
+            frame_text: left.frame_text as usize,
             counted: u32::try_from(counted).expect("a frame is smaller than 16 MiB"),
             starts_frame: left.starts_frame,
             ends_frame: is_whole,

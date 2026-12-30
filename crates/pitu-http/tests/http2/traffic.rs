@@ -454,6 +454,46 @@ fn many_small_messages() {
     assert_eq!(count.get(), sent);
 }
 
+/// An upload in many rounds of the same frames, each cut at these places. An empty frame
+/// can follow. Little is left of the credit for frames, so none of them may cost much.
+fn padded_upload(text: usize, cuts: &[usize], has_empty: bool) {
+    let mut server = Server::new(usual);
+    server.request(1, "POST", "/", &[]);
+    server.send(&raw(kind::PING, 0, 0, &[0; 8]).repeat(990));
+    server.got();
+    let mut payload = vec![7; 1 + text];
+    payload[0] = 2;
+    payload.extend([0; 2]);
+    let frame = raw(kind::DATA, flag::PADDED, 1, &payload);
+    for _ in 0..1_000 {
+        let mut start = 0;
+        for &cut in cuts.iter().chain([&frame.len()]) {
+            server.send(&frame[start..cut]);
+            start = cut;
+        }
+        if has_empty {
+            server.data(1, b"", false);
+        }
+        goes_on(&server);
+    }
+    server.open_window(1, 1 << 20);
+    server.open_window(0, 1 << 20);
+    server.data(1, b"", true);
+    assert_eq!(server.body(1), (1_000 * text, true));
+}
+
+#[test]
+fn an_empty_frame_behind_padding_that_arrives_alone() {
+    padded_upload(1_000, &[HEAD_BYTES + 1 + 1_000], true);
+    padded_upload(20, &[HEAD_BYTES + 1 + 20], true);
+}
+
+#[test]
+fn frames_that_are_cut_around_their_text() {
+    padded_upload(1_000, &[HEAD_BYTES + 1, HEAD_BYTES + 1 + 1_000], false);
+    padded_upload(20, &[HEAD_BYTES + 1, HEAD_BYTES + 1 + 20], false);
+}
+
 /// What a connection keeps while nobody asks for anything.
 #[test]
 fn a_quiet_connection_is_small() {

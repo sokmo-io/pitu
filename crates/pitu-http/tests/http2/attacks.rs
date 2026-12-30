@@ -468,6 +468,71 @@ fn the_headers_of_a_request_have_a_limit_on_work() {
     assert_eq!(ended_by(&mut server), Limit::Headers);
 }
 
+/// How many rounds of a frame in these parts a visitor can send with 700 left of the credit
+/// for frames, if the application takes nothing.
+fn rounds(parts: &[&[u8]]) -> u32 {
+    let mut server = Server::new(async |request: Request<Upload>| {
+        if request.method() == "GET" {
+            return whole("");
+        }
+        hold(request).await
+    });
+    server.get(1, "/");
+    server.request(3, "POST", "/", &[]);
+    server.send(&raw(kind::PING, 0, 0, &[0; 8]).repeat(990));
+    let mut rounds = 0;
+    while !server.is_shut() {
+        assert!(rounds < 1_000, "no end");
+        for part in parts {
+            server.send(part);
+        }
+        rounds += 1;
+    }
+    assert_eq!(ended_by(&mut server), Limit::Frames);
+    rounds
+}
+
+/// Nobody pays less, or more, for a frame that is cut on purpose.
+#[test]
+fn a_cut_frame_costs_what_a_whole_one_does() {
+    let padded = |stream, payload: &[u8]| raw(kind::DATA, flag::PADDED, stream, payload);
+    let empty = padded(3, &[2, 0, 0]);
+    let small = padded(3, &[2, b'x', 0, 0]);
+    for (name, bytes, expected) in [
+        ("nothing but padding", empty.clone(), 10),
+        ("a byte", small.clone(), 700),
+        (
+            "one with a byte, one without",
+            [&small[..], &empty].concat(),
+            350,
+        ),
+        // Only the first one without a byte is cheap.
+        (
+            "one with a byte, two without",
+            [&small[..], &empty, &empty].concat(),
+            10,
+        ),
+        (
+            "padding for a stream that is over",
+            padded(1, &[2, 0, 0]),
+            10,
+        ),
+        (
+            "a byte for a stream that is over",
+            padded(1, &[2, b'x', 0, 0]),
+            700,
+        ),
+    ] {
+        assert_eq!(rounds(&[&bytes]), expected, "{name}");
+        for cut in 1..bytes.len() {
+            let (start, end) = bytes.split_at(cut);
+            assert_eq!(rounds(&[start, end]), expected, "{name}, cut at {cut}");
+        }
+        let single: Vec<&[u8]> = bytes.chunks(1).collect();
+        assert_eq!(rounds(&single), expected, "{name}, byte by byte");
+    }
+}
+
 /// Frames that cost work and bring nothing.
 #[test]
 fn floods() {
