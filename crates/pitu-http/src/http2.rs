@@ -62,6 +62,6 @@ mod time;
 mod window;
 mod work;
 
-pub use connection::{Connection, Limits};
+pub use connection::{Connection, Deadline, Limits};
 pub use error::{Error, Limit, Rule};
 pub use work::Why;

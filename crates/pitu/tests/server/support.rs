@@ -395,6 +395,7 @@ pub struct Proxy {
 }
 
 thread_local! {
+    static MEASURE: Cell<bool> = const { Cell::new(false) };
     static SHORT_PATIENCE: Cell<Option<(Duration, Duration)>> = const { Cell::new(None) };
 }
 
@@ -408,6 +409,11 @@ pub fn shorten_patience(patience: Duration) {
 /// only after megabytes left, which a slow machine needs seconds for.
 pub fn shorten_patience_apart(window: Duration, socket: Duration) {
     SHORT_PATIENCE.set(Some((window, socket)));
+}
+
+/// Enable counters on the next proxy of this test.
+pub fn measure() {
+    MEASURE.set(true);
 }
 
 impl Proxy {
@@ -466,6 +472,11 @@ impl Proxy {
         cores: usize,
         drain: Duration,
     ) -> Self {
+        let live = if MEASURE.take() {
+            live.with_metrics(cores)
+        } else {
+            live
+        };
         // The sockets of PHP-FPM are there, and everybody may write in it.
         let live = Arc::new(live.trusting(Path::new("/tmp").canonicalize().unwrap()));
         let mut server = Server::new(Arc::clone(&live), cores);

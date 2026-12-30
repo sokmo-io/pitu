@@ -189,10 +189,13 @@ impl<B> Outgoing<B> {
         self.is_read && !self.is_broken
     }
 
-    /// Tell the body that it ends because it was quiet, if it is still here.
-    pub(super) fn tell_quiet(&mut self, read: Read<B>) {
+    /// Report a stream deadline before the body is dropped.
+    pub(super) fn expired(&mut self, expired: impl FnOnce(&B), quiet: Option<Read<B>>) {
         if let Some(body) = &mut self.body {
-            read(body.as_mut(), Why::Quiet);
+            expired(body);
+            if let Some(read) = quiet {
+                read(body.as_mut(), Why::Quiet);
+            }
         }
     }
 

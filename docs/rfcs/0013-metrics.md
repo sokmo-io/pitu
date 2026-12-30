@@ -36,7 +36,11 @@ Use one pure decision for both engines. A proven end wins. Otherwise use a singl
 
 For HTTP/1.1 use the alarms in `Gateway::hyper` and `Gateway::visitor`. Hyper's `End::Cut` also covers connection errors. For HTTP/2 use hyper's [Task::poll](../../crates/pitu/src/server/secured.rs) before `give_up`, or pitu-http's [Connection::end_what_is_late](../../crates/pitu-http/src/http2/connection.rs) before closing a stream. A connection alarm alone cannot name a stream. Use `unknown` where attribution is lost.
 
-Never infer success from `Why::Read`. [Outgoing::finish](../../crates/pitu-http/src/http2/work.rs) calls it even on error. Check `Reading::Broken` before trusting an exhausted body. If the engine stops polling and Pitu cannot tell whether the last part was final, use `unknown`.
+Never infer success from `Why::Read`. [Outgoing::finish](../../crates/pitu-http/src/http2/work.rs) calls it even on error. Check `Reading::Broken` before trusting an exhausted body. A pending read proves the body is open until the next part arrives. If the engine stops polling and Pitu cannot tell whether the last part was final, use `unknown`.
+
+When the server stops after the drain, count a cancelled request as `left` for a known open answer and `unknown` before the head or after a possibly final part.
+
+If a visitor leaves during an HTTP/1.1 upload, hyper can take a complete 400 answer (`complete`) while pitu-http can cancel before the head (`unknown`).
 
 Exclude upload errors before blaming the application. [both_ways](../../crates/pitu/src/server/exchange.rs) can pass them through `EarlyAnswer`. [Error::Cut](../../crates/pitu-http/src/error.rs) identifies a broken answer. `Upload` and `UploadLength` describe the request. [Stream::part](../../crates/pitu/src/server/gzip.rs) can return either a source or an encoder error. Where the origin is lost today, use `unknown`.
 

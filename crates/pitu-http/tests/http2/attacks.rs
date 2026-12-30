@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use http::{Request, StatusCode};
 use pitu_http::http2::frame::{PREFACE, Setting, flag, kind, write};
-use pitu_http::http2::{Error, Limit, Limits, Rule, Why};
+use pitu_http::http2::{Deadline, Error, Limit, Limits, Rule, Why};
 use pitu_http::visitor::Upload;
 
 use crate::server::{Answer, Got, Io, SECOND, Server, Tap, data, raw, usual, whole};
@@ -1099,4 +1099,71 @@ fn settings_that_are_wrong() {
         assert!(matches!(server.got()[..], [Got::Goaway(0, _)]));
         assert!(matches!(server.end(), Err(Error::Refused(Rule::Frame(_)))));
     }
+}
+
+#[test]
+fn only_the_late_stream_hears_its_deadline() {
+    let mut server = Server::new(usual).change(|old| old.limited(|_| SECOND * 5));
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(0)]));
+    server.get(1, "/size/1000");
+    server.wait(SECOND * 3);
+    server.get(3, "/size/1000");
+    let mut expired = 0;
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let now = server.now + SECOND * 2;
+    let result = server
+        .connection
+        .poll_with_deadlines(&mut cx, now, |deadline| {
+            assert!(matches!(deadline, Deadline::Stream(_)));
+            expired += 1;
+        });
+    assert!(result.is_pending());
+    assert_eq!(server.connection.open(), 1);
+    assert_eq!(expired, 1);
+}
+
+#[test]
+fn a_head_deadline_cancels_other_answers_without_naming_them() {
+    let mut server = Server::new(usual);
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(0)]));
+    server.get(1, "/size/1000");
+    server.send(&raw(kind::HEADERS, flag::END_STREAM, 3, &[]));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut expired = 0;
+    let now = server.now + SECOND * 10;
+    let _ = server
+        .connection
+        .poll_with_deadlines(&mut cx, now, |deadline| {
+            assert!(matches!(deadline, Deadline::Connection));
+            expired += 1;
+        });
+    assert_eq!(expired, 1);
+    assert_eq!(server.connection.open(), 0);
+}
+
+#[test]
+fn the_last_allowed_reset_names_only_the_expired_stream() {
+    let mut server = Server::new(usual).change(|old| old.limited(|_| SECOND * 5));
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(0)]));
+    for number in 0..199 {
+        let id = 2 * number + 1;
+        server.get(id, "/size/1000");
+        server.send(&reset(id));
+    }
+    server.get(399, "/size/1000");
+    server.wait(SECOND * 3);
+    server.get(401, "/size/1000");
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let mut alarms = Vec::new();
+    let now = server.now + SECOND * 2;
+    let _ = server
+        .connection
+        .poll_with_deadlines(&mut cx, now, |deadline| {
+            alarms.push(match deadline {
+                Deadline::Stream(_) => "stream",
+                Deadline::Connection => "connection",
+            });
+        });
+    assert_eq!(alarms, ["stream", "connection"]);
+    assert_eq!(server.connection.open(), 0);
 }

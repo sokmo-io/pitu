@@ -63,6 +63,7 @@ fn late(encoding: Encoding, release: oneshot::Receiver<()>) -> Response<Late> {
     watch.asked(false, &settings);
     watch.answering(Duration::from_secs(20));
     let reply = Reply {
+        guard: None,
         body: Answer::Compressed(Box::new(compressed)),
         reading: Reading::Open,
         under_way: false,
@@ -164,5 +165,25 @@ async fn both_engines_break_the_message_instead_of_ending_it() {
                 server.abort();
             }
         }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn metrics_do_not_blame_the_source_for_a_failed_encoder() {
+    use crate::metrics::{End, SiteMetrics};
+    use crate::server::observation::Guard;
+    for encoding in Encoding::ALL {
+        let (_release, wait) = oneshot::channel();
+        let mut reply = late(encoding, wait).into_body().reply;
+        let row = Arc::new(SiteMetrics::default());
+        let guard = Guard::new(Arc::clone(&row), Instant::now(), &reply.watch);
+        let body = std::mem::replace(&mut reply.body, Answer::Text(Full::default()));
+        let response = Response::new(body);
+        reply.guard = Box::new(guard).handoff(&response, false);
+        reply.body = response.into_body();
+        assert!(reply.frame().await.unwrap().is_err());
+        drop(reply);
+        assert_eq!(row.answers(End::Unknown), 1);
+        assert_eq!(row.requests(), 1);
     }
 }

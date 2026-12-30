@@ -25,7 +25,7 @@ use crate::parts::Part;
 use crate::records::Records;
 use crate::streams::{BODIES, BUFFER, MOST_OPEN, Open, Streams};
 use crate::tls::Certificate;
-use crate::watch::{Alarm, Watch, Watched};
+use crate::watch::{Alarm, ClientSocket, Watch, Watched};
 
 /// Requests that a client dropped before Pitu saw them. More end the connection.
 const MOST_RESET_EARLY: usize = 20;
@@ -120,9 +120,9 @@ impl Gateway {
     }
 
     /// Serve HTTP/2 with hyper. Each request runs in a task of its own.
-    pub(super) async fn http2(
+    pub(super) async fn http2<S: ClientSocket>(
         self: Arc<Self>,
-        stream: Box<Records<TcpStream>>,
+        stream: S,
         origin: &Origin,
         mut stopping: watch::Receiver<bool>,
     ) {
@@ -205,6 +205,7 @@ impl Gateway {
                 };
                 ready!(alarm.poll(cx, deadline));
                 if streams.leave() {
+                    streams.uploads().expire_connection();
                     return Poll::Ready(());
                 }
                 connection.as_mut().graceful_shutdown();
@@ -334,9 +335,52 @@ impl<F: Future<Output = ()>> Future for Task<F> {
             return Poll::Pending;
         };
         ready!(this.alarm.poll(cx, deadline));
+        this.watch.expire();
         if let Some(waiting) = this.watch.waiting() {
             waiting.give_up(this.watch.upload_time());
         }
         Poll::Ready(())
+    }
+}
+
+#[cfg(test)]
+mod metrics {
+    use super::*;
+    use crate::metrics::{End, SiteMetrics};
+    use crate::server::observation::Guard;
+    use std::time::Duration;
+
+    #[tokio::test(start_paused = true)]
+    async fn only_the_timed_out_task_reports_a_limit() {
+        let server = Server::default();
+        let streams = Arc::new(Streams::new(
+            &server,
+            pitu_http::patience::Longest::default(),
+            false,
+        ));
+        let row = Arc::new(SiteMetrics::default());
+        let task = |seconds| {
+            let watch = Arc::new(Watch::of_answer(&server, Arc::clone(&streams)));
+            watch.asked(false, &server);
+            watch.answering(Duration::from_secs(seconds));
+            let guard = Guard::new(Arc::clone(&row), tokio::time::Instant::now(), &watch);
+            Task {
+                request: async move {
+                    std::future::pending::<()>().await;
+                    drop(guard);
+                },
+                _open: streams.open(Arc::clone(&watch)),
+                watch,
+                alarm: Alarm::default(),
+            }
+        };
+        let other = task(10);
+        task(2).await;
+        assert_eq!(row.answers(End::Limit), 1);
+        assert_eq!(row.duration_us(), 2_000_000);
+        drop(other);
+        assert_eq!(row.responses(None), 2);
+        assert_eq!(row.requests(), 2);
+        assert_eq!(row.answers(End::Unknown), 1);
     }
 }

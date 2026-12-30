@@ -8,7 +8,8 @@ mod http2;
 
 use std::future::poll_fn;
 use std::pin::{Pin, pin};
-use std::sync::{Arc, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, PoisonError, Weak};
 use std::task::{Context, Poll};
 
 use http::{Request, Response, StatusCode};
@@ -34,6 +35,8 @@ pub(super) enum Arriving {
     /// Over HTTP/2.
     Held(parts::Upload),
     Own(visitor::Upload),
+    /// Only while collecting metrics. Discards by an engine never pass here.
+    Measured(Box<Self>, Weak<AtomicU64>),
 }
 
 impl Body for Arriving {
@@ -45,6 +48,16 @@ impl Body for Arriving {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         match self.get_mut() {
+            Self::Measured(body, count) => {
+                let frame = Pin::new(body).poll_frame(cx);
+                if let Poll::Ready(Some(Ok(part))) = &frame {
+                    if let (Some(bytes), Some(counter)) = (part.data_ref(), count.upgrade()) {
+                        let total = counter.load(Relaxed).saturating_add(bytes.len() as u64);
+                        counter.store(total, Relaxed);
+                    }
+                }
+                frame
+            }
             Self::Hyper(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
             Self::Held(body) => Pin::new(body).poll_frame(cx),
             Self::Own(body) => Pin::new(body).poll_frame(cx).map_err(Into::into),
@@ -53,6 +66,7 @@ impl Body for Arriving {
 
     fn is_end_stream(&self) -> bool {
         match self {
+            Self::Measured(body, _) => body.is_end_stream(),
             Self::Hyper(body) => body.is_end_stream(),
             Self::Held(body) => body.is_end_stream(),
             Self::Own(body) => body.is_end_stream(),
@@ -61,6 +75,7 @@ impl Body for Arriving {
 
     fn size_hint(&self) -> SizeHint {
         match self {
+            Self::Measured(body, _) => body.size_hint(),
             Self::Hyper(body) => body.size_hint(),
             Self::Held(body) => body.size_hint(),
             Self::Own(body) => body.size_hint(),
@@ -98,7 +113,10 @@ impl Gateway {
                     return Poll::Ready(socket);
                 }
                 match watch.deadline_with(|| self.view.live().head_time()) {
-                    Some(deadline) => alarm.poll(cx, deadline).map(|()| None),
+                    Some(deadline) => alarm.poll(cx, deadline).map(|()| {
+                        watch.expire();
+                        None
+                    }),
                     None => Poll::Pending,
                 }
             })

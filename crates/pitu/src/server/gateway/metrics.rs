@@ -1,0 +1,321 @@
+//! Requests that never need a listening socket.
+use super::*;
+use crate::config::Config;
+use crate::live::Live;
+use crate::metrics::End;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
+
+const SHOP: &str = "[[sites]]\nid='shop'\nhost='example.com'\nport=8001\nredirect_from=['www.example.com']\nrate={requests=1,per_seconds=60,burst=0}\n[sites.maintenance]\n";
+
+fn gateway(live: &Arc<Live>, core: usize) -> (Arc<Gateway>, Origin) {
+    let mut gateway = tests::gateway_at("", 8001).0;
+    gateway.view = View::new(Arc::clone(live));
+    gateway.core = core;
+    let address = [192, 0, 2, 1].into();
+    let origin = Origin {
+        address,
+        visitor: gateway.load.visitors.at(address),
+        port: 80,
+        ends: Ends {
+            client: 1234,
+            server: address,
+        },
+        certificate: None,
+        drops: None,
+    };
+    (Arc::new(gateway), origin)
+}
+
+async fn ask(
+    gateway: &Arc<Gateway>,
+    origin: &Origin,
+    method: &str,
+    host: &str,
+    status: u16,
+) -> u64 {
+    let (mut client, socket) = duplex(16384);
+    let (_tx, stopping) = watch::channel(false);
+    let server = Arc::clone(gateway).http1(socket, origin, stopping);
+    let visit = async {
+        let request = format!("{method} / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await.unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{head}");
+        body.len() as u64
+    };
+    tokio::join!(server, visit).1
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_maintenance_page_belongs_to_its_site() {
+    let pages = crate::maintenance::test_folder();
+    let body = "<p>Back soon</p>";
+    std::fs::write(pages.path().join("pages/shop.html"), body).unwrap();
+    for engine in ["hyper", "pitu-http"] {
+        let config = format!(
+            "[server]\nvisitor_engine='{engine}'\n{SHOP}page='/var/lib/pitu/pages/shop.html'\n"
+        );
+        let live = Live::new(Config::parse(&config).unwrap()).unwrap();
+        let live = Arc::new(live.with_metrics(1));
+        let (gateway, origin) = gateway(&live, 0);
+        let sent = ask(&gateway, &origin, "GET", "example.com", 503).await;
+        assert_eq!(sent, body.len() as u64);
+        let row = live.metrics("shop").unwrap();
+        assert_eq!(row.requests(), 1);
+        assert_eq!(row.responses(Some(StatusCode::SERVICE_UNAVAILABLE)), 1);
+        assert_eq!(row.answers(End::Complete), 1);
+        assert_eq!(row.response_body_bytes(), sent);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn metrics_follow_the_site_even_on_early_returns() {
+    for engine in ["hyper", "pitu-http"] {
+        let config =
+            Config::parse(&format!("[server]\nvisitor_engine='{engine}'\n{SHOP}")).unwrap();
+        let live = Live::new(config).unwrap();
+        assert!(live.metrics("shop").is_none());
+        let live = Arc::new(live.with_metrics(2));
+        let (gateway, origin) = gateway(&live, 1);
+        ask(&gateway, &origin, "GET", "unknown.example.com", 421).await;
+        assert!(live.metrics("unknown.example.com").is_none());
+        assert_eq!(live.metrics("shop").unwrap().requests(), 0);
+        let mut sent = 0;
+        for (count, method, host, status) in [
+            (1, "GET", "www.example.com", 308),
+            (2, "HEAD", "example.com", 503),
+            (3, "GET", "example.com", 429),
+        ] {
+            sent += ask(&gateway, &origin, method, host, status).await;
+            let row = live.metrics("shop").unwrap();
+            assert_eq!(row.requests(), count);
+            assert_eq!(row.answers(End::Complete), count);
+            assert_eq!(
+                row.responses(Some(StatusCode::from_u16(status).unwrap())),
+                1
+            );
+            assert_eq!(row.response_body_bytes(), sent);
+        }
+    }
+}
+
+#[test]
+fn metrics_sum_workers_and_reuse_only_consecutive_ids() {
+    let live = Arc::new(
+        Live::new(Config::parse(SHOP).unwrap())
+            .unwrap()
+            .with_metrics(4),
+    );
+    let together = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for core in 0..4 {
+            let (gateway, origin) = gateway(&live, core);
+            let barrier = &together;
+            scope.spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .unwrap();
+                barrier.wait();
+                runtime.block_on(ask(&gateway, &origin, "GET", "www.example.com", 308));
+                let index = gateway.view.for_request().1.unwrap();
+                let row = index.row("shop", core).unwrap();
+                assert_eq!(row.requests(), 1);
+                assert_eq!(row.answers(End::Complete), 1);
+                assert_eq!(row.responses(Some(StatusCode::PERMANENT_REDIRECT)), 1);
+            });
+        }
+    });
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/metrics-{}.toml", std::process::id()));
+    let reload = |text: &str| {
+        std::fs::write(&path, text).unwrap();
+        live.reload(&path)
+    };
+    let other = "[[sites]]\nhost='other.example.com'\nport=8002\n";
+    let renamed = SHOP.replace("example.com", "new.example.com");
+    reload(&format!("{other}{renamed}")).unwrap();
+    assert!(reload("broken").is_err());
+    assert_eq!(live.metrics("shop").unwrap().requests(), 4);
+    reload(other).unwrap();
+    assert!(live.metrics("shop").is_none());
+    reload(SHOP).unwrap();
+    assert_eq!(live.metrics("shop").unwrap().requests(), 0);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_an_upload_keeps_its_wait_and_only_its_old_row() {
+    use std::fs;
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target")
+        .canonicalize()
+        .unwrap()
+        .join(format!("metrics-upload-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("index.php"), "").unwrap();
+    let socket = folder.join("s");
+    let config =
+        format!("[[sites]]\nhost='example.com'\npublic={folder:?}\nphp={{socket={socket:?}}}\n");
+    let next = folder.join("next.toml");
+    for engine in ["hyper", "pitu-http"] {
+        let config = format!("[server]\nvisitor_engine='{engine}'\n{config}");
+        let live = Live::new(Config::parse(&config).unwrap())
+            .unwrap()
+            .trusting(folder.clone())
+            .with_metrics(2);
+        let live = Arc::new(live);
+        let (gateway, origin) = gateway(&live, 0);
+        let (_revision, index) = gateway.view.for_request();
+        let index = index.unwrap();
+        let old = index.row("example.com", 0).unwrap();
+        let retired = Arc::downgrade(&index);
+        drop(index);
+        let (mut client, socket) = duplex(16384);
+        let (_tx, stopping) = watch::channel(false);
+        let mut server = Box::pin(Arc::clone(&gateway).http1(socket, &origin, stopping));
+        client
+            .write_all(b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 10\r\n\r\npart")
+            .await
+            .unwrap();
+        poll_fn(|cx| {
+            assert!(server.as_mut().poll(cx).is_pending());
+            if gateway.load.for_php.count() == 4 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        fs::write(&next, SHOP).unwrap();
+        live.reload(&next).unwrap();
+        assert!(retired.upgrade().is_none());
+        assert!(live.metrics("example.com").is_none());
+        fs::write(&next, &config).unwrap();
+        live.reload(&next).unwrap();
+        assert_eq!(old.requests(), 0);
+        tokio::time::advance(Duration::from_millis(700)).await;
+        drop(server);
+        assert_eq!(old.requests(), 1);
+        assert_eq!(old.answers(End::Unknown), 1);
+        assert_eq!(old.responses(None), 1);
+        assert_eq!(old.received_bytes(), 4);
+        assert_eq!(old.duration_us(), 700_000);
+        assert_eq!(live.metrics("example.com").unwrap().requests(), 0);
+    }
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stream_past_its_deadline_does_not_charge_its_neighbour() {
+    let live = Arc::new(
+        Live::new(Config::parse(SHOP).unwrap())
+            .unwrap()
+            .with_metrics(1),
+    );
+    let (gateway, origin) = gateway(&live, 0);
+    let (client, socket) = duplex(16_384);
+    let (_tx, stopping) = watch::channel(false);
+    let server = gateway.visitor_http2(socket, &origin, stopping);
+    let visit = async {
+        let (mut sender, connection) = h2::client::Builder::new()
+            .initial_window_size(0)
+            .handshake::<_, Bytes>(client)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let redirect = Request::get("http://www.example.com/").body(()).unwrap();
+        let (first, _) = sender.send_request(redirect, true).unwrap();
+        let mut first = first.await.unwrap();
+        assert_eq!(first.status(), 308);
+        let head = Request::head("http://example.com/").body(()).unwrap();
+        let (second, _) = sender.send_request(head, true).unwrap();
+        assert_eq!(second.await.unwrap().status(), 503);
+        assert_eq!(live.metrics("shop").unwrap().requests(), 1);
+        // The stream cannot send even one byte until we open the window.
+        let error = first.body_mut().data().await.unwrap().unwrap_err();
+        assert_eq!(error.reason(), Some(h2::Reason::CANCEL));
+    };
+    tokio::join!(server, visit);
+    let row = live.metrics("shop").unwrap();
+    assert_eq!(row.requests(), 2);
+    assert_eq!(row.answers(End::Complete), 1);
+    assert_eq!(row.answers(End::Limit), 1);
+    assert_eq!(row.response_body_bytes(), 0);
+}
+
+async fn stalled_downloads(own: bool, window: u32) -> crate::metrics::SiteMetrics {
+    let files = crate::maintenance::test_folder();
+    let folder = files.path().canonicalize().unwrap();
+    std::fs::write(folder.join("large.txt"), vec![b'x'; 1 << 20]).unwrap();
+    let config = format!("[[sites]]\nhost='example.com'\nport=8001\npublic={folder:?}\n");
+    let live = Live::new(Config::parse(&config).unwrap()).unwrap();
+    let live = Arc::new(live.trusting(folder).with_metrics(1));
+    let (gateway, origin) = gateway(&live, 0);
+    let (client, socket) = duplex(16_384);
+    let (_tx, stopping) = watch::channel(false);
+    let server = async {
+        if own {
+            gateway.visitor_http2(socket, &origin, stopping).await;
+        } else {
+            gateway.http2(socket, &origin, stopping).await;
+        }
+    };
+    let visit = async {
+        let (mut sender, connection) = h2::client::Builder::new()
+            .initial_window_size(window)
+            .handshake::<_, Bytes>(client)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        let mut get = || {
+            let request = Request::get("http://example.com/large.txt")
+                .body(())
+                .unwrap();
+            sender.send_request(request, true).unwrap().0
+        };
+        let (one, two) = tokio::join!(get(), get());
+        let (mut one, mut two) = (one.unwrap(), two.unwrap());
+        assert_eq!(
+            (one.status(), two.status()),
+            (StatusCode::OK, StatusCode::OK)
+        );
+        let mut remaining = (2 * window).min(65_535) as usize;
+        while remaining > 0 {
+            let part = tokio::select! {
+                part = one.body_mut().data() => part,
+                part = two.body_mut().data() => part,
+            };
+            remaining -= part.unwrap().unwrap().len();
+        }
+        assert_eq!(live.metrics("example.com").unwrap().requests(), 0);
+        // No more window updates. Keep both streams until the server ends them.
+        tokio::time::pause();
+        for response in [&mut one, &mut two] {
+            assert!(response.body_mut().data().await.unwrap().is_err());
+        }
+        tokio::time::resume();
+    };
+    tokio::join!(server, visit);
+    live.metrics("example.com").unwrap()
+}
+
+#[tokio::test]
+async fn only_a_stream_limit_names_the_download_with_hyper() {
+    check_windows(false).await;
+}
+
+#[tokio::test]
+async fn only_a_stream_limit_names_the_download_with_pitu_http() {
+    check_windows(true).await;
+}
+
+async fn check_windows(own: bool) {
+    for (window, end) in [(1024, End::Limit), (1 << 20, End::Unknown)] {
+        let row = stalled_downloads(own, window).await;
+        assert_eq!(row.requests(), 2);
+        assert_eq!(row.answers(end), 2, "{window} {row:?}");
+    }
+}

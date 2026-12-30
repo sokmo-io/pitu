@@ -13,6 +13,7 @@ mod issue;
 mod lessons;
 mod limits;
 mod maintenance;
+mod metrics;
 mod paths;
 mod patience;
 mod php;

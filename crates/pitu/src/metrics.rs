@@ -1,6 +1,9 @@
 //! Counts for one site on one worker, as in RFC 0013.
 //! Only tests collect them for now.
 
+mod index;
+pub(crate) use index::Index;
+
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 

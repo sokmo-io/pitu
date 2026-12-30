@@ -10,7 +10,7 @@ use std::task::{Poll, ready};
 use std::time::Duration;
 
 use http::Request;
-use pitu_http::http2::{Connection, Limits};
+use pitu_http::http2::{Connection, Deadline, Limits};
 use pitu_http::visitor::Upload;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -73,7 +73,12 @@ impl Gateway {
             }
             loop {
                 // The visitor heard why it ended, or is gone.
-                if connection.poll(cx, Instant::now()).is_ready() {
+                let polled =
+                    connection.poll_with_deadlines(cx, Instant::now(), |deadline| match deadline {
+                        Deadline::Stream(reply) => reply.watch.expire(),
+                        Deadline::Connection => uploads.expire_connection(),
+                    });
+                if polled.is_ready() {
                     return Poll::Ready(());
                 }
                 if connection.is_full() != is_held {

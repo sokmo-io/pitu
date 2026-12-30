@@ -28,7 +28,7 @@ use tokio::time::Instant;
 
 use super::application::Application;
 use super::php::{Caller, Ends};
-use super::reply::{Answer, Reading, Reply, fit, later, refuse, status};
+use super::reply::{Answer, Reply, fit, later, refuse, status};
 use super::transfer::{Cut, Failure, Place, Transfer};
 use super::upload::upload;
 use super::visitor::Arriving;
@@ -295,7 +295,7 @@ impl Gateway {
                 };
                 let rest = watch.rest().filter(|&rest| !stopped && rest < deadline);
                 ready!(alarm.poll(cx, rest.unwrap_or(deadline)));
-                Poll::Ready(rest.map_or(End::Cut, |_| End::Rests))
+                Poll::Ready(End::alarm(&watch, rest.is_some()))
             });
             let end = end.await;
             let tunnel = agreed.lock().unwrap_or_else(PoisonError::into_inner).take();
@@ -335,7 +335,9 @@ impl Gateway {
         let for_websocket = is_websocket(&parts);
         let is_head = parts.method == Method::HEAD;
         async move {
-            let revision = self.view.current();
+            let (revision, index) = self.view.for_request();
+            let mut guard = None;
+            let found = super::observation::begin(index, self.core, &watch, &mut guard);
             let server = revision.server();
             watch.asked(!body.is_end_stream(), server);
             let mut place = self.place(server.connections());
@@ -345,9 +347,10 @@ impl Gateway {
 
             let own = server.application_client == ApplicationClient::PituHttp;
             // Without a body, because what follows belongs to the WebSocket.
-            let agreed = agreed.filter(|_| own && body.is_end_stream() && for_websocket);
+            let can_upgrade = own && body.is_end_stream() && for_websocket;
             let mut headers = None;
-            let receiver = self.receiver(&revision, &mut parts, origin, &mut place, &mut headers);
+            let policy = &mut headers;
+            let receiver = self.receiver(&revision, &mut parts, origin, &mut place, policy, found);
             let mut transfer = None;
             let (mut response, stream_idle, lease) = match receiver {
                 ControlFlow::Break(response) => refusal(response),
@@ -369,6 +372,10 @@ impl Gateway {
                     }
                     let compress = destination.site.response.compress && !for_websocket;
                     let shared = Transfer::for_application(place.take(), &parts, compress);
+                    let body = match &mut guard {
+                        Some(guard) => guard.upload(body),
+                        None => body,
+                    };
                     transfer = Some(Arc::clone(&shared));
                     let request = Request::from_parts(parts, body);
                     let uploading = facts.uploading;
@@ -380,6 +387,7 @@ impl Gateway {
                             .await
                             .map(|response| (response, None))
                     } else if own {
+                        let agreed = agreed.filter(|_| can_upgrade);
                         let settings = settings(many, facts.tells_room);
                         self.exchange(request, &destination, many, settings, agreed, &watch)
                             .await
@@ -401,25 +409,17 @@ impl Gateway {
                 }
             };
             fit(&mut response, headers, is_head, many);
-            self.compress(
-                &mut response,
-                transfer.as_ref().and_then(|t| t.offer.as_ref()),
-            );
+            let offer = transfer.as_ref().and_then(|t| t.offer.as_ref());
+            self.compress(&mut response, offer);
             // Bounds an answer of Pitu itself that the client does not read.
             watch.answering(seconds(
                 stream_idle.unwrap_or_else(|| revision.server().idle_seconds),
             ));
-            dated(response.map(|body| Reply {
-                body,
-                reading: Reading::Open,
-                under_way: false,
-                error: None,
-                lease,
-                watch,
-                is_refusal: stream_idle.is_none(),
-                transfer: transfer.or_else(|| place.map(|p| Arc::new(Transfer::new(Some(p))))),
-                pending,
-            }))
+            let guard = guard.and_then(|g| g.handoff(&response, is_head));
+            let transfer = transfer.or_else(|| place.map(|p| Arc::new(Transfer::new(Some(p)))));
+            let refused = stream_idle.is_none();
+            let reply = |body| Reply::new(body, watch, transfer, pending, lease, refused, guard);
+            dated(response.map(reply))
         }
     }
 
@@ -483,6 +483,7 @@ impl Gateway {
         origin: &Origin,
         place: &mut Option<Place>,
         headers: &mut Option<crate::response::Headers<'a>>,
+        found: impl FnOnce(&Site),
     ) -> ControlFlow<Response<Answer>, Received<'a>> {
         let server = revision.server();
         let Some(taken) = place else {
@@ -512,6 +513,9 @@ impl Gateway {
                 )
             },
         );
+        if let Some(site) = site {
+            found(site);
+        }
         let arrived = || {
             if let (Some(site), Some(proxy)) = (site, client.proxy) {
                 self.log.arrived(revision, site, proxy);
@@ -625,6 +629,17 @@ enum End {
     Cut,
 }
 
+impl End {
+    fn alarm(watch: &Watch, rests: bool) -> Self {
+        if rests {
+            Self::Rests
+        } else {
+            watch.expire();
+            Self::Cut
+        }
+    }
+}
+
 /// Add the date, unless the application did. See RFC 9110, section 6.6.1.
 fn dated(mut response: Response<Reply>) -> Response<Reply> {
     let date = response.headers_mut().entry(header::DATE);
@@ -676,7 +691,7 @@ pub(super) mod tests {
             ),
             (
                 "HTTP/2 with hyper",
-                size(|| Gateway::http2(some(), some(), some(), some())),
+                size(|| Gateway::http2::<Secure>(some(), some(), some(), some())),
                 2_048,
             ),
             (
@@ -811,3 +826,6 @@ mod rate_tests;
 
 #[cfg(test)]
 mod maintenance;
+
+#[cfg(test)]
+mod metrics;
