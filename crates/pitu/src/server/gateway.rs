@@ -16,7 +16,7 @@ use std::time::Duration;
 use http::header;
 use http::request::Parts;
 use http::{Method, Request, Response, StatusCode};
-use http_body_util::Full;
+use http_body_util::{Either, Empty, Full};
 use hyper::body::{Body, Bytes};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -29,8 +29,8 @@ use tokio::time::Instant;
 use super::application::Application;
 use super::php::{Caller, Ends};
 use super::reply::{Answer, Reply, fit, later, refuse, status};
-use super::transfer::{Cut, Failure, Place, Transfer};
-use super::upload::upload;
+use super::transfer::{Cut, Failure, Place, Reservation};
+use super::upload::{prepare, upload};
 use super::visitor::Arriving;
 use super::{Agreed, Client, FIRST_PART, Log, amount, seconds};
 use crate::config::{ApplicationClient, Limits, Site, VisitorEngine};
@@ -326,10 +326,10 @@ impl Gateway {
     pub(super) fn answer(
         self: &Arc<Self>,
         request: Request<Arriving>,
-        facts: Facts<'_>,
+        mut facts: Facts<'_>,
         watch: Arc<Watch>,
     ) -> impl Future<Output = Response<Reply>> {
-        let (origin, many, agreed) = (facts.origin, facts.many, facts.agreed);
+        let (origin, many) = (facts.origin, facts.many);
         let (mut parts, body) = request.into_parts();
         // Before the headers are prepared, which takes away what says so.
         let for_websocket = is_websocket(&parts);
@@ -339,7 +339,8 @@ impl Gateway {
             let mut guard = None;
             let found = super::observation::begin(index, self.core, &watch, &mut guard);
             let server = revision.server();
-            watch.asked(!body.is_end_stream(), server);
+            let empty = body.is_end_stream();
+            watch.asked(!empty, server);
             let mut place = self.place(server.connections());
             let refusal = |response| (response, None, None);
             let idle = |site: &Destination<'_>| Some(site.limits().stream_idle_seconds);
@@ -347,56 +348,56 @@ impl Gateway {
 
             let own = server.application_client == ApplicationClient::PituHttp;
             // Without a body, because what follows belongs to the WebSocket.
-            let can_upgrade = own && body.is_end_stream() && for_websocket;
+            facts.agreed = facts.agreed.filter(|_| empty && for_websocket);
             let mut headers = None;
             let policy = &mut headers;
+            let (mut reserved, mut offer) = (None, None);
             let receiver = self.receiver(&revision, &mut parts, origin, &mut place, policy, found);
-            let mut transfer = None;
             let (mut response, stream_idle, lease) = match receiver {
                 ControlFlow::Break(response) => refusal(response),
-                ControlFlow::Continue(Received {
-                    destination,
-                    caller,
-                    pending: counted,
-                }) => 'answered: {
-                    pending = counted;
+                ControlFlow::Continue(accepted) => 'answered: {
+                    pending = accepted.pending;
+                    let destination = accepted.destination;
                     let more = for_websocket || !is_empty(&body);
-                    let file = self
-                        .file(&revision, destination.site, &parts, more, many)
-                        .await;
-                    if let Some(response) = file {
+                    let file = self.file(&revision, destination.site, &parts, more, many);
+                    if let Some(response) = file.await {
                         if let Some(policy) = &mut headers {
                             policy.source = crate::response::Source::File;
                         }
                         break 'answered (response, idle(&destination), None);
                     }
+                    let reservation = reserved.insert(Reservation::Direct(place.take()));
                     let compress = destination.site.response.compress && !for_websocket;
-                    let shared = Transfer::for_application(place.take(), &parts, compress);
+                    offer = crate::compression::Offer::application(&parts, compress);
                     let body = match &mut guard {
                         Some(guard) => guard.upload(body),
                         None => body,
                     };
-                    transfer = Some(Arc::clone(&shared));
-                    let request = Request::from_parts(parts, body);
-                    let uploading = facts.uploading;
-                    let request = upload(request, destination.limits(), &watch, shared, uploading);
-                    let forwarded = if let Some(caller) = caller {
+                    let request = prepare(Request::from_parts(parts, body));
+                    let limits = destination.limits();
+                    let uploading = facts.uploading.take();
+                    let mut measured = |r, u| upload(r, limits, &watch, reservation.share(), u);
+                    let forwarded = if let Some(caller) = accepted.caller {
+                        let request = measured(request, uploading);
                         let place = (&**revision, &destination);
                         // On the heap, for the same reason as the caller.
                         Box::pin(self.php(request, caller, place, many, &watch))
                             .await
                             .map(|response| (response, None))
                     } else if own {
-                        let agreed = agreed.filter(|_| can_upgrade);
-                        let settings = settings(many, facts.tells_room);
-                        self.exchange(request, &destination, many, settings, agreed, &watch)
-                            .await
-                            .map(|response| (response, None))
+                        let request = if empty && !for_websocket {
+                            request.map(|_| Either::Left(Empty::new()))
+                        } else {
+                            measured(request, uploading).map(Either::Right)
+                        };
+                        let sent =
+                            self.exchange(request, &destination, &facts, &watch, reservation);
+                        sent.await.map(|response| (response, None))
                     } else {
+                        let request = measured(request, uploading);
                         // On the heap, or every request would keep room for this client.
-                        let forwarded =
-                            Box::pin(self.forward(request, &destination, many, &watch)).await;
-                        forwarded.map(|(response, used)| {
+                        let sent = self.forward(request, &destination, many, &watch);
+                        Box::pin(sent).await.map(|(response, used)| {
                             (response.map(Answer::Incoming), Some(Box::new(used)))
                         })
                     };
@@ -409,16 +410,15 @@ impl Gateway {
                 }
             };
             fit(&mut response, headers, is_head, many);
-            let offer = transfer.as_ref().and_then(|t| t.offer.as_ref());
-            self.compress(&mut response, offer);
+            self.compress(&mut response, offer.as_ref());
             // Bounds an answer of Pitu itself that the client does not read.
             watch.answering(seconds(
                 stream_idle.unwrap_or_else(|| revision.server().idle_seconds),
             ));
             let guard = guard.and_then(|g| g.handoff(&response, is_head));
-            let transfer = transfer.or_else(|| place.map(|p| Arc::new(Transfer::new(Some(p)))));
+            let reservation = reserved.unwrap_or_else(|| Reservation::local(place));
             let refused = stream_idle.is_none();
-            let reply = |body| Reply::new(body, watch, transfer, pending, lease, refused, guard);
+            let reply = |body| Reply::new(body, watch, reservation, pending, lease, refused, guard);
             dated(response.map(reply))
         }
     }

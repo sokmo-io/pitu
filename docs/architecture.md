@@ -202,6 +202,13 @@ They work at three places:
 - **The way to the application** has a limit to connect, to take the request and to
   start its answer.
 
+**Requests without a body.** With the default client for applications,
+[pitu-http](../crates/pitu/src/server/exchange.rs), such a request needs no
+state that its two sides share. The limits are the same. If the application
+answers before it has taken all headers, both sides hold the place of the
+request until both are done. WebSocket handshakes, PHP and `application_client =
+"hyper"` always share it.
+
 **Uploads that take turns over HTTP/2.** Both engines measure the body when
 the application asks for it. Each upload starts with 20 seconds to spare.
 Its own bytes earn time back at 500 bytes per second, as over HTTP/1.1.

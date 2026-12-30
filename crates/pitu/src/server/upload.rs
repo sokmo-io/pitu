@@ -116,13 +116,7 @@ impl<B> Drop for Upload<B> {
 }
 
 /// Prepare a request for the application of a site.
-pub(super) fn upload(
-    mut request: Request<Arriving>,
-    limits: &Limits,
-    watch: &Arc<Watch>,
-    transfer: Arc<Transfer>,
-    uploading: Option<Uploading>,
-) -> Request<Upload<Arriving>> {
+pub(super) fn prepare(mut request: Request<Arriving>) -> Request<Arriving> {
     // The target of most requests is a path already.
     if request.uri().authority().is_some() || request.uri().scheme().is_some() {
         let path = request.uri().path_and_query().cloned();
@@ -141,6 +135,16 @@ pub(super) fn upload(
             .headers_mut()
             .insert(header::CONTENT_LENGTH, nothing);
     }
+    request
+}
+
+pub(super) fn upload(
+    request: Request<Arriving>,
+    limits: &Limits,
+    watch: &Arc<Watch>,
+    transfer: Arc<Transfer>,
+    uploading: Option<Uploading>,
+) -> Request<Upload<Arriving>> {
     let is_open = !request.body().is_end_stream();
     let open = is_open.then(|| watch.upload_began());
     if let Some(waiting) = watch.waiting() {
