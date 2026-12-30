@@ -108,8 +108,8 @@ maintenance 503 keeps the connection open when the request has no body.
 Over HTTP/2 it stays open, because the frames show where a request ends.
 
 The engine that reads the request settles some of these cases before Pitu sees
-them. hyper does so today: equal repeated lengths count as one, and with
-`Transfer-Encoding: chunked` it reads the chunks, drops the length and closes the
+them. Equal repeated lengths count as one, except over HTTP/2 with hyper. With
+`Transfer-Encoding: chunked` hyper reads the chunks, drops the length and closes the
 connection after the answer. The application always gets one clear length. The
 plan records every case over [HTTP/1.1](plans/phase-1.md#raw-socket-cases) and
 [HTTP/2](plans/phase-1.md#http2-cases).
@@ -353,7 +353,7 @@ passes, only that request is reset. These limits are for the
 | Request bodies held for the connection | 1 MiB. While that is used up, no upload on it counts as slow. |
 | Headers of a request | `header_kib` |
 | Answers that wait for the client | At least 30,000 bytes in 60 seconds if a window is the reason, and in 180 seconds if the socket is. If the window of one request is the reason, that request ends, and otherwise the connection. Meanwhile the time of each single request goes on at a tenth of its speed. |
-| A head or another frame that is not complete, with no request open | `header_seconds` from its first byte. Only a head may take longer than `idle_seconds`, and its fourth byte tells what it is. |
+| A head or another frame without a body that is not complete | `header_seconds` from its first byte. With hyper only while no request is open. With `pitu-http` always, and the connection ends with [all its requests](configuration.md#the-engine-for-visitors). Only a head may take longer than `idle_seconds`, and its fourth byte tells what it is. |
 | Time without an open request | `idle_seconds`, as it is when the last one ends, with its upload and the last byte of its answer. A `PING` does not count as use. |
 | Requests that the client drops | A budget of 200 for the connection. Each one costs 1, and each complete answer of an application gives 1 back, up to 200. An answer of Pitu itself gives nothing back. When the budget is used up, Pitu starts no request of this connection. |
 | Requests that the client drops before Pitu has seen them | 20 |

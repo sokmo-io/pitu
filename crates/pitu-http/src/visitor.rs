@@ -287,12 +287,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     /// Returns [`Error::Refused`] after the visitor heard about it. Every error is
     /// the end of the connection, and [`close`](Self::close) lets the visitor hear it.
     pub async fn head(&mut self) -> Result<Option<Head>, Error> {
+        self.head_with_events(|_| None).await
+    }
+
+    /// Like [`Self::head`], also reporting a refused request before its answer leaves. So
+    /// each one is reported once, whatever becomes of the answer. The caller can give the
+    /// whole answer, and without one it has no body.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`Self::head`].
+    pub async fn head_with_events(
+        &mut self,
+        refused: impl FnOnce(Refusal) -> Option<Response<Bytes>>,
+    ) -> Result<Option<Head>, Error> {
         if self.output.can_read() {
             self.output = Output::Open;
             match poll_fn(|cx| self.poll_head(cx)).await {
                 Err(Error::Refused(refusal)) => {
                     if let Some(status) = status(refusal) {
-                        self.start_refusal(status, Some(refusal));
+                        self.start_refusal(status, Some(refusal), refused(refusal));
                     } else {
                         self.output = Output::Done(Some(refusal));
                     }
@@ -315,13 +329,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     /// Returns [`Error::Io`] when the connection failed.
     pub async fn refuse(&mut self, status: StatusCode) -> Result<(), Error> {
         if matches!(self.output, Output::Open | Output::Continue(_)) {
-            self.start_refusal(status, None);
+            self.start_refusal(status, None, None);
         }
         self.finish_output().await
     }
 
-    fn start_refusal(&mut self, status: StatusCode, reason: Option<Refusal>) {
-        let mut outgoing = Outgoing::refuse(status, self.date.map(|date| date()));
+    fn start_refusal(
+        &mut self,
+        status: StatusCode,
+        reason: Option<Refusal>,
+        words: Option<Response<Bytes>>,
+    ) {
+        let date = self.date.map(|date| date());
+        let mut outgoing = match words {
+            Some(words) => Outgoing::worded(words, date, self.reader.is_head),
+            None => Outgoing::refuse(status, date),
+        };
         outgoing.follow(self.output.rest_of_word());
         self.output = Output::Writing(Box::new(outgoing), reason);
     }

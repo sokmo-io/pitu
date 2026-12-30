@@ -83,6 +83,8 @@ pub struct Reader {
     skipped: bool,
     /// The method is complete.
     started: bool,
+    /// The last request that began is a HEAD. The answer to a refused one has to know.
+    pub(crate) is_head: bool,
 }
 
 impl Reader {
@@ -115,7 +117,11 @@ impl Reader {
         let Some(end) = end else {
             return Ok(None);
         };
-        let count = std::mem::take(self).lines.count;
+        let count = self.lines.count;
+        *self = Self {
+            is_head: self.is_head,
+            ..Self::default()
+        };
         let bytes = bytes.split_to(end).freeze();
         if bytes == PREFACE {
             return Err(Refusal::Preface);
@@ -131,6 +137,7 @@ impl Reader {
             return Ok(());
         }
         let within = &bytes[..bytes.len().min(MOST_METHOD + 1)];
+        self.is_head = within.starts_with(b"HEAD ");
         match within.iter().position(|&byte| !is_token(byte)) {
             Some(end) if end > 0 && within[end] == b' ' => self.started = true,
             Some(0) if within[0] == b'\n' => return Err(Refusal::LineEnd),

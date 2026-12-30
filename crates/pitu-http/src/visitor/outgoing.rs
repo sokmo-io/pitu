@@ -7,7 +7,7 @@ use std::task::{Context, Poll, ready};
 use bytes::{Buf, Bytes};
 use http::header;
 use http::response::Parts;
-use http::{HeaderValue, Method, StatusCode, Version};
+use http::{HeaderValue, Method, Response, StatusCode, Version};
 use tokio::io::AsyncWrite;
 
 use super::Error;
@@ -82,6 +82,26 @@ impl Outgoing {
         let rest = b"connection: close\r\ncontent-length: 0\r\n\r\n";
         outgoing.head.extend_from_slice(rest);
         outgoing
+    }
+
+    /// The same with the words of the caller, which do not follow a HEAD.
+    pub(super) fn worded(
+        answer: Response<Bytes>,
+        date: Option<HeaderValue>,
+        is_head: bool,
+    ) -> Self {
+        let (mut parts, text) = answer.into_parts();
+        if let Some(date) = date.clone() {
+            parts.headers.entry(header::DATE).or_insert(date);
+        }
+        let method = if is_head { Method::HEAD } else { Method::GET };
+        let asked = Asked { method, old: false };
+        let made = Self::new(&parts, Some(text.len() as u64), &asked, false);
+        let made = made.and_then(|(mut outgoing, _)| {
+            outgoing.add(text, true)?;
+            Ok(outgoing)
+        });
+        made.unwrap_or_else(|_| Self::refuse(parts.status, date))
     }
 
     fn with(framing: Framing) -> Self {

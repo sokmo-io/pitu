@@ -15,13 +15,14 @@ use std::task::{Context, Poll};
 use http::{Request, Response, StatusCode};
 use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::ext::ReasonPhrase;
+use pitu_http::Refusal;
 use pitu_http::answer::Reason;
-use pitu_http::request::Limits;
+use pitu_http::request::{Limits, status};
 use pitu_http::visitor::{self, Connection, Error, Next};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
-use super::{Agreed, BoxError, Facts, Gateway, Origin, Reply, amount};
+use super::{Agreed, BoxError, Facts, Gateway, Origin, Reply, amount, reply};
 use crate::dates;
 use crate::early::Early;
 use crate::failures::{AnswerFault, Reason as Why};
@@ -141,7 +142,11 @@ impl Gateway {
             connection.arrival().await.ok()?;
             // A reload can have changed them while the connection was quiet.
             connection.limit(self.head_limits());
-            let head = match connection.head().await {
+            let refused = |refusal| {
+                self.view.live().refused_without_site();
+                words(refusal)
+            };
+            let head = match connection.head_with_events(refused).await {
                 Ok(Some(head)) => head,
                 Ok(None) | Err(Error::Refused(_)) => break,
                 Err(_) => return None,
@@ -201,6 +206,11 @@ pub fn head_limits(server: &crate::config::Server) -> Limits {
         head_bytes: amount(server.header_kib) << 10,
         headers: MOST_HEADERS,
     }
+}
+
+/// What a visitor hears about a request that the engine refused.
+fn words(refusal: Refusal) -> Option<Response<Bytes>> {
+    status(refusal).map(reply::short)
 }
 
 /// Add what hyper adds to an answer on its own.

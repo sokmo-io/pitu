@@ -277,6 +277,42 @@ fn a_head_over_a_limit_gets_an_answer() {
     assert_eq!(server.got(), [head(5, 200, Some("0"), true)]);
 }
 
+/// The words of the caller are a body like any other, so they wait for a window, and not
+/// without end.
+#[test]
+fn a_refusal_in_the_words_of_the_caller_waits_for_room() {
+    let mut server = Server::new(usual);
+    server.words = Some(b"words");
+    let many: Vec<_> = (0..101).map(|_| ("a", "")).collect();
+    server.request(1, "GET", "/", &many);
+    let whole = [
+        head(1, 431, Some("5"), false),
+        Got::Data(1, b"words".to_vec(), true),
+    ];
+    assert_eq!(server.got(), whole);
+    // Its body did not arrive, and nobody wants it.
+    server.request(3, "HEAD", "/", &many);
+    let empty = [head(3, 431, Some("5"), true), Got::Reset(3, NO_ERROR)];
+    assert_eq!(server.got(), empty);
+    // It is too large before its method arrives, so it could be a HEAD.
+    let long = "x".repeat(70_000);
+    let late = server.fields(5, &[(":path", &long), (":method", "HEAD")], true);
+    server.send(&late);
+    assert_eq!(server.got(), [head(5, 431, Some("0"), true)]);
+
+    server.frame(|output| write::settings(output, &[Setting::InitialWindowSize(0)]));
+    server.got();
+    server.request(7, "GET", "/", &many);
+    server.request(9, "GET", "/", &many);
+    let heads = [7, 9].map(|id| head(id, 431, Some("5"), false));
+    assert_eq!(server.got(), heads);
+    server.open_window(7, 5);
+    assert_eq!(server.got(), [Got::Data(7, b"words".to_vec(), true)]);
+    // Only the one that nobody reads ends.
+    server.wait(70 * SECOND);
+    assert_eq!(server.got(), [Got::Reset(9, CANCEL)]);
+}
+
 #[test]
 fn an_application_that_answers_wrongly() {
     let mut server = Server::new(async |request| {

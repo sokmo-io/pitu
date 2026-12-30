@@ -7,7 +7,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
 use bytes::Bytes;
-use http::{Request, Response, StatusCode, Version};
+use http::{Method, Request, Response, Version};
 use http_body::Body;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
@@ -21,7 +21,7 @@ use super::super::news::From;
 use super::super::priority::Priority;
 use super::super::streams::Headers;
 use super::super::work::{Answer, Head, Incoming, Word, Work};
-use super::{Began, Capacity, Connection, GOODBYE, SMALL, Stage, waker};
+use super::{Began, Connection, GOODBYE, Refused, SMALL, Stage, Unserved, waker};
 use crate::fields::request::{self, Gather, check_trailer};
 use crate::fields::{self, Excess};
 use crate::request::status;
@@ -75,7 +75,7 @@ where
         cx: &mut Context<'_>,
         now: Instant,
         most: usize,
-        refused: &dyn Fn(Capacity),
+        refused: Refused<'_>,
     ) -> Poll<io::Result<usize>> {
         room::lend(|room| {
             let most = room.len().min(most);
@@ -88,12 +88,7 @@ where
         })
     }
 
-    fn read(
-        &mut self,
-        mut bytes: &[u8],
-        now: Instant,
-        refused: &dyn Fn(Capacity),
-    ) -> Result<(), Error> {
+    fn read(&mut self, mut bytes: &[u8], now: Instant, refused: Refused<'_>) -> Result<(), Error> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -144,7 +139,7 @@ where
         &mut self,
         mut bytes: &'a [u8],
         now: Instant,
-        refused: &dyn Fn(Capacity),
+        refused: Refused<'_>,
     ) -> Result<&'a [u8], Error> {
         if !self.is_started {
             let read = read_preface(&mut bytes);
@@ -205,7 +200,7 @@ where
         &mut self,
         frame: Frame<'_>,
         now: Instant,
-        refused: &dyn Fn(Capacity),
+        refused: Refused<'_>,
     ) -> Result<(), Fault> {
         match frame {
             Frame::Data(data) => return self.data(&data, now),
@@ -327,7 +322,7 @@ where
         more: &[u8],
         ends_block: bool,
         now: Instant,
-        refused: &dyn Fn(Capacity),
+        refused: Refused<'_>,
     ) -> Result<(), Fault> {
         // The reader passes on nothing else while a block is open.
         let Some(mut block) = self.block.take() else {
@@ -353,7 +348,7 @@ where
         ends_stream: bool,
         block: &[u8],
         now: Instant,
-        refused: &dyn Fn(Capacity),
+        refused: Refused<'_>,
     ) -> Result<(), Fault> {
         let headers = self.streams.headers(id, ends_stream);
         let mut room = ROOM.try_with(Cell::take).unwrap_or_default();
@@ -374,6 +369,7 @@ where
             }
         });
         let over = count.map(|count| count.over(&limits));
+        let is_head = room.fields.is_head();
         let head = match over {
             Ok(Some(Excess::Bytes)) => Err(Refusal::HeadTooLarge),
             Ok(Some(Excess::Fields)) => Err(Refusal::TooManyHeaders),
@@ -387,9 +383,9 @@ where
         match headers? {
             Headers::Request => match head {
                 Ok(head) => self.begin(id, ends_stream, head, refused),
-                Err(refusal) => self.refuse_request(id, ends_stream, refusal),
+                Err(refusal) => self.refuse_request(id, ends_stream, refusal, is_head, refused),
             },
-            Headers::TooMany => self.turn_away(id, Capacity::Streams, refused),
+            Headers::TooMany => self.turn_away(id, Unserved::Streams, refused),
             Headers::Late => self.charge(FRAME, now),
             Headers::Trailers(index) => {
                 let broken = |refusal| Fault::Stream(id, Rule::Request(refusal));
@@ -412,13 +408,14 @@ where
         id: u32,
         ends_stream: bool,
         head: request::Head,
-        refused: &dyn Fn(Capacity),
+        refused: Refused<'_>,
     ) -> Result<(), Fault> {
         if ends_stream && head.length.is_some_and(|length| length > 0) {
-            return self.refuse_request(id, ends_stream, Refusal::Length);
+            let is_head = Some(head.request.method() == Method::HEAD);
+            return self.refuse_request(id, ends_stream, Refusal::Length, is_head, refused);
         }
         if self.head_bytes + head.memory > MOST_HEADS {
-            return self.turn_away(id, Capacity::Headers, refused);
+            return self.turn_away(id, Unserved::Headers, refused);
         }
         self.head_bytes += head.memory;
         self.frames.earn(FOR_REQUEST);
@@ -449,12 +446,7 @@ where
     }
 
     /// There is no room for another request. The visitor may send it again.
-    fn turn_away(
-        &mut self,
-        id: u32,
-        limit: Capacity,
-        refused: &dyn Fn(Capacity),
-    ) -> Result<(), Fault> {
+    fn turn_away(&mut self, id: u32, limit: Unserved, refused: Refused<'_>) -> Result<(), Fault> {
         refused(limit);
         write::reset(&mut self.output.control, id, Code::RefusedStream);
         let spent = self.resets.spend(1);
@@ -467,7 +459,10 @@ where
         id: u32,
         ends_stream: bool,
         refusal: Refusal,
+        is_head: Option<bool>,
+        refused: Refused<'_>,
     ) -> Result<(), Fault> {
+        let words = refused(Unserved::Rule(refusal));
         let status = match refusal {
             Refusal::HeadTooLarge
             | Refusal::TooManyHeaders
@@ -480,12 +475,17 @@ where
             let spent = self.resets.spend(2);
             return spent.map_err(|_| Limit::Resets.into());
         };
-        self.answer_with(id, ends_stream, status);
+        let date = self.date.map(|date| date());
+        // To a request that can be a HEAD, words would be a body that must not be there.
+        let head = match words.zip(is_head) {
+            Some((words, is_head)) => Head::worded(words, date, is_head),
+            None => Head::refuse(status, date),
+        };
+        self.answer_with(id, ends_stream, head);
         Ok(())
     }
 
-    fn answer_with(&mut self, id: u32, ends_stream: bool, status: StatusCode) {
-        let head = Head::refuse(status, self.date.map(|date| date()));
+    fn answer_with(&mut self, id: u32, ends_stream: bool, head: Head<B>) {
         let work = Work {
             answer: Answer::Head(Box::new(head)),
             upload: None,

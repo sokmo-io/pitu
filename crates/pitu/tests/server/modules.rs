@@ -5,6 +5,7 @@ mod command;
 mod counted;
 mod cores;
 mod deferred;
+mod differences;
 mod failures;
 mod files;
 mod fpm;
