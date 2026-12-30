@@ -3,7 +3,7 @@
 
 mod store;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::os::unix::fs::FileExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,9 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{Pool, buffer, encoder::Action};
-use crate::compression::Encoding;
+use crate::compression::{Encoding, Sibling, Weights};
 use crate::files::answer::Facts;
-use crate::files::folder::{Folder, Folders, facts};
+use crate::files::folder::{Folder, Folders, Parent, facts};
 use crate::files::path::Wanted;
 pub(in crate::server) use store::CopyOf;
 use store::Store;
@@ -45,8 +45,19 @@ struct Job {
     wanted: Wanted,
 }
 
+// Even the longest path is bounded by 32 names of at most 255 bytes.
+const MOST_MISSES: usize = 64;
+
+struct Miss {
+    folder: Weak<Folder>,
+    wanted: Wanted,
+    file: Facts,
+    absent: Vec<Sibling>,
+}
+
 #[derive(Default)]
 struct State {
+    misses: HashMap<(u64, u64), Miss>,
     store: Store,
     active: Option<Key>,
     waiting: VecDeque<Job>,
@@ -114,6 +125,57 @@ impl Copies {
             .waiting
             .retain(|job| folders.keeps(&job.release.site, &job.release.folder));
         state.store.sweep(Instant::now(), folders);
+        state.misses.clear();
+    }
+
+    pub(in crate::server) fn sibling(
+        &self,
+        folder: &Arc<Folder>,
+        wanted: &Wanted,
+        parent: &Parent<'_>,
+        file: Facts,
+        weights: Weights,
+    ) -> Option<(Sibling, std::fs::File, Facts)> {
+        let release = Arc::downgrade(folder);
+        let same = |miss: &Miss| {
+            miss.file == file && miss.folder.ptr_eq(&release) && miss.wanted == *wanted
+        };
+        let candidates = {
+            let state = self.lock();
+            let known = state.misses.get(&file.id).filter(|m| same(m));
+            weights.siblings().map(|candidate| {
+                candidate.filter(|coding| known.is_none_or(|m| !m.absent.contains(coding)))
+            })
+        };
+        for coding in candidates.into_iter().flatten() {
+            let Ok(opened) = parent.sibling(coding) else {
+                continue;
+            };
+            if let Some((source, facts)) = opened {
+                if (1..file.length).contains(&facts.length) && facts.written >= file.written {
+                    return Some((coding, source, facts));
+                }
+                continue;
+            }
+            // A different path to the same inode can have different neighbours.
+            let mut state = self.lock();
+            if let Some(miss) = state.misses.get_mut(&file.id).filter(|m| same(m)) {
+                if !miss.absent.contains(&coding) {
+                    miss.absent.push(coding);
+                }
+            } else if state.misses.len() < MOST_MISSES {
+                state.misses.insert(
+                    file.id,
+                    Miss {
+                        folder: release.clone(),
+                        wanted: wanted.clone(),
+                        file,
+                        absent: vec![coding],
+                    },
+                );
+            }
+        }
+        None
     }
 
     pub(in crate::server) fn find(

@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Pitu can send a [compressed file beside the original](docs/configuration.md#precompressed-files) when the visitor accepts zstd, Brotli or gzip ([#32](https://github.com/sokmo-io/pitu/issues/32)).
 - The tests limit the number of allocations and bytes allocated for one more request on a warm HTTP/1.1 or HTTP/2 connection in `pitu-http` ([#160](https://github.com/sokmo-io/pitu/issues/160)).
 - Pitu can reuse [hashed build files](docs/configuration.md#files) such as fonts and pictures larger than 64 KiB and up to 256 KiB. All sites share 2 MiB ([#221](https://github.com/sokmo-io/pitu/issues/221)).
 - The [configuration check](docs/configuration.md#checking-a-file) warns when `public = true` has no effect on a path such as `/a b` or `/café`, because browsers send it in another spelling ([#215](https://github.com/sokmo-io/pitu/issues/215)).

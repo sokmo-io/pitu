@@ -834,3 +834,49 @@ fn many_files_come_at_once_over_http2() {
     drop(http2);
     proxy.assert_settles(0);
 }
+
+#[test]
+fn a_precompressed_build_file_keeps_the_original_cache_policy_on_both_protocols() {
+    let place = Place::new();
+    let path = "/build/assets/app-BkX3f9aZ.css";
+    let data = text(40_000);
+    place.write(&format!("public{path}"), text(100_000));
+    place.write(&format!("public{path}.br"), &data);
+    let certificates = Certificates::new("siblings");
+    let client = certificates.issue("example.com", &["example.com", "www.example.com"]);
+    let proxy = Proxy::secured(&place.config(free_port()), certificates.path(), PATIENCE);
+    let mut wire = client.connect(&proxy, "example.com").unwrap();
+    let line = format!("GET {path}");
+    let accept = "Accept-Encoding: br\r\n";
+    let (head, body) = ask(&mut wire, &line, accept);
+    assert_eq!(status(&head), 200);
+    assert_eq!(header(&head, "content-encoding"), Some("br"));
+    assert_eq!(header(&head, "content-length"), Some("40000"));
+    assert_eq!(header(&head, "vary"), Some("Accept-Encoding"));
+    assert!(
+        header(&head, "cache-control")
+            .unwrap()
+            .contains("immutable")
+    );
+    assert!(body == data);
+    let tag = header(&head, "etag").unwrap();
+    let condition = format!("{accept}If-None-Match: {tag}\r\n");
+    let (cached, _) = ask(&mut wire, &line, &condition);
+    assert_eq!(status(&cached), 304);
+    assert_eq!(header(&cached, "etag"), Some(tag));
+    assert!(
+        header(&cached, "cache-control")
+            .unwrap()
+            .contains("immutable")
+    );
+
+    let mut h2 = Http2::open(&client, &proxy);
+    let mut request = fields("GET", path);
+    request.push(("accept-encoding", "br"));
+    let stream = h2.get(&request);
+    let answer = h2.answer(stream);
+    assert!(answer.ended && answer.reset.is_none());
+    assert!(answer.body == data);
+    request.push(("if-none-match", tag));
+    assert_eq!(h2.status(&request), Some(304));
+}

@@ -48,7 +48,7 @@ Such an answer is called **compressible** below. **The list of types** is the on
 
 **What the request must say.**
 
-- The visitor accepts gzip or zstd (RFC 9110 section 12.5.3). All lines of `Accept-Encoding` are one list, with `q`. A name counts before `*`, and `q=0` refuses. The highest `q` wins, and zstd wins when both are equal. `x-gzip` means gzip (section 8.4.1.3). Without the header, or with one that Pitu cannot read or that is longer than 1 KiB, nothing is compressed.
+- The visitor accepts gzip, zstd or, for a public file, br (RFC 9110 section 12.5.3). All lines of `Accept-Encoding` are one list, with `q`. A name counts before `*`, and `q=0` refuses. The highest `q` wins. Among formats Pitu makes, zstd wins a tie. `x-gzip` means gzip (section 8.4.1.3). Without the header, or with one that Pitu cannot read or that is longer than 1 KiB, nothing is compressed.
 - There is no `Range`, `If-Range` or `If-Match`. Ranges count bytes of the file as it is, and `If-Match` needs a strong tag (sections 13.1.1, 13.1.5 and 14.1.2).
 - A visitor who refuses even the plain form with `identity;q=0` can still get it, when no compressor is free. Section 12.4.1 allows that, and a refusal helps nobody.
 
@@ -59,17 +59,17 @@ The headers depend on the answer and the request, **never on whether a compresso
 | Header | On a compressible answer |
 | --- | --- |
 | `Vary` | Gets `Accept-Encoding`, also when the visitor accepts nothing. It is added to the names that are there. `Vary: *` stays. |
-| `ETag` | For a visitor who accepts gzip or zstd, a strong tag becomes weak: `"abc"` becomes `W/"abc"`. The bytes can be others, and a strong tag promises equal bytes (RFC 9110 sections 8.8.1 and 8.8.3.3). |
+| `ETag` | For a visitor who accepts a coding for this answer, a strong tag becomes weak. `"abc"` becomes `W/"abc"`. The bytes can be others, and a strong tag promises equal bytes (RFC 9110 sections 8.8.1 and 8.8.3.3). |
 | `Accept-Ranges` | Removed when the answer is compressed |
-| `Content-Encoding` | `gzip` or `zstd` when the answer is compressed |
-| `Content-Length` | When the answer is compressed: the new length if the whole answer was compressed at once, otherwise none |
+| `Content-Encoding` | `gzip`, `zstd` or `br` when the answer is compressed |
+| `Content-Length` | The encoded length for a file on disk, a kept copy or an answer compressed at once. Omitted during streaming compression. |
 
 **304.** It must have the `ETag` and the `Vary` of the 200 that it stands for (section 15.4.5).
 
 - For a file, Pitu knows the type and the size, so it decides as for the 200.
 - For an application it knows neither. The 304 gets `Vary: Accept-Encoding`. Its strong tag becomes weak only when `If-None-Match` has the weak form of that tag: then this visitor holds an answer that Pitu changed.
 
-**`HEAD`** gets the same `Vary` and `ETag` as `GET`. For a visitor who accepts gzip or zstd it has neither `Content-Encoding` nor `Content-Length`. Both are known only when the content is made, and section 9.3.2 lets a server leave such fields out. A wrong one could damage what a cache holds.
+**`HEAD`** gets the same `Vary` and `ETag` as `GET`. For a visitor who accepts a coding for this answer it has neither `Content-Encoding` nor `Content-Length`. Pitu skips the lookup or compression, and section 9.3.2 lets a server leave such fields out. A wrong one could damage what a cache holds.
 
 ## Where it sits
 
@@ -99,7 +99,11 @@ In one turn it reads at most 64 KiB from the source. Then it lets others work.
 
 ## Files
 
-An eligible GET for a public file up to 1 MiB can ask one background thread for a copy. Eight different jobs fit, including the one running. Until a copy is ready, or when the queue is full, the usual rules apply immediately. Storage uploads never enter the queue.
+**Copies supplied by the build.** On an eligible public GET, try a file on disk before a kept copy or a compressor at the same `q`. Ties on disk go to zstd (`.zst`), then Brotli (`.br`), then gzip (`.gz`). Skip any coding below the best weight of gzip and zstd. Pitu passes Brotli through without decoding it. Only a [smaller, nonempty file at least as new as the original](0008-public-files.md#precompressed-files) qualifies. A direct request for that name keeps its ordinary type. A Brotli offer alone weakens the tag of an eligible public file even on a miss. `HEAD` and a matching `If-None-Match` use the same weak tag and `Vary` without looking for a copy. Ranges use the original.
+
+For `/build/assets/app-BkX3f9aZ.css` with `Accept-Encoding: *` and no copies, the [test](../../crates/pitu/src/server/gzip/copies/tests/siblings.rs) counts six opens on the disk thread, then three. The two folders and original are always opened. The same table budget covers misses for up to 64 originals, each with a path of at most 8 KiB. Only the same public folder, path and file facts can reuse a miss. The five-second sweep clears them. A full table leaves further misses uncached.
+
+**Copies made by Pitu.** An eligible GET for a public file up to 1 MiB can ask one background thread for a copy. Eight different jobs fit, including the one running. Until a copy is ready, or when the queue is full, the usual rules apply immediately. Storage uploads never enter the queue.
 
 The disk thread opens the file and uses its facts and the requested coding to look for a copy before reading the file’s contents. After taking a copy it releases the table lock, checks the open file’s facts again and reads the original in the same turn if they changed.
 
@@ -109,7 +113,7 @@ The key is the file facts behind the tag (device, inode, length and change time)
 
 A copy that saves at least 10% leaves with its own `Content-Length`. Otherwise Pitu remembers to send the original for that key. The streamed and stored forms decode to the same file, so they share the weak tag even when the compressed bytes differ. `Vary`, `HEAD` and 304 follow the rules above. A range always refers to the original.
 
-All sites and both codings share a **16 MiB budget**. Allow 1 MiB for 1,024 slots and eight paths of at most 8 KiB each, 1 MiB for the worker's input and output, and 14 MiB for entries. Charge 1 KiB per entry, even for a plain decision, plus the allocation for the compressed bytes rounded up to a power of two. A slow reader keeps that charge until the last slice goes. Pitu counts what it can free, starting with the least recently used entries in a public folder if it would exceed half the slots or bytes, then across all folders. If that would still leave too little room, Pitu discards the new result and evicts nothing. Every five seconds Pitu drops entries and waiting jobs for removed sites and old releases. It also drops entries unused for ten minutes.
+All sites and both codings share a **16 MiB budget**. Allow 1 MiB for 1,024 slots, eight queued paths and 64 paths with missing copies (at most 8 KiB per path), 1 MiB for the worker's input and output, and 14 MiB for entries. Charge 1 KiB per entry, even for a plain decision, plus the allocation for the compressed bytes rounded up to a power of two. A slow reader keeps that charge until the last slice goes. Pitu counts what it can free, starting with the least recently used entries in a public folder if it would exceed half the slots or bytes, then across all folders. If that would still leave too little room, Pitu discards the new result and evicts nothing. Every five seconds Pitu drops entries and waiting jobs for removed sites and old releases. It also drops entries unused for ten minutes.
 
 The worker takes one of the 64 places and leaves the last one for visitors. On a 1 GB server the budget for copies and compressors together is about 40 MiB (16 MiB + 64 × 371 KiB, excluding thread stacks). In the [compressor comparison](../../bench/results/2026-12-29-compressors/result.txt), gzip **6** took 371 KiB and 148 µs for the page against 120 µs at level 4. We pay that cost once per file and release while Pitu keeps the copy. Keep zstd **1** with a 32 KiB window (305 KiB, 47 µs). After each step of at most 16 KiB the worker rests for four times the step, between 1 and 10 ms. Shutdown drops waiting jobs and stops the worker between steps without waiting for a stalled disk. While a disk stalls, no site gets new copies. Visitors get the answers they would get without them.
 
@@ -144,7 +148,7 @@ Both contain `unsafe` code. Pitu's own code stays without. They see only bytes t
 | --- | --- |
 | Brotli | Smaller files, but slower and with more memory. It is for files that are compressed once, see below. |
 | `miniz_oxide` | gzip in Rust without `unsafe`, but slower. To be measured in the first step. |
-| Compressed copies of files on the disk | Assets do not change, so once is enough. The build writes them, and Pitu serves them. That is [precompressed files](../features.md) in phase 2, and it needs no compressor at all. |
+| Compressed copies of files on the disk | The build can [supply these](#files) without using a compressor in Pitu. |
 
 ## Steps
 

@@ -551,3 +551,42 @@ async fn both_visitors_send_the_length_once_the_file_worker_finishes() {
     }
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[tokio::test]
+async fn all_engine_pairs_keep_the_cache_policy_of_a_precompressed_asset() {
+    use crate::config::ApplicationClient;
+    use std::fs;
+
+    let folder = crate::maintenance::test_folder();
+    fs::create_dir_all(folder.path().join("build/assets")).unwrap();
+    fs::write(folder.path().join(&ASSET[1..]), [1; 512]).unwrap();
+    fs::write(folder.path().join(format!("{}.br", &ASSET[1..])), "br").unwrap();
+    let public = format!("public = '{}'", folder.path().display());
+    for engine in ["hyper", "pitu-http"] {
+        for client in [ApplicationClient::Hyper, ApplicationClient::PituHttp] {
+            let mut config = Config::parse(&configuration(engine, &public)).unwrap();
+            config.server.application_client = client;
+            let (mut server, ..) = gateway_at("", 8001);
+            server.view = View::new(Arc::new(Live::new(config).unwrap()));
+            let server = Arc::new(server);
+            let accept = ("accept-encoding", "br");
+            let (status, headers) =
+                ask(&server, "example.com", ASSET, false, false, &[accept]).await;
+            assert_eq!(status, 200);
+            assert_eq!(headers[header::CONTENT_ENCODING], "br");
+            assert_eq!(headers[header::CONTENT_LENGTH], "2");
+            let tag = headers[header::ETAG].to_str().unwrap();
+            let check = [accept, ("if-none-match", tag)];
+            let (status, cached) = ask(&server, "example.com", ASSET, false, false, &check).await;
+            assert_eq!(status, 304);
+            for fields in [&headers, &cached] {
+                assert_eq!(fields[header::ETAG], tag);
+                assert_eq!(fields[header::VARY], "Accept-Encoding");
+                assert_eq!(
+                    fields[header::CACHE_CONTROL],
+                    "public, max-age=31536000, immutable"
+                );
+            }
+        }
+    }
+}
