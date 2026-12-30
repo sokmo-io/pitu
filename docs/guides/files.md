@@ -35,6 +35,21 @@ sudo systemctl reload pitu
 
 Without the service it is `pkill -HUP pitu`. Pitu opens the folder at the reload, and not again for each request. So no request gets files from two releases, and a download that began before the reload ends with the file of the old one. If you forget the reload, Pitu goes on with the old release. When that is deleted, every request goes to the application. A command that switches the release by itself comes with [#15](https://github.com/sokmo-io/pitu/issues/15).
 
+### Pages that are open during a deploy
+
+A page that a visitor opened before the deploy can ask for its scripts and styles later, for example after a click. The new release has files with other names, so the page would stand still. Give the new release the files of the one that is live, just **before** `current` moves. Set `new` to the full path of the new release:
+
+```sh
+cd /srv/shop
+find "$new/public/build/assets" -maxdepth 1 -type f -printf '%f\n' > "$new/build-files"
+if [ -f current/build-files ]; then
+    (cd current/public/build/assets &&
+        xargs -d '\n' -a ../../../build-files cp --link --update=none -t "$new/public/build/assets" --)
+fi
+```
+
+`build-files` names what the build made itself, so each release gets the files of one release before it, and they do not pile up. The links take no space, and a file of the new release always stays. It works from the second deploy on. **Do it only for `build/assets`,** where another content has another name.
+
 ## Which requests get a file
 
 A request gets a file if it is a `GET` or `HEAD` and the file is there. The application gets every other request, and every WebSocket. A `GET` with a body goes to the application too.

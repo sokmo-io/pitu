@@ -59,5 +59,5 @@ With one thread and 1,024 missing files in line, the next part of a download wai
 ## Next
 
 - Files with `.br`, `.zst` and `.gz` beside them, with `Vary: Accept-Encoding`.
-- Build files of earlier releases, for pages that were open during a deploy.
+- Build files of earlier releases, for pages that were open during a deploy: not in Pitu. The deploy [links them into the new release](../guides/files.md#pages-that-are-open-during-a-deploy). That costs nothing for a request, needs no setting, and Pitu never sends a file from a release that is not live.
 - Linux can say whether something is in memory already, without waiting for the disk. That can save a thread for small files, if a measurement shows a need.
