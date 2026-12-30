@@ -127,7 +127,8 @@ enum Stage {
     Last,
     /// Nothing but the last frames is left.
     Ending {
-        since: Instant,
+        /// How long this side waits for the visitor to close too.
+        until: Instant,
         error: Option<Error>,
         is_shut: bool,
     },
@@ -594,8 +595,16 @@ where
     }
 
     fn end(&mut self, error: Option<Error>, now: Instant) {
+        // While the visitor sends, the system could take back what it did not read yet.
+        let is_sending =
+            self.halfway.is_some() || !self.unread.is_empty() || self.reader.is_in_data();
+        let patience = if is_sending || error.is_some() {
+            LINGER
+        } else {
+            ROUND_TRIP
+        };
         self.stage = Stage::Ending {
-            since: now,
+            until: now + patience,
             error,
             is_shut: false,
         };
@@ -614,7 +623,7 @@ where
     /// Send the last frames, close this side and wait for the other one.
     fn poll_end(&mut self, cx: &mut Context<'_>, now: Instant) -> Poll<Result<(), Error>> {
         let Stage::Ending {
-            since,
+            until,
             error,
             is_shut,
         } = &mut self.stage
@@ -622,7 +631,7 @@ where
             return Poll::Pending;
         };
         let (io, output) = (&mut self.io, &mut self.output);
-        let is_late = now >= *since + LINGER;
+        let is_late = now >= *until;
         let ended = if is_late {
             Poll::Ready(Ok(()))
         } else {
@@ -676,7 +685,7 @@ where
     /// requests wait for the application, which has limits of its own.
     pub fn deadline(&self) -> Option<Instant> {
         let of_stage = match self.stage {
-            Stage::Ending { since, .. } => return Some(since + LINGER),
+            Stage::Ending { until, .. } => return Some(until),
             Stage::Asked(since) => Some(since + ROUND_TRIP),
             Stage::Open => self.idle_deadline(),
             Stage::Last => None,

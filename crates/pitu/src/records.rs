@@ -212,6 +212,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Records<S> {
         })
     }
 
+    /// Ready when the client closed too. If bytes were left in the socket, the system
+    /// would take back the last answer. They stay encrypted, because rustls cannot
+    /// answer an error after its goodbye.
+    fn poll_ignored(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        SHARED.with_borrow_mut(|shared| {
+            // Not without a pause, or a fast client would hold up its core.
+            for _ in 0..16 {
+                let mut room = ReadBuf::new(&mut shared.incoming);
+                ready!(Pin::new(&mut self.socket).poll_read(cx, &mut room))?;
+                if room.filled().is_empty() {
+                    self.ended = true;
+                    return Poll::Ready(Ok(()));
+                }
+            }
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })
+    }
+
     /// Work through complete records. Text goes to `reader` as far as it has
     /// room. Returns how many bytes are done with.
     fn open(&mut self, records: &mut [u8], reader: &mut ReadBuf<'_>) -> io::Result<usize> {
@@ -388,10 +407,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Records<S> {
                 }
                 return Poll::Ready(Ok(()));
             }
-            // Nothing counts after a goodbye of either side. rustls cannot answer
-            // an error after its own.
-            if this.ended || this.closing || reader.remaining() == 0 {
+            // Nothing counts after a goodbye of either side.
+            if this.ended || reader.remaining() == 0 {
                 return Poll::Ready(Ok(()));
+            }
+            if this.closing {
+                return this.poll_ignored(cx);
             }
             if ready!(this.poll_records(cx, reader))? == 0 {
                 // Without a goodbye the client may have been cut off.
