@@ -141,4 +141,4 @@ Each step is done when:
 - Tests over real sockets cover both visitor engines, HTTP/2, files, PHP and applications: a source that breaks off, a slow visitor, all 64 in use, small parts without end, and event streams that arrive without delay.
 - The rules for `Vary`, tags, 304 and `HEAD` have a table of cases, with lists of tags, `*` and requests that have only a date.
 - A fuzz target reads `Accept-Encoding`.
-- A benchmark with `Accept-Encoding` compares Pitu with nginx at the same level, with memory. **Until then no page says that Pitu is faster at this.** The published figures are without compression. Their load tool sends `Accept-Encoding`, so the benchmark must turn compression off or on for every server alike.
+- A benchmark with `Accept-Encoding` compares Pitu with nginx at the same level, with memory. It [ran on 30 December 2026](../../bench/results/2026-12-30-compression/README.md) over HTTP/1.1 with three files. A page may say only what is clear there. The other published figures are without compression. Their load tool sends `Accept-Encoding`, so the benchmark must turn compression off or on for every server alike.

@@ -12,7 +12,7 @@ Pitu earns its place in Sokmo only by measuring well against the web servers peo
 | [Traefik](https://traefik.io) | A modern proxy with automatic HTTPS and metrics |
 | **Pitu** | Built on hyper with rustls. Phase 0 also runs the Pingora prototype to confirm [that choice](rfcs/0002-engine.md) |
 
-Each runs its latest stable release, with the closest equivalent configuration: the same TLS certificates and ciphers, HTTP/2 on, access logs on, compression off unless the scenario says otherwise. The published HTTPS runs used uncompressed answers. The load generator sends `Accept-Encoding` and expects the original byte count, so the Pitu comparison sets `response.compress = false`. The separate [gzip comparison](../bench/https/compression.py) verifies the decoded bytes and samples memory with both servers at level 4. It has yet to run. The configurations live in [`bench/servers/`](../bench/servers), so far for nginx, Caddy and Apache. The phase 0 prototypes have no access log, so the engine comparison turns it off everywhere.
+Each runs its latest stable release, with the closest equivalent configuration: the same TLS certificates and ciphers, HTTP/2 on, access logs on, compression off unless the scenario says otherwise. The published HTTPS runs used uncompressed answers. The load generator sends `Accept-Encoding` and expects the original byte count, so the Pitu comparison sets `response.compress = false`. A [separate comparison](../bench/results/2026-12-30-compression/README.md) measures what gzip at level 4 costs both servers. The configurations live in [`bench/servers/`](../bench/servers), so far for nginx, Caddy and Apache. The phase 0 prototypes have no access log, so the engine comparison turns it off everywhere.
 
 ## Test bed
 
