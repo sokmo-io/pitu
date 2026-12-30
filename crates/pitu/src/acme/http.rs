@@ -6,17 +6,14 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
-use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use http::uri::Scheme;
 use http::{Method, Request, StatusCode, Uri};
-use http_body_util::{BodyExt, Full, Limited};
-use hyper::body::Bytes;
-use hyper::client::conn::http1;
-use hyper_util::rt::TokioIo;
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use pitu_http::{Connection, Error, Refusal, Settings};
 use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::ServerName;
 use rustls::version::{TLS12, TLS13};
@@ -73,7 +70,7 @@ impl std::fmt::Display for Address {
 pub(super) struct Answer {
     pub status: StatusCode,
     pub headers: HeaderMap,
-    pub body: Bytes,
+    pub body: Vec<u8>,
 }
 
 impl Answer {
@@ -199,43 +196,61 @@ impl Http {
             .header(header::HOST, authority)
             .header(header::USER_AGENT, AGENT)
             .header(header::CONNECTION, "close");
-        let mut content = Bytes::new();
+        let mut content = String::new();
         if let Some((name, value, text)) = body {
             request = request.header(name, value);
-            content = text.into();
+            content = text;
         }
         if let Some(accept) = accept {
             request = request.header(header::ACCEPT, accept);
         }
         let request = request
-            .body(Full::new(content))
+            .body(Full::new(content.into()))
             .map_err(|error| error.to_string())?;
 
-        let (mut sender, connection) = http1::Builder::new()
-            .max_buf_size(HEADER_BYTES)
-            .handshake(TokioIo::new(stream))
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut connection = pin!(connection);
-        let mut answer = pin!(async {
-            let answer = sender.send_request(request).await;
-            let (head, body) = answer.map_err(|error| error.to_string())?.into_parts();
-            let body = Limited::new(body, MOST_BYTES).collect().await;
-            let body = body.map_err(|error| error.to_string())?.to_bytes();
-            let answer = Answer {
-                status: head.status,
-                headers: head.headers,
-                body,
-            };
-            Ok((answer, from))
-        });
-        // The connection moves the bytes. It can end before the answer is read.
-        tokio::select! {
-            answer = &mut answer => return answer,
-            _ = &mut connection => {}
-        }
-        answer.await
+        let settings = Settings {
+            head_bytes: HEADER_BYTES,
+            ..Settings::default()
+        };
+        let exchange = Connection::new(stream).send(request, settings);
+        let mut exchange = exchange.map_err(|error| why(&error))?;
+        let head = exchange.head().await.map_err(|error| why(&error))?;
+        let (head, ()) = head.into_parts();
+        let body = Limited::new(exchange, MOST_BYTES).collect().await;
+        let body = body.map_err(|error| {
+            if error.is::<LengthLimitError>() {
+                error.to_string()
+            } else {
+                "error reading a body from connection".to_owned()
+            }
+        })?;
+        let answer = Answer {
+            status: head.status,
+            headers: head.headers,
+            body: body.to_bytes().to_vec(),
+        };
+        Ok((answer, from))
     }
+}
+
+/// Why there is no head of an answer. The texts of `pitu_http` speak of an application, and
+/// these are the ones that the log and the status always had.
+fn why(error: &Error) -> String {
+    let text = match error {
+        // Almost always closed. An issuer that speaks before it was asked gets the same text.
+        Error::Unsent | Error::Closed | Error::Cut => "connection closed before message completed",
+        Error::Io(_) => "connection error",
+        Error::Refused(refusal) => match refusal {
+            Refusal::StatusLine => "invalid HTTP status line",
+            Refusal::HeaderLine => "invalid HTTP header parsed",
+            Refusal::HeadTooLarge | Refusal::TooManyHeaders => "message head is too large",
+            Refusal::Length => "invalid content-length parsed",
+            Refusal::TransferCoding => "unexpected transfer-encoding parsed",
+            _ => return error.to_string(),
+        },
+        _ => return error.to_string(),
+    };
+    text.to_owned()
 }
 
 /// Try each address of a host in turn that the `directory` may name. The name can lead
@@ -313,6 +328,9 @@ fn is_public(address: IpAddr) -> bool {
     };
     !SPECIAL.iter().any(is_in)
 }
+
+#[cfg(test)]
+mod wire;
 
 #[cfg(test)]
 mod tests {
@@ -468,7 +486,7 @@ mod tests {
             let answer = Answer {
                 status: StatusCode::TOO_MANY_REQUESTS,
                 headers: headers.into_iter().collect(),
-                body: Bytes::new(),
+                body: Vec::new(),
             };
             let wait = answer.retry_after().unwrap();
             assert!((least..=most).contains(&wait), "{value}: {wait}");
@@ -478,7 +496,7 @@ mod tests {
             let answer = Answer {
                 status: StatusCode::OK,
                 headers: headers.into_iter().collect(),
-                body: Bytes::new(),
+                body: Vec::new(),
             };
             assert_eq!(answer.retry_after(), None, "{value}");
         }

@@ -459,7 +459,8 @@ lookup and without a lock.
   a file. Pitu compares the token with every open one, all in full, so the time of an
   answer says nothing about them. Only such a path takes the lock on the list. Any other
   challenge path goes the normal way.
-- **The way to the issuer.** Only `https`, with the authorities of the system. A request
+- **The way to the issuer.** Only `https`, with the authorities of the system, through the
+  client of [`pitu-http`](rfcs/0003-pitu-http.md) and one connection for each request. A request
   ends after 30 seconds and an answer after 256 KiB. Redirects are not followed, and an
   issuer cannot send Pitu to plain HTTP. If its directory came from a public address, it
   cannot send Pitu to one inside a network either. Pitu looks at the address that it
