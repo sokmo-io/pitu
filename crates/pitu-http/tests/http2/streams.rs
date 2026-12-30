@@ -1106,6 +1106,21 @@ fn a_clean_end() {
 }
 
 #[test]
+fn a_visitor_in_the_middle_of_an_upload_has_longer_to_close() {
+    let mut server = Server::new(usual);
+    server.request(1, "POST", "/size/0", &[]);
+    let part = raw(kind::DATA, 0, 1, &[7; 100]);
+    server.send(&part[..50]);
+    server.connection.goodbye().say();
+    server.wait(SECOND * 2);
+    assert!(server.is_shut() && server.ended.is_none());
+    server.wait(SECOND * 2);
+    assert!(server.ended.is_none());
+    server.wait(SECOND * 3);
+    assert!(matches!(server.ended, Some(Ok(()))));
+}
+
+#[test]
 fn a_visitor_that_does_not_answer_the_goodbye() {
     let mut server = Server::new(usual);
     server.connection.goodbye().say();
@@ -1114,7 +1129,8 @@ fn a_visitor_that_does_not_answer_the_goodbye() {
     server.wait(SECOND);
     assert_eq!(server.got(), [Got::Goaway(0, NO_ERROR)]);
     // It does not close the connection either.
-    server.wait(SECOND * 6);
+    assert!(server.is_shut() && server.ended.is_none());
+    server.wait(SECOND);
     assert!(matches!(server.ended, Some(Ok(()))));
 }
 

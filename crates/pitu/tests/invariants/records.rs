@@ -11,8 +11,9 @@ use std::future::Future;
 use std::io::{ErrorKind, IoSlice, Read};
 use std::pin::{Pin, pin};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hkdf::{HKDF_SHA384, KeyType, Prk};
@@ -333,6 +334,16 @@ struct Wire {
 #[derive(Clone)]
 struct Pipe(Rc<RefCell<Wire>>);
 
+/// Whether a connection asked for another poll by itself.
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 impl AsyncRead for Pipe {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -403,12 +414,15 @@ impl Pipe {
             let mut wire = self.0.borrow_mut();
             (wire.reader, wire.writer) = (false, false);
         }
-        let done = poll(&mut Context::from_waker(Waker::noop()));
+        let woken = Arc::new(Woken::default());
+        let done = poll(&mut Context::from_waker(&Arc::clone(&woken).into()));
         let wire = self.0.borrow();
         match done {
             Poll::Ready(done) => Some(done),
             Poll::Pending => {
-                assert!(wire.reader || wire.writer, "nobody wakes this connection");
+                let is_awake = woken.0.load(Ordering::Relaxed);
+                let is_woken = is_awake || wire.reader || wire.writer;
+                assert!(is_woken, "nobody wakes this connection");
                 None
             }
         }

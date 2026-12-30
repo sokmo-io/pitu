@@ -136,6 +136,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Over HTTPS, a client that is still sending when Pitu refuses its upload now gets the answer, such as 413. Before, the connection could break first ([#347](https://github.com/sokmo-io/pitu/issues/347)).
 - With `visitor_engine = "pitu-http"`, an empty HTTP/2 answer without a length now ends at once even when the visitor allows no more bytes. It could time out after 60 seconds ([#101](https://github.com/sokmo-io/pitu/issues/101)).
 - When a visitor asks for part of a PHP answer and takes only a slice, Pitu now counts the bytes still in the queue when deciding how much to read ahead ([#101](https://github.com/sokmo-io/pitu/issues/101)).
 - One [PHP site](docs/rfcs/0009-php-fpm.md#a-new-connection-for-each-request) with many slow visitors no longer takes all the memory in which Pitu reads answers ahead. PHP of your other sites is done sooner ([#39](https://github.com/sokmo-io/pitu/issues/39)).
