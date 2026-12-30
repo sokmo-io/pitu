@@ -17,7 +17,7 @@ use pitu::tls::Certificates;
 use pitu_config::{Config, ConfigError, LoadError, Location, Locations, paths};
 use serde::Serialize;
 
-use super::{Error, Format, Options, report_problems, write_now};
+use super::{Error, Format, Options, report_pages, report_problems, write_now};
 
 const PERMISSIONS: &str = "Check as the user that runs Pitu, with the same file and folder, \
     for example with sudo -u pitu. If that user has no access either, make it the owner of the files";
@@ -46,6 +46,7 @@ pub(super) fn show(path: &Path, options: Options) -> Result<ExitCode, Error> {
         }
         let folders = Folders::open(&config, &Folders::default());
         report_problems(folders.problems(), write_now);
+        report_pages(path, &pitu::config::page_problems(&config), write_now);
         return Ok(ExitCode::SUCCESS);
     };
 
@@ -397,6 +398,7 @@ fn inspect(
         report.add(kind, Level::Advice, Some(at), message);
     })
     .map_err(Diagnostic::file)?;
+    pitu::config::check_pages(&config).map_err(|e| Diagnostic::file(LoadError::config(path, e)))?;
     server::files(&config, &locations, &mut report, pitu::open_files::raise());
     let folder = options.folder().map_err(Diagnostic::server)?;
     let names = acme_names(&config, &locations, Some(&folder), |at, message| {

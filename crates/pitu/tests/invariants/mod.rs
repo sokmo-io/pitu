@@ -467,6 +467,18 @@ pub fn check_config(input: &str) -> bool {
             assert!((1..=highest).contains(&seconds));
         }
         assert!(site.limits.restart_wait_seconds <= 60);
+        if let Some(mode) = &site.maintenance {
+            assert!((1..=86_400).contains(&mode.retry_after_seconds));
+            if let Some(page) = &mode.page {
+                let relative = page.strip_prefix("/var/lib/pitu/pages").unwrap();
+                assert!(relative.file_name().is_some());
+                assert!(
+                    relative
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))
+                );
+            }
+        }
         assert!(site.response.hsts_seconds <= 63_072_000);
         let mut seen = HashSet::new();
         for prefix in &site.response.immutable {

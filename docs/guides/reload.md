@@ -44,7 +44,7 @@ Pitu checks the whole file before it changes anything. If one line is wrong, it 
 
 With the service, `systemctl reload` fails too, and the line is in the log. Repair the file and reload again.
 
-Some things show only when Pitu loads the file, such as an address that cannot change without a restart. Then `systemctl reload` succeeds, and the log says why the previous version stays.
+A missing [maintenance page](../configuration.md#maintenance-mode) gives a warning during the file check. Pitu refuses the reload even if `systemctl reload` succeeds. Look in Pitu’s log with `sudo journalctl -u pitu -n 20` for the site and the line to fix. The log also explains refusals such as an address that cannot change without a restart.
 
 ## What happens to visitors
 

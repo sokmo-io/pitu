@@ -21,6 +21,7 @@ use crate::acme::Challenges;
 use crate::certificates::{Folder, Problem};
 use crate::config::{Config, ConfigError, LoadError, Server};
 use crate::files::folder::Folders;
+use crate::maintenance::Pages;
 use crate::routing::Router;
 use crate::tls::Certificates;
 
@@ -31,6 +32,7 @@ pub struct Revision {
     router: Arc<Router<'static>>,
     certificates: Certificates,
     folders: Arc<Folders>,
+    pub(crate) pages: Arc<Pages>,
     told: Told,
 }
 
@@ -116,6 +118,11 @@ impl Revision {
     /// The certificates for new connections.
     pub fn certificates(&self) -> &Certificates {
         &self.certificates
+    }
+
+    /// Pages that could not be loaded at startup. Their sites serve the short text.
+    pub fn page_problems(&self) -> &[ConfigError] {
+        &self.pages.problems
     }
 
     /// The folders with the files of the sites, and what is wrong with them.
@@ -228,6 +235,7 @@ impl Live {
     }
 
     fn start(router: Router<'static>, certificates: Certificates, folder: Option<Folder>) -> Self {
+        let pages = Arc::new(Pages::load(router.config()));
         let times = Times::default();
         times.set(router.server());
         let folders = Folders::open(router.config(), &Folders::default());
@@ -236,6 +244,7 @@ impl Live {
             router: Arc::new(router),
             certificates,
             folders: Arc::new(folders),
+            pages,
         };
         Self {
             times,
@@ -283,6 +292,7 @@ impl Live {
         let folders = Folders::open(current.config(), &Folders::trusting(above));
         *current = Arc::new(Revision {
             router: Arc::clone(&current.router),
+            pages: Arc::clone(&current.pages),
             certificates: current.certificates.clone(),
             folders: Arc::new(folders),
             told: Told::of(current.config(), &current.told),
@@ -343,7 +353,9 @@ impl Live {
     /// # Errors
     ///
     /// Returns an error and keeps the current revision if the file cannot be
-    /// read, is invalid, changes an address or needs too many open files.
+    /// read, is invalid, changes an address, needs too many open files or
+    /// names a maintenance page that cannot be loaded, unless its site was missing
+    /// the same page before.
     pub fn reload(&self, path: &Path) -> Result<Reloaded, LoadError> {
         self.reload_with(path, Folders::open)
     }
@@ -363,6 +375,8 @@ impl Live {
             .fit_open_files(self.open_files, self.cores)
             .map_err(invalid)?;
         // Only a reload changes these, so they are still the last ones afterwards.
+        let pages = Pages::load(&config).require_new(&config, current.config(), &current.pages);
+        let pages = Arc::new(pages.map_err(invalid)?);
         let folders = open(&config, &current.folders);
         folders.use_ports(&mut config);
         let router = Router::replacing(config, &current).map_err(invalid)?;
@@ -374,7 +388,7 @@ impl Live {
             None => Default::default(),
         };
         let mut changes = lock(&self.changes);
-        self.publish(Arc::new(router), certificates, Arc::new(folders));
+        self.publish(Arc::new(router), certificates, Arc::new(folders), pages);
         *changes = Some(Changes::new(file));
         self.reloaded.notify_one();
         Ok(Reloaded { lowered, problems })
@@ -402,7 +416,12 @@ impl Live {
         let last = &current.certificates;
         let (certificates, problems) = folder.refresh(current.config(), last, id, now);
         let folders = Arc::clone(&current.folders);
-        self.publish(Arc::clone(&current.router), certificates, folders);
+        self.publish(
+            Arc::clone(&current.router),
+            certificates,
+            folders,
+            Arc::clone(&current.pages),
+        );
         Ok(Some(problems))
     }
 
@@ -412,6 +431,7 @@ impl Live {
         router: Arc<Router<'static>>,
         certificates: Certificates,
         folders: Arc<Folders>,
+        pages: Arc<Pages>,
     ) {
         self.times.set(router.server());
         let used = Arc::clone(&folders);
@@ -419,6 +439,7 @@ impl Live {
             told: Told::of(router.config(), &self.current().told),
             router,
             certificates,
+            pages,
             folders,
         });
         let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);

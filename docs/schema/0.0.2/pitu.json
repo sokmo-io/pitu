@@ -202,6 +202,23 @@
             },
             "type": "object"
           },
+          "maintenance": {
+            "additionalProperties": false,
+            "description": "Send 503 until this table is removed.",
+            "properties": {
+              "page": {
+                "description": "An HTML file under /var/lib/pitu/pages/. Leave it out for a short text.",
+                "type": "string"
+              },
+              "retry_after_seconds": {
+                "description": "Seconds before the visitor should try again. The default is 300.",
+                "maximum": 86400,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
           "paths": {
             "description": "Paths with their own access rules, blocks, application ports or limits.",
             "items": {
@@ -307,7 +324,7 @@
                 },
                 "public": {
                   "const": true,
-                  "description": "Set to true to lift access rules for one exact path as written.",
+                  "description": "Set to true to lift access rules and maintenance for one exact path as written.",
                   "type": "boolean"
                 },
                 "rate": {

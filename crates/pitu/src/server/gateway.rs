@@ -45,6 +45,7 @@ use crate::live::{Revision, View};
 use crate::load::{Load, Visitor};
 use crate::pool::Pool;
 use crate::proxy::{self, Action, Destination, Https};
+use crate::request::Refusal;
 use crate::room::Room;
 use crate::streams::Uploading;
 use crate::tls::Certificate;
@@ -515,7 +516,7 @@ impl Gateway {
                 self.log.arrived(revision, site, proxy);
             }
         };
-        if let Err(crate::request::Refusal::Rate(seconds)) = action {
+        if let Err(Refusal::Rate(seconds)) = action {
             // Without the visitor, a rule can refuse everybody behind a proxy.
             arrived();
             // Or whoever does not read these answers would fill all places.
@@ -565,9 +566,20 @@ impl Gateway {
                 let answer = Bytes::copy_from_slice(answer.as_bytes());
                 status(StatusCode::OK).map(|_| Answer::Text(Full::from(answer)))
             }
-            Err(refusal) => refuse(refusal.status()),
+            Err(refusal) => refused(revision, site, refusal),
         })
     }
+}
+
+fn refused(revision: &Revision, site: Option<&Site>, refusal: Refusal) -> Response<Answer> {
+    let Refusal::Maintenance(seconds) = refusal else {
+        return refuse(refusal.status());
+    };
+    let page = site
+        .and_then(|site| site.maintenance.as_ref())
+        .and_then(|mode| mode.page.as_deref())
+        .and_then(|path| revision.pages.get(path));
+    super::reply::maintenance(seconds, page)
 }
 
 /// How our own client reads an answer for a visitor.
@@ -791,3 +803,6 @@ pub(super) mod tests {
 
 #[cfg(test)]
 mod rate_tests;
+
+#[cfg(test)]
+mod maintenance;

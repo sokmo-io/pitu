@@ -143,13 +143,8 @@ fn act<'a>(
         immutable: false,
         source: response::Source::Application,
     });
-    // Validate before redirects, but compare only after them. OPTIONS * has no path.
     let raw = request.uri.path().as_bytes();
-    let readings = if raw == b"*" || (site.paths.is_empty() && site.access.is_none()) {
-        Vec::new()
-    } else {
-        paths::readings(raw).ok_or(Refusal::InvalidTarget)?
-    };
+    let readings = readings(site, raw)?;
     if matches!(request.method, Method::GET | Method::HEAD) {
         let answer = https.challenges.find(authority.host(), request.uri.path());
         if let Some(answer) = answer {
@@ -181,6 +176,11 @@ fn act<'a>(
             }
             let check = |rules: &[&Rule]| admit(site, rates, rules, client.address);
             rates.admit(site, &readings, check).map_err(Refusal::Rate)?;
+            if let Some(mode) = &site.maintenance {
+                if !site.is_public_path(raw, &readings) {
+                    return Err(Refusal::Maintenance(mode.retry_after_seconds));
+                }
+            }
             let destination = if readings.is_empty() {
                 site.into()
             } else {
@@ -210,6 +210,15 @@ fn act<'a>(
         }
         Route::Redirect(site) => location(site, client.scheme(), host, authority.port(), request),
     }
+}
+
+// Validate before redirects, but compare only after them. OPTIONS * has no path.
+fn readings<'a>(site: &Site, raw: &'a [u8]) -> Result<Vec<Cow<'a, [u8]>>, Refusal> {
+    if raw == b"*" || (site.paths.is_empty() && site.access.is_none() && site.maintenance.is_none())
+    {
+        return Ok(Vec::new());
+    }
+    paths::readings(raw).ok_or(Refusal::InvalidTarget)
 }
 
 fn small(name: &str) -> Cow<'_, str> {

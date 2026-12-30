@@ -38,14 +38,14 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
    ignores ASCII case, an optional final dot and a valid port. An unknown
    host never falls through to the first site. The [request checks](#request-checks)
    refuse malformed or conflicting authorities first. On a site with
-   [path rules](configuration.md#path-rules) or an address rule, check that the path has a
+   [path rules](configuration.md#path-rules), an address rule or maintenance mode, check that the path has a
    [normal form](../crates/pitu-config/src/paths.rs). Keep the request URI as it came.
 3. **Redirect or proxy.** Answer the [check of an issuer](#automatic-certificates)
    first. Send plain HTTP to HTTPS if the name has a certificate. For a name in
    `redirect_from`, use the configured primary name and retain the path and query. An alias serves the site
    directly. An explicit block or a [sensitive path](configuration.md#sensitive-paths)
    on any reading answers 404, even on a public path. The built-in list ignores
-   ASCII case and checks for a host before and after decoding. On sites without
+   ASCII case and checks for a host before and after decoding. Outside maintenance mode, on sites without
    path or address rules, a path without a normal form gets a separate check
    for sensitive names. Its spelling never changes for the application.
    The site and every
@@ -53,6 +53,9 @@ The [editor schema](rfcs/0010-editor-schema.md) comes from the configuration typ
    the visitor address or Pitu answers 403. Only an exact public path that
    agrees with the original spelling and every reading skips these rules.
    Apply every matching [rate limit](#rate-limits), including on a public path.
+   In [maintenance mode](configuration.md#maintenance-mode), answer 503 unless
+   the same exact public path exception applies. Each revision holds its pages
+   in memory. A request needs no file lookup on disk.
    Choose the port from
    the normal form alone. Resolve each limit for every reading using the most
    specific match that sets it or the site value, then keep the lowest value.
@@ -91,13 +94,16 @@ does no input or output and does not depend on the engine.
 | A well-formed host that no site uses | 421 |
 | A host that does not belong on [this TLS connection](#names-on-a-tls-connection) | 421 |
 | More than 100 headers. The parts of a split `Cookie` header count as one. | 431 |
-| A path with no normal form on a site with path or access rules | 400 |
+| A path with no normal form on a site with path rules, access rules or maintenance mode | 400 |
 | A blocked or sensitive path after challenges and redirects | 404 |
 | An address refused by the site or any matching path | 403 |
+| A request above a rate limit | 429 |
+| A site in maintenance mode, except on an exact public path | 503 |
 | A `Content-Length` above the limit of the site | 413 |
 
-Over HTTP/1.1 the connection closes after a refused request. Over HTTP/2 it stays
-open, because the frames show where a request ends.
+Over HTTP/1.1 the connection closes after a refused request, except that a
+maintenance 503 keeps the connection open when the request has no body.
+Over HTTP/2 it stays open, because the frames show where a request ends.
 
 The engine that reads the request settles some of these cases before Pitu sees
 them. hyper does so today: equal repeated lengths count as one, and with
@@ -644,7 +650,7 @@ complete file. The checker rejects unknown fields, empty site lists,
 numbers outside their range, invalid DNS names and name collisions, including
 names that redirect.
 An error gives the file, line and column.
-It checks certificates and site folders on disk. Only [`--server`](configuration.md#checking-the-server)
+It checks certificates, site folders and maintenance pages on disk. Only [`--server`](configuration.md#checking-the-server)
 checks the open file limit, binds and releases addresses without listening,
 connects to applications and PHP-FPM, and checks [DNS for automatic certificates](configuration.md#dns-for-automatic-certificates).
 The server check skips public name advice and DNS lookups for sites with

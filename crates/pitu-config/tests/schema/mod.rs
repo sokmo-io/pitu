@@ -246,3 +246,45 @@ fn quoted(text: &str) -> String {
     let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
     format!("\"{escaped}\"")
 }
+
+#[test]
+fn maintenance_in_the_editor_and_in_the_file() {
+    agree(&[
+        ("port=8001\n[sites.maintenance]", true),
+        (
+            "port=8001\nmaintenance.page='/var/lib/pitu/pages/shop.html'",
+            true,
+        ),
+        ("port=8001\nmaintenance.retry_after_seconds=1", true),
+        ("port=8001\nmaintenance.retry_after_seconds=86400", true),
+        ("port=8001\nmaintenance.retry_after_seconds=0", false),
+        ("port=8001\nmaintenance.retry_after_seconds=86401", false),
+        ("port=8001\nmaintenance.retry_after_seconds='1'", false),
+        ("port=8001\nmaintenance.secret='later'", false),
+        ("port=8001\nmaintenance.secret_sha256='later'", false),
+        ("port=8001\nmaintenance=[]", false),
+        ("port=8001\nmaintenance=true", false),
+    ]);
+}
+
+#[test]
+fn maintenance_points_to_the_bad_setting() {
+    let site = "[[sites]]\nhost='example.com'\nport=8001\n[sites.maintenance]\n";
+    for bad in [
+        "page='shop.html'",
+        "page='/var/lib/pitu/pages'",
+        "page='/var/lib/pitu/pages-old/shop.html'",
+        "page='/var/lib/pitu/pages/../certs/key'",
+        "page='/var/lib/pitu/pages/shop.html/'",
+        "page='/var/lib/pitu/certs/key'",
+        "retry_after_seconds=-1",
+        "retry_after_seconds=9223372036854775807",
+    ] {
+        let error = Config::parse(&format!("{site}{bad}")).unwrap_err();
+        assert_eq!(error.location().unwrap().line, 5, "{bad}: {error}");
+        assert!(
+            error.message().contains(bad.split_once('=').unwrap().0),
+            "{error}"
+        );
+    }
+}

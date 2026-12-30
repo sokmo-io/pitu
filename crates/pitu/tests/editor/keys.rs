@@ -45,6 +45,7 @@ fn neither_the_editor_nor_pitu_has_an_extra_key_or_choice() {
     check::<Site>(site);
     let keys = &site["properties"];
     check::<pitu_config::Response>(&keys["response"]);
+    check::<pitu_config::Maintenance>(&keys["maintenance"]);
     check::<pitu_config::Access>(&keys["access"]);
     check::<pitu_config::Access>(&keys["paths"]["items"]["properties"]["access"]);
     check::<pitu_config::Rate>(&keys["rate"]);

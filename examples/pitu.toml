@@ -72,6 +72,14 @@ access = { deny = ["192.0.2.7"] }
 # The warning names the rule and says how many places are in use.
 rate = { requests = 600, per_seconds = 60, burst = 100 }
 
+# Uncomment the table heading and reload to show a short maintenance message.
+# For your own page, put the HTML file in /var/lib/pitu/pages/ first.
+# Reload after editing the page. If it is missing, Pitu refuses the reload
+# and uses the short message on the next start.
+# [sites.maintenance]
+# page = "/var/lib/pitu/pages/shop.html"
+# retry_after_seconds = 300
+
 # These defaults apply to answers from the application, PHP and public files.
 [sites.response]
 # Match the application's HSTS lifetime if it sets one.
@@ -108,7 +116,7 @@ rate = { requests = 10, per_seconds = 60, burst = 5 }
 exact = "/reports/import"
 limits = { body_mib = 16 }
 
-# Only this spelling of the health check skips the address rules.
+# Only this spelling of the health check skips address rules and maintenance.
 # The check warns if a block covers the path or Pitu reads it another way.
 [[sites.paths]]
 exact = "/up"

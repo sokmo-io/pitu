@@ -463,6 +463,7 @@ fn site_settings<'a>(
             }));
         }
     }
+    maintenance(old, new, &mut settings);
     rate::compare(old, new, &mut settings);
     sensitive_paths(old, new, &mut settings);
     let processes = |site: &Site| site.php.as_ref().and_then(|php| php.processes);
@@ -568,5 +569,33 @@ fn sensitive_paths(old: Option<&Site>, new: Option<&Site>, settings: &mut Vec<Si
             before,
             after,
         }));
+    }
+}
+
+fn maintenance(old: Option<&Site>, new: Option<&Site>, settings: &mut Vec<SiteSetting<'_>>) {
+    let from = old.and_then(|s| s.maintenance.as_ref());
+    let to = new.and_then(|s| s.maintenance.as_ref());
+    if from.is_some() != to.is_some() {
+        settings.push(SiteSetting::Switch(Setting {
+            field: "maintenance",
+            before: old.map(|_| from.is_some()),
+            after: new.map(|_| to.is_some()),
+        }));
+    }
+    if let (Some(a), Some(b)) = (from, to) {
+        if a.retry_after_seconds != b.retry_after_seconds {
+            settings.push(SiteSetting::Number(Setting {
+                field: "maintenance.retry_after_seconds",
+                before: Some(a.retry_after_seconds),
+                after: Some(b.retry_after_seconds),
+            }));
+        }
+        if a.page != b.page {
+            settings.push(SiteSetting::Private(Setting {
+                field: "maintenance.page",
+                before: Some(a.page.is_some()),
+                after: Some(b.page.is_some()),
+            }));
+        }
     }
 }

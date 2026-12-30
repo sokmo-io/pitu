@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use pitu::acme::Manager;
 use pitu::certificates::{self, Folder};
-use pitu::config::{Config, LoadError, check_overlap};
+use pitu::config::{Config, ConfigError, LoadError, check_overlap};
 use pitu::cores;
 use pitu::failures::{Failures, Writer, timed};
 use pitu::live::{ConfigFile, Live, Reloaded};
@@ -380,10 +380,17 @@ fn write_now(line: &str) {
     let _ = writeln!(io::stderr(), "{line}");
 }
 
-fn report_problems(problems: &[impl Display], say: impl Fn(&str)) {
+fn report_problems(problems: impl IntoIterator<Item = impl Display>, say: impl Fn(&str)) {
     for problem in problems {
         say(&problem.to_string());
     }
+}
+
+fn report_pages(path: &Path, problems: &[ConfigError], say: impl Fn(&str)) {
+    report_problems(
+        problems.iter().cloned().map(|e| LoadError::config(path, e)),
+        say,
+    );
 }
 
 /// Tell the operator that the default number of connections did not fit.
@@ -421,7 +428,9 @@ fn load(
         report_problems(&problems, write_start);
         live
     };
-    report_problems(live.current().folders().problems(), write_start);
+    let current = live.current();
+    report_problems(current.folders().problems(), write_start);
+    report_pages(path, current.page_problems(), write_start);
     let live = live
         .with_config_file(file)
         .with_open_files(open_files, cores);
@@ -599,6 +608,7 @@ async fn reload(
                 report_lowered(lowered, open_files, say);
                 report_problems(&problems, say);
                 report_problems(current.folders().problems(), say);
+                report_pages(&path, current.page_problems(), say);
                 if let Err(problem) = uploads.prepare_for(current.config()).await {
                     log.say(timed(problem));
                 }

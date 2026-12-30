@@ -515,3 +515,114 @@ fn sensitive_paths_distinguish_php_sites_and_respect_the_site_switch() {
         assert_eq!(visit(&router, "/.hg"), 404);
     }
 }
+
+#[test]
+fn maintenance_follows_checks_and_protection_but_precedes_body_size() {
+    let config = format!(
+        "{SITE}
+        [sites.maintenance]
+        [[sites.paths]]
+        prefix='/private'
+        block=true
+        [[sites.paths]]
+        exact='/up'
+        public=true
+        [[sites]]
+        host='other.example.com'
+        port=8002"
+    );
+    let router = Router::owned(Config::parse(&config).unwrap()).unwrap();
+    let challenges = Challenges::default();
+    let _waiting = challenges.wait("example.com", "token", "proof").unwrap();
+    let host = "example.com";
+    let allowed = "192.0.2.1";
+    let denied = "192.0.2.3";
+    for (peer, name, path, port, length, expected) in [
+        (allowed, host, "/", None, "999999999", 503),
+        (allowed, host, "/", None, "bad", 400),
+        (allowed, host, "/%00", Some(443), "0", 400),
+        (
+            denied,
+            host,
+            "/.well-known/acme-challenge/token",
+            Some(443),
+            "0",
+            200,
+        ),
+        (
+            allowed,
+            host,
+            "/.well-known/acme-challenge/other",
+            None,
+            "0",
+            503,
+        ),
+        (denied, "www.example.com", "/private", None, "0", 308),
+        (denied, host, "/private", Some(443), "0", 308),
+        (denied, host, "/private/item", None, "0", 404),
+        (denied, host, "/.env", None, "0", 404),
+        (denied, host, "/", None, "0", 403),
+        ("198.51.100.1", host, "/", None, "0", 403),
+        (denied, host, "/up?probe", None, "0", 200),
+        (allowed, host, "/up", None, "999999999", 413),
+        (allowed, host, "/%75p", None, "0", 503),
+        (allowed, host, "/up/", None, "0", 503),
+        (allowed, host, "//host/up", None, "0", 503),
+        (allowed, host, "/index.php/up", None, "0", 503),
+        (allowed, "other.example.com", "/", None, "0", 200),
+    ] {
+        for version in [Version::HTTP_11, Version::HTTP_2] {
+            let request = Request::builder()
+                .version(version)
+                .uri(path)
+                .header("host", name)
+                .header("content-length", length)
+                .body(())
+                .unwrap();
+            assert_eq!(
+                status(
+                    &router,
+                    peer,
+                    request,
+                    Https {
+                        port,
+                        ..plain(&challenges)
+                    }
+                ),
+                expected,
+                "{peer} {name} {path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn maintenance_reloads_leave_existing_revisions_and_other_sites_alone() {
+    use pitu::live::Live;
+    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("maintenance-reload.toml");
+    let open = format!("{SITE}\n[[sites]]\nhost='other.example.com'\nport=8002\n");
+    let closed = open.replace("port=8002", "port=8002\n[sites.maintenance]");
+    let live = Live::new(Config::parse(&open).unwrap()).unwrap();
+    let old = live.current();
+    let ask = |router: &Router<'_>, host: &str| {
+        let request = Request::builder()
+            .uri("/")
+            .header("host", host)
+            .body(())
+            .unwrap();
+        status(router, "192.0.2.1", request, plain(&Challenges::default()))
+    };
+    let host = "other.example.com";
+    std::fs::write(&file, closed).unwrap();
+    live.reload(&file).unwrap();
+    let during = live.current();
+    assert_eq!(ask(&old, host), 200);
+    assert_eq!(ask(&during, host), 503);
+    assert_eq!(ask(&during, "example.com"), 200);
+    let restarted = Live::new(Config::load(&file).unwrap()).unwrap();
+    assert_eq!(ask(&restarted.current(), host), 503);
+    std::fs::write(&file, open).unwrap();
+    live.reload(&file).unwrap();
+    assert_eq!(ask(&during, host), 503);
+    assert_eq!(ask(&live.current(), host), 200);
+}
