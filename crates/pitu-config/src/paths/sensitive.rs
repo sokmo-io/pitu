@@ -4,6 +4,18 @@ use super::{PROGRAM, behind_host, decode, escape, normal};
 use crate::Site;
 
 impl Site {
+    // A rule can match after the application name has already been stripped.
+    // Testing the reading itself avoids stripping it a second time.
+    pub(crate) fn sensitive_reading(&self, path: &[u8], prefix: bool) -> bool {
+        let path = path.strip_prefix(b"/").unwrap_or(path);
+        self.sensitive_paths
+            && if prefix {
+                sensitive_subtree(path)
+            } else {
+                matches_list(path, self.php.is_some())
+            }
+    }
+
     /// Check the original path, reusing its normal form when other rules needed it.
     pub fn is_sensitive(&self, raw: &[u8], normalized: Option<&[u8]>) -> bool {
         if !self.sensitive_paths || raw.len() < b"/.hg".len() {
@@ -46,6 +58,10 @@ fn matches_list(path: &[u8], php: bool) -> bool {
     if path.eq_ignore_ascii_case(b"composer.json") || path.eq_ignore_ascii_case(b"composer.lock") {
         return true;
     }
+    sensitive_subtree(path)
+}
+
+fn sensitive_subtree(path: &[u8]) -> bool {
     if let Some((prefix, rest)) = path.split_at_checked(b"storage/logs".len()) {
         if prefix.eq_ignore_ascii_case(b"storage/logs")
             && (rest.is_empty() || rest.starts_with(b"/"))

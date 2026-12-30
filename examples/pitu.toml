@@ -132,6 +132,7 @@ exact = "/up"
 public = true
 
 # A prefix also blocks everything below it. An exact rule blocks one path.
+# The check warns about unused settings on paths below a blocked prefix.
 [[sites.paths]]
 prefix = "/internal"
 block = true
