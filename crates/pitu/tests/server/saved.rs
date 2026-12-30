@@ -312,6 +312,9 @@ fn a_full_disk_stops_only_large_bodies() {
     proxy.uploads.pretend_space(KEPT + 4 * LARGE as u64);
     assert_echo(proxy.connect().ask(post(&announced(LARGE), &body)), &body);
     proxy.assert_settles(0);
+    // Seven were refused.
+    let count = format!("{FULL}, and 4 more in the last minute");
+    assert_eq!(proxy.log_after_the_end(), [FULL, FULL, FULL, &count]);
 }
 
 #[test]

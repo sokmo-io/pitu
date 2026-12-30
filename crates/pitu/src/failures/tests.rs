@@ -3,9 +3,17 @@ use std::sync::mpsc::{Receiver, channel};
 use super::Reason::{Closed, Full, NoAnswer, NoFileForVisitors, NotListening};
 use super::*;
 
+#[path = "../../tests/reasons/mod.rs"]
+mod reasons;
+
 const SECOND: Duration = Duration::from_secs(1);
 /// 26 December 2026.
 const TIME: u64 = 1_798_254_845;
+
+/// The reasons that happened, with their numbers.
+fn counted(totals: &FailureTotals) -> Vec<(Reason, u64)> {
+    totals.iter().filter(|(_, count)| *count > 0).collect()
+}
 
 fn text(lines: &[Line]) -> Vec<String> {
     let line = |line: &Line| line.to_string().split_once(' ').unwrap().1.to_owned();
@@ -269,6 +277,12 @@ fn sites_that_come_and_go_make_the_ledger_no_larger() {
         others,
         [other, &format!("{other}, and 999 more in the last minute")]
     );
+    // The numbers say the same as the lines.
+    let of_sites = 2 * MOST_KINDS as u64 + 1;
+    assert_eq!(
+        counted(&ledger.counts.totals()),
+        [(Closed, of_sites), (Reason::Others, 1_000)]
+    );
     // There is room again.
     ledger.note(Some("new"), Closed, 8001, now, TIME);
     assert!(text(&ledger.take(now, TIME, false))[0].starts_with("Site new:"));
@@ -333,6 +347,8 @@ fn a_full_ledger_still_says_that_nobody_can_be_accepted() {
                 (Event::Failed(reason), Some((4, 1)))
             ]
         );
+        let tries = [(Closed, MOST_KINDS as u64), (reason, 5)];
+        assert_eq!(counted(&ledger.counts.totals()), tries);
     }
 }
 
@@ -446,6 +462,39 @@ fn each_reason_is_one_line_that_says_what_the_visitor_got() {
 }
 
 #[test]
+fn each_reason_has_one_line_and_one_number_of_its_own() {
+    // A reason that is not in its place would have no number.
+    assert!(Reason::ALL.windows(2).all(|pair| pair[0] < pair[1]));
+    let mut labels = Vec::new();
+    for reason in Reason::ALL {
+        for number in [0, 1, 8001] {
+            let failures = Failures::default();
+            failures.note(Some("shop"), reason, number);
+            assert_eq!(counted(&failures.totals()), [(reason, 1)]);
+            let lines = last_lines(&failures);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert_eq!(reasons::counted(&lines[0]), Some((reason.label(), 1)));
+        }
+        let label = reason.label();
+        assert!(label.bytes().all(|b| b == b'_' || b.is_ascii_lowercase()));
+        assert!(!labels.contains(&label), "{label} is there twice");
+        labels.push(label);
+    }
+}
+
+#[test]
+fn an_application_that_answers_again_is_no_failure() {
+    let config = "[[sites]]\nid = 'shop'\nhost = 'example.com'\nport = 8001\n";
+    let live = Live::new(crate::config::Config::parse(config).unwrap()).unwrap();
+    let failures = Failures::default();
+    for _ in 0..5 {
+        failures.failed(&live, "shop", 8001, NotListening);
+        failures.answered(&live, "shop", 8001);
+    }
+    assert_eq!(counted(&failures.totals()), [(NotListening, 5)]);
+}
+
+#[test]
 fn a_line_as_a_person_reads_it() {
     let line = |site: Option<&str>, reason, number, more| {
         let site = site.map(Into::into);
@@ -551,6 +600,7 @@ async fn a_disk_that_takes_nothing_holds_up_no_request_and_no_end() {
         failures.note(Some("shop"), Closed, 8001);
     }
     assert_eq!(failures.state().ledger.entries.len(), 1);
+    assert_eq!(counted(&failures.totals()), [(Closed, 100_000)]);
     writer.finish().await;
     assert!(start.elapsed() < SECOND * 20, "{:?}", start.elapsed());
     assert!(lines.try_recv().is_err());

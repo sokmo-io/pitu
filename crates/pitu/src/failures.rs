@@ -26,6 +26,11 @@ use crate::dates;
 use crate::limits::lacks_files;
 use crate::live::Live;
 
+mod counts;
+
+use counts::Counts;
+pub use counts::FailureTotals;
+
 /// So many failures of a kind have a line of their own in a minute.
 const FEW: usize = 3;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -540,6 +545,8 @@ struct Ledger {
     entries: BTreeMap<Kind, Entry>,
     /// At most [`FEW`] for each entry, reset when the writer takes the lines.
     order: usize,
+    /// Shared with [`Failures`], which reads them without the lock.
+    counts: Arc<Counts>,
 }
 
 impl Ledger {
@@ -569,6 +576,10 @@ impl Ledger {
             kind = (None, Event::Failed(Reason::Others), 0);
         }
         let event = kind.1;
+        // What the log names, with a line of its own or not.
+        if let Event::Failed(reason) = event {
+            self.counts.add(reason);
+        }
         let entry = self.entries.entry(kind).or_insert_with(|| Entry {
             since: now,
             last: now,
@@ -672,14 +683,32 @@ struct State {
 
 /// Where the requests of all cores tell why they failed, and the server says what else
 /// happens.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Failures {
     state: Mutex<State>,
     news: Condvar,
     lost: crate::metrics::Counter,
+    counts: Arc<Counts>,
+}
+
+impl Default for Failures {
+    fn default() -> Self {
+        let state = State::default();
+        Self {
+            counts: Arc::clone(&state.ledger.counts),
+            state: Mutex::new(state),
+            news: Condvar::new(),
+            lost: crate::metrics::Counter::default(),
+        }
+    }
 }
 
 impl Failures {
+    /// How often each reason happened, also without a line of its own.
+    pub fn totals(&self) -> FailureTotals {
+        self.counts.totals()
+    }
+
     pub(crate) fn messages_lost(&self) -> u64 {
         self.lost.get()
     }
@@ -939,5 +968,6 @@ mod metrics {
         }
         let _held = log.state();
         assert_eq!(log.messages_lost(), 5);
+        assert!(log.totals().iter().any(|total| total == (Reason::Full, 20)));
     }
 }

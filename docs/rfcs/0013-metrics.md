@@ -80,11 +80,72 @@ At [Job::settle](../../crates/pitu/src/acme/order.rs) use the time of the attemp
 | `pitu_refused_without_site_total` | — | `Gateway::receiver` refused before finding a site, including a full server. Exclude handshakes, reader errors and cancellations without a decision. |
 | `pitu_http2_stream_limit_total` | — | [Connection::headers](../../crates/pitu-http/src/http2/connection/incoming.rs) got `TooMany` at 100 open streams. `pitu-http` only. |
 | `pitu_http2_header_limit_total` | — | `Connection::begin` would exceed 2 MiB of outstanding heads. Equality fits. `pitu-http` only. |
+| `pitu_failures_total` | `reason` | [Failures::note and failed](../../crates/pitu/src/failures.rs) record [why requests failed](#why-requests-failed), with or without a line in the log. |
 | `pitu_failure_messages_lost_total` | — | [Failures::say and quote](../../crates/pitu/src/failures.rs) lost messages at 1,000 or nonempty lines at 500. Include skipped lines. Grouped events still count as recorded. |
 | `pitu_rate_table_full_total` | — | [State::notice](../../crates/pitu/src/rate.rs) counts shortages, including shared allowances. A second with half the table free rearms it. |
 | `pitu_core_stalls_total` | — | [Core progress](../../crates/pitu/src/cores/progress.rs) counts each core once at the five-second warning, even if the log is full. A new signal rearms the count. |
 | `pitu_reloads_total` | `result` | [reload](../../crates/pitu/src/main.rs) attempts. Publication gives `success` even with warnings. Errors and failed tasks give `failure`. Exclude renewals. |
 | `pitu_connections` | `side` | Open `visitor` and `application` places from [Load.connections and upstreams](../../crates/pitu/src/load.rs), including idle sockets and PHP work. |
+
+### Why requests failed
+
+`pitu_failures_total` has one value of `reason` for each reason that the [failure log](../configuration.md#when-a-request-fails) can name. [`Ledger::record`](../../crates/pitu/src/failures.rs) adds to it where it decides about the line, under the same lock. So the count has every failure of a burst, also those without a line of their own.
+
+- There is no `site`. With it, 400 sites would have 18,400 more series, and the text could pass 8 MiB. The log names the site.
+- The count follows the log. When the log has no room for another pair of a site and a reason, both say `others`.
+- `no_file_for_visitors` and `no_visitors` count the tries of Pitu to accept somebody, not visitors. The log leaves out this number.
+- `proxy_without_https` counts when Pitu says it, usually once for each site. Neither this nor `proxy_names_no_visitor` makes Pitu refuse the request. With `file_refused`, `file_slow` and `file_unread`, the application got the request.
+- `server_full` has the connections that Pitu turned away at the door and the requests that found no place. Only the requests are in `pitu_refused_without_site_total` too.
+- An application that answers again adds nothing, and neither do messages that found no room in the log.
+
+| `reason` | The log says |
+| --- | --- |
+| `not_listening` | … does not listen on port …, or on its socket |
+| `not_accepted` | … did not take the connection in time |
+| `unreachable` | … cannot be reached |
+| `port_moved` | its port … or its socket belongs to another site now |
+| `no_local_port` | the system has no free port left to connect to … |
+| `no_file` | the system has no file left to connect to … |
+| `unsent` | Pitu could not use the connection to … to send the request |
+| `closed` | … closed the connection before it answered |
+| `invalid_answer` | Pitu refused the answer of … |
+| `headers_too_large` | … sent too many headers, or too large ones |
+| `headers_cut_off` | an answer of … broke off in the headers |
+| `answer_too_short` | … sent less than its Content-Length |
+| `not_http` | … did not send a valid HTTP answer |
+| `invalid_length` | … sent an invalid or conflicting Content-Length |
+| `unasked_upgrade` | … tried to switch protocols without agreement |
+| `cannot_send` | Pitu could not send an answer over HTTP/1.1 |
+| `not_sent` | Pitu could not pass a request on to … |
+| `not_read` | the request did not reach … in time |
+| `no_answer` | … did not answer in time |
+| `answer_cut_off` | an answer of … broke off in the middle |
+| `invalid_body` | … sent an invalid body |
+| `upload_lost` | Pitu could not read the request body from disk after PHP-FPM answered |
+| `file_refused` | Pitu has no right to read a file of the public folder |
+| `file_slow` | the disk did not find a file of the public folder in time |
+| `file_unread` | Pitu could not read a file of the public folder |
+| `file_cut_off` | a file of the public folder changed or could not be read any more while it was sent |
+| `php_backlog_full` | every process of PHP-FPM is busy, and its queue is full |
+| `queue_timeout` | a request waited … seconds in the queue for … PHP processes |
+| `queue_full` | the queue for … PHP processes is full |
+| `socket_missing` | Pitu could not find the socket of PHP-FPM |
+| `connect_not_allowed` | Pitu has no right to connect to …, or to open the socket of PHP-FPM |
+| `php_unusable` | the socket or the public folder with its index.php cannot be used |
+| `body_memory_full` | slow visitors of PHP sites hold as much memory as they may |
+| `disk_full` | the disk has no room for a large body |
+| `visitor_disk_full` | one visitor has several large bodies on the disk |
+| `body_not_saved` | Pitu could not keep a large body on the disk, or not in time |
+| `server_full` | max_connections is … |
+| `too_many_connections` | max_connections_per_ip is … |
+| `too_many_requests` | max_requests_per_ip is … |
+| `visitor_dropped_requests` | a visitor behind a proxy dropped too many requests |
+| `connection_dropped_requests` | the visitors on one connection of a proxy dropped too many requests together |
+| `proxy_names_no_visitor` | a trusted proxy did not say who the visitor is |
+| `proxy_without_https` | visitors use HTTPS, but a trusted proxy asks for their pages over plain HTTP |
+| `others` | More requests failed than the log can tell apart |
+| `no_file_for_visitors` | Pitu cannot accept new connections now, because it has no file descriptor left |
+| `no_visitors` | Pitu cannot accept new connections now, because the system gives it none |
 
 ### Where a count changes
 
@@ -108,8 +169,8 @@ Give each [worker](../../crates/pitu/src/cores.rs) its own row per site. Align r
 | One row | (23 codes + 5 ends + 2 byte counts + 13 buckets + 1 microsecond sum) × 8 = 352 bytes, padded to 384 at 128-byte alignment |
 | Counters for 400 sites on eight workers | 400 × 8 × 384 = 1,228,800 bytes before ownership, ids and gauges |
 | Series per site | 1 + 23 + 5 + 2 + 15 + 2 = 48 |
-| Series for 400 sites | 400 × 48 + 6 + 2 results + 2 sides = 19,210 |
-| Text including HELP and TYPE | 19,210 × 352 + 16,384 = 6,778,304 bytes at most |
+| Series for 400 sites | 400 × 48 + 6 + 46 reasons + 2 results + 2 sides = 19,256 |
+| Text including HELP and TYPE | 19,256 × 352 + 16,384 = 6,794,496 bytes at most |
 
 Read each cell once. Sum disjoint buckets across workers before forming cumulative counts. Derive requests, count and `+Inf` from the same sum. Other totals can disagree briefly during traffic.
 
@@ -133,7 +194,7 @@ Take one numeric snapshot and release the index before writing. Publish rate and
 
 ## Steps
 
-Each step can merge alone. Until the last step only tests and benchmarks enable the index. Without it, requests and streams do no metrics accounting, read no extra clock and allocate nothing for metrics. The log still counts lost messages and the rate table still counts shortages. Admission already counts connection places.
+Each step can merge alone. Until the last step only tests and benchmarks enable the index. Without it, requests and streams do no metrics accounting, read no extra clock and allocate nothing for metrics. The log still counts failures and lost messages, and the rate table still counts shortages. Admission already counts connection places.
 
 1. Add the pure status mapping and end decision. Table-test every code, conflicting evidence and drops. Check that arbitrary inputs select only fixed slots.
 2. Add rows, guards and reloads. Test [all four engine pairs](../../crates/pitu/tests/server/support.rs) with empty, compressed, broken and dropped bodies, alarms, retries and interleaved streams. After draining, requests equal both sums by code and by end. Hold requests across removal and return.

@@ -721,13 +721,18 @@ log says about them. [The guide](configuration.md#when-a-request-fails) has each
   and port. When no application has a mark, an answer checks one atomic count and
   skips the log.
 
-The access log ([#18](https://github.com/sokmo-io/pitu/issues/18)) and the metrics
-([#19](https://github.com/sokmo-io/pitu/issues/19)) can use the same list.
+- **Each reason has a counter.** The entry and the counter change in one place, so the
+  limit on lines leaves nothing out of the count. A reader takes the numbers without the
+  lock of the log. They have [fixed names](rfcs/0013-metrics.md#why-requests-failed) and
+  no site.
+
+The access log ([#18](https://github.com/sokmo-io/pitu/issues/18)) can use the same list.
 
 ## Metrics
 
 The server counts how often a rule finds no room in the [rate table](#rate-limits),
-and how many messages the log had no room for.
+how many messages the log had no room for, and how often each
+[reason for a failure](#why-requests-fail) came up.
 Only tests collect [per-site metrics](rfcs/0013-metrics.md) today.
 Each [`SiteMetrics`](../crates/pitu/src/metrics.rs) row covers one site on
 one worker. A reload keeps the counters of each site whose `id` stays in use.

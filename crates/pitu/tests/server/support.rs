@@ -15,12 +15,14 @@ use std::time::{Duration, Instant};
 use pitu::certificates::Folder;
 use pitu::config::Config;
 use pitu::disk::Disk;
-use pitu::failures::Writer;
+use pitu::failures::{Failures, Reason, Writer};
 use pitu::live::Live;
 use pitu::load::Load;
 use pitu::server::{Listeners, Server};
 use pitu::uploads::Store;
 use tokio::sync::oneshot;
+
+use crate::counted::counted;
 
 /// Whether requests reach the applications through `pitu-http` and not hyper. Each
 /// test runs in four programs, one for each pair of engines, and asks for this only
@@ -389,6 +391,7 @@ pub struct Proxy {
     pub load: Arc<Load>,
     pub disk: Arc<Disk>,
     pub uploads: Arc<Store>,
+    pub failures: Arc<Failures>,
     log: Arc<Mutex<Vec<String>>>,
     stop: oneshot::Sender<()>,
     thread: thread::JoinHandle<usize>,
@@ -487,7 +490,8 @@ impl Proxy {
         let lines = Arc::clone(&log);
         let writer = Writer::start(move |line| lines.lock().unwrap().push(line.to_owned()));
         let writer = writer.unwrap();
-        server = server.reporting(writer.failures());
+        let failures = writer.failures();
+        server = server.reporting(Arc::clone(&failures));
         let load = server.load();
         let disk = server.disk();
         let uploads = Arc::new(Store::new(file("uploads")));
@@ -519,6 +523,7 @@ impl Proxy {
             load,
             disk,
             uploads,
+            failures,
             log,
             stop,
             thread,
@@ -534,12 +539,17 @@ impl Proxy {
     /// Every line of the log after the server stopped.
     pub fn log_after_the_end(self) -> Vec<String> {
         let log = Arc::clone(&self.log);
+        let failures = Arc::clone(&self.failures);
         self.stop().join().unwrap();
         let lines = log.lock().unwrap();
-        lines.iter().map(|line| without_time(line)).collect()
+        let lines: Vec<_> = lines.iter().map(|line| without_time(line)).collect();
+        for (reason, count, said) in numbers(&failures, &lines) {
+            assert_eq!(count, said, "{reason:?} in {lines:?}");
+        }
+        lines
     }
 
-    /// Wait until the log has these lines and no others.
+    /// Wait until the log has these lines and no others. The counters have the same failures.
     pub fn assert_log(&self, expected: &[impl AsRef<str>]) {
         let expected: Vec<_> = expected.iter().map(AsRef::as_ref).collect();
         let start = Instant::now();
@@ -547,6 +557,12 @@ impl Proxy {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(self.log(), expected);
+        for (reason, count, said) in numbers(&self.failures, &expected) {
+            // The rest of a burst has its line only after a minute.
+            let is_burst = said >= if has_one_line(reason) { 1 } else { 3 };
+            let is_same = count == said || (is_burst && count > said);
+            assert!(is_same, "{reason:?} happened {count} times: {expected:?}");
+        }
     }
 
     pub fn connect(&self) -> Wire {
@@ -603,6 +619,26 @@ impl Proxy {
             thread::sleep(Duration::from_millis(5));
         }
     }
+}
+
+/// Each reason, how often it was counted, and how often these lines name it.
+fn numbers(failures: &Failures, lines: &[impl AsRef<str>]) -> Vec<(Reason, u64, u64)> {
+    let lines: Vec<_> = lines.iter().filter_map(|l| counted(l.as_ref())).collect();
+    let said = |reason: Reason| {
+        let of_reason = lines.iter().filter(|(label, _)| *label == reason.label());
+        of_reason.map(|(_, count)| count).sum()
+    };
+    let totals = failures.totals();
+    totals
+        .iter()
+        .map(|(reason, count)| (reason, count, said(reason)))
+        .collect()
+}
+
+/// Whether a burst of it has one line before the count, and not three.
+fn has_one_line(reason: Reason) -> bool {
+    use Reason::{AllBusy, Exposed, NoVisitor, Others, QueueFull};
+    matches!(reason, AllBusy | Exposed | NoVisitor | Others | QueueFull)
 }
 
 fn without_time(line: &str) -> String {

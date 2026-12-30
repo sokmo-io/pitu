@@ -505,6 +505,8 @@ mod tests {
                 log.arrived(&revision, site, proxy(true));
             }
         }
+        let totals = writer.failures().totals();
+        assert!(totals.iter().any(|total| total == (Reason::Exposed, 2)));
         writer.finish().await;
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 2, "{lines:?}");
