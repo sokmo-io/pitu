@@ -482,6 +482,59 @@ mod tests {
     }
 
     #[test]
+    fn reads_files_kept_across_updates() {
+        // For each release, save the same example with fresh test keys in tests/fixtures/<version>
+        // and add a call here. Leave the earlier files unchanged.
+        check_kept_files("0.0.2");
+    }
+
+    fn check_kept_files(version: &str) {
+        use crate::acme::client::Account;
+        use crate::live::ConfigFile;
+        use crate::tls::Certificates;
+
+        let saved = Path::new("tests/fixtures").join(version);
+        let (mut config, _) = ConfigFile::load(&saved.join("pitu.toml"), None).unwrap();
+        let root = folder(version);
+        config.acme.as_mut().unwrap().storage = root.join("acme");
+        let acme = config.acme.as_ref().unwrap();
+        for part in ["accounts", "sites"] {
+            for file in fs::read_dir(saved.join("acme").join(part)).unwrap() {
+                let file = file.unwrap();
+                let text = fs::read_to_string(file.path()).unwrap();
+                put(
+                    &acme.storage.join(part).join(file.file_name()),
+                    0o600,
+                    &text,
+                );
+            }
+        }
+        let store = Store::open(&acme.storage).unwrap();
+        let account = store.account(&acme.directory).unwrap();
+        assert_eq!(
+            account.url.as_deref(),
+            Some("https://example.com/account/1")
+        );
+        Account::new(&account.key().unwrap(), account.url).unwrap();
+
+        let folder = certificates::Folder::new(root.join("certs")).unwrap();
+        let id = config.sites[0].id();
+        let (certs, problems) = folder.refresh(&config, &Certificates::default(), &id, NOW);
+        assert!(problems.is_empty(), "{problems:?}");
+        let used = certs.find("example.com").unwrap();
+        let state = store.state(&id, Some(used.key()));
+        assert_eq!(state.directory.as_ref(), Some(&acme.directory));
+        assert_eq!(state.wanted, ["example.com"]);
+        assert_eq!(state.renewal.unwrap().at, NOW);
+        let order = state.order.unwrap();
+        assert_eq!(order.url, "https://example.com/order/2");
+        assert_eq!(order.directory, acme.directory);
+        assert_eq!(order.names, state.wanted);
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &order.key().unwrap()).unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn files_and_folders_are_private_and_replaced_in_one_step() {
         let root = folder("private");
         let store = Store::open(&root).unwrap();

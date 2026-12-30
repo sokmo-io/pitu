@@ -1,0 +1,37 @@
+{
+  "wanted": [
+    "example.com"
+  ],
+  "refused": [],
+  "directory": "https://example.com/directory",
+  "issued_at": 1793491200,
+  "renewal": {
+    "id": "YXV0aG9yaXR5.Ag",
+    "at": 1800000000,
+    "window": [
+      1799999000,
+      1800001000
+    ],
+    "check_at": 1800003600
+  },
+  "order": {
+    "url": "https://example.com/order/2",
+    "directory": "https://example.com/directory",
+    "names": [
+      "example.com"
+    ],
+    "profile": "",
+    "key": "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgo/izZH6MZMn7bcyp\ncFnKITxZR5oV5epwYcWy+0mkj2mhRANCAAQwksUBZW5fGmIGc9qv11Hj0fKV0tmO\nmbw2m49eqpcC5HxxI3uARTzPzcfH813xNz9mhNaGwkqOWhr9Bgnpqm1M\n-----END PRIVATE KEY-----\n"
+  },
+  "so_far": {
+    "directory": "https://example.com/directory",
+    "profile": "",
+    "names": [],
+    "why": []
+  },
+  "failures": 0,
+  "error": null,
+  "last_try": 1800000000,
+  "next_try": 0,
+  "wait_until": 0
+}
