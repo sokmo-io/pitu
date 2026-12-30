@@ -6,7 +6,7 @@ Install Pitu as a service on a Linux server, so that it starts with the server a
 
 ## Before you start
 
-- A Linux server with systemd, and a user that may use `sudo`. The commands are tested on Ubuntu 24.04.
+- A Linux server with systemd 253 or newer (`systemctl --version`), and a user that may use `sudo`. The commands are tested on Ubuntu 24.04.
 - Ports 80 and 443 are free. Stop another web server first.
 - An application that answers on a port of `127.0.0.1`.
 
@@ -57,11 +57,11 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+Type=notify-reload
 User=pitu
 ExecStartPre=/usr/local/bin/pitu --check /etc/pitu/pitu.toml
 ExecStart=/usr/local/bin/pitu --serve /etc/pitu/pitu.toml
 ExecReload=/usr/local/bin/pitu --check /etc/pitu/pitu.toml
-ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=40
@@ -84,6 +84,8 @@ What the less common lines do:
 
 | Line | Why |
 | --- | --- |
+| `Type` | `systemctl start` waits until Pitu takes connections, and fails if a port is in use. `systemctl reload` waits until Pitu has read the file |
+| `ExecReload` | `systemctl reload` fails if the [check](reload.md#if-the-file-has-a-mistake) refuses the file. It needs no `kill`, because systemd sends the signal itself |
 | `AmbientCapabilities` | Lets Pitu use ports 80 and 443 without being root |
 | `StateDirectory` | Creates `/var/lib/pitu` for the certificates and for large uploads to [PHP](php.md#uploads). Only the user `pitu` can read it. |
 | `LimitNOFILE` | Room for 10,000 connections, which need two open files each, or three with a PHP site |

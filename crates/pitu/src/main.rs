@@ -1,6 +1,7 @@
 //! The `pitu` command: check, compare or serve configurations.
 
 mod check;
+mod notify;
 mod plan;
 
 use std::env;
@@ -10,7 +11,7 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use pitu::acme::Manager;
@@ -486,6 +487,7 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
         } else {
             None
         };
+        let notify = notify::Service::open(&log);
         let reloads = reload(
             hangup,
             Arc::clone(&live),
@@ -493,12 +495,20 @@ fn serve(path: &Path, options: &Options) -> Result<(), Error> {
             open_files,
             Arc::clone(&uploads),
             Arc::clone(&log),
+            notify.as_ref().map(Arc::downgrade).unwrap_or_default(),
         );
-        tokio::spawn(reloads);
         let shutdown = async {
+            // Server first polls this in the accept loop, after every core has started.
+            if let Some(service) = &notify {
+                service.ready(&status("started", sites));
+            }
+            tokio::spawn(reloads);
             tokio::select! {
                 _ = terminate.recv() => {}
                 _ = interrupt.recv() => {}
+            }
+            if let Some(service) = notify {
+                service.stopping();
             }
             log.say("Stopping");
         };
@@ -580,15 +590,19 @@ async fn reload(
     open_files: u64,
     uploads: Arc<Store>,
     log: Arc<Failures>,
+    notify: Weak<notify::Service>,
 ) {
     let say = |line: &str| log.say(timed(line));
     while hangup.recv().await.is_some() {
+        if let Some(service) = notify.upgrade() {
+            service.reloading();
+        }
         let live = Arc::clone(&live);
         let file = path.clone();
         // New connections are accepted on this thread, so it does not wait for the files.
         let reloading = Arc::clone(&live);
         let reloaded = reload_attempt(&live, move || reloading.reload(&file)).await;
-        match reloaded {
+        let outcome = match reloaded {
             Ok(Ok(Reloaded { lowered, problems })) => {
                 // In the same order as at the start.
                 let current = live.current();
@@ -599,16 +613,24 @@ async fn reload(
                 if let Err(problem) = uploads.prepare_for(current.config()).await {
                     log.say(timed(problem));
                 }
-                log.say(status(
-                    format_args!("{}: reloaded", path.display()),
-                    current.config().sites.len(),
-                ));
+                let sites = current.config().sites.len();
+                log.say(status(format_args!("{}: reloaded", path.display()), sites));
+                status("reloaded", sites)
             }
             Ok(Err(error)) => {
+                let refusal = notify::refusal(&error);
                 log.say(timed(error));
                 say("Keeping the previous configuration");
+                refusal
             }
-            Err(error) => log.say(timed(format_args!("Reload failed: {error}"))),
+            Err(error) => {
+                log.say(timed(format_args!("Reload failed: {error}")));
+                timed("Reload failed. Check the log.")
+            }
+        };
+        // It is gone once Pitu stops, because nothing may follow that message.
+        if let Some(service) = notify.upgrade() {
+            service.ready(&outcome);
         }
     }
 }
