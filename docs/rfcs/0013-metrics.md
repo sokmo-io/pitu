@@ -112,7 +112,7 @@ Give each [worker](../../crates/pitu/src/cores.rs) its own row per site. Align r
 
 Read each cell once. Sum disjoint buckets across workers before forming cumulative counts. Derive requests, count and `+Inf` from the same sum. Other totals can disagree briefly during traffic.
 
-Publish the index alongside the routing revision in [Live::publish](../../crates/pitu/src/live.rs). Keep it separate from the revision that requests hold across waits. Reuse rows by id from the immediately preceding revision only. A refused reload leaves the index untouched and adds one failed attempt to the server totals. Server totals survive reloads. Restart clears counters.
+Publish the index alongside the routing revision in [Live::publish](../../crates/pitu/src/live.rs). Keep it separate from the settings that requests hold across waits. Reuse rows by id from the immediately preceding revision only. A refused reload leaves the index untouched and adds one failed attempt to the server totals. Server totals survive reloads. Restart clears counters.
 
 At lookup retain only the worker's row. Release the index before waiting. Apart from the current index, one being prepared and one reader, each retired row needs a request in flight. Thus at most one extra row per such request survives. No retired list. Removal hides the site on the next read. Returning ids start fresh even if old requests finish later.
 

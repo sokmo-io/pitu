@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
 const SHOP: &str = "[[sites]]\nid='shop'\nhost='example.com'\nport=8001\nredirect_from=['www.example.com']\nrate={requests=1,per_seconds=60,burst=0}\n[sites.maintenance]\n";
 
-fn gateway(live: &Arc<Live>, core: usize) -> (Arc<Gateway>, Origin) {
+pub(in crate::server) fn gateway(live: &Arc<Live>, core: usize) -> (Arc<Gateway>, Origin) {
     let mut gateway = tests::gateway_at("", 8001).0;
     gateway.view = View::new(Arc::clone(live));
     gateway.core = core;
@@ -120,7 +120,7 @@ fn metrics_sum_workers_and_reuse_only_consecutive_ids() {
                     .unwrap();
                 barrier.wait();
                 runtime.block_on(ask(&gateway, &origin, "GET", "www.example.com", 308));
-                let index = gateway.view.for_request().1.unwrap();
+                let index = gateway.view.for_request().2.unwrap();
                 let row = index.row("shop", core).unwrap();
                 assert_eq!(row.requests(), 1);
                 assert_eq!(row.answers(End::Complete), 1);
@@ -168,7 +168,13 @@ async fn cancelling_an_upload_keeps_its_wait_and_only_its_old_row() {
             .with_metrics(2);
         let live = Arc::new(live);
         let (gateway, origin) = gateway(&live, 0);
-        let (_revision, index) = gateway.view.for_request();
+        let revision = Arc::downgrade(&live.current());
+        let program = {
+            let now = live.current();
+            let site = now.folders().of(&now.config().sites[0]).unwrap();
+            Arc::downgrade(site.program().unwrap().0)
+        };
+        let (_, _, index) = gateway.view.for_request();
         let index = index.unwrap();
         let old = index.row("example.com", 0).unwrap();
         let retired = Arc::downgrade(&index);
@@ -192,6 +198,8 @@ async fn cancelling_an_upload_keeps_its_wait_and_only_its_old_row() {
         fs::write(&next, SHOP).unwrap();
         live.reload(&next).unwrap();
         assert!(retired.upgrade().is_none());
+        assert!(program.upgrade().is_none());
+        assert!(revision.upgrade().is_none());
         assert!(live.metrics("example.com").is_none());
         fs::write(&next, &config).unwrap();
         live.reload(&next).unwrap();

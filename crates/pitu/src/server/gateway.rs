@@ -27,7 +27,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::application::Application;
-use super::php::{Caller, Ends};
+use super::php::{Caller, Ends, Program};
 use super::reply::{Answer, Reply, fit, later, refuse, status};
 use super::transfer::{Cut, Failure, Place, Reservation};
 use super::upload::{prepare, upload};
@@ -41,12 +41,13 @@ use crate::drops::{Drops, Pending};
 use crate::early::Early;
 use crate::failures::Reason;
 use crate::forwarding::{Peer, is_websocket};
-use crate::live::{Revision, View};
+use crate::live::{Held, Revision, View};
 use crate::load::{Load, Visitor};
 use crate::pool::Pool;
 use crate::proxy::{self, Action, Destination, Https};
 use crate::request::Refusal;
 use crate::room::Room;
+use crate::routing::Router;
 use crate::streams::Uploading;
 use crate::tls::Certificate;
 use crate::uploads::Store;
@@ -96,6 +97,15 @@ struct Received<'a> {
     caller: Option<Box<Caller>>,
     /// Counts the request if the visitor drops it.
     pending: Pending,
+}
+
+/// Drop the revision before the wait for an application. A slow one would keep the folders of all
+/// sites open after a reload. PHP keeps the release that runs this request.
+fn let_go(revision: Held, caller: &mut Option<Box<Caller>>, site: &Site) {
+    if let Some(caller) = caller {
+        caller.program = Program::of(&revision, site);
+    }
+    drop(revision);
 }
 
 /// The application of a site. After a reload, the port can belong to another site, and
@@ -335,10 +345,10 @@ impl Gateway {
         let for_websocket = is_websocket(&parts);
         let is_head = parts.method == Method::HEAD;
         async move {
-            let (revision, index) = self.view.for_request();
+            let (revision, routes, index) = self.view.for_request();
             let mut guard = None;
             let found = super::observation::begin(index, self.core, &watch, &mut guard);
-            let server = revision.server();
+            let server = routes.server();
             let empty = body.is_end_stream();
             watch.asked(!empty, server);
             let mut place = self.place(server.connections());
@@ -352,10 +362,11 @@ impl Gateway {
             let mut headers = None;
             let policy = &mut headers;
             let (mut reserved, mut offer) = (None, None);
-            let receiver = self.receiver(&revision, &mut parts, origin, &mut place, policy, found);
+            let from = (&**revision, &**routes);
+            let receiver = self.receiver(from, &mut parts, origin, &mut place, policy, found);
             let (mut response, stream_idle, lease) = match receiver {
                 ControlFlow::Break(response) => refusal(response),
-                ControlFlow::Continue(accepted) => 'answered: {
+                ControlFlow::Continue(mut accepted) => 'answered: {
                     pending = accepted.pending;
                     let destination = accepted.destination;
                     let more = for_websocket || !is_empty(&body);
@@ -369,6 +380,7 @@ impl Gateway {
                     let reservation = reserved.insert(Reservation::Direct(place.take()));
                     let compress = destination.site.response.compress && !for_websocket;
                     offer = crate::compression::Offer::application(&parts, compress);
+                    let_go(revision, &mut accepted.caller, destination.site);
                     let body = match &mut guard {
                         Some(guard) => guard.upload(body),
                         None => body,
@@ -379,9 +391,8 @@ impl Gateway {
                     let mut measured = |r, u| upload(r, limits, &watch, reservation.share(), u);
                     let forwarded = if let Some(caller) = accepted.caller {
                         let request = measured(request, uploading);
-                        let place = (&**revision, &destination);
                         // On the heap, for the same reason as the caller.
-                        Box::pin(self.php(request, caller, place, many, &watch))
+                        Box::pin(self.php(request, caller, &destination, many, &watch))
                             .await
                             .map(|response| (response, None))
                     } else if own {
@@ -413,7 +424,7 @@ impl Gateway {
             self.compress(&mut response, offer.as_ref());
             // Bounds an answer of Pitu itself that the client does not read.
             watch.answering(seconds(
-                stream_idle.unwrap_or_else(|| revision.server().idle_seconds),
+                stream_idle.unwrap_or_else(|| routes.server().idle_seconds),
             ));
             let guard = guard.and_then(|g| g.handoff(&response, is_head));
             let reservation = reserved.unwrap_or_else(|| Reservation::local(place));
@@ -478,7 +489,7 @@ impl Gateway {
     /// limits loses its place.
     fn receiver<'a>(
         &self,
-        revision: &'a Revision,
+        (revision, routes): (&Revision, &'a Router<'static>),
         parts: &mut Parts,
         origin: &Origin,
         place: &mut Option<Place>,
@@ -499,7 +510,7 @@ impl Gateway {
             challenges: self.view.live().challenges(),
         };
         let (client, site, action) = proxy::decide_with_headers(
-            revision,
+            routes,
             https,
             parts,
             &origin.peer(),
@@ -543,12 +554,12 @@ impl Gateway {
                 let pending = drops.map(|drops| drops.begin(client.address, Instant::now()));
                 match pending.transpose() {
                     Ok(pending) => {
-                        let ends = origin.ends;
                         let caller = destination.port().is_none().then(|| {
                             Box::new(Caller {
                                 version,
                                 client,
-                                ends,
+                                ends: origin.ends,
+                                program: None,
                             })
                         });
                         return ControlFlow::Continue(Received {
@@ -830,4 +841,4 @@ mod rate_tests;
 mod maintenance;
 
 #[cfg(test)]
-mod metrics;
+pub(super) mod metrics;

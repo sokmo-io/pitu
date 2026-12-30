@@ -41,7 +41,6 @@ use crate::client::Client;
 use crate::config::{Limits, Site};
 use crate::cores::Working;
 use crate::failures::Reason;
-use crate::files::folder::Folder;
 use crate::forwarding::strip_hop_by_hop;
 use crate::limits::lacks_files;
 use crate::live::Revision;
@@ -81,6 +80,7 @@ pub(super) struct Caller {
     /// The visitor, as far as Pitu believes it.
     pub(super) client: Client,
     pub(super) ends: Ends,
+    pub(super) program: Option<Program>,
 }
 
 /// A part of a body that counts for exactly as long as it is in memory.
@@ -101,19 +101,19 @@ pub(super) fn counted(bytes: Bytes, held: Held) -> Bytes {
 
 /// The program of a site and the socket of the PHP-FPM that runs it.
 #[derive(Clone)]
-struct Program {
-    folder: Arc<Folder>,
+pub(super) struct Program {
+    folder: Arc<Path>,
     socket: PathBuf,
     /// The queue at the socket, if there is one.
     turns: Option<Arc<Turns>>,
 }
 
 impl Program {
-    fn of(revision: &Revision, site: &Site) -> Option<Self> {
+    pub(super) fn of(revision: &Revision, site: &Site) -> Option<Self> {
         let of_site = revision.folders().of(site)?;
         let (folder, socket) = of_site.program()?;
         Some(Self {
-            folder: Arc::clone(folder),
+            folder: Arc::clone(&folder.real),
             socket: socket.to_owned(),
             turns: of_site.turns().cloned(),
         })
@@ -192,8 +192,8 @@ impl Gateway {
     pub(super) async fn php(
         self: &Arc<Self>,
         request: Request<Upload<Arriving>>,
-        caller: Box<Caller>,
-        (revision, destination): (&Revision, &Destination<'_>),
+        mut caller: Box<Caller>,
+        destination: &Destination<'_>,
         many: bool,
         watch: &Watch,
     ) -> Result<Response<Answer>, Failure> {
@@ -201,7 +201,7 @@ impl Gateway {
         let settings = settings(many, false);
         let (parts, body) = request.into_parts();
         let transfer = Arc::clone(&body.transfer);
-        let own = Program::of(revision, destination.site);
+        let own = caller.program.take();
         // Nobody should send a large file only to hear that there is no program.
         let found = self.program(destination.site, own.as_ref(), &AtomicBool::new(false));
         found.map_err(Failure::Application)?;
@@ -462,7 +462,7 @@ impl Gateway {
         program: impl Fn() -> Result<Program, Reason>,
         tried: &Tried,
         turn: Option<&Turn>,
-    ) -> Result<(Socket<UnixStream>, Arc<Folder>), Failure> {
+    ) -> Result<(Socket<UnixStream>, Arc<Path>), Failure> {
         let connect = || async {
             // `gone` has the reason.
             let program = program().map_err(|_| ErrorKind::NotFound)?;
@@ -626,8 +626,8 @@ where
 }
 
 impl Asking {
-    fn params(&self, folder: &Folder) -> Result<Params, Failure> {
-        let params = params(self, folder.real());
+    fn params(&self, folder: &Path) -> Result<Params, Failure> {
+        let params = params(self, folder);
         params.map_err(|TooLong| Failure::Refused(StatusCode::REQUEST_HEADER_FIELDS_TOO_LARGE))
     }
 }
@@ -645,6 +645,7 @@ fn params(asking: &Asking, folder: &Path) -> Result<Params, TooLong> {
         version,
         client,
         ends,
+        ..
     } = &**caller;
     let folder = folder.as_os_str().as_bytes();
     let program = [folder, PROGRAM.as_bytes()].concat();

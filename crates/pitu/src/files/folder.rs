@@ -62,7 +62,7 @@ pub struct Folder {
     /// The device and the number of the folder on it.
     id: (u64, u64),
     /// Its path without any link.
-    real: PathBuf,
+    pub(crate) real: Arc<Path>,
 }
 
 impl Folder {
@@ -89,7 +89,7 @@ impl Folder {
             handle,
             compressed: Arc::default(),
             id: (facts.dev(), facts.ino()),
-            real: way.real,
+            real: way.real.into(),
         })
     }
 
