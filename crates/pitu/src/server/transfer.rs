@@ -26,7 +26,7 @@ pub(super) enum Failure {
     Application(Reason),
     /// The queue for this many processes of PHP had no turn. It is not always the number of the
     /// site, as with two names for one socket or after a reload.
-    AllBusy(u32),
+    AllBusy(u32, turns::NoTurn),
     /// The body from the client was cut off.
     Client(Cut),
     /// PHP cannot take the request as it is.
@@ -37,7 +37,7 @@ impl Failure {
     pub(super) fn response(self) -> Response<Answer> {
         match self {
             Self::Application(reason) => status(reason.status().unwrap_or(StatusCode::BAD_GATEWAY)),
-            Self::AllBusy(_) => {
+            Self::AllBusy(..) => {
                 let mut response = status(StatusCode::SERVICE_UNAVAILABLE);
                 let seconds = HeaderValue::from(turns::LONGEST_WAIT.as_secs());
                 response.headers_mut().insert(header::RETRY_AFTER, seconds);
@@ -52,7 +52,7 @@ impl Failure {
 }
 
 /// Why hyper got no answer from an application.
-pub(super) fn of_hyper(error: &hyper::Error) -> Reason {
+pub(super) fn of_hyper(error: &hyper::Error, began: bool) -> Reason {
     if error.is_parse_too_large() {
         Reason::Refused(AnswerFault::Head)
     } else if error.is_parse() {
@@ -65,6 +65,8 @@ pub(super) fn of_hyper(error: &hyper::Error) -> Reason {
         }
     } else if error.is_user() {
         Reason::NotSent
+    } else if began {
+        Reason::Refused(AnswerFault::Incomplete)
     } else {
         Reason::Closed
     }

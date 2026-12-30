@@ -20,8 +20,9 @@ use crate::support::{
 
 /// So many wait for each process.
 const FOR_EACH: usize = 64;
-const BUSY: &str = "Site example.com: all 1 PHP process is busy. A request had no room in the \
-                    queue or waited 10 seconds (503)";
+const BUSY: &str = "Site example.com: the queue for 1 PHP process is full (503)";
+const LATE: &str =
+    "Site example.com: a request waited 10 seconds in the queue for 1 PHP process (503)";
 
 /// The configuration with a number of processes.
 fn with(processes: usize, config: &str) -> String {
@@ -295,7 +296,7 @@ fn whoever_waits_too_long_hears_when_to_come_back() {
     // The connection goes on.
     assert_eq!(late.ask(get("/late")).0, 200);
     assert_eq!(fpm.seen().len(), 2);
-    proxy.assert_log(&[BUSY]);
+    proxy.assert_log(&[LATE]);
 }
 
 #[test]
@@ -1130,7 +1131,7 @@ fn waits_in_vain(place: &Place, config: &str) {
     all_wait(&proxy, 2);
     reload(&proxy, config);
     assert_eq!(late.response().unwrap().0, 503);
-    proxy.assert_log(&[BUSY]);
+    proxy.assert_log(&[LATE]);
     drop(go);
     assert_eq!(first.response().unwrap().0, 200);
 }

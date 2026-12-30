@@ -867,15 +867,16 @@ fn an_answer_has_the_status_and_the_length_of_the_script() {
         }
     }
     let refused = "Site example.com: Pitu refused the answer of PHP-FPM (502)";
-    proxy.assert_log(&[refused; 3]);
+    let short = "Site example.com: PHP-FPM sent less than its Content-Length (502)";
+    proxy.assert_log(&[refused, refused, short]);
 }
 
 /// Something that goes wrong at a process.
 type Fault = fn(&mut Asked);
 
-const CLOSED: &str =
-    "PHP-FPM closed the connection before it answered, or spoke before the request (502)";
+const CLOSED: &str = "PHP-FPM closed the connection before it answered (502)";
 const INVALID: &str = "Pitu refused the answer of PHP-FPM (502)";
+const HEAD_CUT: &str = "an answer of PHP-FPM broke off in the headers (502)";
 const CUT: &str = "an answer of PHP-FPM broke off in the middle";
 const LATE: &str = "PHP-FPM did not answer in time (504)";
 
@@ -900,7 +901,7 @@ const FAULTS: [(&str, Fault, Option<u16>, &str); 11] = [
             "it dies in the head",
             |asked| _ = asked.say("Content-Type: text"),
             Some(502),
-            CLOSED,
+            HEAD_CUT,
         ),
         (
             "it ends in the head",
@@ -909,7 +910,7 @@ const FAULTS: [(&str, Fault, Option<u16>, &str); 11] = [
                 asked.end();
             },
             Some(502),
-            INVALID,
+            HEAD_CUT,
         ),
         (
             "it has no time for it",
@@ -1023,7 +1024,12 @@ fn a_request_of_any_method_waits_while_php_starts_again() {
         let limits = "restart_wait_seconds = 1";
         let proxy = Proxy::serve(&config(&public, &path, limits), PATIENCE);
         assert_eq!(proxy.connect().ask(get("/")).0, 502);
-        proxy.assert_log(&["Site example.com: PHP-FPM does not listen on its socket (502)"]);
+        let expected = if dead {
+            "Site example.com: PHP-FPM does not listen on its socket (502)"
+        } else {
+            "Site example.com: Pitu could not find the socket of PHP-FPM (502)"
+        };
+        proxy.assert_log(&[expected]);
         let _ = fs::remove_file(path);
     }
 }

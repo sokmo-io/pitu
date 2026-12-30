@@ -43,8 +43,24 @@ async fn setup(
     many: bool,
     room: usize,
 ) -> (Arc<Gateway>, Origin, DuplexStream) {
+    setup_log(visitor, client, many, room, None).await
+}
+
+async fn setup_log(
+    visitor: &str,
+    client: &str,
+    many: bool,
+    room: usize,
+    log: Option<crate::server::Log>,
+) -> (Arc<Gateway>, Origin, DuplexStream) {
     let settings = format!("visitor_engine='{visitor}'\napplication_client='{client}'");
-    let (gateway, _, mut route) = gateway_at(&settings, 8001);
+    let (mut gateway, _, mut route) = gateway_at(&settings, 8001);
+    if let Some(log) = log {
+        let config = gateway.view.current().config().clone();
+        let live = crate::live::Live::new(config).unwrap().with_metrics(1);
+        gateway.view = crate::live::View::new(Arc::new(live));
+        gateway.log = log;
+    }
     let gateway = Arc::new(gateway);
     let origin = origin(&gateway);
     let (stream, app) = duplex(room);
@@ -474,4 +490,92 @@ async fn time_spent_connecting_does_not_count_against_a_blocked_write() {
         .await;
     assert!(matches!(result, Err(Failure::Application(Reason::NotRead))));
     assert_eq!(start.elapsed().as_secs(), 3600);
+}
+
+#[tokio::test]
+async fn failure_reasons_at_handoff() {
+    use crate::failures::Writer;
+    use crate::metrics::End;
+    use crate::server::Log;
+
+    for visitor in ["hyper", "pitu-http"] {
+        for client in ["hyper", "pitu-http"] {
+            for (answer, code, end, reason) in [
+                (
+                    "",
+                    502,
+                    End::Complete,
+                    "closed the connection before it answered (502)",
+                ),
+                (
+                    "HTTP/1.1 200 OK\r\nX: private",
+                    502,
+                    End::Complete,
+                    "broke off in the headers",
+                ),
+                (
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 2\r\n\r\nno",
+                    502,
+                    End::Complete,
+                    "",
+                ),
+                (
+                    "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\npart",
+                    200,
+                    End::Application,
+                    "broke off in the middle",
+                ),
+                (
+                    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\nprivate\r\n",
+                    200,
+                    End::Application,
+                    "sent an invalid body",
+                ),
+            ] {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let writer = Writer::start(move |line| tx.send(line.to_owned()).unwrap()).unwrap();
+                let log = Log::new(Some(writer.failures()));
+                let (gateway, origin, app) =
+                    setup_log(visitor, client, false, 8192, Some(log)).await;
+                let (mut stream, socket) = duplex(8192);
+                let (_tx, stopping) = watch::channel(false);
+                let server = Arc::clone(&gateway).http1(socket, &origin, stopping);
+                let visit = async {
+                    stream
+                        .write_all(
+                            b"GET /?private HTTP/1.1\r\nHost: shop\r\nConnection: close\r\n\r\n",
+                        )
+                        .await
+                        .unwrap();
+                    let mut reply = Vec::new();
+                    stream.read_to_end(&mut reply).await.unwrap();
+                    assert!(
+                        reply.starts_with(format!("HTTP/1.1 {code} ").as_bytes()),
+                        "{client} {visitor} {reason}: {reply:?}"
+                    );
+                };
+                let serve = async move {
+                    let mut app = BufReader::new(app);
+                    head(&mut app).await;
+                    app.write_all(answer.as_bytes()).await.unwrap();
+                };
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    tokio::join!(server, visit, serve)
+                })
+                .await
+                .unwrap();
+                let row = gateway.view.live().metrics("shop").unwrap();
+                assert_eq!(row.requests(), 1);
+                assert_eq!(row.responses(Some(StatusCode::from_u16(code).unwrap())), 1);
+                assert_eq!(row.answers(end), 1, "{client} {visitor} {reason}");
+                writer.finish().await;
+                let lines: Vec<_> = rx.try_iter().collect();
+                assert_eq!(lines.len(), usize::from(!reason.is_empty()), "{lines:?}");
+                for line in lines {
+                    assert!(!line.contains("private"));
+                    assert!(line.contains(reason), "{client} {visitor} {reason}: {line}");
+                }
+            }
+        }
+    }
 }

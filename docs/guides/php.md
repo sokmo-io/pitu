@@ -130,10 +130,12 @@ When a visitor leaves, PHP notices that only when it writes, so a script that wo
 
 | The log says | What to do |
 | --- | --- |
+| Pitu could not find the socket of PHP-FPM | Check whether PHP-FPM created the socket at the path in `socket`. |
 | PHP-FPM does not listen on its socket | Is PHP-FPM running? Compare `socket` with `listen` in the file of the pool. |
 | Pitu has no right to open the socket of PHP-FPM | Look at `listen.owner`, `listen.group` and `listen.mode` in the file of the pool. |
 | the socket or the public folder with its index.php cannot be used | The line of the last reload says why. `index.php` has to be a file, and not a link, and `socket` has to lead to a socket. |
-| all 8 PHP processes are busy | The pages are too slow, or `pm.max_children` is too small. If you raise it, [raise `processes` too](#find-the-number). |
+| the queue for 8 PHP processes is full | The pages are too slow, or more visitors came than the pool can serve. Also check that `processes` matches the pool. |
+| a request waited 10 seconds in the queue for 8 PHP processes | The pages are too slow, or `pm.max_children` is too small. If you raise it, [raise `processes` too](#find-the-number). |
 | every process of PHP-FPM is busy, and its queue is full | The same, for a site without `processes`. |
 | the disk has no room for a large body … | Make room on the disk with `/var/lib/pitu/uploads`, or [use another one](#uploads). |
 | Pitu could not keep a large body on the disk … | The line of the last start or reload says what is wrong with the folder. If there is none, the disk fails or hangs. |

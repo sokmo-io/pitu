@@ -358,22 +358,24 @@ fn tidy_unused<S: AsyncRead + Unpin>(
 
 /// FastCGI uses the same errors for a different protocol.
 pub(super) fn http_failure(error: &Error) -> Why {
-    let Error::Refused(refusal) = error else {
-        return why(error);
-    };
-    Why::Refused(match refusal {
-        Refusal::HeadTooLarge | Refusal::TooManyHeaders => AnswerFault::Head,
-        Refusal::Length | Refusal::TwoFramings => AnswerFault::Length,
-        Refusal::Upgrade => AnswerFault::Upgrade,
-        _ => AnswerFault::NotHttp,
-    })
+    match why(error) {
+        Why::InvalidAnswer => Why::Refused(AnswerFault::NotHttp),
+        reason => reason,
+    }
 }
 
 /// Why an exchange got no answer from an application.
 pub(super) fn why(error: &Error) -> Why {
     match error {
+        Error::Refused(Refusal::HeadTooLarge | Refusal::TooManyHeaders) => {
+            Why::Refused(AnswerFault::Head)
+        }
+        Error::Refused(Refusal::Length | Refusal::TwoFramings) => Why::Refused(AnswerFault::Length),
+        Error::Cut | Error::Refused(Refusal::HeadEnd) => Why::Refused(AnswerFault::Incomplete),
+        Error::Refused(Refusal::Upgrade) => Why::Refused(AnswerFault::Upgrade),
         Error::Refused(_) => Why::InvalidAnswer,
-        Error::Unsent | Error::Closed | Error::Cut | Error::Io(_) => Why::Closed,
+        Error::Unsent => Why::Unsent,
+        Error::Closed | Error::Io(_) => Why::Closed,
         _ => Why::NotSent,
     }
 }
@@ -773,7 +775,7 @@ mod tests {
         });
     }
 
-    fn reporting() -> (Arc<Gateway>, Owner, Writer, Receiver<String>) {
+    pub(super) fn reporting() -> (Arc<Gateway>, Owner, Writer, Receiver<String>) {
         let (send, receive) = channel();
         let writer = Writer::start(move |line| send.send(line.to_owned()).unwrap()).unwrap();
         let (mut gateway, _, route) = gateway_at("", 8001);
@@ -906,6 +908,32 @@ mod metrics {
     use crate::server::transfer::Cut;
     use http_body_util::BodyExt;
 
+    #[tokio::test]
+    async fn failure_reasons_exclude_upload_errors() {
+        let (gateway, owner, writer, receive) = super::tests::reporting();
+        for error in [Error::Upload("private".into()), Error::UploadLength] {
+            let (parts, next) = mpsc::channel(1);
+            parts.try_send(Err(error)).unwrap();
+            let body = Answer::Early(EarlyAnswer {
+                next,
+                size: SizeHint::default(),
+                origin: Box::new((Arc::clone(&gateway), owner.clone())),
+            });
+            let mut reply = Reply::new(
+                body,
+                gateway.watch(),
+                Reservation::Direct(None),
+                Pending::default(),
+                None,
+                false,
+                None,
+            );
+            assert!(reply.frame().await.unwrap().is_err());
+        }
+        writer.finish().await;
+        assert_eq!(receive.try_iter().collect::<Vec<_>>(), Vec::<String>::new());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn an_early_answer_can_break_on_either_side() {
         let (gateway, _, route) = gateway_at("", 8001);
@@ -913,6 +941,11 @@ mod metrics {
         let upload = || Error::Upload("upload".into());
         for (error, cut, end) in [
             (Error::Cut, None, End::Application),
+            (
+                Error::Io(io::ErrorKind::ConnectionReset.into()),
+                None,
+                End::Application,
+            ),
             (upload(), None, End::Unknown),
             (Error::UploadLength, None, End::Unknown),
             (upload(), Some(Cut::Unreadable), End::Unknown),

@@ -28,6 +28,9 @@ const NOT_SAVED: &str = "Site example.com: Pitu could not keep a large body on t
                          time. If a line of the last start or reload names the folder for uploads, \
                          it says why (503)";
 
+const NOT_READ: &str =
+    "Site example.com: Pitu could not read the request body from disk after PHP-FPM answered";
+
 /// A text in which no part looks like another one.
 fn text(size: usize) -> String {
     let numbers = (0_usize..).map(|number| format!("{number:07} "));
@@ -415,10 +418,10 @@ fn a_disk_that_hangs_after_php_began_its_answer_ends_it() {
     go.send(()).unwrap();
     let is_whole = ends.recv_timeout(Duration::from_secs(10));
     assert_eq!(is_whole, Ok(false));
-    proxy.assert_log(&[NOT_SAVED]);
+    proxy.assert_log(&[NOT_READ]);
     drop((open, visitor));
     proxy.assert_settles(0);
-    proxy.assert_log(&[NOT_SAVED]);
+    proxy.assert_log(&[NOT_READ]);
 }
 
 #[test]

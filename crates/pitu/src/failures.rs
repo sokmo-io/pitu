@@ -59,8 +59,9 @@ pub enum Reason {
     NoLocalPort,
     /// The system has no file left for a connection to the application.
     NoFile,
-    /// The application closed the connection before it answered, or said something before it
-    /// had the request.
+    /// The connection was unusable before the first byte of the request.
+    Unsent,
+    /// The connection closed before the answer began.
     Closed,
     /// The application sent an answer that was refused without a more specific reason.
     InvalidAnswer,
@@ -75,6 +76,10 @@ pub enum Reason {
     NoAnswer,
     /// An answer ended in the middle. The visitor has its status already.
     CutOff,
+    /// The body broke a framing rule after the answer began.
+    InvalidBody,
+    /// A PHP upload failed on disk after the answer began.
+    LostUpload,
     /// Pitu has no right to read a file of the public folder.
     FileRefused,
     /// The disk did not say in time whether there is a file.
@@ -88,7 +93,11 @@ pub enum Reason {
     Busy,
     /// Every process of PHP-FPM is busy, and there was no turn for the request in time.
     AllBusy,
-    /// Pitu has no right to open the socket of PHP-FPM.
+    /// A request could not get or keep a place in Pitu's PHP queue.
+    QueueFull,
+    /// The socket of PHP-FPM was not found.
+    SocketMissing,
+    /// Pitu has no right to connect to the application.
     SocketRefused,
     /// No reload found the public folder with the `index.php` of the site.
     NoProgram,
@@ -123,11 +132,15 @@ pub enum Reason {
     NoVisitors,
 }
 
-/// Which part of an HTTP answer Pitu could not use.
+/// Which part of an answer Pitu could not use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum AnswerFault {
     /// Too many header lines, or too many bytes. hyper does not tell them apart.
     Head,
+    /// The answer began but its head never ended.
+    Incomplete,
+    /// A buffered answer ended before its announced length.
+    Short,
     /// The status line or headers are malformed.
     NotHttp,
     /// An invalid or contradictory body length.
@@ -140,16 +153,19 @@ pub enum AnswerFault {
 
 impl Reason {
     /// Every reason.
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 46] = [
         Self::NotListening,
         Self::NotAccepted,
         Self::Unreachable,
         Self::PortMoved,
         Self::NoLocalPort,
         Self::NoFile,
+        Self::Unsent,
         Self::Closed,
         Self::InvalidAnswer,
         Self::Refused(AnswerFault::Head),
+        Self::Refused(AnswerFault::Incomplete),
+        Self::Refused(AnswerFault::Short),
         Self::Refused(AnswerFault::NotHttp),
         Self::Refused(AnswerFault::Length),
         Self::Refused(AnswerFault::Upgrade),
@@ -158,12 +174,16 @@ impl Reason {
         Self::NotRead,
         Self::NoAnswer,
         Self::CutOff,
+        Self::InvalidBody,
+        Self::LostUpload,
         Self::FileRefused,
         Self::FileSlow,
         Self::FileUnread,
         Self::FileCut,
         Self::Busy,
         Self::AllBusy,
+        Self::QueueFull,
+        Self::SocketMissing,
         Self::SocketRefused,
         Self::NoProgram,
         Self::NoRoom,
@@ -187,6 +207,7 @@ impl Reason {
         match error.kind() {
             _ if lacks_files(error) => Self::NoFile,
             ErrorKind::ConnectionRefused => Self::NotListening,
+            ErrorKind::PermissionDenied => Self::SocketRefused,
             ErrorKind::AddrNotAvailable => Self::NoLocalPort,
             ErrorKind::TimedOut => Self::NotAccepted,
             _ => Self::Unreachable,
@@ -213,7 +234,7 @@ impl Reason {
     fn lines(self) -> usize {
         let is_state = matches!(
             self,
-            Self::AllBusy | Self::Others | Self::NoVisitor | Self::Exposed
+            Self::AllBusy | Self::QueueFull | Self::Others | Self::NoVisitor | Self::Exposed
         );
         if is_state || self.is_of_tries() {
             1
@@ -231,14 +252,17 @@ impl Reason {
             | Self::PortMoved
             | Self::NoLocalPort
             | Self::NoFile
+            | Self::Unsent
             | Self::Closed
             | Self::InvalidAnswer
             | Self::Refused(_)
             | Self::NotSent
+            | Self::SocketMissing
             | Self::SocketRefused
             | Self::NoProgram => Some(StatusCode::BAD_GATEWAY),
             Self::Busy
             | Self::AllBusy
+            | Self::QueueFull
             | Self::NoRoom
             | Self::DiskFull
             | Self::DiskOfVisitor
@@ -258,6 +282,8 @@ impl Reason {
             | Self::Others
             // The answer has begun.
             | Self::CutOff
+            | Self::InvalidBody
+            | Self::LostUpload
             | Self::FileCut
             | Self::NoFileForVisitors
             | Self::NoVisitors => None,
@@ -275,18 +301,16 @@ impl Reason {
             }
             Self::NotListening => write!(f, "the application does not listen on port {number}"),
             Self::NotAccepted => write!(f, "{app} did not take the connection in time"),
-            Self::Unreachable => {
-                write!(f, "{app} cannot be reached")
-            }
+            Self::Unreachable => write!(f, "{app} cannot be reached"),
             Self::PortMoved if number == 0 => f.write_str("its socket belongs to another site now"),
             Self::PortMoved => write!(f, "its port {number} belongs to another site now"),
             Self::NoLocalPort => write!(f, "the system has no free port left to connect to {app}"),
             Self::NoFile => write!(f, "the system has no file left to connect to {app}"),
-            Self::Closed => write!(
+            Self::Unsent => write!(
                 f,
-                "{app} closed the connection before it answered, \
-                 or spoke before the request"
+                "Pitu could not use the connection to {app} to send the request"
             ),
+            Self::Closed => write!(f, "{app} closed the connection before it answered"),
             Self::InvalidAnswer => write!(f, "Pitu refused the answer of {app}"),
             Self::Refused(fault) => app.refused(fault, f),
             Self::NotSent => write!(f, "Pitu could not pass a request on to {app}"),
@@ -295,6 +319,10 @@ impl Reason {
                 write!(f, "{app} did not answer in time")
             }
             Self::CutOff => write!(f, "an answer of {app} broke off in the middle"),
+            Self::InvalidBody => write!(f, "{app} sent an invalid body"),
+            Self::LostUpload => {
+                f.write_str("Pitu could not read the request body from disk after PHP-FPM answered")
+            }
             Self::FileRefused => write!(
                 f,
                 "Pitu has no right to read a file of the public folder, so {app} got the request"
@@ -313,19 +341,18 @@ impl Reason {
                  sent",
             ),
             Self::Busy => f.write_str("every process of PHP-FPM is busy, and its queue is full"),
-            Self::AllBusy => {
-                let (processes, are) = if number == 1 {
-                    ("process", "is")
-                } else {
-                    ("processes", "are")
-                };
-                write!(
-                    f,
-                    "all {number} PHP {processes} {are} busy. A request had no room in the queue \
-                     or waited 10 seconds"
-                )
+            Self::QueueFull => write!(f, "the queue for {} is full", Processes(number)),
+            Self::AllBusy => write!(
+                f,
+                "a request waited {} seconds in the queue for {}",
+                crate::turns::LONGEST_WAIT.as_secs(),
+                Processes(number)
+            ),
+            Self::SocketMissing => f.write_str("Pitu could not find the socket of PHP-FPM"),
+            Self::SocketRefused if number == 0 => {
+                f.write_str("Pitu has no right to open the socket of PHP-FPM")
             }
-            Self::SocketRefused => f.write_str("Pitu has no right to open the socket of PHP-FPM"),
+            Self::SocketRefused => write!(f, "Pitu has no right to connect to {app}"),
             Self::NoProgram => f.write_str(
                 "the socket or the public folder with its index.php cannot be used, see the last \
                  reload",
@@ -386,6 +413,15 @@ impl Reason {
     }
 }
 
+struct Processes(u32);
+
+impl Display for Processes {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let noun = if self.0 == 1 { "process" } else { "processes" };
+        write!(f, "{} PHP {noun}", self.0)
+    }
+}
+
 /// What answers the requests of a site, by its port or by 0.
 struct App(u32);
 
@@ -393,6 +429,8 @@ impl App {
     fn refused(&self, fault: AnswerFault, f: &mut Formatter<'_>) -> fmt::Result {
         match fault {
             AnswerFault::Head => write!(f, "{self} sent too many headers, or too large ones"),
+            AnswerFault::Incomplete => write!(f, "an answer of {self} broke off in the headers"),
+            AnswerFault::Short => write!(f, "{self} sent less than its Content-Length"),
             AnswerFault::NotHttp => write!(f, "{self} did not send a valid HTTP answer"),
             AnswerFault::Length => {
                 write!(f, "{self} sent an invalid or conflicting Content-Length")
