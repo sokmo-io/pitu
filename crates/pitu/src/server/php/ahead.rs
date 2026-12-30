@@ -115,6 +115,85 @@ async fn answer(reading: &mut Reading, php: &mut UnixStream, bytes: usize) -> bo
 }
 
 #[tokio::test]
+async fn a_download_without_a_length_goes_on_past_the_read_ahead_limit() {
+    let gateway = sites();
+    let (reading, mut visitor, mut php) = request(&gateway, "shop").await;
+    let size = 3 * AHEAD + 1;
+    visitor.limit_parts(16 * 1024);
+    let download = async {
+        let mut received = 0;
+        while let Some(frame) = visitor.frame().await {
+            let part = frame.unwrap().into_data().unwrap();
+            assert!((1..=16 * 1024).contains(&part.len()));
+            assert!(part.iter().all(|&byte| byte == b'x'));
+            received += part.len();
+        }
+        assert_eq!(received, size);
+    };
+    timeout(LIMIT, async {
+        tokio::join!(write(&mut php, size), reading.run(LIMIT, LIMIT), download);
+    })
+    .await
+    .unwrap();
+    assert_eq!(gateway.load.for_php.count(), 0);
+    assert_eq!(gateway.load.passing.count(), 0);
+}
+
+#[tokio::test]
+async fn each_event_buys_the_stream_another_idle_interval() {
+    use crate::server::{Reply, transfer::Reservation};
+
+    let gateway = sites();
+    let (reading, visitor, mut php) = request(&gateway, "shop").await;
+    let watch = Arc::new(Watch::of_request(
+        &crate::config::Server::default(),
+        Arc::default(),
+    ));
+    let mut reply = Reply::new(
+        Answer::Php(Box::new(visitor)),
+        Arc::clone(&watch),
+        Reservation::Direct(None),
+        crate::drops::Pending::default(),
+        None,
+        false,
+        None,
+    );
+    tokio::time::pause();
+    let idle = Duration::from_secs(60);
+    watch.answering(idle);
+    let reader = tokio::spawn(reading.run(LIMIT, idle));
+    // An hour of events, each farther apart than PHP had to answer.
+    for _ in 0..80 {
+        tokio::time::advance(Duration::from_secs(45)).await;
+        assert!(watch.deadline().unwrap() > Instant::now());
+        php.write_all(b"\x01\x06\0\x01\0\x09\0\0data: x\n\n")
+            .await
+            .unwrap();
+        let mut event = Vec::new();
+        while event.len() < 9 {
+            let frame = timeout(LIMIT, reply.frame())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            event.extend(frame.into_data().unwrap());
+        }
+        assert_eq!(event, b"data: x\n\n");
+        // Asking for more tells the watch that the visitor took this event.
+        poll_fn(|cx| {
+            assert!(Pin::new(&mut reply).poll_frame(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+    tokio::time::advance(idle).await;
+    assert_eq!(watch.deadline(), Some(Instant::now()));
+    drop(reply);
+    timeout(LIMIT, reader).await.unwrap().unwrap();
+    assert_eq!(gateway.load.upstreams.count(), 0);
+}
+
+#[tokio::test]
 async fn slow_visitors_of_one_site_leave_room_for_php_of_another() {
     let gateway = sites();
     let mut slow = Vec::new();

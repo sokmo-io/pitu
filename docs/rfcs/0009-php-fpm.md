@@ -168,7 +168,27 @@ Pitu cannot check `processes`, and somebody will change the pool and forget the 
 - One visitor who waits for slow pages can hold all processes until they end. The turns begin when the next one is free.
 - Visitors behind a proxy that the site does not name are one visitor for Pitu. They share one line, and what they dropped counts together.
 
+## Time in the PHP queue (proposal)
+
+**Measure the wait for a turn in Pitu.** A local socket cannot tell Pitu when a PHP process starts the script. Even with a turn, a request can wait in the system while a process finishes work after its last answer.
+
+In [`Gateway::ask`](../../crates/pitu/src/server/php.rs), the upload is complete. For a pool with a queue, `Gateway::turn` reads a monotonic clock just before [`Turns::admit`](../../crates/pitu/src/turns.rs). Stop timing when Pitu gets a turn, the queue refuses or displaces the request, the wait expires or a reload makes it leave that queue. A reload that leaves it in place keeps the clock running. Add the intervals across retries and changes of socket, as `Queueing::waited` already does for the ten-second limit. Leave out connecting, pauses during a restart and the work of PHP.
+
+**Count the request once**, even if the visitor leaves. Cancellation while waiting skips the addition after the wait today. Keep the start of the open interval with the request and close it on cancellation too. An immediate admission or refusal adds zero to the reported wait. Leave the existing time limit calculation alone. With no attempt at a Pitu queue, report `null` and take no sample.
+
+**One access line.** Add `php_wait_us` in whole microseconds to the [proposed access log](0011-access-logs.md#where-the-time-went). In this example, shown in part, the visitor waited 80 ms for a turn and another 250 ms between attempts.
+
+```json
+{"site":"shop","status":200,"end":"complete","duration_us":410000,"queue_us":330000,"php_wait_us":80000}
+```
+
+`queue_us` includes both waits. Adding the two fields would count the turn twice. Keep the existing failure messages for a full queue and an expired wait.
+
+**Site numbers and cost.** Use the [site histogram](0013-metrics.md#series) pattern for `pitu_php_wait_seconds` with the same bounds, sum and count. Charge the original site id even when sites share a pool. Reuse the two clock readings and the first poll of each attempt. Keep one optional total per request. Cancellation during a wait needs one final reading. With metrics on, add the total to the sum and increment one bucket on the worker's site row. Derive the count from the buckets. The log writer formats one more field. With both off, skip the extra accounting.
+
+**What to check.** If the share waiting over 100 ms rises, check slow scripts and long event streams, then compare `processes` with `pm.max_children` before adding capacity. If only `queue_us` rises, check for restarts. A low wait and a long time to first byte can still mean a busy pool.
+
 ## Next
 
-- **How long requests waited** for a process, in the numbers of a site.
+- **How long requests waited** for a process, in the log and the numbers of a site, as [proposed above](#time-in-the-php-queue-proposal).
 - **A second kind of site** for applications with many PHP files.
