@@ -174,6 +174,78 @@ impl Drop for Held {
     }
 }
 
+/// Bytes read ahead for one request. Keep both references once for the whole queue.
+#[derive(Debug, Default)]
+pub(crate) struct Ahead {
+    all: Arc<Gauge>,
+    site: Arc<Gauge>,
+    number: usize,
+}
+
+impl Ahead {
+    pub(crate) fn new(all: &Arc<Gauge>, site: &Arc<Gauge>) -> Self {
+        Self {
+            all: Arc::clone(all),
+            site: Arc::clone(site),
+            number: 0,
+        }
+    }
+
+    pub(crate) fn empty(&self) -> Self {
+        Self::new(&self.all, &self.site)
+    }
+
+    /// What the whole site holds.
+    #[cfg(test)]
+    pub(crate) fn site(&self) -> usize {
+        self.site.count()
+    }
+
+    /// Reserve a part only while the site holds less than three times the free room.
+    pub(crate) fn reserve(&mut self, number: usize, limit: usize) -> bool {
+        if !add(&self.all.0, number, limit) {
+            return false;
+        }
+        // Charge both before checking, so two cores cannot both see the last part as free.
+        // Leave just this reservation out of the comparison.
+        let before = self.site.0.fetch_add(number, Ordering::AcqRel);
+        let free = limit.saturating_sub(self.all.count() - number);
+        self.number += number;
+        if before / 3 >= free {
+            self.give_back(number);
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn give_back(&mut self, number: usize) {
+        self.number -= number;
+        self.site.0.fetch_sub(number, Ordering::AcqRel);
+        self.all.0.fetch_sub(number, Ordering::AcqRel);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        if self.number > 0 {
+            self.give_back(self.number);
+        }
+    }
+
+    /// Move what PHP actually sent to the visitor's queue without counting it twice.
+    pub(crate) fn queue(&mut self, waiting: &mut Self, number: usize) {
+        debug_assert!(Arc::ptr_eq(&self.site, &waiting.site));
+        debug_assert!(Arc::ptr_eq(&self.all, &waiting.all));
+        waiting.number += number;
+        self.number -= number;
+        self.clear();
+    }
+}
+
+impl Drop for Ahead {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 /// One of the things that a [`Gauge`] counts.
 #[derive(Debug)]
 pub struct Taken(Arc<Gauge>);
@@ -415,6 +487,54 @@ mod tests {
     use std::thread;
 
     use super::*;
+
+    #[test]
+    fn ahead_checks_the_free_room_before_each_part() {
+        for (own, other, part, allowed) in [
+            (8, 8, 4, true),
+            (9, 8, 1, false),
+            (10, 7, 1, false),
+            (9, 7, 4, true),
+            (15, 0, 1, false),
+            (0, 19, 1, true),
+            (0, 19, 2, false),
+            (0, 20, 1, false),
+            (0, 21, 1, false),
+            (0, 0, usize::MAX, false),
+        ] {
+            let all = Arc::new(Gauge::default());
+            let site = Arc::new(Gauge::default());
+            let _others = all.hold(other);
+            let mut queued = Ahead::new(&all, &site);
+            assert!(queued.reserve(own, 20 + other));
+            let mut reading = queued.empty();
+            assert_eq!(reading.reserve(part, 20), allowed, "{own} {other} {part}");
+            let held = if allowed { own + part } else { own };
+            assert_eq!((site.count(), all.count()), (held, held + other));
+            drop((reading, queued));
+            assert_eq!((site.count(), all.count()), (0, other));
+        }
+    }
+
+    #[test]
+    fn ahead_on_many_cores_never_gives_one_site_the_last_quarter() {
+        let all = Arc::new(Gauge::default());
+        let site = Arc::new(Gauge::default());
+        let mut readers = [(); 4].map(|()| Ahead::new(&all, &site));
+        thread::scope(|scope| {
+            for ahead in &mut readers {
+                scope.spawn(move || {
+                    for _ in 0..1000 {
+                        ahead.reserve(1, 20);
+                    }
+                });
+            }
+        });
+        assert!(site.count() <= 15);
+        assert_eq!(all.count(), site.count());
+        drop(readers);
+        assert_eq!((all.count(), site.count()), (0, 0));
+    }
 
     #[test]
     fn a_gauge_counts_what_is_held_together_back_to_zero() {

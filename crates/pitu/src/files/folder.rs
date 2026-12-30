@@ -27,6 +27,7 @@ use rustix::process::geteuid;
 use super::answer::Facts;
 use super::path::Wanted;
 use crate::config::{Config, Php, Site};
+use crate::load::Gauge;
 use crate::turns::Turns;
 
 /// The administrator of the system.
@@ -689,6 +690,8 @@ pub struct OfSite {
     socket: Option<PathBuf>,
     /// The queue at that socket, if the configuration knows how many processes there are.
     turns: Option<Arc<Turns>>,
+    /// Answers read ahead for this site, even when it shares a socket.
+    pub(crate) ahead: Option<Arc<Gauge>>,
 }
 
 impl OfSite {
@@ -748,6 +751,8 @@ pub struct Folders {
     /// Every queue that somebody can still have, also from older configurations. A socket that
     /// comes back has the same one, because its processes can still be busy.
     known: HashMap<PathBuf, Weak<Turns>>,
+    /// A site can come back while its old answers still wait.
+    ahead: HashMap<String, Weak<Gauge>>,
     /// See [`Folders::trusting`].
     above: Option<PathBuf>,
     problems: Vec<Problem>,
@@ -809,11 +814,29 @@ impl Folders {
         }
     }
 
-    fn try_open(config: &Config, last: &Self, between: &mut impl FnMut()) -> Self {
-        let mut folders = Self {
-            above: last.above.clone(),
+    fn next(&self) -> Self {
+        let alive = self
+            .ahead
+            .iter()
+            .filter(|(_, count)| count.strong_count() > 0);
+        Self {
+            ahead: alive
+                .map(|(id, count)| (id.clone(), count.clone()))
+                .collect(),
+            above: self.above.clone(),
             ..Self::default()
-        };
+        }
+    }
+
+    fn ahead(&mut self, id: &str) -> Arc<Gauge> {
+        let known = self.ahead.entry(id.to_owned()).or_default();
+        let count = known.upgrade().unwrap_or_default();
+        *known = Arc::downgrade(&count);
+        count
+    }
+
+    fn try_open(config: &Config, last: &Self, between: &mut impl FnMut()) -> Self {
+        let mut folders = last.next();
         let own = geteuid().as_raw();
         let place_of = |socket: &Path| place_of(socket, own, last.above.as_deref());
         let place = |site: &Site| site.php.as_ref().map(|php| place_of(&php.socket));
@@ -885,6 +908,7 @@ impl Folders {
                 )
             });
             let of_site = OfSite {
+                ahead: socket.as_ref().map(|_| folders.ahead(&id)),
                 public,
                 storage,
                 port,
@@ -1553,6 +1577,28 @@ mod tests {
             );
             assert_eq!(found, [line]);
         }
+    }
+
+    #[test]
+    fn a_site_that_is_gone_is_forgotten_when_its_last_answer_is() {
+        let place = Place::new("ahead");
+        place.write("one/index.php", "");
+        leave_socket(&place.0.join("s"));
+        let (public, socket) = (place.0.join("one"), place.0.join("s"));
+        let site = format!(
+            "[[sites]]\nhost = 'shop'\npublic = {public:?}\nphp = {{ socket = {socket:?} }}\n"
+        );
+        let other = "[[sites]]\nhost = 'blog'\nport = 1\n";
+        let [with, without] = [&site, other].map(|text| Config::parse(text).unwrap());
+        let count = |folders: &Folders| folders.of(&with.sites[0]).unwrap().ahead.clone().unwrap();
+        let first = Folders::open(&with, &Folders::trusting(place.0.clone()));
+        let answer = count(&first);
+        let gone = Folders::open(&without, &first);
+        drop(first);
+        let back = Folders::open(&with, &Folders::open(&without, &gone));
+        assert!(Arc::ptr_eq(&count(&back), &answer));
+        drop((back, answer));
+        assert!(Folders::open(&without, &gone).ahead.is_empty());
     }
 
     /// Both lie below the same link, and Pitu looks for one after the other.
