@@ -1,0 +1,14 @@
+Provider: DigitalOcean, Singapore, Basic droplet s-2vcpu-4gb
+Processor: Intel, reported as DO-Regular (family 6, model 79)
+Processors: 2
+Memory: 4 GB
+System: Ubuntu 24.04.5 LTS
+Kernel: 6.8.0-155-generic
+C library: glibc 2.39
+Pitu: commit 4302d10, default settings
+nginx: 1.30.9 from nginx.org
+OpenSSL: 3.0.13, for nginx
+Encryption: TLS 1.3, AES-128-GCM, X25519, P-256 certificate
+Client: compression.py on the other processor, with the application
+Kernel settings: somaxconn 4096, ports 32768 to 60999, cubic
+Compression: gzip level 4 on both, zlib of the system in nginx, zlib-rs in Pitu

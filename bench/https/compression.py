@@ -1,78 +1,168 @@
-"""Compare level 4 gzip over HTTPS on one Linux machine. See bench/README.md."""
-import gzip, json, os, re, socket, ssl, sys, time
-from concurrent.futures import ThreadPoolExecutor
-from http.client import HTTPConnection
+"""What compression costs: compression.py <out.jsonl> <rounds> <servers> <file>:<requests>[:<clients>[:<rest>]] ...
+
+The web server has processor 0 and compresses at gzip level 4. The application, an nginx
+that serves the folder `files`, and the client share processor 1. A row holds the processor
+time of the web server for one answer, the bytes of one coded answer, and its memory at the
+peak of the load. The client reads each answer whole, counts its bytes, and decodes the first
+one of every connection. `plain` counts the answers that came without compression, and
+`after` is the memory after <rest> seconds without a request, with all connections open.
+Pitu runs a second time with a client that accepts zstd, which nginx does not have.
+"""
+import json, os, shutil, socket, ssl, subprocess, sys, threading, time, zlib
 
 import run
 from memory import memory
 
 HOST = "example.com"
-PATH = "/100k"
+TYPES = "gzip_types text/css application/javascript application/json; gzip_proxied any; "
+APP = """user www-data; daemon off; worker_processes 1; pid /run/pitu-bench/app.pid;
+error_log /run/pitu-bench/app-error.log error;
+events { worker_connections 4096; }
+http { include /etc/nginx/mime.types; access_log off; gzip off; keepalive_requests 1000000000;
+  sendfile on; open_file_cache max=10;
+  server { listen 127.0.0.1:8001; root %s; } }
+"""
 
 
-def original():
-    app = HTTPConnection("127.0.0.1", 8001, timeout=10)
-    try:
-        app.request("GET", PATH, headers={"Host": HOST})
-        response = app.getresponse()
-        data = response.read()
-        if response.status != 200 or len(data) != 100 * 1024:
-            raise ValueError("Expected the 100 KiB page from the application")
-        return data
-    finally:
-        app.close()
+def spent():
+    """Processor time of the web server and its workers in microseconds."""
+    for line in open(f"{run.group(run.WEB)}/cpu.stat"):
+        if line.startswith("usage_usec"):
+            return int(line.split()[1])
 
 
-def measure(server, page, context, clients=16, requests=200):
+def decode(coding, data):
+    if coding == "gzip":
+        return zlib.decompress(data, 31)
+    if coding == "zstd":
+        done = subprocess.run(["zstd", "-dcq"], input=data, capture_output=True)
+        if done.returncode:
+            raise ValueError(done.stderr)
+        return done.stdout
+    return data
+
+
+class Client:
+    """One connection. It knows a length and chunks, and nothing else of HTTP."""
+
+    def __init__(self, context, name, coding):
+        plain = socket.create_connection(("127.0.0.1", 8443), timeout=20)
+        plain.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.file = context.wrap_socket(plain, server_hostname=HOST).makefile("rwb")
+        accept = f"Accept-Encoding: {coding}\r\n" if coding else ""
+        self.request = f"GET /{name} HTTP/1.1\r\nHost: {HOST}\r\n{accept}\r\n".encode()
+        self.coding, self.plain = coding, 0
+
+    def get(self):
+        self.file.write(self.request)
+        self.file.flush()
+        status = self.file.readline()
+        head = {}
+        while (line := self.file.readline()) not in (b"\r\n", b""):
+            key, _, value = line.partition(b":")
+            head[key.strip().lower()] = value.strip()
+        got = head.get(b"content-encoding", b"").decode()
+        # Pitu compresses at most 64 answers at once and sends the others as they are.
+        self.plain += got != self.coding
+        if b" 200 " not in status or got not in (self.coding, ""):
+            raise ValueError(f"expected a {self.coding or 'plain'} answer: {status} {head}")
+        if b"content-length" in head:
+            return self.file.read(int(head[b"content-length"]))
+        parts = []
+        while size := int(self.file.readline(), 16):
+            parts.append(self.file.read(size))
+            self.file.readline()
+        self.file.readline()
+        return b"".join(parts)
+
+
+def start(server):
     run.stop()
-    run.unit(run.WEB, 0, run.command(server, gzip=True))
+    command = run.command(server, gzip=True)
+    if server.startswith("nginx"):
+        path = f"{run.STATE}/nginx-8443.conf"
+        text = open(path).read()
+        # The files of this comparison fit in memory, so nginx writes no answer to a disk.
+        text = text.replace("gzip on;", f"gzip on; {TYPES}").replace("proxy_buffers 32 8k;", "proxy_buffers 128 8k;")
+        assert TYPES in text and "128 8k" in text
+        open(path, "w").write(text)
+    run.unit(run.WEB, 0, command)
     run.opens(8443)
+
+
+def measure(context, server, name, coding, requests, clients=16, rest=0):
+    page = open(f"{run.HERE}/files/{name}", "rb").read()
+    start(server)
     before = memory()
+    turns, count = requests // clients, requests // clients * clients
+    clients = [Client(context, name, coding) for _ in range(clients)]
+    sizes, failed = set(), []
+    for client in clients:
+        data = client.get()
+        if decode("" if client.plain else coding, data) != page:
+            raise ValueError("the decoded answer differs from the file")
 
-    def read(_):
-        client = HTTPConnection(HOST, timeout=10)
-        total = 0
+    def work(client, times):
         try:
-            for _ in range(requests):
-                if client.sock is None:
-                    sock = socket.create_connection(("127.0.0.1", 8443), timeout=10)
-                    client.sock = context.wrap_socket(sock, server_hostname=HOST)
-                client.request("GET", PATH, headers={"Accept-Encoding": "gzip"})
-                answer = client.getresponse()
-                if answer.status != 200 or answer.getheader("Content-Encoding") != "gzip":
-                    raise ValueError("Expected a gzip answer")
-                data = answer.read()
-                if gzip.decompress(data) != page:
-                    raise ValueError("Decoded page differs from the application")
-                total += len(data)
-            return total
-        finally:
-            client.close()
+            for _ in range(times):
+                sizes.add(len(client.get()))
+        except Exception as error:
+            failed.append(repr(error))
 
-    with ThreadPoolExecutor(max_workers=clients) as workers:
-        start = time.monotonic()
-        jobs = [workers.submit(read, i) for i in range(clients)]
-        peak = memory()
-        while not all(job.done() for job in jobs):
-            peak = max(peak, memory(), key=lambda sample: sample["pss"])
-            time.sleep(0.01)
-        size = sum(job.result() for job in jobs)
-        seconds = time.monotonic() - start
-    time.sleep(11)
-    return dict(server=server, clients=clients, requests=clients * requests, seconds=seconds,
-                gzip_bytes=size, before=before, peak=peak, after=memory())
+    def all_of(times):
+        threads = [threading.Thread(target=work, args=(client, times)) for client in clients]
+        for thread in threads:
+            thread.start()
+        return threads
+
+    for thread in all_of(max(1, turns // 5)):
+        thread.join()
+    for client in clients:
+        client.plain = 0
+    first, begun = spent(), time.monotonic()
+    threads, peak = all_of(turns), memory()
+    while any(thread.is_alive() for thread in threads):
+        peak = max(peak, memory(), key=lambda sample: sample["pss"])
+        time.sleep(0.05)
+    seconds, used = time.monotonic() - begun, spent() - first
+    if failed:
+        raise ValueError(failed[0])
+    time.sleep(rest)
+    return dict(server=server, file=name, coding=coding or "none", clients=len(clients), requests=count,
+                plain=sum(client.plain for client in clients), original=len(page), bytes=[min(sizes), max(sizes)],
+                cpu_us=round(used / count, 2), busy=round(used / 1e6 / seconds, 2), seconds=round(seconds, 2),
+                before=before, peak=peak, after=memory() if rest else None)
 
 
 if __name__ == "__main__":
-    build, = sys.argv[1:]
-    if not re.fullmatch(r"pitu-[a-zA-Z0-9_.-]+", build):
-        raise SystemExit("Give the build name, for example pitu-main")
+    out, rounds, servers, *cells = sys.argv[1:]
     os.sched_setaffinity(0, {1})
-    run.prepare()
+    run.stop()
+    run.sh(f"systemctl stop {run.APP}")
+    os.makedirs(f"{run.STATE}/certs", exist_ok=True)
+    # Its workers are not root and may not look into the folder of this script.
+    shutil.copytree(f"{run.HERE}/files", f"{run.STATE}/files", dirs_exist_ok=True)
+    run.certificate(HOST)
+    run.unit(run.APP, 1, f"/usr/sbin/nginx -c {run.save('app.conf', APP % (run.STATE + '/files'))}")
+    run.opens(8001)
     tls = ssl.create_default_context(cafile=f"{run.STATE}/certs/{HOST}.crt")
-    page = original()
+    jobs = []
+    for cell in cells:
+        name, *numbers = cell.split(":")
+        for coding in ("", "gzip", "zstd"):
+            jobs += [(server, name, coding, *map(int, numbers)) for server in servers.split(",")
+                     if coding != "zstd" or server.startswith("pitu")]
     try:
-        for server in ("nginx", build):
-            print(json.dumps(measure(server, page, tls)), flush=True)
+        with open(out, "a") as file:
+            for number in range(int(rounds)):
+                # Each round begins at another place, so no server is always first.
+                turn = number * 5 % len(jobs)
+                for job in jobs[turn:] + jobs[:turn]:
+                    row = measure(tls, *job) | {"round": number}
+                    file.write(json.dumps(row) + "\n")
+                    file.flush()
+                    if number == 0:
+                        print(json.dumps(row), flush=True)
     finally:
         run.stop()
+        run.sh(f"systemctl stop {run.APP}")
