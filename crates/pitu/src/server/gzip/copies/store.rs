@@ -16,7 +16,7 @@ const ROOM: usize = 14 << 20;
 const SLOTS: usize = 1024;
 const OVERHEAD: usize = 1024;
 
-pub(in crate::server::gzip) enum CopyOf {
+pub(in crate::server) enum CopyOf {
     Plain,
     Encoded(Bytes),
 }

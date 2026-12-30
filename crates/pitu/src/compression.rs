@@ -8,7 +8,7 @@ use http::header::{
 use http::request::Parts;
 use http::{HeaderMap, HeaderValue, Method, Response, StatusCode, Version};
 
-use crate::files::answer::tags;
+use crate::files::answer::{Head, tags};
 use crate::request::parse_length;
 
 const MINIMUM: u64 = 512;
@@ -150,7 +150,7 @@ pub(crate) struct Offer {
 
 #[derive(Debug)]
 enum Validators {
-    File(bool),
+    File,
     Application(Option<HeaderValue>),
 }
 
@@ -176,9 +176,9 @@ impl Offer {
         })
     }
 
-    pub(crate) fn file(parts: &Parts, varies: bool) -> Option<Self> {
+    pub(crate) fn file(parts: &Parts) -> Option<Self> {
         let mut offer = Self::new(parts)?;
-        offer.validators = Validators::File(varies);
+        offer.validators = Validators::File;
         Some(offer)
     }
 
@@ -197,13 +197,27 @@ impl Offer {
         response: &mut Response<B>,
         exact: Option<u64>,
     ) -> Option<Encoding> {
-        let status = response.status();
-        let fields = response.headers_mut();
+        self.prepare_fields(response.status(), response.headers_mut(), exact)
+    }
+
+    pub(crate) fn prepare_file(&self, head: &mut Head) -> Option<Encoding> {
+        if head.status == StatusCode::NOT_MODIFIED && !head.varies {
+            return None;
+        }
+        let length = head.bytes.end - head.bytes.start;
+        self.prepare_fields(head.status, &mut head.headers, Some(length))
+    }
+
+    fn prepare_fields(
+        &self,
+        status: StatusCode,
+        fields: &mut HeaderMap,
+        exact: Option<u64>,
+    ) -> Option<Encoding> {
         let cached = status == StatusCode::NOT_MODIFIED;
         let weak = if cached {
             match &self.validators {
-                Validators::File(false) => return None,
-                Validators::File(true) => self.encoding.is_some(),
+                Validators::File => self.encoding.is_some(),
                 Validators::Application(lines) => lines.as_ref().is_some_and(|lines| {
                     tags(lines.as_bytes()).any(|(weak, tag)| {
                         weak && fields.get(ETAG).is_some_and(|v| v.as_bytes() == tag)

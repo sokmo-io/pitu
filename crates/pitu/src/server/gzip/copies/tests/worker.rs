@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::fs;
 use std::panic::{catch_unwind, resume_unwind};
 use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
 use http::{Request, header::ACCEPT_ENCODING};
@@ -30,7 +31,7 @@ fn only_a_change_at_least_two_seconds_old_can_start_a_job() {
     ] {
         file.changed = changed;
         copies.find(
-            &revision.config().sites[0],
+            &revision.config().sites[0].id(),
             &folder,
             &wanted,
             file,
@@ -118,14 +119,20 @@ fn one_panicking_job_releases_its_place_and_can_be_retried() {
 }
 
 #[test]
-fn only_contention_bypasses_the_store() {
+fn a_lookup_waits_for_the_store_and_survives_a_panic() {
     let site = assets("poison", 1);
     let copies = &site.gateway.copies;
     site.lookup(0);
     site.finish();
-    let busy = copies.lock();
-    assert!(site.lookup(0).is_none());
-    drop(busy);
+    thread::scope(|scope| {
+        let busy = copies.lock();
+        let lookup = scope.spawn(|| site.lookup(0).is_some());
+        // Without the wait, the lookup would end now and find nothing.
+        thread::sleep(Duration::from_millis(50));
+        assert!(!lookup.is_finished());
+        drop(busy);
+        assert!(lookup.join().unwrap());
+    });
     let _ = catch_unwind(|| {
         let _guard = copies.lock();
         resume_unwind(Box::new(()));

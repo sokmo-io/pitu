@@ -320,16 +320,18 @@ fn revalidated_files_use_the_type_and_length_of_the_get() {
                     .unwrap()
                     .into_parts()
                     .0;
-                let offer = Offer::file(&parts, file_varies(kind, length)).unwrap();
-                let mut response = Response::builder()
-                    .status(304)
-                    .header(ETAG, TAG.1)
-                    .body(())
-                    .unwrap();
-                assert!(offer.prepare(&mut response, Some(0)).is_none());
-                assert_eq!(response.headers().contains_key(VARY), eligible);
+                let offer = Offer::file(&parts).unwrap();
+                let mut head = Head {
+                    status: StatusCode::NOT_MODIFIED,
+                    headers: HeaderMap::new(),
+                    bytes: 0..0,
+                    varies: file_varies(kind, length),
+                };
+                head.headers.insert(ETAG, HeaderValue::from_static(TAG.1));
+                assert!(offer.prepare_file(&mut head).is_none());
+                assert_eq!(head.headers.contains_key(VARY), eligible);
                 assert_eq!(
-                    response.headers()[ETAG],
+                    head.headers[ETAG],
                     if eligible && accept != "identity" {
                         WEAK
                     } else {
