@@ -1,0 +1,53 @@
+# h2spec v2.6.0. Keep the names exactly as they appear in the XML.
+# See the last row of the table in docs/rfcs/0005-http2-for-visitors.md.
+# Pitu keeps no list of closed streams. In the first five tests the late frame
+# costs credit, has no effect on the stream and never reaches the application.
+
+[[difference]]
+engine = "pitu-http"
+package = "http2/5.1"
+classname = "closed: Sends a DATA frame after sending RST_STREAM frame"
+what = "Pitu ignores the DATA after the reset."
+why = "The frame could have been on its way. RFC 9113 section 5.1 makes the error optional."
+
+[[difference]]
+engine = "pitu-http"
+package = "http2/5.1"
+classname = "closed: Sends a HEADERS frame after sending RST_STREAM frame"
+what = "Pitu ignores the HEADERS after the reset."
+why = "Trailers could have been on their way. RFC 9113 section 5.1 makes the error optional."
+
+[[difference]]
+engine = "pitu-http"
+package = "http2/5.1"
+classname = "closed: Sends a DATA frame"
+what = "Pitu ignores the DATA on the closed stream."
+why = "The frame could have been on its way. RFC 9113 section 5.1 makes the error optional."
+
+[[difference]]
+engine = "pitu-http"
+package = "http2/5.1"
+classname = "closed: Sends a HEADERS frame"
+what = "Pitu ignores the HEADERS on the closed stream."
+why = "Trailers could have been on their way. RFC 9113 section 5.1 makes the error optional."
+
+[[difference]]
+engine = "pitu-http"
+package = "http2/5.1.1"
+classname = "Sends stream identifier that is numerically smaller than previous"
+what = "Pitu ignores the HEADERS with the lower number. RFC 9113 section 5.1.1 requires a connection error here."
+why = "Without a list of old streams Pitu cannot tell this from trailers that were on their way."
+
+[[difference]]
+engine = "pitu-http"
+package = "http2/5.3.1"
+classname = "Sends HEADERS frame that depends on itself"
+what = "Pitu skips the priority in HEADERS and reads the request."
+why = "RFC 9113 section 5.3 deprecated priorities based on stream dependencies."
+
+[[difference]]
+engine = "pitu-http"
+package = "http2/5.3.1"
+classname = "Sends PRIORITY frame that depend on itself"
+what = "Pitu checks the frame size and stream number but ignores the dependency."
+why = "RFC 9113 section 5.3 deprecated priorities based on stream dependencies."
