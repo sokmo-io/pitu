@@ -268,3 +268,29 @@ fn a_refusal_holds_no_place_of_a_rule_that_agreed() {
 
 mod crowds;
 mod places;
+
+#[test]
+fn metrics_one_shortage_until_half_is_free_for_one_second() {
+    let table = Table::new(4);
+    let rule = Rule::new(rate(1, 1, 0));
+    let other = Rule::new(rate(1, 1, 0));
+    let fill = |now| {
+        for i in 0..4 {
+            table.take(&[&rule], ip(i), || now, |_| {}).unwrap();
+        }
+        // The fourth client shares. Another rule can take the last place.
+        assert_eq!(table.lock().clients.len(), 3);
+        table.take(&[&other], ip(1), || now, |_| {}).unwrap();
+    };
+    let config = crate::config::Config::parse("[[sites]]\nhost='example.com'\nport=1\n").unwrap();
+    let live = crate::live::Live::new(config).unwrap().with_metrics(1);
+    let mut load = crate::load::Load::new(1);
+    fill(0);
+    assert_eq!(table.times_full(), 1);
+    fill(2 * SECOND - 1);
+    assert_eq!(table.times_full(), 1);
+    fill(4 * SECOND - 1);
+    assert_eq!(table.times_full(), 2);
+    load.rates = Arc::new(table);
+    assert_eq!(live.server_metrics(&load, None).unwrap().rate_table_full, 2);
+}

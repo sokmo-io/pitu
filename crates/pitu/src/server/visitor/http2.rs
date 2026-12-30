@@ -73,11 +73,19 @@ impl Gateway {
             }
             loop {
                 // The visitor heard why it ended, or is gone.
-                let polled =
-                    connection.poll_with_deadlines(cx, Instant::now(), |deadline| match deadline {
+                let polled = connection.poll_with_events(
+                    cx,
+                    Instant::now(),
+                    |deadline| match deadline {
                         Deadline::Stream(reply) => reply.watch.expire(),
                         Deadline::Connection => uploads.expire_connection(),
-                    });
+                    },
+                    |limit| {
+                        if let Some(counts) = &self.view.live().counts {
+                            counts.refused(limit);
+                        }
+                    },
+                );
                 if polled.is_ready() {
                     return Poll::Ready(());
                 }

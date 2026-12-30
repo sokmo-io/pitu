@@ -261,7 +261,9 @@ fn the_old_answer_cannot_reach_a_returning_site() {
 fn chunked() -> App {
     App::start(|wire, head| {
         let path = head.split_whitespace().nth(1).unwrap();
-        wire.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n");
+        wire.send(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n",
+        );
         if path != "/head" {
             wire.send("4\r\npart\r\n");
         }
@@ -342,7 +344,9 @@ fn http2_leaving_a_chunked_answer_open() {
             visitor.frame().unwrap();
         }
         visitor.send(RESET, 0, stream, CANCEL.to_be_bytes());
-        eventually("the reset released the request", || proxy.load.requests.count() == 0);
+        eventually("the reset released the request", || {
+            proxy.load.requests.count() == 0
+        });
         visitor.answers.remove(&stream).unwrap().body
     });
 }
@@ -366,10 +370,49 @@ fn only_a_stream_window_can_charge_a_download() {
         for stream in downloads {
             assert_eq!(visitor.first_status(stream), Some(200));
         }
-        eventually("both downloads released", || proxy.load.requests.count() == 0);
+        eventually("both downloads released", || {
+            proxy.load.requests.count() == 0
+        });
         drop(visitor);
         proxy.assert_settles(0);
         let row = counts(&proxy, requests);
         assert_eq!(row.answers(end), 2, "{row:?}");
     }
+}
+
+#[test]
+fn connection_places_return_after_a_broken_answer_and_stop() {
+    let (release, wait) = channel();
+    let wait = Mutex::new(wait);
+    let app = App::start(move |wire, head| {
+        if head.starts_with("GET /broken ") {
+            wire.send("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\npart");
+            wait.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+            return false;
+        }
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        true
+    });
+    measure();
+    let proxy = Proxy::start(app.port);
+    let live = proxy.live.clone();
+    let load = proxy.load.clone();
+    let places = || {
+        let totals = live.server_metrics(&load, None).unwrap();
+        (totals.visitor, totals.application)
+    };
+    let mut visitor = proxy.connect();
+    visitor.send(get("/broken"));
+    assert_eq!(status(&visitor.head().unwrap()), 200);
+    assert_eq!(visitor.exactly(4).unwrap(), b"part");
+    assert_eq!(places(), (1, 1));
+    release.send(()).unwrap();
+    visitor.assert_closed();
+    proxy.assert_settles(0);
+    assert_eq!(places(), (0, 0));
+    let mut idle = proxy.connect();
+    assert_eq!(idle.ask(get("/")).0, 200);
+    assert_eq!(places(), (1, 1));
+    proxy.stop().join().unwrap();
+    assert_eq!(places(), (0, 0));
 }

@@ -708,7 +708,8 @@ The access log ([#18](https://github.com/sokmo-io/pitu/issues/18)) and the metri
 
 ## Metrics
 
-The server counts how often a rule finds no room in the [rate table](#rate-limits).
+The server counts how often a rule finds no room in the [rate table](#rate-limits),
+and how many messages the log had no room for.
 Only tests collect [per-site metrics](rfcs/0013-metrics.md) today.
 Each [`SiteMetrics`](../crates/pitu/src/metrics.rs) row covers one site on
 one worker. A reload keeps the counters of each site whose `id` stays in use.

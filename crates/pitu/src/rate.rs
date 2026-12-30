@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use crate::config::{Rate, counted};
+use crate::metrics::Counter;
 
 use clients::Clients;
 pub(crate) use rules::Rules;
@@ -93,13 +94,13 @@ pub(crate) struct Table {
     capacity: usize,
     state: Mutex<State>,
     active: Notify,
+    times_full: Counter,
 }
 
 #[derive(Debug, Default)]
 struct State {
     clients: Clients,
     warning: Warning,
-    times_full: u64,
 }
 
 #[derive(Debug, Default)]
@@ -138,6 +139,7 @@ impl State {
         now: u128,
         capacity: usize,
         full: Option<&'a Rule>,
+        times_full: &Counter,
     ) -> Option<Full<'a>> {
         let used = self.clients.len();
         if let Warning::RoomSince(at) = self.warning {
@@ -151,7 +153,7 @@ impl State {
         if !matches!(self.warning, Warning::Ready) {
             return None;
         }
-        self.times_full = self.times_full.saturating_add(1);
+        times_full.add(1);
         self.warning = Warning::Sent(now);
         Some(Full {
             rule,
@@ -177,11 +179,12 @@ impl Table {
             capacity,
             state: Mutex::default(),
             active: Notify::new(),
+            times_full: Counter::default(),
         }
     }
 
     pub(crate) fn times_full(&self) -> u64 {
-        self.lock().times_full
+        self.times_full.get()
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -277,7 +280,7 @@ impl Table {
                 full.get_or_insert(*rule);
             }
         }
-        let notice = state.notice(now, self.capacity, full);
+        let notice = state.notice(now, self.capacity, full, &self.times_full);
         drop(state);
         if before == 0 {
             self.active.notify_one();

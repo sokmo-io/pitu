@@ -600,7 +600,7 @@ async fn reload(
         let file = path.clone();
         // New connections are accepted on this thread, so it does not wait for the files.
         let reloading = Arc::clone(&live);
-        let reloaded = spawn_blocking(move || reloading.reload(&file)).await;
+        let reloaded = reload_attempt(&live, move || reloading.reload(&file)).await;
         match reloaded {
             Ok(Ok(Reloaded { lowered, problems })) => {
                 // In the same order as at the start.
@@ -624,6 +624,15 @@ async fn reload(
             Err(error) => log.say(timed(format_args!("Reload failed: {error}"))),
         }
     }
+}
+
+async fn reload_attempt(
+    live: &Live,
+    work: impl FnOnce() -> Result<Reloaded, LoadError> + Send + 'static,
+) -> Result<Result<Reloaded, LoadError>, tokio::task::JoinError> {
+    let result = spawn_blocking(work).await;
+    live.record_reload(matches!(result, Ok(Ok(_))));
+    result
 }
 
 #[cfg(test)]
@@ -754,5 +763,50 @@ mod tests {
         });
         let done = stops.recv_timeout(Duration::from_secs(20));
         assert_eq!(done.expect("the stop waits for the reload"), Ok(()));
+    }
+}
+
+#[cfg(test)]
+mod metrics {
+    use super::*;
+
+    #[tokio::test]
+    async fn metrics_count_the_reload_result_once_even_if_the_task_fails() {
+        let text = "[[sites]]\nhost='example.com'\nport=8001\n";
+        let live = Live::new(Config::parse(text).unwrap())
+            .unwrap()
+            .with_metrics(1);
+        let live = Arc::new(live);
+        let load = pitu::load::Load::new(1);
+        let check = |ok, failed| {
+            let totals = live.server_metrics(&load, None).unwrap();
+            assert_eq!((totals.reload_success, totals.reload_failure), (ok, failed));
+        };
+        let file = env::temp_dir().join(format!("reload-count-{}.toml", std::process::id()));
+        let warning = format!("[server]\nvisitor_engine='pitu-http'\n{text}public={file:?}\n");
+        for (config, warning, ok, failed) in [
+            (text, false, 1, 0),
+            (warning.as_str(), true, 2, 0),
+            ("broken", false, 2, 1),
+        ] {
+            std::fs::write(&file, config).unwrap();
+            let path = file.clone();
+            let reloading = Arc::clone(&live);
+            let result = reload_attempt(&live, move || reloading.reload(&path))
+                .await
+                .unwrap();
+            assert_eq!(result.is_ok(), failed == 0);
+            if result.is_ok() {
+                assert_eq!(!live.current().folders().problems().is_empty(), warning);
+            }
+            check(ok, failed);
+        }
+        std::fs::remove_file(file).unwrap();
+        assert!(
+            reload_attempt(&live, || panic!("failed task"))
+                .await
+                .is_err()
+        );
+        check(2, 2);
     }
 }

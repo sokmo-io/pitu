@@ -319,3 +319,108 @@ async fn check_windows(own: bool) {
         assert_eq!(row.answers(end), 2, "{window} {row:?}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn metrics_count_only_decisions_without_a_site_across_engines() {
+    let start = || Live::new(Config::parse(SHOP).unwrap()).unwrap();
+    let live = Arc::new(start().with_metrics(1));
+    let (gateway, origin) = gateway(&live, 0);
+    let totals = || live.server_metrics(&gateway.load, None).unwrap();
+    assert!(start().server_metrics(&gateway.load, None).is_none());
+    ask(&gateway, &origin, "GET", "unknown.example.com", 421).await;
+    assert_eq!(totals().refused_without_site, 1);
+    let file = std::env::temp_dir().join(format!("no-site-{}.toml", std::process::id()));
+    std::fs::write(
+        &file,
+        format!("[server]\nvisitor_engine='pitu-http'\n{SHOP}"),
+    )
+    .unwrap();
+    live.reload(&file).unwrap();
+    std::fs::remove_file(file).unwrap();
+    ask(&gateway, &origin, "GET", "example.com", 503).await;
+    ask(&gateway, &origin, "GET", "example.com", 429).await;
+    assert_eq!(totals().refused_without_site, 1);
+    let limit = amount(live.current().server().connections());
+    let _full = gateway.load.requests.hold(limit);
+    ask(&gateway, &origin, "GET", "example.com", 503).await;
+    assert_eq!(totals().refused_without_site, 2);
+    assert_eq!(live.metrics("shop").unwrap().requests(), 2);
+    assert_eq!(
+        start()
+            .with_metrics(1)
+            .server_metrics(&gateway.load, None)
+            .unwrap()
+            .refused_without_site,
+        0
+    );
+}
+
+// Compress the whole burst into one read, so no answer can free a place.
+fn packed_heads() -> Vec<u8> {
+    use pitu_http::fields::{integer, request::Gather};
+    use pitu_http::http2::frame::{PREFACE, write};
+    let mut fields = Gather::default();
+    fields.add(b":method", b"GET", false);
+    fields.add(b":scheme", b"http", false);
+    fields.add(b":path", b"/", false);
+    fields.add(b":authority", b"example.com", false);
+    for _ in 0..8 {
+        fields.add(b"x", b"", false);
+    }
+    let base = fields.finish(http::Version::HTTP_2).unwrap().memory;
+    let limit = 2 * 1024 * 1024;
+    let value = (limit / 100 - base) / 7;
+    let room = limit - 100 * (base + value * 7);
+    let mut bytes = PREFACE.to_vec();
+    write::settings(&mut bytes, &[]);
+    for i in 0..300 {
+        write::headers(&mut bytes, i * 2 + 1, true, 16384, |block| {
+            block.extend_from_slice(b"\x82\x86\x84\x01\x0bexample.com");
+            if i > 100 {
+                return;
+            }
+            // Index the large value once. The next references use HPACK slot 62.
+            if i == 0 {
+                block.extend_from_slice(b"\x40\x01x");
+                integer::write(block, 0, 7, value as u64);
+                block.resize(block.len() + value, b'a');
+            }
+            block.extend_from_slice(&[0xbe; 7][usize::from(i == 0)..]);
+            let padding = match i {
+                99 => room + 1,
+                100 => room,
+                _ => 0,
+            };
+            block.extend_from_slice(b"\x00\x01x");
+            integer::write(block, 0, 7, padding as u64);
+            block.resize(block.len() + padding, b'b');
+        });
+    }
+    bytes
+}
+
+#[tokio::test(start_paused = true)]
+async fn metrics_http2_at_both_limits_and_out_of_reset_credit() {
+    let config = Config::parse(&format!("[server]\nvisitor_engine='pitu-http'\n{SHOP}")).unwrap();
+    let live = Arc::new(Live::new(config).unwrap().with_metrics(1));
+    let (gateway, origin) = gateway(&live, 0);
+    let burst = packed_heads();
+    let (mut client, socket) = duplex(burst.len());
+    client.write_all(&burst).await.unwrap();
+    client.shutdown().await.unwrap();
+    let (_tx, stopping) = watch::channel(false);
+    Arc::clone(&gateway)
+        .visitor_http2(socket, &origin, stopping)
+        .await;
+    let totals = live.server_metrics(&gateway.load, None).unwrap();
+    // One byte over, then exactly 2 MiB and 100 streams. Even the reset
+    // that ends the connection belongs to exactly one of the two counts.
+    assert_eq!(totals.http2_header_limit, 1);
+    assert_eq!(totals.http2_stream_limit, 199);
+    assert_eq!(totals.refused_without_site, 0);
+    let folder = crate::maintenance::test_folder();
+    let file = folder.path().join("hyper.toml");
+    std::fs::write(&file, SHOP).unwrap();
+    live.reload(&file).unwrap();
+    assert_eq!(live.server_metrics(&gateway.load, None).unwrap(), totals);
+}

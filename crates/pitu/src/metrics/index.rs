@@ -3,25 +3,28 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::SiteMetrics;
+use super::{Dates, SiteMetrics};
 use crate::config::Config;
+use crate::tls::Certificates;
 
 #[derive(Debug)]
 pub(crate) struct Index {
     workers: usize,
+    pub(crate) dates: Arc<Dates>,
     sites: HashMap<Box<str>, Arc<[Arc<SiteMetrics>]>>,
 }
 
 impl Index {
-    pub(crate) fn new(config: &Config, workers: usize) -> Self {
+    pub(crate) fn new(config: &Config, certificates: &Certificates, workers: usize) -> Self {
         Self {
             workers,
             sites: HashMap::new(),
+            dates: Arc::default(),
         }
-        .next(config)
+        .next(config, certificates)
     }
 
-    pub(crate) fn next(&self, config: &Config) -> Self {
+    pub(crate) fn next(&self, config: &Config, certificates: &Certificates) -> Self {
         let sites = config.sites.iter().map(|site| {
             let id = site.id();
             let rows = self
@@ -33,6 +36,7 @@ impl Index {
         });
         Self {
             workers: self.workers,
+            dates: Arc::new(self.dates.next(config, certificates)),
             sites: sites.collect(),
         }
     }

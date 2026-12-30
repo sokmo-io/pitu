@@ -22,7 +22,7 @@ use crate::certificates::{Folder, Problem};
 use crate::config::{Config, ConfigError, LoadError, Server};
 use crate::files::folder::Folders;
 use crate::maintenance::Pages;
-use crate::metrics::{Index, SiteMetrics};
+use crate::metrics::{CertificateMetrics, Counts, Dates, Index, SiteMetrics};
 use crate::routing::Router;
 use crate::tls::Certificates;
 
@@ -184,6 +184,7 @@ struct Published {
 #[derive(Debug)]
 pub struct Live {
     current: RwLock<Published>,
+    pub(crate) counts: Option<Counts>,
     /// Lets a complete answer skip the log and the configuration while all is well.
     failed: AtomicUsize,
     changes: Mutex<Option<Changes>>,
@@ -254,6 +255,7 @@ impl Live {
             pages,
         };
         Self {
+            counts: None,
             times,
             current: RwLock::new(Published {
                 revision: Arc::new(revision),
@@ -319,7 +321,12 @@ impl Live {
             .current
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner);
-        current.index = Some(Arc::new(Index::new(current.revision.config(), workers)));
+        self.counts = Some(Counts::default());
+        current.index = Some(Arc::new(Index::new(
+            current.revision.config(),
+            current.revision.certificates(),
+            workers,
+        )));
         self
     }
 
@@ -328,6 +335,19 @@ impl Live {
     pub fn metrics(&self, id: &str) -> Option<SiteMetrics> {
         let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
         current.index.as_ref()?.total(id)
+    }
+
+    /// Take the dates with the revision that determines which orders to start.
+    pub(crate) fn for_orders(&self) -> (Arc<Revision>, Option<Arc<Dates>>) {
+        let current = self.current.read().unwrap_or_else(PoisonError::into_inner);
+        let dates = current.index.as_ref().map(|index| Arc::clone(&index.dates));
+        (Arc::clone(&current.revision), dates)
+    }
+
+    /// Test the certificates still offered at this Unix second.
+    #[doc(hidden)]
+    pub fn certificate_metrics(&self, id: &str, now: u64) -> Option<CertificateMetrics> {
+        self.for_orders().1?.snapshot(id, now)
     }
 
     /// The current revision. Keep the result for the whole request, so that a
@@ -485,7 +505,7 @@ impl Live {
         let index = last
             .index
             .as_ref()
-            .map(|old| Arc::new(old.next(router.config())));
+            .map(|old| Arc::new(old.next(router.config(), &certificates)));
         let revision = Arc::new(Revision {
             told: Told::of(router.config(), &last.revision.told),
             router,

@@ -487,6 +487,7 @@ impl Gateway {
     ) -> ControlFlow<Response<Answer>, Received<'a>> {
         let server = revision.server();
         let Some(taken) = place else {
+            self.view.live().refused_without_site();
             self.log.note(None, Reason::Full, server.connections());
             return ControlFlow::Break(refuse(StatusCode::SERVICE_UNAVAILABLE));
         };
@@ -513,8 +514,9 @@ impl Gateway {
                 )
             },
         );
-        if let Some(site) = site {
-            found(site);
+        match site {
+            Some(site) => found(site),
+            None => self.view.live().refused_without_site(),
         }
         let arrived = || {
             if let (Some(site), Some(proxy)) = (site, client.proxy) {
