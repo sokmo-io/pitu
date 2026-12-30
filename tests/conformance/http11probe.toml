@@ -1,0 +1,148 @@
+# Http11Probe 3aec4fa scores 206 of 261 results. We check all 261.
+# Hyper has 29 scored warnings and 23 unscored. Pitu-http has 17 and 22.
+# MUST marks a rule the suite tests. Some need an answer the app never sends.
+
+[[known]]
+engines = ["hyper", "pitu-http"]
+verdict = "Warn"
+
+[[known.group]]
+ids = ["COMP-HOST-IPV6", "COMP-HOST-UNDERSCORE"]
+reason = """
+The suite says Pitu MUST accept an IPv6 host. Pitu reads both names but only
+serves localhost. Neither name matches that site, so both get 421."""
+
+[[known.group]]
+ids = ["COMP-HOST-EMPTY-ABSOLUTE-FORM", "SMUG-ABSOLUTE-URI-HOST-MISMATCH"]
+reason = """
+RFC 9112 section 3.2.2 says the server MUST ignore Host for a full URL.
+Pitu differs. It returns 400 for an empty or conflicting Host because a
+proxy in front may have used it to choose a site."""
+
+[[known.group]]
+ids = ["COMP-HTTP10-NO-HOST"]
+reason = "Pitu needs a site name even for HTTP/1.0. The request gives none, so Pitu answers 400."
+
+[[known.group]]
+ids = ["COMP-HTTP12-VERSION"]
+reason = """
+Neither reader treats HTTP/1.2 as HTTP/1.1. Hyper rejects the line with 400.
+Pitu's reader reports an unsupported version with 505."""
+
+[[known.group]]
+ids = ["COMP-EXPECT-UNKNOWN"]
+reason = "Pitu acts on 100-continue only. It ignores the unknown expectation and the app answers 200."
+
+[[known.group]]
+ids = ["COMP-DUPLICATE-CT"]
+reason = """
+Pitu checks the body length and leaves the two Content-Type values to the
+app. The app ignores them and echoes the body with 200."""
+
+[[known.group]]
+ids = ["COMP-GET-WITH-CL-BODY", "SMUG-HEAD-CL-BODY", "SMUG-OPTIONS-CL-BODY"]
+reason = """
+The suite marks HEAD and OPTIONS as MUST checks for unread bodies.
+Pitu uses the length even for these methods. The app reads all five bytes
+and returns 200. HEAD gets no response body."""
+
+[[known.group]]
+ids = [
+    "SMUG-CHUNK-BARE-SEMICOLON", "SMUG-CHUNK-EXT-INVALID-TOKEN",
+    "SMUG-CHUNK-SIZE-TRAILING-OWS",
+]
+reason = """
+Both readers take the hexadecimal size, skip trailing spaces and ignore
+extension names. The app echoes exactly five bytes with 200."""
+
+[[known.group]]
+ids = [
+    "SMUG-TRAILER-CL", "SMUG-TRAILER-TE", "SMUG-TRAILER-HOST",
+    "SMUG-TRAILER-AUTH", "SMUG-TRAILER-CONTENT-TYPE",
+]
+reason = """
+These trailers MUST NOT change framing, routing, credentials or content type.
+Pitu drops trailers. The app echoes the original five bytes with 200."""
+
+[[known.group]]
+ids = [
+    "MAL-NON-ASCII-URL", "MAL-URL-BACKSLASH", "MAL-URL-OVERLONG-UTF8",
+    "MAL-URL-PERCENT-NULL", "MAL-URL-PERCENT-CRLF",
+]
+reason = """
+Pitu passes the path to the app without decoding escapes or replacing
+backslashes. The app answers 200. The overlong encoding MUST NOT
+become a slash. The request did not reach /echo."""
+
+[[known.group]]
+ids = ["COMP-405-ALLOW", "COMP-NO-CL-IN-204"]
+reason = """
+A 405 MUST include Allow. A 204 MUST NOT include Content-Length.
+The app has no TRACE handler and sends 501. OPTIONS gets 200 with Allow.
+Neither response tests the rule."""
+
+[[known.group]]
+ids = ["WS-UPGRADE-INVALID-VER"]
+reason = """
+The suite says a WebSocket server MUST refuse version 99. Pitu leaves
+the handshake to the app. It handles the GET with 200 and never upgrades."""
+
+[[known.group]]
+ids = [
+    "COMP-304-CONTENT-LENGTH", "CAP-ETAG-304", "CAP-LAST-MODIFIED-304",
+    "CAP-ETAG-IN-304", "CAP-INM-PRECEDENCE", "CAP-INM-WILDCARD",
+    "CAP-IMS-FUTURE", "CAP-INM-UNQUOTED", "CAP-ETAG-WEAK",
+]
+reason = """
+The app sends no ETag or Last-Modified and ignores conditions. Every GET
+gets 200. The suite checks MUST rules for a matching wildcard, weak tag
+comparison and the priority of If-None-Match. It gets no 304 to check
+the MUST rules for ETag and Content-Length."""
+
+[[known.group]]
+ids = ["CAP-INM-POST"]
+reason = "A matching If-None-Match on POST MUST give 412. The app ignores it and echoes the body with 200."
+
+[[known.group]]
+ids = ["MAL-RANGE-OVERLAPPING", "CAP-IF-RANGE-MISMATCH"]
+reason = """
+A failed If-Range check MUST disable the range. The app ignores all ranges.
+Even the control request gets the whole answer with 200."""
+
+[[known]]
+engines = ["hyper"]
+verdict = "Warn"
+
+[[known.group]]
+ids = ["RFC9112-2.2-BARE-LF-REQUEST-LINE", "RFC9112-2.2-BARE-LF-HEADER"]
+reason = "Hyper treats a lone line feed as a line ending. The app answers 200."
+
+[[known.group]]
+ids = ["RFC9112-3.2-FRAGMENT-IN-TARGET"]
+reason = "Hyper accepts a fragment in the target. Pitu checks the parsed path and the app answers 200."
+
+[[known.group]]
+ids = [
+    "SMUG-CL-TE-BOTH", "SMUG-CLTE-PIPELINE", "SMUG-TECL-PIPELINE",
+    "SMUG-TE-CASE-MISMATCH", "SMUG-TE-TRAILING-SPACE", "SMUG-TE-TAB-BEFORE-VALUE",
+]
+reason = """
+Hyper drops Content-Length before Pitu sees it. It reads chunks and closes
+after the 200. It ignores case and surrounding whitespace. The suite marks
+both whitespace cases as MUST checks and says a trailing space MUST stop
+chunked framing. Hyper still reads chunks."""
+
+[[known.group]]
+ids = ["SMUG-TE-LEADING-COMMA"]
+reason = """
+The suite says readers MUST ignore empty list items. Pitu checks for
+chunked alone after hyper reads the headers. It answers 501 because
+the value still has a leading comma."""
+
+[[known.group]]
+ids = ["SMUG-CHUNK-EXT-CTRL"]
+reason = "Hyper skips the chunk extension even with a NUL in it. The app echoes the five bytes with 200."
+
+[[known.group]]
+ids = ["MAL-LONG-URL", "MAL-LONG-METHOD"]
+reason = "Hyper counts the request line against the whole header limit. Both long lines hit that limit and get 431."

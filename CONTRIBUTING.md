@@ -76,7 +76,15 @@ CI also runs h2spec v2.6.0 against Pitu with both visitor engines. It checks all
 With Python 3.11 or later and OpenSSL, add `127.0.0.1 h2spec.test` to
 `/etc/hosts`. After building Pitu, run
 `python3 tests/conformance/h2spec.py target/debug/pitu /path/to/h2spec`.
-To test the comparison alone, run `python3 -m unittest discover -s tests/conformance`.
+
+For HTTP/1.1, CI runs the 261 tests of
+[Http11Probe at 3aec4fa](https://github.com/http-arena/Http11Probe/tree/3aec4fa002941f09ef474753d9300f7717a5a8a5)
+against both engines, with a list of the [known warnings](tests/conformance/http11probe.toml).
+It needs .NET 10. After `dotnet publish src/Http11Probe.Cli -c Release -o probe` in the
+folder of the suite, run
+`python3 tests/conformance/http11probe.py target/debug/pitu /path/to/probe/Http11Probe.Cli.dll`.
+
+To test the comparisons alone, run `python3 -m unittest discover -s tests/conformance`.
 
 ## Propose a change
 

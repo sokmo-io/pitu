@@ -79,11 +79,22 @@ jobs:
           echo '157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318  h2spec_linux_amd64.tar.gz' | sha256sum --check
           mkdir h2spec
           tar -xzf h2spec_linux_amd64.tar.gz -C h2spec
-      - name: Check both visitor engines
+      - name: Check HTTP/2 with both visitor engines
         run: |
           echo '127.0.0.1 h2spec.test' | sudo tee -a /etc/hosts
           program="$(find "$RUNNER_TEMP/h2spec" -type f -name h2spec)"
           python3 tests/conformance/h2spec.py target/debug/pitu "$program"
+      - name: Build Http11Probe
+        run: |
+          dotnet --list-sdks | grep '^10\.'
+          dotnet --list-runtimes | grep '^Microsoft\.NETCore\.App 10\.'
+          git init "$RUNNER_TEMP/Http11Probe"
+          cd "$RUNNER_TEMP/Http11Probe"
+          git fetch --depth=1 https://github.com/http-arena/Http11Probe 3aec4fa002941f09ef474753d9300f7717a5a8a5
+          git checkout --detach FETCH_HEAD
+          dotnet publish src/Http11Probe.Cli -c Release -o "$RUNNER_TEMP/probe"
+      - name: Check HTTP/1.1 with both visitor engines
+        run: python3 tests/conformance/http11probe.py target/debug/pitu "$RUNNER_TEMP/probe/Http11Probe.Cli.dll"
 
   # The name that a merge waits for. Without always() a failed part would skip this job, and GitHub
   # counts a skipped job as passed.
