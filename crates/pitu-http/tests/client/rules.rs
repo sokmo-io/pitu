@@ -592,6 +592,11 @@ fn bytes_pass_only_after_an_upgrade_that_was_asked_for() {
         (UPGRADE, switch("Upgrade: websocket, h2c\r\n"), refused),
         (
             UPGRADE,
+            switch("Upgrade: websocket, websocket\r\n"),
+            Tunnel(""),
+        ),
+        (
+            UPGRADE,
             switch("Upgrade: websocket\r\nContent-Length: 5\r\n"),
             Refused(Refusal::InterimBody),
         ),

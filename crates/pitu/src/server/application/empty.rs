@@ -280,11 +280,13 @@ async fn a_websocket_keeps_both_places_until_it_ends() {
         let visit = async {
             let (mut stream, mut app) = (BufReader::new(stream), BufReader::new(app));
             let upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
-            let ask = format!("GET / HTTP/1.1\r\nHost: shop\r\n{upgrade}");
+            let ask = format!("GET / HTTP/1.1\r\nHost: shop\r\nExpect: 100-continue\r\n{upgrade}");
             stream.write_all(ask.as_bytes()).await.unwrap();
-            head(&mut app).await;
+            let asked = head(&mut app).await;
+            assert!(!asked.to_ascii_lowercase().contains("expect:"));
             let answer = format!("HTTP/1.1 101 Switching Protocols\r\n{upgrade}");
             app.write_all(answer.as_bytes()).await.unwrap();
+            // Known difference from RFC 9110 section 7.8. The first answer is 101.
             assert!(head(&mut stream).await.starts_with("HTTP/1.1 101"));
             stream.write_all(b"hello").await.unwrap();
             app.read_exact(&mut [0; 5]).await.unwrap();

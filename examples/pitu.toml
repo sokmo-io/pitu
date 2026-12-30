@@ -93,6 +93,8 @@ hsts_seconds = 31536000
 # Use gzip or zstd for eligible answers. Set this to false to turn it off for the site.
 # A build can put a smaller .zst, .br or .gz file beside the public original.
 # Rebuild it whenever the original changes. Pitu skips older copies.
+# A range uses the original bytes and keeps the full file's Vary header.
+# Even a Range on HEAD or with an unknown unit turns off compression.
 # Pitu can reuse compressed copies of public files up to 1 MiB once
 # their change time is at least two seconds behind the server clock.
 # It still opens the file and checks its facts on each request.

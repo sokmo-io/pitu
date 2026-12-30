@@ -6,6 +6,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- The [HTTP semantics table](docs/research/rfc9110.md) lists the tests and known differences for files and applications. File ranges now keep the full file’s `Vary`. Pitu drops `Content-Length` on 101 and 204 and when a 304 may refer to a compressed answer. It keeps the length if the 304 fields rule out compression of the 200 ([#82](https://github.com/sokmo-io/pitu/issues/82)).
+
 - The [service](docs/guides/server.md#when-a-core-stops-answering) restarts Pitu if a core stands still for over 30 seconds. Pitu logs the core number and duration before the restart ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - The [Debian package](docs/guides/debian.md) leaves the first start and the restart after an upgrade to you. It asks Ubuntu’s `needrestart` to skip `pitu.service` ([#28](https://github.com/sokmo-io/pitu/issues/28)).
 - Pitu checks each core once a second and [logs](docs/configuration.md#when-a-request-fails) a warning if it has stood still for at least five seconds. When the core resumes, Pitu logs how long it stood still ([#28](https://github.com/sokmo-io/pitu/issues/28)).

@@ -162,6 +162,14 @@ fn check_answer(request: &Parts, wanted: &Wanted, facts: &Facts) {
         assert_ne!(wanted.name(), b"manifest.json");
         assert!(!wanted.in_storage);
     }
+    assert_eq!(
+        headers.contains_key(CONTENT_RANGE),
+        matches!(head.status.as_u16(), 206 | 416)
+    );
+    assert_eq!(
+        headers.contains_key(header::ETAG),
+        matches!(head.status.as_u16(), 200 | 206 | 304)
+    );
     match head.status {
         StatusCode::OK => {
             assert_eq!(length, Some(facts.length));

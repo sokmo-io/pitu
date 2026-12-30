@@ -119,6 +119,20 @@ async fn the_original_decides_conditions_and_ranges_even_for_brotli() {
         assert!(bytes(answer).await.is_empty());
         assert_eq!(opens(&site).await, 1);
     }
+    // Even ignored Range and If-Range fields rule out the Brotli copy.
+    for builder in [
+        Request::head(path).header(RANGE, "bytes=0-1"),
+        Request::get(path).header(RANGE, "items=0-1"),
+        Request::get(path).header(IF_RANGE, strong),
+    ] {
+        let answer = ask(builder).await;
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.headers()[ETAG], strong);
+        assert_eq!(answer.headers()[CONTENT_LENGTH], "100000");
+        assert!(!answer.headers().contains_key(CONTENT_ENCODING));
+        assert!(!answer.headers().contains_key(CONTENT_RANGE));
+        assert_eq!(opens(&site).await, 1);
+    }
     let range = ask(Request::get(path).header(RANGE, "bytes=69999-70002")).await;
     assert_eq!(range.status(), 206);
     assert_eq!(range.headers()[CONTENT_RANGE], "bytes 69999-70002/100000");

@@ -265,6 +265,13 @@ impl Offer {
     }
 
     pub(crate) fn prepare_file(&self, head: &mut Head) -> Option<Weights> {
+        // A range counts original bytes, but inherits Vary from the whole file.
+        if head.status == StatusCode::PARTIAL_CONTENT {
+            if head.varies {
+                vary(&mut head.headers);
+            }
+            return None;
+        }
         if head.status == StatusCode::NOT_MODIFIED && !head.varies {
             return None;
         }
@@ -297,15 +304,22 @@ impl Offer {
             accepted
         };
         vary(fields);
-        if !weak {
-            return None;
+        if weak {
+            weaken(fields);
         }
-        weaken(fields);
-        if self.head || cached {
+        // Even a wildcard or a date can revalidate a compressed GET whose
+        // length the application cannot know.
+        let omit_length = if cached {
+            (accepted || weak)
+                && fields.contains_key(CONTENT_LENGTH)
+                && eligible(status, fields, None)
+        } else {
+            self.head && weak
+        };
+        if omit_length {
             fields.remove(CONTENT_LENGTH);
-            return None;
         }
-        Some(self.weights)
+        (weak && !self.head && !cached).then_some(self.weights)
     }
 }
 
@@ -327,13 +341,17 @@ fn listed(kind: &[u8]) -> bool {
 }
 
 fn eligible(status: StatusCode, fields: &HeaderMap, exact: Option<u64>) -> bool {
-    if exact.is_some_and(|size| size < MINIMUM)
-        || matches!(status.as_u16(), 100..=199 | 204..=206 | 304)
+    if exact.is_some_and(|size| size < MINIMUM) || matches!(status.as_u16(), 100..=199 | 204..=206)
     {
         return false;
     }
     let mut types = fields.get_all(CONTENT_TYPE).iter();
-    if !types.next().is_some_and(|v| listed(v.as_bytes())) || types.next().is_some() {
+    // A 304 can omit the type of the 200. Only a supplied type can rule it out.
+    let listed_type = match types.next() {
+        Some(value) => listed(value.as_bytes()) && types.next().is_none(),
+        None => status == StatusCode::NOT_MODIFIED,
+    };
+    if !listed_type {
         return false;
     }
     let mut lengths = fields.get_all(CONTENT_LENGTH).iter();

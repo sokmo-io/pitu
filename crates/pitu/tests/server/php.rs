@@ -844,6 +844,8 @@ fn an_answer_has_the_status_and_the_length_of_the_script() {
         // The rest would look like the next answer.
         ("GET", "Content-Length: 4", 200, Some("4"), "hell"),
         ("GET", "Status: 204 No Content", 204, None, ""),
+        ("GET", "Status: 204 No Content|Content-Length: 5", 204, None, ""),
+        ("HEAD", "Status: 204 No Content|Content-Length: 5", 204, None, ""),
         ("GET", "Status: 304 Not Modified", 304, None, ""),
         ("HEAD", "Content-Length: 5", 200, Some("5"), ""),
         ("GET", "Connection: close|Keep-Alive: x", 200, Some("5"), "hello"),
@@ -859,7 +861,7 @@ fn an_answer_has_the_status_and_the_length_of_the_script() {
         assert_eq!(status(&answer), code, "{head}");
         assert_eq!(header(&answer, "status"), None);
         assert_eq!(header(&answer, "keep-alive"), None);
-        if code != 304 && code != 204 {
+        if code != 304 {
             assert_eq!(header(&answer, "content-length"), length, "{answer}");
         }
         if !body.is_empty() {

@@ -287,7 +287,9 @@ When an application or PHP pauses, Pitu flushes the first waiting bytes at once 
 
 **Caches.** Pitu adds `Accept-Encoding` to `Vary` on eligible answers even when it sends the original bytes. It keeps `Vary: *`. For requests that allow a coding Pitu can use, a strong `ETag` becomes weak. `Last-Modified` stays the same. A `HEAD` request gets the same cache headers as `GET` and omits the length and encoding when Pitu could compress the answer.
 
-A file's 304 uses the same rules as its 200. For an application or PHP, Pitu adds `Accept-Encoding` to `Vary` on a 304 and weakens a strong tag only if the same weak tag appears in `If-None-Match`.
+A file's 304 uses the same rules as its 200. A 206 for part of a file keeps the full file's `Vary` even for a single byte. The range and its length refer to the original bytes.
+
+For an application or PHP, Pitu adds `Accept-Encoding` to `Vary` on a 304 and weakens a strong tag only if the same weak tag appears in `If-None-Match`. If the 304 carries a field that rules out compression of the 200, such as `Signature-Input` or `Cache-Control: no-transform`, Pitu keeps the supplied `Content-Length`. Otherwise it omits the length when the request allows a coding Pitu can use or the tag identifies a weak copy. A missing `Content-Type` on a 304 leaves compression possible.
 
 **BREACH.** Even over HTTPS, the size of a compressed page can reveal a secret if an attacker can put text beside it and observe how the size changes. For a page that mixes a long-lived secret with visitor input, send `Cache-Control: no-transform` and disable compression in the application too. Use `compress = false` to disable Pitu's compression for the whole site.
 

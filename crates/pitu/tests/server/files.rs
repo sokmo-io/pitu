@@ -262,6 +262,64 @@ fn the_first_page_always_comes_from_the_application() {
     assert!(proxy.log().is_empty(), "{:?}", proxy.log());
 }
 
+#[test]
+fn an_ordinary_refusal_or_redirect_precedes_file_conditions() {
+    let place = Place::new();
+    place.write("public/private/app.css", "body {}");
+    let config = place.config(free_port()) + "[[sites.paths]]\nprefix='/private'\nblock=true\n";
+    let proxy = Proxy::serve(&config, PATIENCE);
+    for (host, expected) in [("example.com", 404), ("www.example.com", 308)] {
+        for condition in ["If-None-Match: *", "If-Match: \"other\""] {
+            let mut client = proxy.connect();
+            client.send(format!(
+                "GET /private/app.css HTTP/1.1\r\nHost: {host}\r\n{condition}\r\nRange: bytes=8-\r\n\r\n"
+            ));
+            let head = client.head().unwrap();
+            assert_eq!(status(&head), expected);
+            assert_eq!(header(&head, "etag"), None);
+            assert_eq!(header(&head, "content-range"), None);
+        }
+    }
+}
+
+#[test]
+fn a_file_range_keeps_the_metadata_of_a_full_get() {
+    let place = Place::new();
+    let path = "/build/assets/app-BkX3f9aZ.css";
+    let data = text(512);
+    place.write(&format!("public{path}"), &data);
+    let proxy = Proxy::serve(&place.config(free_port()), PATIENCE);
+    let mut client = proxy.connect();
+    let line = format!("GET {path}");
+    let (whole, body) = ask(&mut client, &line, "");
+    assert_eq!(status(&whole), 200);
+    assert_eq!(body, data);
+    let tag = header(&whole, "etag").unwrap();
+    for condition in [String::new(), format!("If-Range: {tag}\r\n")] {
+        let fields = format!("Accept-Encoding: gzip\r\nRange: bytes=511-\r\n{condition}");
+        let (part, body) = ask(&mut client, &line, &fields);
+        assert_eq!(status(&part), 206);
+        assert_eq!(body, data[511..]);
+        assert_eq!(header(&part, "content-length"), Some("1"));
+        assert_eq!(header(&part, "content-range"), Some("bytes 511-511/512"));
+        assert_eq!(header(&part, "content-encoding"), None);
+        assert!(header(&part, "date").is_some());
+        for name in [
+            "etag",
+            "last-modified",
+            "cache-control",
+            "content-type",
+            "vary",
+        ] {
+            assert_eq!(
+                header(&part, name),
+                Some(header(&whole, name).unwrap()),
+                "{name}"
+            );
+        }
+    }
+}
+
 /// Pitu reads up to 64 KiB at once, and 16 KiB for the first part over HTTP/2.
 #[test]
 fn a_range_has_all_its_bytes_where_two_reads_meet() {

@@ -265,6 +265,40 @@ async fn many_visitors_share_one_copy_per_coding() {
 }
 
 #[tokio::test]
+async fn a_future_file_time_is_not_a_validator() {
+    use http::header::{IF_MODIFIED_SINCE, LAST_MODIFIED};
+    use std::time::{Duration, SystemTime};
+
+    let site = assets("future-date", 1);
+    let future = SystemTime::now() + Duration::from_secs(86_400);
+    fs::File::options()
+        .write(true)
+        .open(site.path.join("0.css"))
+        .unwrap()
+        .set_modified(future)
+        .unwrap();
+    let request = Request::get("/0.css").header(IF_MODIFIED_SINCE, httpdate::fmt_http_date(future));
+    let answer = site.ask(request).await;
+    assert_eq!(answer.status(), 200);
+    assert!(!answer.headers().contains_key(LAST_MODIFIED));
+    assert!(answer.headers().contains_key(ETAG));
+}
+
+#[tokio::test]
+async fn a_refusal_of_identity_does_not_force_a_coding() {
+    let site = assets("identity", 1);
+    for accept in ["identity;q=0", "*;q=0", "identity;q=0, gzip;q=0"] {
+        let answer = site
+            .ask(Request::get("/0.css").header(ACCEPT_ENCODING, accept))
+            .await;
+        assert_eq!(answer.status(), 200);
+        assert_eq!(answer.headers()[VARY], "Accept-Encoding");
+        assert!(!answer.headers().contains_key(CONTENT_ENCODING));
+        assert_eq!(bytes(answer).await, vec![1; 100_000]);
+    }
+}
+
+#[tokio::test]
 async fn a_ready_copy_keeps_head_conditions_and_ranges_separate() {
     let site = Site::new("conditions");
     fs::write(site.path.join("file.css"), vec![7; 100_000]).unwrap();
@@ -593,6 +627,7 @@ async fn different_gzip_bytes_with_one_weak_tag_decode_to_the_same_file() {
     fs::write(site.path.join("file.css"), &text).unwrap();
     let cold = site.get(Encoding::Gzip).await;
     let tag = cold.headers()[ETAG].clone();
+    assert!(tag.as_bytes().starts_with(b"W/"));
     let streamed = bytes(cold).await;
     site.finish();
     let warm = site.get(Encoding::Gzip).await;

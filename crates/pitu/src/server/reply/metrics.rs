@@ -4,7 +4,7 @@ use http_body_util::{BodyExt, Empty};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
-async fn incoming(answer: &'static [u8]) -> Response<Answer> {
+pub(super) async fn incoming(answer: &'static [u8]) -> Response<Answer> {
     open_answer(answer).await.0
 }
 
