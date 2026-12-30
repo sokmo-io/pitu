@@ -407,6 +407,77 @@ mod tests {
     use crate::files::path::find;
     use crate::load::Gauge;
 
+    #[tokio::test]
+    async fn a_download_takes_its_turn_among_missing_style_sheets() {
+        use std::task::Waker;
+
+        use http_body_util::BodyExt;
+
+        use crate::server::gateway::tests::gateway_at;
+
+        let path = std::env::temp_dir().join(format!("pitu-turns-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).unwrap();
+        let file = path.join("large.css");
+        fs::write(&file, vec![7; 4 * ANSWER_BUFFER]).unwrap();
+        let config = path.join("pitu.toml");
+        let text = "[[sites]]\nhost='example.com'\nport=8001\n";
+        fs::write(&config, format!("{text}public='{}'", path.display())).unwrap();
+        let gateway = Arc::new(gateway_at("", 8001).0);
+        gateway.view.live().reload(&config).unwrap();
+        let revision = gateway.view.current();
+        let site = &revision.config().sites[0];
+        let request = http::Request::get("/large.css")
+            .body(())
+            .unwrap()
+            .into_parts()
+            .0;
+        let mut body = gateway
+            .file(&revision, site, &request, false, true)
+            .await
+            .unwrap()
+            .into_body();
+        let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(first.len(), FIRST_PART);
+
+        // Hold the only worker until all the misses and the next read are waiting.
+        let open = crate::disk::tests::hold_thread(&gateway.disk);
+        let folders = revision.folders().of(site).unwrap();
+        let mut misses = Vec::new();
+        for i in 0..1_024 {
+            let wanted = find(&format!("/{i}.css"), false).unwrap();
+            let folder = Arc::clone(folders.holding(&wanted).unwrap());
+            misses.push(
+                gateway
+                    .disk
+                    .begin(move || {
+                        assert!(folder.file(&wanted).unwrap().is_none());
+                        // On this worker only the download reads bytes.
+                        READS.get() == 1
+                    })
+                    .unwrap(),
+            );
+        }
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(Pin::new(&mut body).poll_frame(&mut cx).is_pending());
+        // The new revision has no public folder. The queued read keeps its file and turn.
+        fs::write(&config, text).unwrap();
+        gateway.view.live().reload(&config).unwrap();
+        open.send(()).unwrap();
+        let second = body.frame().await.unwrap().unwrap().into_data().unwrap();
+        assert_eq!(second.len(), FIRST_PART);
+        let mut ahead = 0;
+        for miss in misses {
+            ahead += usize::from(miss.await.unwrap());
+        }
+        let rest = body.collect().await.unwrap().to_bytes();
+        assert_eq!(rest, vec![7; 4 * ANSWER_BUFFER - 2 * FIRST_PART]);
+        fs::remove_file(config).unwrap();
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(path).unwrap();
+        assert_eq!(ahead, 1);
+    }
+
     #[test]
     fn a_change_during_lookup_discards_the_copy_and_its_headers() {
         let path = std::env::temp_dir().join(format!("pitu-copy-{}.css", std::process::id()));

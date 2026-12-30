@@ -20,6 +20,56 @@ const MOST_WAITING: usize = 1_024;
 
 type Job = Box<dyn FnOnce() + Send>;
 
+#[derive(Clone, Copy, Debug, Default)]
+enum Line {
+    #[default]
+    First,
+    Rest,
+}
+
+#[derive(Default)]
+struct Jobs {
+    // Both lines use the same numbers, so cancelling still needs only the number.
+    first: BTreeMap<u64, Job>,
+    rest: BTreeMap<u64, Job>,
+    turn: Line,
+}
+
+impl Jobs {
+    fn len(&self) -> usize {
+        self.first.len() + self.rest.len()
+    }
+
+    fn line(&mut self, line: Line) -> &mut BTreeMap<u64, Job> {
+        match line {
+            Line::First => &mut self.first,
+            Line::Rest => &mut self.rest,
+        }
+    }
+
+    fn pop_first(&mut self) -> Option<(u64, Job)> {
+        if self.first.is_empty() {
+            return self.rest.pop_first();
+        }
+        if self.rest.is_empty() {
+            return self.first.pop_first();
+        }
+        // A turn counts only when both wait. All threads choose under the same lock.
+        let turn = self.turn;
+        self.turn = match turn {
+            Line::First => Line::Rest,
+            Line::Rest => Line::First,
+        };
+        self.line(turn).pop_first()
+    }
+
+    fn remove(&mut self, number: u64) -> Option<Job> {
+        self.first
+            .remove(&number)
+            .or_else(|| self.rest.remove(&number))
+    }
+}
+
 /// The threads, and what waits for them.
 #[derive(Debug)]
 pub struct Disk {
@@ -35,8 +85,7 @@ struct Shared {
 
 #[derive(Default)]
 struct State {
-    /// By their numbers, so the oldest is the first.
-    jobs: BTreeMap<u64, Job>,
+    jobs: Jobs,
     /// The number of the next one.
     next: u64,
     threads: usize,
@@ -78,7 +127,7 @@ impl Shared {
 }
 
 impl Disk {
-    /// Use at most this number of threads.
+    /// Use at most this number of threads. What begins and what goes on take turns.
     pub fn new(threads: usize) -> Self {
         Self {
             shared: Arc::default(),
@@ -95,7 +144,7 @@ impl Disk {
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> io::Result<Work<T>> {
-        self.give(MOST_WAITING, work)
+        self.give(Line::First, MOST_WAITING, work)
     }
 
     /// Go on with something that has begun. It is never refused for want of room, because
@@ -108,11 +157,12 @@ impl Disk {
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> io::Result<Work<T>> {
-        self.give(usize::MAX, work)
+        self.give(Line::Rest, usize::MAX, work)
     }
 
     fn give<T: Send + 'static>(
         &self,
+        line: Line,
         room: usize,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> io::Result<Work<T>> {
@@ -123,10 +173,11 @@ impl Disk {
             }
         });
         let mut state = self.shared.state();
-        if state.jobs.len() >= room {
+        let waiting_jobs = state.jobs.len();
+        if waiting_jobs >= room {
             return Err(io::Error::other("the disk has too much to do"));
         }
-        if state.idle <= state.jobs.len() && state.threads < self.most {
+        if state.idle <= waiting_jobs && state.threads < self.most {
             let shared = Arc::clone(&self.shared);
             let name = "disk".to_owned();
             let started = thread::Builder::new()
@@ -141,7 +192,7 @@ impl Disk {
         }
         let number = state.next;
         state.next += 1;
-        state.jobs.insert(number, job);
+        state.jobs.line(line).insert(number, job);
         drop(state);
         self.shared.news.notify_one();
         Ok(Work {
@@ -159,7 +210,7 @@ impl Drop for Disk {
         let left = std::mem::take(&mut state.jobs);
         drop(state);
         self.shared.news.notify_all();
-        if !left.is_empty() {
+        if left.len() != 0 {
             // It can hold open files, and closing one can take as long as the disk does.
             let _ = thread::Builder::new().spawn(move || drop(left));
         }
@@ -199,18 +250,32 @@ impl<T> Drop for Work<T> {
     fn drop(&mut self) {
         if let Some((shared, number)) = self.job.take() {
             // What it holds is given back when nobody waits for the lock any more.
-            let job = shared.state().jobs.remove(&number);
+            let job = shared.state().jobs.remove(number);
             drop(job);
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
 
     use super::*;
+
+    /// The worker has already started, so dropping its result cannot cancel the wait.
+    pub(crate) fn hold_thread(disk: &Disk) -> mpsc::Sender<()> {
+        let (open, gate) = mpsc::channel();
+        let (started, busy) = mpsc::channel();
+        let _held = disk
+            .go_on(move || {
+                started.send(()).unwrap();
+                let _ = gate.recv();
+            })
+            .unwrap();
+        busy.recv().unwrap();
+        open
+    }
 
     #[tokio::test]
     async fn work_is_done_on_a_few_threads_that_are_used_again() {
@@ -326,6 +391,41 @@ mod tests {
         held.unwrap().await.unwrap().unwrap();
         assert_eq!(last.await.unwrap(), 7);
         assert_eq!(disk.begin(|| 8).unwrap().await.unwrap(), 8);
+    }
+
+    #[tokio::test]
+    async fn lookups_take_turns_with_downloads_in_order() {
+        let disk = Disk::new(1);
+        let open = hold_thread(&disk);
+        let done = Arc::new(AtomicUsize::new(0));
+        let count = || {
+            let done = Arc::clone(&done);
+            move || done.fetch_add(1, Ordering::Relaxed)
+        };
+        let cancelled = disk.go_on(count()).unwrap();
+        let reads: Vec<_> = (0..1_000).map(|_| disk.go_on(count()).unwrap()).collect();
+        let mut lookups: Vec<_> = (reads.len() + 1..MOST_WAITING)
+            .map(|_| disk.begin(count()).unwrap())
+            .collect();
+        assert!(disk.begin(count()).is_err());
+        // Cancelling either kind gives back one place in the same limit.
+        drop(cancelled);
+        lookups.push(disk.begin(count()).unwrap());
+        assert!(disk.begin(count()).is_err());
+        lookups.pop();
+        lookups.push(disk.begin(count()).unwrap());
+        assert!(disk.begin(count()).is_err());
+        open.send(()).unwrap();
+
+        let mut reads = reads.into_iter();
+        let pairs = lookups.len();
+        for (i, lookup) in lookups.into_iter().enumerate() {
+            assert_eq!(lookup.await.unwrap(), 2 * i);
+            assert_eq!(reads.next().unwrap().await.unwrap(), 2 * i + 1);
+        }
+        for (i, read) in reads.enumerate() {
+            assert_eq!(read.await.unwrap(), 2 * pairs + i);
+        }
     }
 
     #[tokio::test]

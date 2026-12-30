@@ -552,7 +552,12 @@ mod tests {
         let gates: Vec<_> = (0..THREADS)
             .map(|_| {
                 let (open, gate) = channel::<()>();
-                let held = uploads.disk().go_on(move || gate.recv());
+                let (started, busy) = channel();
+                let held = uploads.disk().go_on(move || {
+                    started.send(()).unwrap();
+                    gate.recv()
+                });
+                busy.recv().unwrap();
                 (open, held.unwrap())
             })
             .collect();
