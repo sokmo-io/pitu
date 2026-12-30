@@ -221,7 +221,7 @@ fn vary_and_validators_are_decided_before_taking_a_compressor() {
                 );
             }
         }
-        for vary in ["Origin, *", "accept-ENCODING, Foo"] {
+        for vary in ["*", "Origin, *", "accept-ENCODING, Foo"] {
             let (_, h) = answer(
                 Method::GET,
                 Version::HTTP_11,
@@ -229,7 +229,7 @@ fn vary_and_validators_are_decided_before_taking_a_compressor() {
                 200,
                 &[TYPE, ("vary", "Cookie"), ("vary", vary), ("etag", WEAK)],
             );
-            assert_eq!(h.get_all(VARY).iter().count(), 2);
+            assert_eq!(h.get_all(VARY).iter().collect::<Vec<_>>(), ["Cookie", vary]);
             assert_eq!(h[ETAG], WEAK);
         }
         for tags in [
@@ -278,15 +278,18 @@ fn only_a_matching_weak_validator_weakens_an_application_304() {
 #[test]
 fn a_cached_weak_tag_on_another_line_counts_even_without_an_offer() {
     for other in [r#""other""#, r#"W/"other""#] {
-        let (_, h) = answer(
-            Method::GET,
-            Version::HTTP_2,
-            &[("if-none-match", other), ("if-none-match", WEAK)],
-            304,
-            &[TAG],
-        );
-        assert_eq!(h[ETAG], WEAK);
-        assert_eq!(h[VARY], "Accept-Encoding");
+        for method in [Method::GET, Method::HEAD] {
+            let (_, h) = answer(
+                method,
+                Version::HTTP_2,
+                &[("if-none-match", other), ("if-none-match", WEAK)],
+                304,
+                &[TAG, ("content-length", "4096")],
+            );
+            assert_eq!(h[ETAG], WEAK);
+            assert_eq!(h[VARY], "Accept-Encoding");
+            assert!(!h.contains_key(CONTENT_LENGTH));
+        }
     }
 }
 
@@ -406,6 +409,82 @@ fn no_file_coding_is_refused_or_below_a_format_pitu_can_make() {
                     previous = q;
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn an_application_304_cannot_predict_a_compressed_length() {
+    for encoding in Encoding::ALL {
+        for (name, condition) in [
+            ("if-none-match", TAG.1),
+            ("if-none-match", WEAK),
+            ("if-none-match", "*"),
+            ("if-modified-since", "Sun, 06 Nov 1994 08:49:37 GMT"),
+        ] {
+            let (_, headers) = answer(
+                Method::GET,
+                Version::HTTP_11,
+                &[("accept-encoding", encoding.name()), (name, condition)],
+                304,
+                &[TAG, ("content-length", "4096")],
+            );
+            assert!(!headers.contains_key(CONTENT_LENGTH), "{condition}");
+            assert_eq!(headers[ETAG], if condition == WEAK { WEAK } else { TAG.1 });
+        }
+    }
+}
+
+#[test]
+fn a_plain_304_can_keep_the_length_of_the_application_get() {
+    for accept in ["identity", "gzip;q=0", "br", "*;q=0"] {
+        let (compress, headers) = answer(
+            Method::GET,
+            Version::HTTP_11,
+            &[("accept-encoding", accept), ("if-none-match", TAG.1)],
+            304,
+            &[TAG, ("content-length", "4096")],
+        );
+        assert!(!compress);
+        assert_eq!(headers[CONTENT_LENGTH], "4096");
+        assert_eq!(headers[ETAG], TAG.1);
+    }
+}
+
+#[test]
+fn an_application_304_keeps_the_length_when_the_200_cannot_be_compressed() {
+    let accept = ("accept-encoding", "gzip");
+    let length = ("content-length", "4096");
+    for fields in [
+        &[length, ("signature-input", "sig1=(\"content-length\")")][..],
+        &[length, ("cache-control", "private, no-transform")],
+        &[length, ("cache-control", "extension=\"unterminated")],
+        &[length, ("content-type", "image/png")],
+        &[length, ("content-encoding", "br")],
+        &[length, ("content-range", "bytes 0-4095/8192")],
+        &[length, ("content-digest", "x")],
+        &[length, ("x-accel-buffering", "no")],
+        &[("content-length", "511")],
+    ] {
+        let mut full = fields.to_vec();
+        if !fields.iter().any(|(name, _)| *name == "content-type") {
+            full.push(TYPE);
+        }
+        let (compress, get) = answer(Method::GET, Version::HTTP_11, &[accept], 200, &full);
+        assert!(!compress, "{fields:?}");
+        for method in [Method::GET, Method::HEAD] {
+            let (_, cached) = answer(
+                method,
+                Version::HTTP_11,
+                &[accept, ("if-none-match", "*")],
+                304,
+                fields,
+            );
+            assert_eq!(
+                cached.get(CONTENT_LENGTH),
+                Some(&get[CONTENT_LENGTH]),
+                "{fields:?}"
+            );
         }
     }
 }

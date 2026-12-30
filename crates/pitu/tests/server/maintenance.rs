@@ -81,7 +81,13 @@ fn maintenance_skips_php_files_and_uploads() {
     let fpm = Fpm::page(1, "app");
     let proxy = Proxy::serve(&(place.config(&fpm.socket) + CLOSED), PATIENCE);
     let post = "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2097152\r\nExpect: 100-continue\r\n\r\n";
-    for request in [get("/app.css"), get("/index.php"), post.into()] {
+    let conditional = "GET /app.css HTTP/1.1\r\nHost: example.com\r\nIf-None-Match: *\r\n\r\n";
+    for request in [
+        get("/app.css"),
+        conditional.into(),
+        get("/index.php"),
+        post.into(),
+    ] {
         let mut visitor = proxy.connect();
         visitor.send(request);
         assert_eq!(status(&visitor.head().unwrap()), 503);

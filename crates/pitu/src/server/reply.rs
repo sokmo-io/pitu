@@ -454,6 +454,11 @@ pub(super) fn fit(
         // Only this request was refused, and not the connection.
         response.headers_mut().remove(header::CONNECTION);
     }
+    // These answers cannot carry even a zero length, whichever engine writes them.
+    if response.status().is_informational() || response.status() == StatusCode::NO_CONTENT {
+        response.headers_mut().remove(header::CONTENT_LENGTH);
+        return;
+    }
     // hyper sends over HTTP/2 whatever it gets, also after HEAD.
     let Answer::Text(text) = response.body_mut() else {
         return;
@@ -472,6 +477,72 @@ pub(super) fn fit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_reset_content_answer_from_the_application() {
+        use http_body_util::BodyExt;
+
+        let mut response =
+            metrics::incoming(b"HTTP/1.1 205 Reset Content\r\nContent-Length: 3\r\n\r\nabc").await;
+        fit(&mut response, None, false, false);
+        assert_eq!(response.status(), StatusCode::RESET_CONTENT);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        // Known difference from 15.3.6. The application can still send content here.
+        assert_eq!(bytes, "abc");
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_required_answer_from_the_application() {
+        let mut response = metrics::incoming(
+            b"HTTP/1.1 426 Upgrade Required\r\nConnection: Upgrade\r\nUpgrade: h2c\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await;
+        crate::forwarding::strip_hop_by_hop(response.headers_mut());
+        fit(&mut response, None, false, false);
+        assert_eq!(response.status(), StatusCode::UPGRADE_REQUIRED);
+        // Known difference from 15.5.22. Pitu cannot offer the application's protocol.
+        assert!(!response.headers().contains_key(header::UPGRADE));
+        assert!(!response.headers().contains_key(header::CONNECTION));
+    }
+
+    #[tokio::test]
+    async fn a_method_refusal_carries_only_the_allow_the_application_supplied() {
+        for (answer, allow) in [
+            (
+                &b"HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\n\r\n"[..],
+                Some("GET, HEAD"),
+            ),
+            (b"HTTP/1.1 405 Method Not Allowed\r\nAllow:\r\nContent-Length: 0\r\n\r\n", Some("")),
+            (b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n", None),
+        ] {
+            let mut response = metrics::incoming(answer).await;
+            crate::forwarding::strip_hop_by_hop(response.headers_mut());
+            fit(&mut response, None, false, false);
+            assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+            let supplied = response.headers().get(header::ALLOW);
+            assert_eq!(supplied.map(|v| v.to_str().unwrap()), allow);
+        }
+    }
+
+    #[test]
+    fn a_switch_or_no_content_never_announces_a_length() {
+        for code in [StatusCode::SWITCHING_PROTOCOLS, StatusCode::NO_CONTENT] {
+            for length in ["0", "123"] {
+                for many in [false, true] {
+                    let mut response = Response::builder()
+                        .status(code)
+                        .header(header::CONTENT_LENGTH, length)
+                        .body(Answer::Text(Full::default()))
+                        .unwrap();
+                    fit(&mut response, None, false, many);
+                    assert!(
+                        !response.headers().contains_key(header::CONTENT_LENGTH),
+                        "{code}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn whoever_has_to_wait_hears_for_how_long() {

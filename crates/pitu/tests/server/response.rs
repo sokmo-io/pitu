@@ -46,6 +46,40 @@ fn the_application_keeps_even_empty_and_repeated_headers() {
 }
 
 #[test]
+fn neither_no_content_nor_a_revalidated_compressed_page_sends_a_length() {
+    let app = App::start(|wire, head| {
+        let code = if head.starts_with("GET /empty ") || head.starts_with("HEAD /empty ") {
+            "204 No Content"
+        } else {
+            "304 Not Modified"
+        };
+        wire.send(format!(
+            "HTTP/1.1 {code}\r\nContent-Length: 4096\r\nETag: \"page\"\r\n\r\n"
+        ));
+        true
+    });
+    let proxy = Proxy::start(app.port);
+    let mut client = proxy.connect();
+    for (request, code) in [
+        ("GET /empty", 204),
+        ("GET /page", 304),
+        ("HEAD /empty", 204),
+    ] {
+        client.send(format!(
+            "{request} HTTP/1.1\r\nHost: example.com\r\nAccept-Encoding: gzip\r\nIf-None-Match: *\r\n\r\n"
+        ));
+        let head = client.head().unwrap();
+        assert_eq!(status(&head), code);
+        assert_eq!(header(&head, "content-length"), None, "{head}");
+        assert_eq!(header(&head, "etag"), Some("\"page\""));
+        assert!(header(&head, "date").is_some());
+        if code == 304 {
+            assert_eq!(header(&head, "vary"), Some("Accept-Encoding"));
+        }
+    }
+}
+
+#[test]
 fn the_same_site_rules_cover_php_and_files() {
     let place = Place::new();
     place.write("public/build/assets/app-BkX3f9aZ.js", "old");
@@ -100,11 +134,15 @@ fn plain_http_strips_hsts_and_only_caches_matching_assets() {
 }
 
 #[tokio::test]
-async fn an_application_answer_over_http2_uses_the_visitor_scheme() {
+async fn http2_uses_the_visitor_scheme_and_omits_the_length_on_204() {
     use tokio::net::TcpStream;
     use tokio_rustls::TlsConnector;
 
-    let app = App::start(|wire, _| {
+    let app = App::start(|wire, head| {
+        if head.starts_with("HEAD /empty ") {
+            wire.send("HTTP/1.1 204 No Content\r\nContent-Length: 4096\r\n\r\n");
+            return true;
+        }
         wire.send(
             "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Type: text/css\r\nServer: app\r\nX-Frame-Options: DENY\r\n\r\n",
         );
@@ -139,6 +177,17 @@ async fn an_application_answer_over_http2_uses_the_visitor_scheme() {
             "strict-origin-when-cross-origin"
         );
         assert!(!headers.contains_key("server"));
+
+        let request = http::Request::head("https://example.com/empty")
+            .body(())
+            .unwrap();
+        let (response, _) = sender.send_request(request, true).unwrap();
+        let answer = response.await.unwrap();
+        assert_eq!(answer.status(), 204);
+        assert!(
+            !answer.headers().contains_key("content-length"),
+            "{answer:?}"
+        );
     };
     tokio::time::timeout(PATIENCE, visit).await.unwrap();
 }
@@ -216,6 +265,7 @@ fn a_file_keeps_its_cache_policy_on_revalidation() {
     ));
     let head = client.head().unwrap();
     assert_eq!(status(&head), 304);
+    assert!(header(&head, "date").is_some());
     assert_eq!(header(&head, "cache-control"), Some(YEAR));
 }
 

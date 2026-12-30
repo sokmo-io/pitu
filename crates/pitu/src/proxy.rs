@@ -320,6 +320,75 @@ mod tests {
     }
 
     #[test]
+    fn only_plain_get_and_head_can_select_a_public_file() {
+        let config = Config::parse(include_str!("../../../examples/pitu.toml")).unwrap();
+        let router = Router::new(&config).unwrap();
+        let peer = Peer {
+            address: Ipv4Addr::new(192, 0, 2, 1).into(),
+            port: 80,
+            names: None,
+        };
+        let challenges = Challenges::default();
+        for method in [
+            "GET", "HEAD", "get", "head", "POST", "PUT", "DELETE", "OPTIONS", "TRACE", "OTHER",
+        ] {
+            let mut request = Request::builder()
+                .method(method)
+                .uri("/a.css")
+                .header("host", "example.com")
+                .header("if-match", "*")
+                .header("if-none-match", "*")
+                .header("if-modified-since", "yesterday")
+                .header("if-unmodified-since", "yesterday")
+                .header("range", "bytes=0-9")
+                .header("if-range", "bad")
+                .body(())
+                .unwrap()
+                .into_parts()
+                .0;
+            let before = request.headers.clone();
+            let action = decide(&router, plain(&challenges), &mut request, &peer).1;
+            assert!(matches!(action, Ok(Action::Proxy(_))), "{method}");
+            assert_eq!(request.method, method);
+            for (name, value) in &before {
+                assert_eq!(request.headers[name], value, "{method} {name}");
+            }
+            let file = crate::files::wanted(&request, false, false);
+            assert_eq!(file.is_some(), matches!(method, "GET" | "HEAD"));
+            assert!(crate::files::wanted(&request, true, false).is_none());
+        }
+    }
+
+    #[test]
+    fn max_forwards_on_trace_and_options() {
+        let config = Config::parse(include_str!("../../../examples/pitu.toml")).unwrap();
+        let router = Router::new(&config).unwrap();
+        let peer = Peer {
+            address: Ipv4Addr::new(192, 0, 2, 1).into(),
+            port: 80,
+            names: None,
+        };
+        let challenges = Challenges::default();
+        for (method, path) in [("TRACE", "/"), ("OPTIONS", "*")] {
+            for count in ["0", "1"] {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("host", "example.com")
+                    .header("max-forwards", count)
+                    .body(())
+                    .unwrap()
+                    .into_parts()
+                    .0;
+                let action = decide(&router, plain(&challenges), &mut request, &peer).1;
+                // Known difference from 7.6.2. Even zero goes to the application.
+                assert!(matches!(action, Ok(Action::Proxy(_))), "{method} {count}");
+                assert_eq!(request.headers["max-forwards"], count);
+            }
+        }
+    }
+
+    #[test]
     fn proxies_configured_names_with_a_normalised_host() {
         for (host, expected) in [
             ("example.com", "127.0.0.1:8001 for example.com"),

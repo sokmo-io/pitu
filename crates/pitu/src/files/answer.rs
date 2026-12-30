@@ -68,7 +68,7 @@ pub struct Head {
     pub headers: HeaderMap,
     /// Which bytes follow. It is empty after `HEAD` too.
     pub bytes: Range<u64>,
-    /// Whether the 200 behind this 304 can vary by content coding.
+    /// Whether the 200 behind this 206 or 304 can vary by content coding.
     pub(crate) varies: bool,
 }
 
@@ -126,8 +126,10 @@ pub fn describe(wanted: &Wanted, question: &Question, facts: &Facts) -> Head {
         status,
         headers,
         bytes,
-        varies: status == StatusCode::NOT_MODIFIED
-            && crate::compression::file_varies(kind::media_type(wanted.name()), length),
+        varies: matches!(
+            status,
+            StatusCode::PARTIAL_CONTENT | StatusCode::NOT_MODIFIED
+        ) && crate::compression::file_varies(kind::media_type(wanted.name()), length),
     }
 }
 
@@ -465,6 +467,32 @@ mod tests {
     }
 
     #[test]
+    fn a_range_keeps_the_vary_of_the_whole_file() {
+        use crate::compression::Offer;
+        use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, VARY};
+
+        for (length, varies) in [(511, false), (512, true), (1000, true)] {
+            let facts = Facts { length, ..FACTS };
+            for accept in ["gzip", "identity", "*;q=0"] {
+                let request = http::Request::get("/a.css").header(ACCEPT_ENCODING, accept);
+                let request = request.header(RANGE, "bytes=0-0").body(()).unwrap();
+                let offer = Offer::file(&request.into_parts().0, false).unwrap();
+                let mut head = ask(&Method::GET, &[(RANGE, "bytes=0-0")], &facts);
+                let whole = ask(&Method::GET, &[], &facts);
+                assert!(offer.prepare_file(&mut head).is_none());
+                assert_eq!((head.status.as_u16(), head.bytes), (206, 0..1));
+                assert_eq!(head.headers[CONTENT_LENGTH], "1");
+                assert!(!head.headers.contains_key(CONTENT_ENCODING));
+                for name in [ETAG, LAST_MODIFIED, CONTENT_TYPE] {
+                    assert_eq!(head.headers[&name], whole.headers[&name]);
+                }
+                let vary = head.headers.get(VARY).map(HeaderValue::as_bytes);
+                assert_eq!(vary, varies.then_some(&b"Accept-Encoding"[..]), "{length}");
+            }
+        }
+    }
+
+    #[test]
     fn a_part_of_another_version_is_never_sent() {
         let range = (RANGE, "bytes=0-9");
         for (version, expected) in [
@@ -489,6 +517,63 @@ mod tests {
             let head = ask(&Method::GET, &part, &next);
             assert_eq!((head.status.as_u16(), head.bytes), (200, 0..1000));
         }
+    }
+
+    #[test]
+    fn revalidation_accepts_all_three_http_dates_and_omits_the_length() {
+        for date in [
+            DATE,
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                let head = ask(&method, &[(IF_MODIFIED_SINCE, date)], &FACTS);
+                assert_eq!((head.status.as_u16(), head.bytes), (304, 0..0), "{date}");
+                assert_eq!(head.headers[LAST_MODIFIED], DATE);
+                assert_eq!(head.headers[ETAG], TAG);
+                for name in [CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE] {
+                    assert!(!head.headers.contains_key(name));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_matching_tag_on_head_needs_no_file_bytes() {
+        for tag in [TAG, "*", &format!("W/{TAG}")] {
+            let headers = [(IF_NONE_MATCH, tag), (RANGE, "bytes=0-1")];
+            let head = ask(&Method::HEAD, &headers, &FACTS);
+            assert_eq!((head.status.as_u16(), head.bytes), (304, 0..0));
+            assert_eq!(head.headers[ETAG], TAG);
+            assert!(!head.headers.contains_key(CONTENT_LENGTH));
+        }
+    }
+
+    #[test]
+    fn preconditions_precede_even_an_unsatisfiable_range() {
+        let range = (RANGE, "bytes=1000-");
+        for (condition, expected) in [
+            ((IF_MATCH, "W/\"other\""), 412),
+            ((IF_UNMODIFIED_SINCE, EARLIER), 412),
+            ((IF_NONE_MATCH, "*"), 304),
+            ((IF_MODIFIED_SINCE, DATE), 304),
+            ((IF_RANGE, DATE), 200),
+            ((IF_RANGE, TAG), 416),
+        ] {
+            assert_eq!(get(&[condition, range.clone()]).0, expected);
+        }
+        assert_eq!(get(&[(IF_RANGE, TAG)]), (200, 0..1000));
+        let repeated = [
+            (IF_UNMODIFIED_SINCE, EARLIER),
+            (IF_UNMODIFIED_SINCE, EARLIER),
+        ];
+        assert_eq!(get(&repeated), (200, 0..1000));
+        let unknown = Facts {
+            modified: None,
+            ..FACTS
+        };
+        let head = ask(&Method::GET, &[(IF_UNMODIFIED_SINCE, EARLIER)], &unknown);
+        assert_eq!(head.status, StatusCode::OK);
     }
 
     #[test]

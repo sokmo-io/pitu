@@ -313,6 +313,62 @@ mod tests {
     }
 
     #[test]
+    fn via_on_the_way_to_the_application() {
+        let mut plain = HeaderMap::new();
+        prepare(&mut plain, "example.com", &Client::direct(&PEER)).unwrap();
+        assert!(!plain.contains_key(header::VIA));
+        let mut fields = headers(&[("via", "1.0 first"), ("via", "1.1 second")]);
+        prepare(&mut fields, "example.com", &Client::direct(&PEER)).unwrap();
+        let via: Vec<_> = fields.get_all(header::VIA).iter().collect();
+        // Known difference from 7.6.3. The gateway adds no entry of its own.
+        assert_eq!(via, ["1.0 first", "1.1 second"]);
+    }
+
+    #[test]
+    fn both_directions_drop_every_connection_option_and_keep_the_other_fields_in_order() {
+        let local = [
+            "connection",
+            "keep-alive",
+            "proxy-connection",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "upgrade",
+            "http2-settings",
+            "x-first",
+            "x-last",
+        ];
+        let mut fields = headers(&[
+            ("connection", " X-First, ,Keep-Alive"),
+            ("connection", "close, X-LAST"),
+            ("x-other", "first"),
+            ("x-other", "second"),
+            ("allow", "GET, HEAD, OTHER"),
+            ("authorization", "Example"),
+            ("www-authenticate", "Example"),
+        ]);
+        for name in &local[1..] {
+            fields.append(*name, HeaderValue::from_static("a"));
+            fields.append(*name, HeaderValue::from_static("b"));
+        }
+        let mut request = fields.clone();
+        prepare(&mut request, "example.com", &Client::direct(&PEER)).unwrap();
+        strip_hop_by_hop(&mut fields);
+        for after in [request, fields] {
+            for name in local {
+                assert!(!after.contains_key(name), "{name}");
+            }
+            let other: Vec<_> = after.get_all("x-other").iter().collect();
+            assert_eq!(other, ["first", "second"]);
+            assert_eq!(after["allow"], "GET, HEAD, OTHER");
+            assert_eq!(after["authorization"], "Example");
+            assert_eq!(after["www-authenticate"], "Example");
+        }
+    }
+
+    #[test]
     fn an_expectation_stays_here() {
         for value in ["100-continue", "100-Continue, x", "teapot"] {
             let entries = prepared(&[("expect", value), ("accept", "a")], &PEER);

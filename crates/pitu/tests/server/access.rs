@@ -16,6 +16,7 @@ fn access_precedes_files_php_and_buffering_an_upload() {
     let proxy = Proxy::serve(&(place.config(&fpm.socket) + RULES), PATIENCE);
     for head in [
         get("/private/app.css"),
+        "GET /private/app.css HTTP/1.1\r\nHost: example.com\r\nIf-None-Match: *\r\n\r\n".into(),
         get("/index.php/private"),
         "POST /private HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2097152\r\nExpect: 100-continue\r\n\r\n".into(),
     ] {
