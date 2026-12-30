@@ -312,7 +312,8 @@ With `public`, Pitu sends the files in this folder itself after checking [sensit
 - Links on the way to the folder are followed, such as `current`. The first place on the way that belongs neither to root nor to the user of Pitu decides: the folder must have the same owner. A folder with `artisan` or `.env` in it is refused, because it is the whole application.
 - A file that needs more than one part counts for `max_connections` in the same way as a connection to an application.
 - When both wait for the disk, looking up a file and reading the next part of a download [take turns](rfcs/0008-public-files.md#the-disk-memory-and-open-files). If 1,024 jobs are already waiting, a new request for a file goes to the application.
-- If the disk says nothing for five seconds, the application gets the request.
+- A file lookup has five seconds, including the wait for a disk thread and the first read. If time runs out, Pitu logs the delay and sends the request to the application. The application then has its usual time to answer.
+- A request such as `GET /orders` skips the lookup even when all disk threads are busy. A lookup still in line when time runs out gives back its place at once. One that a thread has started keeps its place until the disk answers.
 
 ## PHP
 
