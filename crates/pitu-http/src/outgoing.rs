@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, ready};
 
 use bytes::{Buf, Bytes};
-use http::header::{self, HeaderMap};
+use http::header;
 use http::request::Parts;
 use http::{Method, Uri};
 use http_body::Body;
@@ -32,6 +32,7 @@ const ENOUGH: usize = 32 * 1024;
 /// the bytes in it, but 1,000 uploads would hold 100 MiB with this.
 const MUCH: usize = 128 * 1024;
 const FEW: usize = 16;
+const CHUNKED: &[u8] = b"transfer-encoding: chunked\r\n";
 const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
 const CHUNK_END: &[u8] = b"\r\n";
 const CHUNK_END_AND_LAST: &[u8] = b"\r\n0\r\n\r\n";
@@ -123,10 +124,22 @@ impl<B> Outgoing<B> {
             return Err(Error::UploadLength);
         }
         let left = announced.or(known);
-        let mut framing = Vec::with_capacity(room(&parts.headers));
+        let target = target(&parts.uri)?;
+        let add_length = left.filter(|_| {
+            announced.is_none()
+                && (ready > 0 || !body.is_end_stream() || has_meaning(&parts.method))
+        });
+        let extra = if left.is_none() {
+            // The first chunk size can follow the head, in hex and with CRLF.
+            CHUNKED.len() + 2 * size_of::<usize>() + 2
+        } else {
+            add_length.map_or(0, |length| {
+                b"content-length: 0\r\n".len() + length.checked_ilog10().unwrap_or(0) as usize
+            })
+        };
+        let mut framing = Vec::with_capacity(room(parts, target) + extra);
         framing.extend_from_slice(parts.method.as_str().as_bytes());
         framing.push(b' ');
-        let target = target(&parts.uri)?;
         // `http://example.com?a` has a query and no path. See RFC 9112, section 3.2.1.
         if target.starts_with('?') {
             framing.push(b'/');
@@ -140,11 +153,8 @@ impl<B> Outgoing<B> {
             framing.extend_from_slice(b"\r\n");
         }
         if left.is_none() {
-            framing.extend_from_slice(b"transfer-encoding: chunked\r\n");
-        } else if announced.is_none()
-            && (ready > 0 || !body.is_end_stream() || has_meaning(&parts.method))
-        {
-            let length = left.unwrap_or(0);
+            framing.extend_from_slice(CHUNKED);
+        } else if let Some(length) = add_length {
             // Writing to a vector cannot fail.
             let _ = write!(framing, "content-length: {length}\r\n");
         }
@@ -420,10 +430,11 @@ fn has_meaning(method: &Method) -> bool {
 }
 
 /// Room for the head, so that writing it allocates once.
-fn room(headers: &HeaderMap) -> usize {
-    let lines = headers.iter();
+fn room(parts: &Parts, target: &str) -> usize {
+    let lines = parts.headers.iter();
     let lines = lines.map(|(name, value)| name.as_str().len() + value.len() + 4);
-    256 + lines.sum::<usize>()
+    let first = parts.method.as_str().len() + target.len() + usize::from(target.starts_with('?'));
+    first + b"  HTTP/1.1\r\n\r\n".len() + lines.sum::<usize>()
 }
 
 /// Refuse what an application could read in two ways. Returns the announced length.
@@ -460,4 +471,61 @@ fn target(uri: &Uri) -> Result<&str, Error> {
         return Err(Error::Invalid("the target is not a path"));
     }
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use http::Request;
+    use http_body_util::Full;
+
+    use super::*;
+
+    #[test]
+    fn the_first_chunk_size_fits_behind_the_head() {
+        let (body, feed) = crate::visitor::Upload::new(None);
+        feed.unwrap().give(
+            Bytes::from(vec![0; 100_000]),
+            Some(crate::visitor::upload::End::Whole),
+        );
+        let (mut parts, body) = Request::post("/orders")
+            .header("host", "example.com")
+            .body(body)
+            .unwrap()
+            .into_parts();
+        let mut sent = Outgoing::new(&mut parts, body).unwrap();
+        let first = sent.framing.capacity();
+        // One reservation: it also had no reason to grow while the head was written.
+        assert_eq!(first, sent.framing.len() + 2 * size_of::<usize>() + 2);
+        sent.join_head(&mut Context::from_waker(std::task::Waker::noop()));
+        assert!(sent.framing.ends_with(b"chunked\r\n\r\n186a0\r\n"));
+        assert_eq!(sent.framing.capacity(), first);
+    }
+
+    #[test]
+    fn a_long_target_fits_the_first_buffer() {
+        let target = format!("/orders?{}", "filter=x&".repeat(112));
+        let cookie = format!("session={}", "a".repeat(592));
+        for (method, size) in [("GET", 0), ("POST", 100_000)] {
+            let (mut parts, body) = Request::builder()
+                .method(method)
+                .uri(&target)
+                .header("host", "example.com")
+                .header("cookie", &cookie)
+                .body(Full::new(Bytes::from(vec![0; size])))
+                .unwrap()
+                .into_parts();
+            let sent = Outgoing::new(&mut parts, body).unwrap();
+            let length = if size == 0 {
+                ""
+            } else {
+                "content-length: 100000\r\n"
+            };
+            let expected = format!(
+                "{method} {target} HTTP/1.1\r\nhost: example.com\r\ncookie: {cookie}\r\n{length}\r\n"
+            );
+            assert_eq!(sent.framing, expected.as_bytes());
+            // A single reservation covers the request line, fields and final CRLF.
+            assert_eq!(sent.framing.capacity(), expected.len());
+        }
+    }
 }

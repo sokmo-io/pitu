@@ -84,6 +84,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Requests need fewer memory reservations: long addresses, cookies over HTTP/2, chunked uploads and large HTTP/2 frames that arrive in small pieces ([#160](https://github.com/sokmo-io/pitu/issues/160)).
 - When Pitu sends a [kept gzip or zstd copy](docs/rfcs/0012-compression.md#files), it now skips reading the original bytes. It still opens the public file and checks its facts ([#305](https://github.com/sokmo-io/pitu/issues/305)).
 - Pitu now [adds missing security headers](docs/configuration.md#response-headers) to site answers and removes `Server`. By default, it sends HSTS for one year over HTTPS and sets `X-Frame-Options: SAMEORIGIN`. It also lets browsers cache eligible hashed assets for a year ([#22](https://github.com/sokmo-io/pitu/issues/22)).
 - The [HTTPS reload test](bench/README.md#https-on-one-small-server) adds and removes the same unused site on every server and checks each change before counting it ([#220](https://github.com/sokmo-io/pitu/issues/220)).

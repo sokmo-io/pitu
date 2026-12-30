@@ -4,7 +4,7 @@
 //! whose window is empty is skipped, and holds up nobody else.
 
 use std::error::Error as StdError;
-use std::io;
+use std::io::{self, Write};
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 
@@ -297,16 +297,36 @@ fn write_head<B>(encoder: &mut Encoder, head: &Head<B>, id: u32, batch: &mut Vec
             block.field(name, bytes, Indexing::of(name, bytes, value.is_sensitive()));
         }
         if let Some(length) = head.length {
-            let length = length.to_string();
-            block.field(b"content-length", length.as_bytes(), Indexing::Without);
+            let mut digits = [0; 20];
+            let value = decimal(length, &mut digits);
+            block.field(b"content-length", value, Indexing::Without);
         }
     });
+}
+
+// HPACK needs the whole value to decide whether to pack it. A u64 has at most 20 digits.
+fn decimal(length: u64, digits: &mut [u8; 20]) -> &[u8] {
+    let mut rest = &mut digits[..];
+    let _ = write!(rest, "{length}");
+    let used = 20 - rest.len();
+    &digits[..used]
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::super::output::BATCH;
     use super::*;
+
+    #[test]
+    fn the_length_fits_in_the_given_buffer() {
+        for number in [0, 1, 1024, 100_000, u64::MAX] {
+            let mut digits = [0; 20];
+            let start = digits.as_ptr();
+            let value = decimal(number, &mut digits);
+            assert_eq!(value, number.to_string().as_bytes());
+            assert_eq!(value.as_ptr(), start);
+        }
+    }
 
     #[test]
     fn what_can_leave_fits_a_batch() {

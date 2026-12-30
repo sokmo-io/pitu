@@ -751,6 +751,10 @@ fn a_request_is_written_in_one_way_only() {
             build("DELETE", "/", &[host], ""),
             "DELETE / HTTP/1.1\r\nhost: example.com\r\n\r\n",
         ),
+        (
+            build("DELETE", "/", &[host], "abc"),
+            "DELETE / HTTP/1.1\r\nhost: example.com\r\ncontent-length: 3\r\n\r\nabc",
+        ),
     ] {
         let (heard, error) = send(request);
         assert_eq!(heard, expected);

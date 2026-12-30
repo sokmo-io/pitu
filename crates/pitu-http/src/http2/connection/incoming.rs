@@ -100,9 +100,11 @@ where
         // Only what the first frame needs is copied behind its start.
         while !self.unread.is_empty() && !bytes.is_empty() {
             let mut start = std::mem::take(&mut self.unread);
-            let (more, rest) = bytes.split_at(self.missing(&start).min(bytes.len()));
-            start.reserve_exact(more.len());
-            start.extend_from_slice(more);
+            let missing = self.missing(&start);
+            let (more, rest) = bytes.split_at(missing.min(bytes.len()));
+            // The reader checked the frame size before asking for any payload.
+            let most = start.len() + missing;
+            append(&mut start, more, most);
             bytes = rest;
             let left = self.read_frames(&start, now, refused)?.len();
             start.drain(..start.len() - left);
@@ -328,14 +330,11 @@ where
         let Some(mut block) = self.block.take() else {
             return Ok(());
         };
-        let size = block.bytes.len() + more.len();
-        if size > block.bytes.capacity() {
-            // The reader ends the connection when a block has more than that.
-            let most = self.limits.head_bytes.saturating_mul(2).max(size);
-            let size = (2 * block.bytes.capacity()).clamp(size, most);
-            block.bytes.reserve_exact(size - block.bytes.len());
-        }
-        block.bytes.extend_from_slice(more);
+        append(
+            &mut block.bytes,
+            more,
+            self.limits.head_bytes.saturating_mul(2),
+        );
         if ends_block {
             return self.headers(block.stream, block.ends_stream, &block.bytes, now, refused);
         }
@@ -554,6 +553,16 @@ where
             self.output.open_window(by);
         }
     }
+}
+
+/// Double only as far as the reader allows, even for a part of one byte.
+fn append(bytes: &mut Vec<u8>, more: &[u8], most: usize) {
+    let size = bytes.len() + more.len();
+    if size > bytes.capacity() {
+        let room = (2 * bytes.capacity()).clamp(size, most.max(size));
+        bytes.reserve_exact(room - bytes.len());
+    }
+    bytes.extend_from_slice(more);
 }
 
 fn rule(error: frame::Error) -> frame::Rule {
