@@ -136,6 +136,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- With `visitor_engine = "pitu-http"`, an empty HTTP/2 answer without a length now ends at once even when the visitor allows no more bytes. It could time out after 60 seconds ([#101](https://github.com/sokmo-io/pitu/issues/101)).
+- When a visitor asks for part of a PHP answer and takes only a slice, Pitu now counts the bytes still in the queue when deciding how much to read ahead ([#101](https://github.com/sokmo-io/pitu/issues/101)).
 - One [PHP site](docs/rfcs/0009-php-fpm.md#a-new-connection-for-each-request) with many slow visitors no longer takes all the memory in which Pitu reads answers ahead. PHP of your other sites is done sooner ([#39](https://github.com/sokmo-io/pitu/issues/39)).
 - The [failure log](docs/configuration.md#when-a-request-fails) says where an answer broke off and tells a full PHP queue from a request that waited too long ([#138](https://github.com/sokmo-io/pitu/issues/138)).
 - HTTP/2 uploads can take turns at 500 bytes per second per waiting upload (45 KB per second for 90 uploads). After a shortfall, an upload can still get 408 until the connection makes up the missing bytes ([#165](https://github.com/sokmo-io/pitu/issues/165)).

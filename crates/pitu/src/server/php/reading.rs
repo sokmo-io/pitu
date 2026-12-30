@@ -8,7 +8,8 @@ use hyper::body::{Body, Bytes, Frame, SizeHint};
 use pitu_http::Error;
 use tokio::time::{Sleep, sleep};
 
-use super::{AHEAD, FOR_ANSWERS, FromPhp, PART, Reading, advance, counted, length, take};
+use super::{AHEAD, FOR_ANSWERS, FromPhp, PART, Reading, State, advance, counted, length, take};
+use crate::load::{Ahead, Held, Load};
 
 /// How often a reader without room looks again. Its visitor wakes it at once, so this only says
 /// how much longer PHP is busy when the room comes from somebody else.
@@ -52,11 +53,10 @@ impl Reading {
             state.reading = Some(cx.waker().clone());
             // What came with the head is here already. Whoever asks for a part always
             // gets it, or nothing would ever go on.
-            let direct = state.parts.is_empty() && state.visitor.is_some();
-            let mut first = self
+            let first = self
                 .first
                 .take()
-                .or_else(|| direct.then(|| self.gateway.load.for_php.hold(0)));
+                .or_else(|| state.direct(&self.gateway.load));
             let most = AHEAD.saturating_sub(state.bytes).min(PART);
             drop(state);
             if first.is_none() && (most == 0 || !self.room(most)) {
@@ -79,15 +79,8 @@ impl Reading {
             }
             match ready!(part) {
                 Some(Ok(part)) => {
-                    self.waiting.change(|state| {
-                        if let Some(held) = &mut first {
-                            held.shrink(part.len());
-                        } else {
-                            self.ahead.queue(&mut state.ahead, part.len());
-                        }
-                        state.bytes += part.len();
-                        state.parts.push_back((part, first));
-                    });
+                    self.waiting
+                        .change(|state| state.queue(part, first, &mut self.ahead));
                 }
                 Some(Err(error)) => return Poll::Ready(Some(self.end(Err(error)))),
                 None => return Poll::Ready(Some(self.end(Ok(())))),
@@ -104,6 +97,23 @@ impl Reading {
     }
 }
 
+impl State {
+    fn direct(&self, load: &Load) -> Option<Held> {
+        (self.parts.is_empty() && self.visitor.is_some()).then(|| load.passing.hold(0))
+    }
+
+    fn queue(&mut self, part: Bytes, mut first: Option<Held>, ahead: &mut Ahead) {
+        if let Some(held) = &mut first {
+            // A part on demand has no size until PHP gives it to us.
+            held.set(part.len());
+        } else {
+            ahead.queue(&mut self.ahead, part.len());
+        }
+        self.bytes += part.len();
+        self.parts.push_back((part, first));
+    }
+}
+
 impl Body for FromPhp {
     type Data = Bytes;
     type Error = Error;
@@ -116,11 +126,12 @@ impl Body for FromPhp {
         if let Some((first, held)) = state.parts.front_mut() {
             let part = take(first, self.most);
             let is_gone = first.is_empty();
-            if let Some(held) = held {
-                held.shrink(first.len());
+            let held = if let Some(held) = held {
+                Some(held.split(part.len()))
             } else {
                 state.ahead.give_back(part.len());
-            }
+                None
+            };
             state.bytes -= part.len();
             // Room for more is there with whole parts, so the task sleeps until then.
             let reading = if is_gone {
@@ -137,7 +148,7 @@ impl Body for FromPhp {
                 self.size.set_exact(left.saturating_sub(length(&part)));
             }
             // An engine can hold it for as long as the visitor takes nothing.
-            let held = self.gateway.load.passing.hold(part.len());
+            let held = held.unwrap_or_else(|| self.gateway.load.passing.hold(part.len()));
             let part = counted(part, held);
             return Poll::Ready(Some(Ok(Frame::data(part))));
         }
@@ -176,5 +187,50 @@ impl Drop for FromPhp {
         if let Some(reading) = reading {
             reading.wake();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::task::Waker;
+
+    use super::*;
+    use crate::server::gateway::tests::gateway_at;
+
+    #[test]
+    fn a_part_on_demand_counts_once_across_the_queue_and_the_engine() {
+        let (gateway, _, route) = gateway_at("", 8001);
+        let gateway = Arc::new(gateway);
+        let load = &gateway.load;
+        let _forms = load.for_php.hold(FOR_ANSWERS);
+        let mut visitor = FromPhp {
+            waiting: Arc::default(),
+            most: 1024,
+            size: SizeHint::default(),
+            gateway: Arc::clone(&gateway),
+            owner: route.owner,
+        };
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(Pin::new(&mut visitor).poll_frame(&mut cx).is_pending());
+        visitor.waiting.change(|state| {
+            let direct = state.direct(load).unwrap();
+            state.queue(
+                vec![0; 32 * 1024].into(),
+                Some(direct),
+                &mut Ahead::default(),
+            );
+        });
+        assert_eq!(load.passing.count(), 32 * 1024);
+        let Poll::Ready(Some(Ok(frame))) = Pin::new(&mut visitor).poll_frame(&mut cx) else {
+            panic!("the visitor asked for a part");
+        };
+        assert_eq!(frame.data_ref().unwrap().len(), 1024);
+        assert_eq!(load.passing.count(), 32 * 1024);
+        drop(frame);
+        assert_eq!(load.passing.count(), 31 * 1024);
+        drop(visitor);
+        assert_eq!(load.passing.count(), 0);
+        assert_eq!(load.for_php.count(), FOR_ANSWERS);
     }
 }

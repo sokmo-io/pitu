@@ -27,7 +27,7 @@ use super::hpack::{Decoder, Encoder};
 use super::news::{From, News, SLOTS};
 use super::output::Output;
 use super::streams::{MOST_OPEN, Stream, Streams, UPLOAD, UPLOADS, USUAL_WINDOW};
-use super::work::{Answer, Head, Incoming, Read, Tell, Why, Work};
+use super::work::{Answer, Head, Incoming, Read, Supply, Tell, Why, Work};
 use crate::patience::{Longest, Patience};
 use crate::room;
 use crate::visitor::{Goodbye, Upload};
@@ -762,21 +762,20 @@ where
         let is_blocked = self.output.is_blocked();
         // Somebody who may send has to wait for the window of the connection.
         let is_shut = !has_window
-            && (self.streams.iter()).any(|one| one.sending.room() > 0 && one.work.has_more());
+            && (self.streams.iter())
+                .any(|one| one.sending.room() > 0 && one.work.supply() == Supply::Ready);
         let mut waits = false;
         for stream in self.streams.iter_mut() {
-            let has_more = stream.work.has_more();
-            waits |= has_more;
-            if !has_more {
-                stream.patience.end();
-            } else if stream.sending.room() > 0 {
-                // It waits for its turn. The visitor takes all that comes, or else the time
-                // for the whole connection runs.
-                stream.patience.pause(now);
-            } else if is_blocked || is_shut {
-                stream.patience.hold(now);
-            } else {
-                stream.patience.wait(now);
+            let supply = stream.work.supply();
+            waits |= supply != Supply::Empty;
+            match supply {
+                Supply::Empty => stream.patience.end(),
+                // With room of its own it only waits for its turn.
+                _ if stream.sending.room() > 0 => stream.patience.pause(now),
+                // The output is full. That neither buys time nor proves that bytes wait.
+                Supply::Unpolled => {}
+                Supply::Ready if is_blocked || is_shut => stream.patience.hold(now),
+                Supply::Ready => stream.patience.wait(now),
             }
             let is_wanted = stream.work.upload.as_ref().is_some_and(Incoming::is_hungry);
             if is_wanted && stream.is_arriving && stream.receiving.is_open() && may_send {
@@ -844,7 +843,9 @@ where
 /// nothing of an upload that somebody wants. Else only the application can.
 fn waits_for_visitor<F, B>(stream: &Stream<Work<F, B>>) -> bool {
     let work = &stream.work;
-    matches!(work.answer, Answer::Head(_)) || work.has_more() || stream.pace.is_waiting()
+    matches!(work.answer, Answer::Head(_))
+        || work.supply() != Supply::Empty
+        || stream.pace.is_waiting()
 }
 
 /// The waker for a slot. It stays when the next stream gets the slot, which only means

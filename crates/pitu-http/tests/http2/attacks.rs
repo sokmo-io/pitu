@@ -116,7 +116,7 @@ thread_local! {
 fn an_answer_hears_that_its_application_was_too_quiet() {
     for (what, path, window, is_dropped, quiet) in [
         ("the application gives nothing", "/quiet", 1_000, false, 1),
-        ("the visitor allows nothing", "/quiet", 0, false, 0),
+        ("quiet with a shut window", "/quiet", 0, false, 1),
         ("the visitor takes nothing", "/size/10", 0, false, 0),
         ("the visitor drops a quiet one", "/quiet", 1_000, true, 0),
     ] {
@@ -145,6 +145,29 @@ fn an_answer_hears_that_its_application_was_too_quiet() {
             "{what}"
         );
     }
+}
+
+/// The next part is there. Nobody asks for it while the output is full.
+#[test]
+fn an_answer_behind_a_full_socket_was_not_quiet() {
+    QUIET.set(0);
+    let tap = Tap::default();
+    let shared = tap.clone();
+    let server = Server::new(move |_| {
+        let answer = shared.answer();
+        async move { answer }
+    });
+    let mut server = server.change(|old| {
+        let old = old.shared(true).limited(|_| SECOND * 5);
+        old.keeping(|_, why| QUIET.set(QUIET.get() + u32::from(why == Why::Quiet)))
+    });
+    server.get(1, "/");
+    server.set_room(0);
+    tap.give(vec![0; 16 * 1024 - 9]);
+    tap.give("next");
+    server.run();
+    server.wait(SECOND * 5);
+    assert_eq!((server.connection.open(), QUIET.get()), (0, 0));
 }
 
 /// An answer that the application had to work for makes up for a request that was dropped,

@@ -28,17 +28,25 @@ pub(super) struct Work<F, B> {
     pub(super) is_refusal: bool,
 }
 
+/// Whether bytes of the answer wait for the visitor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Supply {
+    Ready,
+    /// Without a length, the news may be just the end.
+    Unpolled,
+    Empty,
+}
+
 impl<F, B> Work<F, B> {
-    /// Something of the answer could leave if the visitor took it.
-    pub(super) fn has_more(&self) -> bool {
-        match &self.answer {
-            Answer::Body(body) => match body.progress() {
-                Progress::Part => true,
-                // The application has news and is not asked.
-                Progress::Unknown => self.is_awake,
-                Progress::End | Progress::Broken => false,
-            },
-            _ => false,
+    pub(super) fn supply(&self) -> Supply {
+        let Answer::Body(body) = &self.answer else {
+            return Supply::Empty;
+        };
+        match body.progress() {
+            Progress::Part => Supply::Ready,
+            Progress::Unknown if self.is_awake && body.has_length() => Supply::Ready,
+            Progress::Unknown if self.is_awake => Supply::Unpolled,
+            Progress::Unknown | Progress::End | Progress::Broken => Supply::Empty,
         }
     }
 }
@@ -172,6 +180,10 @@ pub(super) enum Progress {
 }
 
 impl<B> Outgoing<B> {
+    pub(super) fn has_length(&self) -> bool {
+        self.missing.is_some()
+    }
+
     pub(super) fn progress(&self) -> Progress {
         if !self.part.is_empty() {
             Progress::Part
