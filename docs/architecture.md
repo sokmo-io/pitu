@@ -412,6 +412,12 @@ how much of it can leave now, by both windows and by the room in the next write,
 reads no more than that. An answer that starts before the application has the whole
 request has a task of its own, and keeps up to 32 KiB.
 
+The [HTTP/2 tests](../crates/pitu-http/tests/http2/traffic.rs) count the parts the
+connection takes from each answer. If either window is shut before the body starts,
+the connection asks for no part. If the socket takes nothing, one batch waits and
+the connection asks for no more until it leaves. A quiet connection keeps its header
+tables and [gives back its buffers](../crates/pitu-http/tests/memory.rs).
+
 HTTP/2 remembers recent header values for as long as the connection is open. hyper
 hands these out as parts of its read buffer, so every value kept a whole buffer in
 memory. That was the [memory problem](research/engine-prototypes.md#memory-grows-with-busy-http2-connections)
