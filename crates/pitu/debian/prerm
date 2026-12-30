@@ -1,4 +1,6 @@
 #!/bin/sh
+# The sh of Debian and Ubuntu has -ef, and an older ShellCheck does not know it.
+# shellcheck disable=SC3013
 set -eu
 [ "$1" = remove ] || exit 0
 
