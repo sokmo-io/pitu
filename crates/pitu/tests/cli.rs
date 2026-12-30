@@ -967,3 +967,32 @@ fn server_check_names_the_user_who_could_not_read_the_file() {
 
 #[path = "cli/server_json.rs"]
 mod server_json;
+
+#[path = "cli/visitor_limits.rs"]
+mod visitor_limits;
+
+#[test]
+fn blocked_path_advice_names_the_unused_setting() {
+    let file = concat!(env!("CARGO_TARGET_TMPDIR"), "/check-blocked-path.toml");
+    std::fs::write(
+        file,
+        "[[sites]]\nhost='example.com'\nport=8001\n\
+         [[sites.paths]]\nprefix='/'\nblock=true\n\
+         [[sites.paths]]\nexact='/reports'\nlimits={body_mib=2}",
+    )
+    .unwrap();
+    let output = run(&["--check", file]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    let advice: Vec<_> = said
+        .lines()
+        .filter(|line| line.contains(": advice:"))
+        .collect();
+    assert_eq!(
+        advice,
+        [format!(
+            "{file}:9:1: advice: A block or the list of sensitive paths covers this path, so Pitu answers 404 and never uses limits. \
+             Remove this path rule or choose another path."
+        )]
+    );
+}

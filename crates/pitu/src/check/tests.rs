@@ -379,6 +379,194 @@ fn public_advice_starts_beyond_the_longest_request_target() {
 }
 
 #[test]
+fn visitor_limits_only_warn_for_explicit_values_above_the_total() {
+    let path = Path::new("../../target/check-visitor-limits.toml");
+    for total in [None, Some(1), Some(200), Some(1000), Some(1_000_000)] {
+        for value in [1, 199, 200, 201, 999, 1000, 1001, 10_000, 10_001, 1_000_000] {
+            for key in ["max_connections_per_ip", "max_requests_per_ip"] {
+                let mut input =
+                    format!("# max_connections_per_ip=999999\nserver.'{key}'={value}\n");
+                if let Some(number) = total {
+                    writeln!(input, "server.max_connections={number}").unwrap();
+                }
+                input.push_str("[[sites]]\nhost='example.com'\nport=8001");
+                fs::write(path, &input).unwrap();
+                let mut lines = Vec::new();
+                load(path, |_, at, _| lines.push(at.line)).unwrap();
+                let expected = (value > total.unwrap_or(10_000)).then_some(2);
+                assert_eq!(lines, expected.as_slice(), "{input}");
+            }
+        }
+    }
+}
+
+#[test]
+fn visitor_limits_in_json_keep_both_locations_and_success() {
+    let path = Path::new("../../target/check-json-visitor-limits.toml");
+    fs::write(
+        path,
+        "[server]\nmax_requests_per_ip=1000000\nmax_connections_per_ip=2\nmax_connections=1\n\
+         [[sites]]\nhost='example.com'\nport=8001",
+    )
+    .unwrap();
+    let mut report = Report::default();
+    load(path, |kind, at, message| {
+        report.add(kind, Level::Advice, Some(at), message);
+    })
+    .unwrap();
+    assert_eq!(
+        json(report, ExitCode::SUCCESS),
+        serde_json::json!({"version":1, "ok":true, "diagnostics":[
+            {"kind":"visitor_limit", "result":"advice", "line":2, "column":21},
+            {"kind":"visitor_limit", "result":"advice", "line":3, "column":24}
+        ]})
+    );
+}
+
+#[test]
+fn blocked_path_advice_points_to_each_key_once_and_keeps_success() {
+    let path = Path::new("../../target/check-json-blocked-path.toml");
+    fs::write(
+        path,
+        "[[sites]]
+host='example.com'
+port=8001
+[[sites.paths]]
+prefix='/private/reports'
+  port = 8002
+  'limits'.body_mib = 200
+  access = { allow = ['192.0.2.1'] }
+[sites.paths.rate]
+requests=1
+per_seconds=60
+burst=0
+[[sites.paths]]
+exact='/private/up'
+public=true
+limits={body_mib=2}
+[[sites.paths]]
+prefix='/private'
+block=true
+[[sites]]
+host='other.example.com'
+port=8003
+paths=[{exact='/private/up',port=8004},{exact='/.env',port=8005}]",
+    )
+    .unwrap();
+    let mut report = Report::default();
+    load(path, |kind, at, message| {
+        report.add(kind, Level::Advice, Some(at), message);
+    })
+    .unwrap();
+    assert_eq!(
+        json(report, ExitCode::SUCCESS)["diagnostics"],
+        serde_json::json!([
+            {"kind":"path_blocked", "result":"advice", "line":6, "column":3},
+            {"kind":"path_blocked", "result":"advice", "line":7, "column":3},
+            {"kind":"path_blocked", "result":"advice", "line":8, "column":3},
+            {"kind":"path_blocked", "result":"advice", "line":9, "column":14},
+            {"kind":"public_blocked", "result":"advice", "line":15, "column":8},
+            {"kind":"path_blocked", "result":"advice", "line":16, "column":1},
+            {"kind":"path_blocked", "result":"advice", "line":23, "column":55}
+        ])
+    );
+}
+
+#[test]
+fn blocked_path_advice_needs_a_block_on_every_request_that_matches() {
+    let file = Path::new("../../target/check-blocked-paths.toml");
+    for (selector, blocked) in [
+        ("exact='/private/x'", true),
+        ("prefix='/private/x'", true),
+        ("prefix='/privately'", false),
+        ("exact='/Private/x'", false),
+        ("exact='/closed/x'", false),
+        ("prefix='/'", false),
+        ("exact='/index.php/private/x'", false),
+        ("prefix='/index.php/private/x'", false),
+        ("prefix='/index.php/open/y'", true),
+        ("exact='/index.php/open/x'", true),
+        ("prefix='/index.php/private/both/x'", true),
+        ("prefix='/.EnV.local'", true),
+        ("prefix='/x/.GIT/config'", true),
+        ("prefix='/index.php/.env'", true),
+        ("prefix='/storage/logs'", true),
+        ("prefix='/storage/logstash'", false),
+        ("exact='/composer.json'", true),
+        ("prefix='/composer.json'", false),
+        ("exact='/a.PHP'", true),
+        ("prefix='/a.PHP'", false),
+        ("exact='/index.php/composer.json'", false),
+    ] {
+        let input = format!(
+            "[[sites]]\nhost='example.com'\nport=8001\n\
+             [[sites.paths]]\nprefix='/private'\nblock=true\n\
+             [[sites.paths]]\nexact='/closed'\nblock=true\n\
+             [[sites.paths]]\nprefix='/index.php/open'\nblock=true\n\
+             [[sites.paths]]\nprefix='/index.php/private/both'\nblock=true\n\
+             [[sites.paths]]\n{selector}\nlimits.body_mib=1"
+        );
+        fs::write(file, &input).unwrap();
+        let mut lines = Vec::new();
+        let (config, _) = load(file, |_, at, _| lines.push(at.line)).unwrap();
+        assert_eq!(
+            lines,
+            blocked.then_some(input.lines().count()).as_slice(),
+            "{selector}"
+        );
+        // The advice is right exactly when no request that matches the rule gets past the blocks.
+        let site = &config.sites[0];
+        let rule = site.paths.last().unwrap();
+        let passes = |target: String| {
+            let raw = target.as_bytes();
+            let readings = paths::readings(raw).unwrap();
+            rule.matches_any(&readings)
+                && !site.blocks(&readings)
+                && !site.is_sensitive(raw, Some(&readings[0]))
+        };
+        let used = [
+            "",
+            "/index.php",
+            "/index.phpx",
+            "//host",
+            "//host/index.php",
+            "/%2Fhost",
+            r"/\host\y",
+        ]
+        .iter()
+        .any(|before| {
+            ["", "/", "/child", "%2Fchild"]
+                .iter()
+                .any(|after| passes(format!("{before}{}{after}", rule.path())))
+        });
+        assert_eq!(used, !blocked, "{selector}");
+    }
+}
+
+#[test]
+fn blocked_path_advice_respects_the_sites_sensitive_list() {
+    let file = Path::new("../../target/check-sensitive-paths.toml");
+    for (settings, expected) in [
+        ("port=8001\nsensitive_paths=false", 0),
+        (
+            "public='/srv/example/public'\nphp={socket='/run/example.sock'}",
+            1,
+        ),
+        ("port=8001", 2),
+    ] {
+        let input = format!(
+            "[[sites]]\nhost='example.com'\n{settings}\n\
+             [[sites.paths]]\nexact='/file.php'\naccess.deny=['192.0.2.1']\n\
+             [[sites.paths]]\nprefix='/.git'\nrate={{requests=1,per_seconds=60,burst=0}}"
+        );
+        fs::write(file, input).unwrap();
+        let mut lines = Vec::new();
+        load(file, |_, at, _| lines.push(at.line)).unwrap();
+        assert_eq!(lines.len(), expected, "{settings}");
+    }
+}
+
+#[test]
 fn public_advice_in_json_points_to_each_exception_and_keeps_paths_private() {
     let path = Path::new("../../target/check-json-public.toml");
     fs::write(

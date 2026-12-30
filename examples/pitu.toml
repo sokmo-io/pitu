@@ -13,6 +13,7 @@
 http = ["[::]:80"]
 https = ["[::]:443"]
 # Write whole numbers without quotes.
+# The limit for all visitors together: open connections, and also open requests.
 max_connections = 10000
 max_connections_per_ip = 200
 max_requests_per_ip = 1000
@@ -133,6 +134,7 @@ exact = "/up"
 public = true
 
 # A prefix also blocks everything below it. An exact rule blocks one path.
+# The check warns about unused settings on paths below a blocked prefix.
 [[sites.paths]]
 prefix = "/internal"
 block = true
