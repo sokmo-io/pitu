@@ -577,6 +577,7 @@ fn plain_frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Result<Seen,
         kind::CONTINUATION => Seen::Continuation(stream, payload.to_vec(), has(flag::END_HEADERS)),
         kind::PRIORITY_UPDATE if length < 4 => return fail(Rule::Size),
         kind::PRIORITY_UPDATE if number(0) & last_31 == 0 => return fail(Rule::NeedsStream),
+        kind::PRIORITY_UPDATE if payload[3] & 1 == 0 => return fail(Rule::IdlePush),
         kind::PRIORITY_UPDATE if length <= 4 + 128 => {
             Seen::PriorityUpdate(number(0) & last_31, payload[4..].to_vec())
         }

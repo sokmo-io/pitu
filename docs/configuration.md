@@ -550,7 +550,7 @@ All limits in this file are the same with both. These are the differences on pur
 
 | | `"hyper"` | `"pitu-http"` |
 | --- | --- | --- |
-| The `priority` of a request, which browsers send | Ignored: open answers take turns | [Followed](rfcs/0005-http2-for-visitors.md#priorities) |
+| The `priority` of a request, which browsers send | Ignored: open answers take turns | [Followed](rfcs/0005-http2-for-visitors.md#priorities) with [these limits](research/rfc9218.md) |
 | A malformed name or value of a header | The connection closes, with all its requests | Only that request ends |
 | A space at the start or end of a value | Accepted | That request ends |
 | An address that is not a path, such as `GET *` | 400 | That request ends |

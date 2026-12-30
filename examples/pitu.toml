@@ -26,6 +26,7 @@ idle_seconds = 60
 # Temporary. "hyper" is the way back if Pitu's own code has a problem with an application.
 application_client = "pitu-http"
 # Temporary, for tests of Pitu's own code: "pitu-http".
+# With "pitu-http", visitors can set the order of HTTP/2 answers. See docs/research/rfc9218.md.
 visitor_engine = "hyper"
 
 [acme]

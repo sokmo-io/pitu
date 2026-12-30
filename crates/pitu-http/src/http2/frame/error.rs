@@ -66,6 +66,8 @@ pub enum Rule {
     LongBlock,
     /// A client sent `PUSH_PROMISE`.
     Push,
+    /// A client sent `PRIORITY_UPDATE` for an idle push stream.
+    IdlePush,
     /// A setting is neither 0 nor 1.
     Switch,
     /// `SETTINGS_MAX_FRAME_SIZE` is out of its range.
@@ -93,6 +95,7 @@ impl Rule {
             | Self::OpenBlock
             | Self::NoOpenBlock
             | Self::Push
+            | Self::IdlePush
             | Self::Switch
             | Self::MaxFrameSize
             | Self::NoIncrement => Code::ProtocolError,
@@ -114,6 +117,7 @@ impl fmt::Display for Rule {
             Self::LargeBlock => "a header block is too large",
             Self::LongBlock => "a header block has too many frames",
             Self::Push => "a client sent a push promise",
+            Self::IdlePush => "a priority update names an idle push stream",
             Self::Switch => "a setting is neither 0 nor 1",
             Self::MaxFrameSize => "the setting for the frame size is out of range",
             Self::InitialWindowSize => "the setting for the window is out of range",

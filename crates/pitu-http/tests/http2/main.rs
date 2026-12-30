@@ -11,6 +11,7 @@ mod hpack;
 mod invariants;
 mod request;
 mod rfc9113;
+mod rfc9218;
 mod sequences;
 mod server;
 mod streams;

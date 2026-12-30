@@ -269,6 +269,8 @@ impl Reader {
             },
             kind::PRIORITY_UPDATE => match number(payload) & MOST_31_BITS {
                 0 => return Err(Error::Connection(Rule::NeedsStream)),
+                // Pitu never pushes, so every even stream is idle (RFC 9218, section 7.1).
+                id if id % 2 == 0 => return Err(Error::Connection(Rule::IdlePush)),
                 _ if head.length as usize > payload.len() => unknown(head),
                 stream => Frame::PriorityUpdate {
                     stream,
