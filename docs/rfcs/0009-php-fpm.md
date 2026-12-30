@@ -19,7 +19,7 @@ php = { socket = "/run/shop.sock" }
 
 **Only `index.php` of the public folder runs, and that name is no setting.** `/other.php` and `/index.php/x` go to `index.php` too, with the address in `REQUEST_URI`. Pitu never sends `PATH_INFO`, so PHP has nothing to guess from. An application with many PHP files, such as WordPress, needs a second kind of site, which is a later step.
 
-The path of `index.php` is the real one, found when the folder was opened at the reload. PHP never sees `current`, so a request that began before a switch loads all its files from the release where it began.
+The path of `index.php` is the real one, found when the folder was opened at the reload. PHP never sees `current`. Once Pitu has looked for a public file, the request keeps the path and lets go of the open folder. [Keep the old release in place](../guides/php.md#after-each-deploy) until its last script has finished, including work after the answer.
 
 **A program and its socket stay together.** Each pool can have a user, a version of PHP and settings of its own. If a reload cannot use the new folder, the site keeps the last one with the socket that belongs to it, as long as `index.php` is still there. If it is not, the site answers with 502, and only its files go on. An old program never runs at a new socket.
 
@@ -35,7 +35,7 @@ PHP-FPM keeps a connection open if the web server asks for it. Then the process 
 
 | Rule | Why |
 | --- | --- |
-| Connect only when there is something to send, and send the head and the first part of the body at once | A connection that says nothing holds a process for five seconds. |
+| Connect after the request is complete. Offer the head and the first body record in one write, including the empty record at the end if the body fits. | A connection that says nothing holds a process for five seconds. The socket can take fewer bytes, and a body record holds at most 65,535 bytes. |
 | Collect the whole body first, up to 64 KiB in memory and a larger one [in a file](#uploads) | A form that arrives slowly would hold a process for all of that time, and PHP would run one that breaks off without the rest of it. |
 | Close the sending side after the last byte of the request | At the end, PHP waits until the web server has closed. With this it goes on at once, also with work after the answer. |
 | Read ahead for a slow visitor, up to 512 KiB for a request | PHP is done as soon as Pitu has the answer. A larger answer holds its process until less than that is left. |
@@ -134,7 +134,9 @@ There is no other setting. The numbers below follow from `processes`, or are the
 
 ### What Pitu can see
 
-**A place is taken from the connection until PHP-FPM closes it.** That covers a script that works on after an announced `Content-Length`, and one that nobody wants any more. When a visitor leaves, or the time for the answer is over, PHP does not notice before it writes. So Pitu keeps such a connection until the first byte or the end, for at most `response_seconds` more, and then closes it. It only listens there: no more of the request leaves, or PHP could still do what the visitor heard had failed. Without that, somebody who presses reload again and again would fill the pool, and Pitu would call it empty.
+**On a successful request, Pitu gives the place back when PHP-FPM reports the end of the request.** A script can send all the bytes of its announced `Content-Length` and still hold its place until then.
+
+When a visitor leaves, or the time for the answer is over, PHP does not notice before it writes. So Pitu keeps such a connection until the first byte or the end, for at most `response_seconds` more, and then closes it. It only listens there: no more of the request leaves, or PHP could still do what the visitor heard had failed. Without that, somebody who presses reload again and again would fill the pool, and Pitu would call it empty.
 
 **These connections have open files of their own.** Pitu sets aside one for each process of each socket, and one for the request in front, beside the three for each connection of a visitor. It keeps no more than that. Two different paths to one socket are counted as two sockets here, because the limit is checked before the paths are followed. After a reload there can be more, from an old socket or a larger number. Then Pitu closes the ones that are too many, and their places are free although PHP may still be at work. Only a script that works on after its whole answer is never cut off for that.
 
@@ -142,7 +144,7 @@ There is no other setting. The numbers below follow from `processes`, or are the
 
 **A visitor whose dropped requests hold half of the processes gets no further one,** and with one to three processes that begins at the first. PHP works on for these requests, so somebody could open and drop slow pages one after the other and keep everybody else away, without one request in the queue. The next request of that visitor waits until PHP ends enough of them, also while a process is free. The others pass. This is no limit for requests that are at PHP already: whoever has all processes and drops all of these requests at once holds them until PHP ends them, as with pages that they wait for.
 
-**It cannot see work after `fastcgi_finish_request()`.** Laravel calls that for every answer, and `defer()` and the end of each middleware run after it. PHP-FPM reports the end of the request then and closes the connection, and nothing tells Pitu that the process is still busy. So Pitu can send a few requests too many, never more than `processes`. They wait in the queue of the system as they would without `processes`. Nobody gets an error from that. Only their order is fixed, and `/up` can stand behind them.
+**It cannot see work after `fastcgi_finish_request()`.** Laravel calls that for every answer, and `defer()` and the end of each middleware run after it. PHP-FPM reports the end of the request then and closes the connection, and nothing tells Pitu that the process is still busy. With one process, the next request can wait at the socket while the one after it waits in Pitu. The usual time limits still apply. A public file needs no PHP process, but `/up` can wait behind requests already at the socket.
 
 ### `/up` first
 
