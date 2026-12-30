@@ -935,6 +935,22 @@ fn memory(pitu: &Pitu) -> usize {
     listed.trim().parse().unwrap()
 }
 
+// The allocator can reuse pages without returning them to the system. Look for
+// steady memory across a full rest interval, without requiring a fall in RSS.
+fn quiet_memory(pitu: &Pitu) -> usize {
+    let mut last = memory(pitu);
+    let mut since = Instant::now();
+    eventually("resident memory settles after the wave", || {
+        let now = memory(pitu);
+        if now != last {
+            last = now;
+            since = Instant::now();
+        }
+        since.elapsed() >= pitu::limits::REST
+    });
+    last
+}
+
 /// The clients come in waves. Memory that a quiet connection gave back serves the
 /// next wave, whether or not the allocator returns it to the system.
 #[test]
@@ -956,12 +972,14 @@ fn quiet_connections_give_their_buffers_back() {
             assert_eq!(wire.ask(get("/")).0, 200);
             wires.push(wire);
         }
-        thread::sleep(Duration::from_millis(1_500));
+        quiet_memory(&pitu)
     };
-    wave();
-    let before = memory(&pitu);
-    (1..WAVES).for_each(|_| wave());
-    let grown = memory(&pitu).saturating_sub(before);
+    let before = wave();
+    let mut after = before;
+    for _ in 1..WAVES {
+        after = wave();
+    }
+    let grown = after.saturating_sub(before);
     let each = grown / (CONNECTIONS * (WAVES - 1));
     println!("{each} KiB for each quiet connection");
     assert!(each < 20, "{each} KiB for each quiet connection");
