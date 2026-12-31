@@ -306,8 +306,8 @@ fn no_upload_stops_at_the_closed_window_of_the_connection() {
     }
 }
 
-/// A turn ends its reads after 64 KiB. The last one can bring two TLS records, so a turn
-/// reads less than 96 KiB, and none is cut. Then the requests go on.
+/// A turn ends its reads after 256 KiB, or after 16 of them. The last one can bring two TLS
+/// records, so a turn reads less than 288 KiB, and none is cut. Then the requests go on.
 #[test]
 fn no_turn_reads_more_than_it_may() {
     for record in [
@@ -320,27 +320,31 @@ fn no_turn_reads_more_than_it_may() {
         100_000,
     ] {
         let mut server = Server::new(usual);
-        for number in 0..2 {
+        for number in 0..8 {
             server.request(2 * number + 1, "POST", "/", &[]);
         }
         server.got();
         server.set_record(record);
-        for number in 0..2 {
+        for number in 0..8 {
             server.queue(&data(2 * number + 1, &[7; 10_000], false).repeat(6));
         }
         let mut unread = server.unread();
         while unread > 0 {
             assert!(server.turn(), "{record}: nobody comes back for {unread}");
             let read = unread - server.unread();
-            assert!(read >= unread.min(64 * 1024), "{record}: {read}");
-            assert!(read < (64 + 32) * 1024, "{record}: {read}");
+            assert!(
+                read >= unread.min(256 * 1024).min(16 * record),
+                "{record}: {read}"
+            );
+            assert!(read < (256 + 32) * 1024, "{record}: {read}");
+            assert!(read <= 16 * record, "{record}: {read}");
             let is_whole = read % record == 0 || read == unread;
             assert!(is_whole || record > 32 * 1024, "{record}: {read}");
             unread = server.unread();
         }
         server.run();
         let got = server.got();
-        for number in 0..2 {
+        for number in 0..8 {
             let is_open = |got: &Got| matches!(got, Got::Window(one, _) if *one == 2 * number + 1);
             assert!(got.iter().any(is_open), "{record} {number}: {got:?}");
         }
@@ -368,8 +372,8 @@ fn the_windows_of_many_uploads_leave_together() {
         let is_open = |got: &Got| matches!(got, Got::Window(one, _) if *one == 2 * number + 1);
         assert!(got.iter().any(is_open), "{number}: {got:?}");
     }
-    // 256 KiB are at least four turns of a connection.
-    assert!(writes <= 5, "{writes}");
+    // 256 KiB are about one turn of a connection.
+    assert!(writes <= 2, "{writes}");
 }
 
 /// More can always be there already. So a turn also writes when its reads found no end, and
@@ -415,6 +419,69 @@ fn uploads_in_frames_of_one_byte() {
     goes_on(&server);
 }
 
+/// What the application took no longer counts against the visitor when the next bytes are
+/// read, although each turn is full.
+#[test]
+fn full_turns_of_small_frames_give_their_credit_back() {
+    let mut server = Server::new(usual);
+    for stream in [1, 3, 5] {
+        server.request(stream, "POST", "/", &[]);
+    }
+    server.got();
+    server.set_record(16_000);
+    for (stream, frames) in [(1, 25_600), (3, 25_600), (5, 20_000)] {
+        server.queue(&data(stream, b"x", false).repeat(frames));
+    }
+    server.run();
+    assert_eq!(server.unread(), 0);
+    goes_on(&server);
+}
+
+/// Requests that were answered in a full turn make room before the next bytes are read.
+#[test]
+fn a_full_turn_makes_room_for_new_requests() {
+    let mut server = Server::new(usual);
+    for number in 0..4 {
+        server.request(2 * number + 1, "POST", "/", &[]);
+    }
+    server.got();
+    server.set_record(16 * 1024);
+    for number in 4..100 {
+        let head = server.head(2 * number + 1, "GET", "/size/0", &[], true);
+        server.queue(&head);
+    }
+    for number in 0..4 {
+        server.queue(&data(2 * number + 1, &[7; 16_000], false).repeat(4));
+    }
+    assert!(server.turn());
+    server.get(201, "/size/0");
+    let got = server.got();
+    let is_refused = |got: &Got| matches!(got, Got::Reset(..));
+    assert!(!got.iter().any(is_refused), "{got:?}");
+    let is_answered = |got: &Got| {
+        matches!(
+            got,
+            Got::Data(201, _, true)
+                | Got::Head {
+                    stream: 201,
+                    is_end: true,
+                    ..
+                }
+        )
+    };
+    assert!(got.iter().any(is_answered), "{got:?}");
+    assert_eq!(server.unread(), 0);
+}
+
+/// How much more the first stream may send.
+fn opened(got: &[Got]) -> u32 {
+    let by = |got: &Got| match got {
+        Got::Window(1, by) => *by,
+        _ => 0,
+    };
+    got.iter().map(by).sum()
+}
+
 /// Messages of 20 bytes on one stream for six hours, some with an empty frame behind
 /// them, and bursts that the application takes late.
 #[test]
@@ -433,6 +500,7 @@ fn many_small_messages() {
     });
     server.request(1, "POST", "/", &[]);
     let (mut sent, mut random) = (0, Random(20));
+    let mut window = 65_535;
     for number in 0..21_600 {
         server.wait(SECOND);
         let messages = if number % 600 == 0 {
@@ -442,12 +510,18 @@ fn many_small_messages() {
         };
         let mut bytes = Vec::new();
         for _ in 0..messages {
+            if window < 20 {
+                server.send(&std::mem::take(&mut bytes));
+                window += opened(&server.got());
+            }
+            window -= 20;
             bytes.extend(data(1, &[7; 20], false));
             if random.below(2) == 0 {
                 bytes.extend(data(1, b"", false));
             }
         }
         server.send(&bytes);
+        window += opened(&server.got());
         sent += 20 * messages;
     }
     goes_on(&server);

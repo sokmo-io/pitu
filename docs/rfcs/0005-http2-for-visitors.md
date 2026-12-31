@@ -59,13 +59,13 @@ Three ideas are common to the fast ones, and this design follows them: buffers b
 
 **One turn** of the task:
 
-1. Read into the buffer of the core and handle every frame, until nothing more is there or 64 KiB were read. TLS gives one record of up to 16 KiB at a time, and one read can complete two, because the start of the first can be there already. The last read has room for both, so a turn reads less than 96 KiB. If the start of a frame is left over, the connection keeps that part, at most 9 + 16,384 bytes.
+1. Read into the buffer of the core and handle every frame, until nothing more is there, 256 KiB were read, or there were 16 reads. TLS gives one record of up to 16 KiB at a time, and one read can complete two, because the start of the first can be there already. The last read has room for both, so a turn reads less than 288 KiB. If the start of a frame is left over, the connection keeps that part, at most 9 + 16,384 bytes.
 2. Start the requests.
 3. Poll the requests that have news, and put what they give into the batch in the [order of their priority](#priorities).
 4. Encrypt the batch and give it to the socket in one system call.
 5. If more is to do, start again, or let other connections go first.
 
-No turn reads after 64 KiB, and it reads less than 96 KiB with the last read. None starts another batch after it wrote 64 KiB, so a fast visitor cannot keep the others on its core waiting.
+No turn reads after 256 KiB, and it reads less than 288 KiB with the last read. A turn read 64 KiB at first, and several uploads on one connection then [waited too long](../../bench/results/2026-12-31-http2-uploads/README.md). After the reads there is still time for the work they brought. None starts another batch after it wrote 64 KiB, so a fast visitor cannot keep the others on its core waiting.
 
 **A quiet connection** has a socket, its TLS keys, a small task and the tables of headers as far as they were used. Everything else belongs to the core. HTTP/1.1 connections rest in the same way today.
 

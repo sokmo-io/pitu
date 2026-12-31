@@ -47,15 +47,22 @@ pub enum Unserved {
 /// Hears about each request that the application does not see.
 type Refused<'a> = &'a dyn Fn(Unserved) -> Option<Response<Bytes>>;
 
-/// After this many bytes that one poll read, or wrote, other connections of the core go
-/// first. The last read has room for two [`RECORD`]s, so a poll reads less than 96 KiB.
+/// After this many bytes that one poll wrote, other connections of the core go first.
 const TURN: usize = 64 * 1024;
+/// The same for what one poll reads while the connection is open. The last read has room for
+/// two [`RECORD`]s, so it is less than 288 KiB. With only a [`TURN`], several uploads on one
+/// connection each wait for more turns, and one in a hundred takes much longer (issue 213).
+const READ_TURN: usize = 4 * TURN;
 /// The most bytes in one TLS record. One read can complete two of them, because the start
 /// of the first can be there already. To cut one would cost another read for its rest.
 const RECORD: usize = 16 * 1024;
-/// The most rounds of one poll. tokio lets a task do only so much, and tells every
-/// socket after that to come again at once.
-const ROUNDS: usize = 16;
+/// The most reads of one poll. tokio lets a task do only so much, and tells every socket
+/// after that to come again at once.
+const READS: usize = 16;
+/// The most rounds of one poll. Reads leave half of them for the work that they brought.
+/// Without it the next poll would read more before the application took the last bytes and
+/// before answered requests made room for new ones.
+const ROUNDS: usize = 2 * READS;
 /// While this many bytes of control frames wait, nothing is read. So a visitor who
 /// takes no answers cannot make the queue grow.
 const MOST_CONTROL: usize = 4 * 1024;
@@ -416,20 +423,18 @@ where
                 return self.poll_end(cx, now);
             }
             let mut is_moving = false;
-            if can_read && read < TURN && self.output.control.len() < MOST_CONTROL {
-                match self.poll_read(cx, now, (TURN - read).max(2 * RECORD), refused) {
+            let may_read = read < READ_TURN && round <= READS;
+            if can_read && may_read && self.output.control.len() < MOST_CONTROL {
+                match self.poll_read(cx, now, (READ_TURN - read).clamp(2 * RECORD, TURN), refused) {
                     Poll::Ready(Ok(0)) => return Poll::Ready(self.left()),
                     Poll::Ready(Err(error)) => return Poll::Ready(self.broken(error)),
                     Poll::Ready(Ok(bytes)) => {
                         read += bytes;
-                        is_moving = true;
                         // TLS gives one record at a time, and the next one can be there
                         // too. Work and writes for each of them would cost more than the
                         // bytes. Nothing waits for a visitor here: a read that finds
-                        // nothing ends this, and so does the last round.
-                        if round < ROUNDS {
-                            continue;
-                        }
+                        // nothing ends this, and so does the last read.
+                        continue;
                     }
                     Poll::Pending => can_read = false,
                 }
@@ -445,10 +450,10 @@ where
             }
             self.go_on_with_the_end(now);
             // Frames that came up while the batch was filled.
-            is_moving |= can_write && !self.output.control.is_empty();
+            is_moving |= can_write && written < TURN && !self.output.control.is_empty();
             let is_ending = matches!(self.stage, Stage::Ending { .. });
             if !is_moving && !is_ending && !self.news.is_there() {
-                if read >= TURN || written >= TURN {
+                if can_read && !may_read || written >= TURN {
                     break;
                 }
                 return Poll::Pending;
@@ -897,7 +902,7 @@ fn poll_last<S: AsyncRead + AsyncWrite + Unpin, K>(
     }
     room::lend(|room| {
         // Not without a pause, or a fast visitor would hold up its core.
-        for _ in 0..ROUNDS {
+        for _ in 0..READS {
             let mut buffer = ReadBuf::new(room);
             ready!(Pin::new(&mut *io).poll_read(cx, &mut buffer))?;
             if buffer.filled().is_empty() {
