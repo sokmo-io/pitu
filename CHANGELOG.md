@@ -101,6 +101,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- With `visitor_engine = "pitu-http"`, several uploads on one HTTP/2 connection no longer wait for each other as long ([#213](https://github.com/sokmo-io/pitu/issues/213)).
 - Pitu gives memory back sooner: on an HTTP/2 connection that stays open after a busy spell, and during uploads of a known length ([#221](https://github.com/sokmo-io/pitu/issues/221)).
 - Requests need fewer memory reservations: long addresses, cookies over HTTP/2, chunked uploads and large HTTP/2 frames that arrive in small pieces ([#160](https://github.com/sokmo-io/pitu/issues/160)).
 - New [file lookups](docs/configuration.md#files) and downloads now take turns on the disk, and so do new uploads and those under way. A long line of missing files no longer holds up a download ([#32](https://github.com/sokmo-io/pitu/issues/32)).
