@@ -49,6 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - run: python3 -m unittest discover -s tests/release
       - uses: dtolnay/rust-toolchain@stable
       - name: Test the other files of pitu
         run: |
