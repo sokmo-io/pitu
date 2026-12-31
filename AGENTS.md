@@ -97,6 +97,7 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 
 ## Changes
 
+- Follow the [release steps](docs/releasing.md) for each version of Pitu and `pitu-http`.
 - Every change belongs to an issue. A change to the schema, the release protocol or the scope starts with an RFC.
 - Update `docs/configuration.md`, `examples/pitu.toml` and `CHANGELOG.md` together with the code.
 - Tick the item in `docs/roadmap.md`, and in the plan of its phase, when an issue is done.
