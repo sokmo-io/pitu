@@ -53,3 +53,42 @@ elsewhere. Some probe checks need a web application with more behaviour.
 * `MAL-RANGE-OVERLAPPING` and `CAP-IF-RANGE-MISMATCH` need range support.
   `WS-UPGRADE-INVALID-VER` needs a WebSocket handshake. The example
   returns the whole response and never upgrades.
+
+## Compare HTTP/2 replies (#101)
+
+Run from the root with Python 3.11 or later and the same OpenSSL command as
+h2spec. No hosts file change is needed. It takes about 12 seconds for all
+three servers after building, and runs outside CI. The lists were made on
+Ubuntu 26.04 with nginx 1.30.9.
+
+```sh
+CARGO_INCREMENTAL=0 cargo build --offline --locked -j 2 -p pitu
+python3 tests/conformance/h2compare.py target/debug/pitu
+python3 tests/conformance/h2compare.py target/debug/pitu --nginx "$(command -v nginx)"
+```
+
+Each [case](h2cases.py) gets a fresh loopback TLS connection with ALPN `h2`.
+Both Pitu engines and the optional nginx proxy share one application. The
+reader allows three seconds per exchange and checks for a close for 80 ms
+after the last stream. It compares status, framing and representation fields,
+trailers, body length and SHA-256, PING replies, stream endings and GOAWAY.
+Chunk sizes, stream order, dates, server names, site policy headers, settings
+and window updates do not count.
+
+Hyper is the reference. For each unexpected pair, check the case against the
+code and the RFC before adding a `[[difference]]` to
+[h2compare-pitu-http.toml](h2compare-pitu-http.toml) or
+[h2compare-nginx.toml](h2compare-nginx.toml). Use the engine, case name,
+printed `hyper` and `result` lines, and explain `what` and `why` as in the first
+file. Leave possible bugs failing. Repeat the same command with nginx.
+Missing cases, changed answers in a listed pair and entries that now agree
+also fail.
+
+For a trace of the bare example, use cleartext prior knowledge. Its application
+has different replies and no graceful stop, so this prints results without
+comparing them and leaves out the goodbye case.
+
+```sh
+CARGO_INCREMENTAL=0 cargo build --offline --locked -j 2 -p pitu-http --example conformance
+python3 tests/conformance/h2compare.py --bare target/debug/examples/conformance
+```

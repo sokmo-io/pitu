@@ -1,0 +1,16 @@
+# Relative to hyper. See hostile_requests_end_as_they_do_over_http1 in server/http2.rs.
+[[difference]]
+engine = "pitu-http"
+case = "host-other-scheme"
+hyper = '{"1":{"end":"END_STREAM","fields":[],"length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","status":204},"connection":"open"}'
+result = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+what = "Pitu-http resets the stream. With hyper the application answers 204."
+why = "With Host alone, hyper drops the scheme before Pitu can check it. Pitu-http rejects ftp."
+
+[[difference]]
+engine = "pitu-http"
+case = "uppercase"
+hyper = '{"connection":"closed","goaway":[[0,1]]}'
+result = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+what = "Pitu-http resets the stream. Hyper ends the whole connection."
+why = "RFC 9113, sections 8.2.1 and 8.1.1: a field name in capitals makes one request malformed, which is an error of its stream."
