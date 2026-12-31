@@ -1,7 +1,6 @@
 //! Whole connections with the h2 crate as the visitor, over a real runtime.
 
 use std::future::poll_fn;
-use std::pin::pin;
 use std::process::Command;
 use std::time::Duration;
 
@@ -9,40 +8,17 @@ use bytes::Bytes;
 use h2::client;
 use http::{Method, Request, Response};
 use http_body_util::{BodyExt, Full};
-use pitu_http::http2::{Connection, Error, Limits};
 use pitu_http::visitor::Upload;
-use tokio::io::{AsyncRead, AsyncWrite, duplex};
+use tokio::io::duplex;
 use tokio::net::TcpListener;
 use tokio::task::LocalSet;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep};
 
 use crate::hostile::Random;
 
-/// Run a connection with the clock of the runtime.
-async fn serve<S, F>(io: S, application: impl FnMut(Request<Upload>) -> F) -> Result<(), Error>
-where
-    S: AsyncRead + AsyncWrite + Unpin,
-    F: Future<Output = Response<Full<Bytes>>>,
-{
-    let mut connection = Connection::new(io, Limits::default(), Instant::now(), application);
-    let mut alarm = pin!(sleep_until(Instant::now()));
-    poll_fn(|cx| {
-        loop {
-            let result = connection.poll(cx, Instant::now());
-            if result.is_ready() {
-                return result;
-            }
-            let Some(deadline) = connection.deadline() else {
-                return result;
-            };
-            alarm.as_mut().reset(deadline);
-            if alarm.as_mut().poll(cx).is_pending() {
-                return result;
-            }
-        }
-    })
-    .await
-}
+#[path = "../../examples/conformance/driver.rs"]
+mod driver;
+use driver::serve;
 
 /// Gives back what it gets, after a while, or that many bytes.
 async fn echo(request: Request<Upload>) -> Response<Full<Bytes>> {

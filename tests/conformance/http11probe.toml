@@ -23,6 +23,11 @@ proxy in front may have used it to choose a site."""
 ids = ["COMP-HTTP10-NO-HOST"]
 reason = "Pitu needs a site name even for HTTP/1.0. The request gives none, so Pitu answers 400."
 
+# These answers follow from the reader or from the same small application.
+[[known]]
+engines = ["hyper", "pitu-http", "bare"]
+verdict = "Warn"
+
 [[known.group]]
 ids = ["COMP-HTTP12-VERSION"]
 reason = """

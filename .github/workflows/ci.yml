@@ -73,6 +73,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: python3 -m unittest discover -s tests/conformance
       - run: cargo build --locked -p pitu
+      - run: cargo build --locked -p pitu-http --example conformance
+      - run: cargo test --locked -p pitu-http --example conformance
       - name: Download and check h2spec v2.6.0
         run: |
           cd "$RUNNER_TEMP"
@@ -80,11 +82,6 @@ jobs:
           echo '157ee0de702e01ad40e752dbf074b366027e550c8e7504f9450da2809e279318  h2spec_linux_amd64.tar.gz' | sha256sum --check
           mkdir h2spec
           tar -xzf h2spec_linux_amd64.tar.gz -C h2spec
-      - name: Check HTTP/2 with both visitor engines
-        run: |
-          echo '127.0.0.1 h2spec.test' | sudo tee -a /etc/hosts
-          program="$(find "$RUNNER_TEMP/h2spec" -type f -name h2spec)"
-          python3 tests/conformance/h2spec.py target/debug/pitu "$program"
       - name: Build Http11Probe
         run: |
           dotnet --list-sdks | grep '^10\.'
@@ -94,8 +91,24 @@ jobs:
           git fetch --depth=1 https://github.com/http-arena/Http11Probe 3aec4fa002941f09ef474753d9300f7717a5a8a5
           git checkout --detach FETCH_HEAD
           dotnet publish src/Http11Probe.Cli -c Release -o "$RUNNER_TEMP/probe"
-      - name: Check HTTP/1.1 with both visitor engines
-        run: python3 tests/conformance/http11probe.py target/debug/pitu "$RUNNER_TEMP/probe/Http11Probe.Cli.dll"
+      - name: Check both visitor engines in Pitu and pitu-http alone
+        run: |
+          echo '127.0.0.1 h2spec.test' | sudo tee -a /etc/hosts
+          h2spec="$(find "$RUNNER_TEMP/h2spec" -type f -name h2spec)"
+          probe="$RUNNER_TEMP/probe/Http11Probe.Cli.dll"
+          check_suites() {
+            local status=0
+            python3 tests/conformance/h2spec.py "$@" "$h2spec" || status=1
+            python3 tests/conformance/http11probe.py "$@" "$probe" || status=1
+            return "$status"
+          }
+          check_suites --bare target/debug/examples/conformance > "$RUNNER_TEMP/bare.log" 2>&1 &
+          bare=$!
+          status=0
+          check_suites target/debug/pitu || status=1
+          wait "$bare" || status=1
+          cat "$RUNNER_TEMP/bare.log"
+          exit "$status"
 
   # The name that a merge waits for. Without always() a failed part would skip this job, and GitHub
   # counts a skipped job as passed.
