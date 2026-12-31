@@ -67,6 +67,8 @@ Three ideas are common to the fast ones, and this design follows them: buffers b
 
 No turn reads after 256 KiB, and it reads less than 288 KiB with the last read. A turn read 64 KiB at first, and several uploads on one connection then [waited too long](../../bench/results/2026-12-31-http2-uploads/README.md). After the reads there is still time for the work they brought. None starts another batch after it wrote 64 KiB, so a fast visitor cannot keep the others on its core waiting.
 
+**The windows of a burst open together.** If a turn ends because it read all it may, and nothing but `WINDOW_UPDATE` could leave, these frames wait for the next turn. Otherwise the uploads at the start of a burst would go on a turn earlier than those at its end, and the last ones would fall further behind with each window. The frames leave with any other frame, when nothing more is there to read, after a turn without bytes of an upload, or when the visitor has room for only one more upload in the window of the connection. This took [a fifth off the p99](../../bench/results/2026-12-31-http2-windows/README.md) of 8 uploads on each of 8 connections.
+
 **A quiet connection** has a socket, its TLS keys, a small task and the tables of headers as far as they were used. Everything else belongs to the core. HTTP/1.1 connections rest in the same way today.
 
 ## The most memory of one connection

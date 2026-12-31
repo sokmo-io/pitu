@@ -7,12 +7,14 @@ use std::task::{Context, Poll, ready};
 
 use tokio::io::AsyncWrite;
 
-use super::frame::write;
+use super::frame::{HEAD_BYTES, kind, write};
 
 /// One TLS record.
 pub(super) const RECORD: usize = 16 * 1024;
 /// A batch with this many bytes is full.
 pub(super) const BATCH: usize = 4 * RECORD;
+/// A window grows by a number of 32 bits. See RFC 9113, section 6.9.
+const WINDOW_UPDATE_BYTES: usize = HEAD_BYTES + size_of::<u32>();
 /// A visitor keeps up once the socket took this much without a wait. The system takes 128 KiB
 /// before it sends anything, so less than that says nothing about the visitor.
 const KEEPS_UP: usize = 4 * BATCH;
@@ -63,6 +65,16 @@ impl Output {
 
     pub(super) fn memory(&self) -> usize {
         self.control.capacity() + self.rest.capacity()
+    }
+
+    /// Frames wait, and all of them open windows. They are few, and only a turn that read all
+    /// it may asks. A count of them would cost every quiet connection its room.
+    pub(super) fn has_only_windows(&self) -> bool {
+        // The first frame of another kind ends this, so each one here starts at its head.
+        let mut frames = self.control.chunks(WINDOW_UPDATE_BYTES);
+        !self.control.is_empty()
+            && !self.is_blocked()
+            && frames.all(|frame| frame.get(3) == Some(&kind::WINDOW_UPDATE))
     }
 
     /// Tell the visitor that all uploads together may send more.

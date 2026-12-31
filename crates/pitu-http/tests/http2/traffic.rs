@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use pitu_http::http2::frame::{HEAD_BYTES, PREFACE, Setting, flag, kind, write};
+use pitu_http::http2::frame::{Code, HEAD_BYTES, PREFACE, Setting, flag, kind, write};
 use pitu_http::http2::{Connection, Limits};
 
 use crate::hostile::Random;
@@ -374,6 +374,112 @@ fn the_windows_of_many_uploads_leave_together() {
     }
     // 256 KiB are about one turn of a connection.
     assert!(writes <= 2, "{writes}");
+}
+
+/// Whether the visitor heard that this stream may send more.
+fn is_opened(got: &[Got], stream: u32) -> bool {
+    got.iter()
+        .any(|got| matches!(got, Got::Window(one, _) if *one == stream))
+}
+
+/// Several uploads fill their windows at once, which is more than one turn reads.
+fn burst(server: &mut Server, uploads: u32) {
+    server.set_record(16 * 1024);
+    for number in 0..uploads {
+        server.request(2 * number + 1, "POST", "/", &[]);
+    }
+    server.got();
+    for number in 0..uploads {
+        server.queue(&data(2 * number + 1, &[7; 16_384], false).repeat(4));
+    }
+}
+
+/// If the uploads at the start of a burst went on a turn earlier, those at its end would fall
+/// further behind each time (issue 213).
+#[test]
+fn a_burst_over_several_turns_gets_its_windows_together() {
+    let mut server = Server::new(usual);
+    burst(&mut server, 8);
+    let mut turns = 0;
+    let got = loop {
+        assert!(server.turn(), "nobody comes back for {}", server.unread());
+        turns += 1;
+        let got = server.got();
+        if !got.is_empty() {
+            break got;
+        }
+    };
+    assert!(turns > 1, "a turn reads all of it");
+    assert_eq!(server.unread(), 0);
+    for number in 0..8 {
+        assert!(is_opened(&got, 2 * number + 1), "{number}: {got:?}");
+    }
+}
+
+#[test]
+fn unknown_frames_cannot_hold_windows_for_another_turn() {
+    let mut server = Server::new(usual);
+    burst(&mut server, 1);
+    server.queue(&raw(0x42, 0, 0, &[0; 16_384]).repeat(32));
+    assert!(server.turn());
+    assert_eq!(server.got(), []);
+    assert!(server.turn());
+    assert!(server.unread() > 0);
+    assert!(is_opened(&server.got(), 1));
+}
+
+#[test]
+fn held_windows_do_not_delay_the_last_goaway() {
+    let mut server = Server::new(usual);
+    burst(&mut server, 1);
+    // The frame heads leave a few bytes of the upload for the second turn.
+    server.set_record(4 * 1024);
+    assert!(server.turn());
+    assert_eq!(server.got(), []);
+    let mut end = Vec::new();
+    write::reset(&mut end, 1, Code::Cancel);
+    write::goaway(&mut end, 0, Code::NoError);
+    server.queue(&end);
+    server.queue(&raw(0x42, 0, 0, &[0; 16_384]).repeat(4));
+    assert!(server.turn());
+    assert!(server.got().contains(&Got::Goaway(1, 0)));
+}
+
+/// What the visitor waits for never stays because of a burst.
+#[test]
+fn a_burst_holds_up_no_other_frame() {
+    let mut server = Server::new(usual);
+    server.set_record(16 * 1024);
+    let mut bytes = Vec::new();
+    write::ping(&mut bytes, *b"whatever");
+    for number in 0..8 {
+        bytes.extend(server.head(2 * number + 1, "POST", "/", &[], false));
+        bytes.extend(data(2 * number + 1, &[7; 16_384], false).repeat(4));
+    }
+    server.queue(&bytes);
+    server.turn();
+    assert!(server.unread() > 0);
+    let got = server.got();
+    assert!(got.contains(&Got::PingAck(*b"whatever")), "{got:?}");
+}
+
+/// More can follow without an end. A visitor who used up the window of the connection does not
+/// wait for that.
+#[test]
+fn a_visitor_without_a_window_gets_one_before_everything_is_read() {
+    let mut server = Server::new(usual);
+    burst(&mut server, 16);
+    // Frames of a kind that nobody knows need no window.
+    server.queue(&raw(0x42, 0, 0, &[0; 16_384]).repeat(64));
+    let got = loop {
+        assert!(server.turn(), "nobody comes back for {}", server.unread());
+        let got = server.got();
+        if !got.is_empty() {
+            break got;
+        }
+    };
+    assert!(server.unread() > 1024 * 1024, "{}", server.unread());
+    assert!(is_opened(&got, 0) && is_opened(&got, 1), "{got:?}");
 }
 
 /// More can always be there already. So a turn also writes when its reads found no end, and
