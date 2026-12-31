@@ -1,4 +1,5 @@
 # h2spec v2.6.0. Keep the names exactly as they appear in the XML.
+# The pitu-http stream rules apply both alone and behind Pitu.
 # See the last row of the table in docs/rfcs/0005-http2-for-visitors.md.
 # Pitu keeps no list of closed streams. In the first five tests the late frame
 # costs credit, has no effect on the stream and never reaches the application.

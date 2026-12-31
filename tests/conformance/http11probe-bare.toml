@@ -1,0 +1,32 @@
+# Differences seen only with the example. Shared groups are in http11probe.toml.
+# These are the parts that the program around pitu-http does. Pitu passes them all.
+
+[[known]]
+engines = ["bare"]
+verdict = "Fail"
+
+[[known.group]]
+ids = [
+    "COMP-HOST-WITH-USERINFO", "COMP-HOST-WITH-PATH", "COMP-HOST-INVALID-PORT",
+    "SMUG-MULTIPLE-HOST-COMMA",
+]
+reason = """
+Pitu-http makes sure that there is one Host and gives it on as it came. Pitu
+reads the name in it to choose a site, and refuses what is no name. The
+example has no sites and does not read it."""
+
+[[known.group]]
+ids = ["COMP-DATE-HEADER", "COMP-DATE-ON-400"]
+reason = "Pitu-http has no clock. The program gives it the date with `dated`, and the example does not."
+
+[[known]]
+engines = ["bare"]
+verdict = "Warn"
+
+[[known.group]]
+ids = ["COMP-HOST-EMPTY-VALUE"]
+reason = "An empty Host is a Host that is there. Pitu refuses it because it names no site."
+
+[[known.group]]
+ids = ["COMP-DATE-FORMAT"]
+reason = "There is no date to look at."

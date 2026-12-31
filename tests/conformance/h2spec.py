@@ -1,4 +1,4 @@
-"""Run h2spec against Pitu with each visitor engine."""
+"""Run h2spec against Pitu or the pitu-http example."""
 import argparse
 import signal
 import socket
@@ -106,29 +106,39 @@ port = {port}
 
 
 def run_engine(args, folder, engine, app_port, known):
-    config = configuration(folder, engine, app_port)
     report = folder / f"{engine}.xml"
-    options = "--certificates", folder, "--listen-https", common.FREE_PORT
-    with common.pitu(args.pitu, config, *options) as port:
+    if engine == "bare":
+        server = common.server([args.program, "http2"], folder / "bare.log")
+        host, tls = common.LOOPBACK, []
+    else:
+        config = configuration(folder, engine, app_port)
+        options = "--certificates", folder, "--listen-https", common.FREE_PORT
+        server = common.pitu(args.program, config, *options)
+        host, tls = HOST, ["-t", "-k"]
+    with server as port:
         result = subprocess.run([
-            args.h2spec, "-h", HOST, "-p", str(port), "-t", "-k", "-o", "3", "-j", report,
+            args.h2spec, "-h", host, "-p", str(port), *tls, "-o", "3", "-j", report,
         ], timeout=200)
     compare(report, known, result.returncode)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pitu")
+    parser.add_argument("--bare", action="store_true", help="run the pitu-http example alone")
+    parser.add_argument("program")
     parser.add_argument("h2spec")
     args = parser.parse_args()
-    check_host()
     known = differences(Path(__file__).with_suffix(".toml"))
     failed = False
     with tempfile.TemporaryDirectory() as directory:
         folder = Path(directory)
-        certificate(folder)
-        with common.application() as port:
-            for engine in common.ENGINES:
+        if args.bare:
+            known["bare"] = known["pitu-http"]
+        else:
+            check_host()
+            certificate(folder)
+        with common.targets(args.bare) as (engines, port):
+            for engine in engines:
                 print(f"Testing {engine}", flush=True)
                 try:
                     run_engine(args, folder, engine, port, known[engine])

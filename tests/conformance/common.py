@@ -1,4 +1,4 @@
-"""A local application and a Pitu process for conformance tests."""
+"""Local servers for conformance tests."""
 
 import re
 import subprocess
@@ -79,29 +79,40 @@ def application():
             thread.join()
 
 
-def wait_for_pitu(process, log):
+@contextmanager
+def targets(bare):
+    if bare:
+        yield ("bare",), None
+    else:
+        with application() as port:
+            yield ENGINES, port
+
+
+def wait_for_server(process, log):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with log.open("rb") as file:
             start = file.read(8192)
         if process.poll() is not None:
-            raise RuntimeError(f"Pitu exited with status {process.returncode}\n{start.decode()}")
+            raise RuntimeError(f"Server exited with status {process.returncode}\n{start.decode()}")
         match = re.search(rb"Listening on https?://127\.0\.0\.1:(\d+),", start)
         if match:
             return int(match[1])
         time.sleep(0.05)
-    raise TimeoutError("Pitu did not start in 10 seconds")
+    raise TimeoutError("Server did not start in 10 seconds")
+
+
+def pitu(program, config, *options):
+    return server([program, "--serve", config, *options], config.with_suffix(".log"))
 
 
 @contextmanager
-def pitu(program, config, *options):
-    command = [program, "--serve", config, *options]
-    log = config.with_suffix(".log")
+def server(command, log):
     with log.open("wb") as output, subprocess.Popen(command, stderr=output) as process:
         try:
-            yield wait_for_pitu(process, log)
+            yield wait_for_server(process, log)
             if process.poll() is not None:
-                raise RuntimeError(f"Pitu exited with status {process.returncode}")
+                raise RuntimeError(f"Server exited with status {process.returncode}")
         finally:
             process.terminate()
             try:
