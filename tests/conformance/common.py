@@ -68,8 +68,8 @@ class Application(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def application():
-    with ThreadingHTTPServer((LOOPBACK, 0), Application) as server:
+def application(handler=Application):
+    with ThreadingHTTPServer((LOOPBACK, 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         try:
@@ -108,11 +108,17 @@ def pitu(program, config, *options):
 
 @contextmanager
 def server(command, log):
+    with running(command, log) as process:
+        yield wait_for_server(process, log)
+        if process.poll() is not None:
+            raise RuntimeError(f"Server exited with status {process.returncode}")
+
+
+@contextmanager
+def running(command, log):
     with log.open("wb") as output, subprocess.Popen(command, stderr=output) as process:
         try:
-            yield wait_for_server(process, log)
-            if process.poll() is not None:
-                raise RuntimeError(f"Server exited with status {process.returncode}")
+            yield process
         finally:
             process.terminate()
             try:

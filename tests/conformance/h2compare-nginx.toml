@@ -1,0 +1,120 @@
+# Relative to hyper, with nginx 1.30.9.
+[[difference]]
+engine = "nginx"
+case = "different-host"
+hyper = '{"1":{"end":"END_STREAM","fields":[["content-length","16"],["content-type","text/plain; charset=utf-8"]],"length":16,"sha256":"8fd2c9bb68f9710b360b8e5ff67e8cd055c795847545700bda9e1e2bb4f21dc9","status":400},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own."
+why = "Both refuse the request with 400. Only the page is another one."
+
+[[difference]]
+engine = "nginx"
+case = "late-pseudo"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","1024"],["content-type","text/plain"]],"length":1024,"sha256":"49abd65bbf7f7e40c7055093ed2e3fd75f2f602f2c5fcf955c213e3135eb03f7","status":200},"connection":"open"}'
+what = "nginx answers 200. Pitu resets the stream."
+why = "RFC 9113, section 8.3: a pseudo-header field after a regular one makes the request malformed."
+
+[[difference]]
+engine = "nginx"
+case = "long-body"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own. Pitu resets the stream."
+why = "RFC 9113, section 8.1.1: a server resets the stream of a malformed request and may answer before that."
+
+[[difference]]
+engine = "nginx"
+case = "missing-body"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own. Pitu resets the stream."
+why = "RFC 9113, section 8.1.1: a server resets the stream of a malformed request and may answer before that."
+
+[[difference]]
+engine = "nginx"
+case = "no-host"
+hyper = '{"1":{"end":"END_STREAM","fields":[["content-length","16"],["content-type","text/plain; charset=utf-8"]],"length":16,"sha256":"8fd2c9bb68f9710b360b8e5ff67e8cd055c795847545700bda9e1e2bb4f21dc9","status":400},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own."
+why = "Both refuse the request with 400. Only the page is another one."
+
+[[difference]]
+engine = "nginx"
+case = "no-method"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own. Pitu resets the stream."
+why = "RFC 9113, section 8.1.1: a server resets the stream of a malformed request and may answer before that."
+
+[[difference]]
+engine = "nginx"
+case = "no-path"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own. Pitu resets the stream."
+why = "RFC 9113, section 8.1.1: a server resets the stream of a malformed request and may answer before that."
+
+[[difference]]
+engine = "nginx"
+case = "no-scheme"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own. Pitu resets the stream."
+why = "RFC 9113, section 8.1.1: a server resets the stream of a malformed request and may answer before that."
+
+[[difference]]
+engine = "nginx"
+case = "short-body"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own. Pitu resets the stream."
+why = "RFC 9113, section 8.1.1: a server resets the stream of a malformed request and may answer before that."
+
+[[difference]]
+engine = "nginx"
+case = "te-gzip"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","1024"],["content-type","text/plain"]],"length":1024,"sha256":"49abd65bbf7f7e40c7055093ed2e3fd75f2f602f2c5fcf955c213e3135eb03f7","status":200},"connection":"open"}'
+what = "nginx answers 200. Pitu resets the stream."
+why = "RFC 9113, section 8.2.2: TE may only hold \"trailers\"."
+
+[[difference]]
+engine = "nginx"
+case = "trailers"
+hyper = '{"1":{"end":"END_STREAM","fields":[["content-length","3"],["content-type","text/plain"]],"length":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","status":200},"connection":"open"}'
+result = '{"connection":"closed","goaway":[[1,1]]}'
+what = "nginx ends the connection with PROTOCOL_ERROR. Pitu answers 200."
+why = "RFC 9113, section 8.1 allows trailers after the body. nginx takes no second HEADERS frame on a stream."
+
+[[difference]]
+engine = "nginx"
+case = "two-authorities"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own. Pitu resets the stream."
+why = "RFC 9113, section 8.1.1: a server resets the stream of a malformed request and may answer before that."
+
+[[difference]]
+engine = "nginx"
+case = "two-paths"
+hyper = '{"1":{"end":"RST_STREAM 1","length":0,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},"connection":"open"}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own. Pitu resets the stream."
+why = "RFC 9113, section 8.1.1: a server resets the stream of a malformed request and may answer before that."
+
+[[difference]]
+engine = "nginx"
+case = "uppercase"
+hyper = '{"connection":"closed","goaway":[[0,1]]}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","157"],["content-type","text/html"]],"length":157,"sha256":"aa4c6eae5c8e85b064054071f1c95f13b2aba2ce7f4bc104c8a1d3c1bc5ada5b","status":400},"connection":"open"}'
+what = "nginx answers 400 with a page of its own. Pitu resets the stream."
+why = "RFC 9113, section 8.1.1: a server resets the stream of a malformed request and may answer before that."
+
+[[difference]]
+engine = "nginx"
+case = "goodbye"
+hyper = '{"1":{"end":"END_STREAM","fields":[["content-length","1024"],["content-type","text/plain"]],"length":1024,"sha256":"49abd65bbf7f7e40c7055093ed2e3fd75f2f602f2c5fcf955c213e3135eb03f7","status":200},"3":{"end":"END_STREAM","fields":[["content-length","1024"],["content-type","text/plain"]],"length":1024,"sha256":"49abd65bbf7f7e40c7055093ed2e3fd75f2f602f2c5fcf955c213e3135eb03f7","status":200},"connection":"closed","goaway":[[2147483647,0],[3,0]]}'
+result = '{"1":{"end":"END_STREAM","fields":[["content-length","1024"],["content-type","text/plain"]],"length":1024,"sha256":"49abd65bbf7f7e40c7055093ed2e3fd75f2f602f2c5fcf955c213e3135eb03f7","status":200},"connection":"closed"}'
+what = "nginx finishes the request that runs and closes without GOAWAY. Pitu also serves the one on its way."
+why = "RFC 9113, section 6.8: a server should send GOAWAY before it closes, so that a visitor knows what to send again."
