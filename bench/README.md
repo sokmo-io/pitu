@@ -111,6 +111,8 @@ python3 report.py results.jsonl nginx
 
 A cell is the protocol, the size of an answer in KB, the connections and the requests at once on each. A fifth number asks for a fixed rate of requests per second. `1close` in place of the size is an answer of 1 KB after which the application closes its connection, `1up100` an upload of 100 KB with an answer of 1 KB, and `1chunk100` the same without a length: over HTTP/1.1 in chunks of 16 KB. `pitu-main@pitu-http` is the build `pitu-main` with that [`application_client`](../docs/configuration.md#the-client-for-applications), and `pitu-main:pitu-http` with that [`visitor_engine`](../docs/configuration.md#the-engine-for-visitors). `pitu-main@hyper:pitu-http` sets both.
 
+`h2:100:8:4@40:100` is the cell `h2:100:8:4` over a [slow line](#a-slow-line). `run.py`, `duel.py` and `memory.py` take it.
+
 | Script | Measures |
 | --- | --- |
 | `run.py` | Each server alone, started again for each run |
@@ -118,7 +120,7 @@ A cell is the protocol, the size of an answer in KB, the connections and the req
 | `duel.py` | Small differences between builds or settings, which take turns every few seconds (A B B A) and start again before each run |
 | `check.py` | Every byte of every answer and upload, while the configuration changes and clients leave |
 | `compression.py` | What gzip at level 4 costs nginx and Pitu, and what zstd costs Pitu: processor time and bytes of an answer, and memory. It serves the files in a folder `files` beside it, through an application ([last run](results/2026-12-30-compression/README.md)) or, with `PUBLIC=1`, from the web server itself ([last run](results/2026-12-30-file-copies/README.md)) |
-| `memory.py` | Memory of all processes: quiet, busy and slow connections, 400 sites, and one minute after the load |
+| `memory.py` | Memory of all processes, and of their sockets beside it: quiet, busy and slow connections, 400 sites, and one minute after the load |
 | `waves.py` | Whether memory grows when the same clients come again and again |
 | `reload.py` | Latency and lost requests while the configuration changes ten times |
 | `holes.py` | What the allocator holds a minute after a load, and what a trim leaves |
@@ -138,6 +140,25 @@ After each reload the scripts check that `example.com` still presents its certif
 - A run is repeated if the host gave more than 1.5% of the server's processor, or more than 3% of the load tool's, to other machines.
 - [`servers/nginx-https.conf`](servers/nginx-https.conf), [`httpd-https.conf`](servers/httpd-https.conf), [`Caddyfile-https`](servers/Caddyfile-https) and [`pitu-https.toml`](servers/pitu-https.toml) say why a setting differs from its default. Pitu has no access log yet, so it is off everywhere. The servers `nginx-log` and `apache-log` show what a log costs.
 - `memory.py` with `sites:<n>` gives each of the four servers that many sites, each with a certificate and an application of its own.
+- `memory.py` measures `full:` and `slow:` until the processes need no more memory: for 30 seconds in a row, no value is 2% or more above the highest one before. A busy case takes 60 seconds, and if that is not enough, it runs again on a fresh server for 180, and only that run is kept. A slow case ends as soon as it is steady, after 180 seconds at most, because the clients have their whole answer after 256. If the memory still grew then, `steady` is false in the row and the summary says `NOT STEADY`. Growth of less than 2% in 30 seconds is not seen. `seconds` is the time that was measured, and `during` the highest value in it. Rows without `steady` are from before 31 December 2026 and measured 20 seconds of load, or one moment with slow clients.
+- The kernel holds the memory of the sockets. The summary shows it beside that of the processes, at the same moment, and never adds the two. It has no part in the rule above. It goes up and down by itself, so `usually` gives the median of both over the last 30 seconds. Compare that one, and over at least six rounds. The kernel counts it in steps, so a few connections can show 0.
+- `slow:h1:<n>` and `slow:h2:<n>` are clients that read 4 KB of a 1 MB answer each second. Over HTTP/2 they open the windows of a browser, 6 MB for the answer, so the full socket holds the server back and not flow control.
+
+### A slow line
+
+`@<ms>:<Mbit/s>` behind a cell puts a line with a delay and a limit between the load and the server, with `tc netem`:
+
+```sh
+python3 run.py line.jsonl 5 5 20 nginx,pitu-main h2:100:8:4,h2:100:8:4@40:100
+python3 memory.py line-memory.jsonl nginx,pitu-main slow:h2:200@40:100
+```
+
+The first number is the time for the way there and back, half of it in each direction. The second is what the line carries in each direction, for **all visitors together**. Each end is a network namespace of its own. The web server and an application for it are at one end and reach each other over the loopback device there, without a delay. The network of the machine does not change. The namespaces belong to two services that end with the script, also when it is killed, and the line, its rules, the server and the load go with them. It needs `nsenter`, `setpriv`, `ip`, `tc` and the kernel module `sch_netem`.
+
+- When the line is full, every server answers as many requests as fit through it. Look at latency and memory then, or ask for a fixed rate.
+- It loses no packets and its queue has room for 100,000, so it does not show what loss does, or the short queue of a real router. It is not one slow line for each visitor either: `slow:` is closer to that.
+- Compare `core_us` only between runs over the same line. The line itself takes processor time, also on the processor of the server, and the firewall of the machine does not see its packets.
+- Give it time to warm up. Many TLS handshakes over a slow line take seconds.
 
 The [comparison of the two clients](../docs/research/engine-prototypes.md#pitu-http-against-hyper) used `duel.py`, `check.py`, `memory.py` and `reload.py`. [`full.sh`](results/2026-12-24-pitu-http-default-2/full.sh) has the commands of the last run. The [comparison of the two engines for visitors](../docs/research/engine-prototypes.md#the-engine-for-visitors-against-hyper) has its own [`full.sh`](results/2026-12-24-visitor-engine/full.sh), and [`judge.py`](results/2026-12-24-visitor-engine/judge.py) beside it reads the limits.
 

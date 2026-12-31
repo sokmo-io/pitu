@@ -11,13 +11,17 @@ pitu-<name>@<client>:<engine>. nginx-php and apache-php run index.php with PHP-F
 in place of the application. A cell is <h1|h2>:<KB>:<connections>:<requests at once on
 each>[:<requests per second>]. 1close is an answer of 1 KB after which the
 application closes its connection, 1up100 an upload of 100 KB before it, and
-1chunk100 the same upload without a length.
+1chunk100 the same upload without a length. A cell with @<ms>:<Mbit/s> behind it
+runs over a slow line: the time for the way there and back, and what all visitors
+together get in each direction.
 """
 import json, os, socket, subprocess, sys, time
 
 HERE, STATE = os.path.dirname(os.path.abspath(__file__)), "/run/pitu-bench"
 WEB, APP, PHP = "pitu-bench-web", "pitu-bench-app", "pitu-bench-php"
 PHP_FPM = "/usr/sbin/php-fpm8.5"
+# The two ends of a slow line, and the application behind it.
+LINE, VISITORS, LINE_APP = "pitu-bench-line", "pitu-bench-visitors", "pitu-bench-line-app"
 NGINX_FILES = f"{HERE}/nginx-files"
 # What a name after the kind of a server can be.
 VARIANTS = {"nginx": ("", "memory", "stream", "log", "unix", "php"), "apache": ("", "log", "php"), "caddy": ("",)}
@@ -34,7 +38,7 @@ def group(name):
     return f"/sys/fs/cgroup/system.slice/{name}.service"
 
 
-def unit(name, core, command):
+def unit(name, core, command, properties=""):
     """Run a command as a service of its own, so the kernel counts its time and memory."""
     log = f"append:{STATE}/{name}.log"
     if command.startswith("/usr/sbin/nginx"):
@@ -42,18 +46,75 @@ def unit(name, core, command):
         os.makedirs(NGINX_FILES, exist_ok=True)
         command = f"-p BindPaths={NGINX_FILES}:/var/cache/nginx {command}"
     r = sh(f"systemd-run -q --unit={name} --collect -p CPUAffinity={core} -p LimitNOFILE=65536 -p KillMode=control-group "
-           f"-p TimeoutStopSec=5 -p StandardOutput={log} -p StandardError={log} {command}")
+           f"-p TimeoutStopSec=5 -p StandardOutput={log} -p StandardError={log} {properties} {command}")
     assert r.returncode == 0, r.stderr
 
 
-def opens(port):
+def answers(port, side):
+    if side:
+        return sh(f"{inside(side)} timeout 5 bash -c ': < /dev/tcp/127.0.0.1/{port}'").returncode == 0
+    try:
+        socket.create_connection(("127.0.0.1", port), 1).close()
+        return True
+    except OSError:
+        return False
+
+
+def opens(port, side=None):
+    """Wait until a port answers, on this machine or as seen from one end of the line."""
     for _ in range(200):
-        try:
-            socket.create_connection(("127.0.0.1", port), 1).close()
+        if answers(port, side):
             return
-        except OSError:
-            time.sleep(0.03)
+        time.sleep(0.03)
     raise SystemExit(f"nothing listens on {port}: " + sh(f"tail -5 {STATE}/*.log").stdout)
+
+
+def network(side):
+    return f"/proc/{sh(f'systemctl show -P MainPID {side}').stdout.strip()}/ns/net"
+
+
+def inside(side):
+    """What starts a command at one end of the line."""
+    return f"nsenter --net={network(side)}"
+
+
+def behind(line):
+    """The properties of a service at the server's end of the line. It stops with the line."""
+    return f"-p NetworkNamespacePath={network(LINE)} -p BindsTo={LINE}.service" if line else ""
+
+
+def draw(line):
+    """Put a slow line between the load and the server.
+
+    Both ends are networks of their own, so the network of the machine does not change. The
+    server reaches the application over the loopback device at its end, which has no delay.
+    Each network lives as long as its service, and that ends with this process, also when
+    somebody kills it. The line and its rules go with them.
+    """
+    delay, rate = line.split(":")
+    wait = f"/usr/bin/tail --pid={os.getpid()} -f /dev/null"
+    unit(LINE, 1, wait, "-p Type=exec -p PrivateNetwork=yes")
+    unit(VISITORS, 1, wait, f"-p Type=exec -p PrivateNetwork=yes -p BindsTo={LINE}.service")
+    # The queue is long enough to lose nothing.
+    slow = f"root netem delay {float(delay) / 2}ms rate {float(rate)}mbit limit 100000"
+    # The servers keep their configuration and so listen on 127.0.0.1. For the visitors that
+    # address is at the other end of the line, which needs route_localnet.
+    for side, commands in (
+        (LINE, f"ip link add line type veth peer name line netns {network(VISITORS)} && ip addr add 192.0.2.1/30 dev line"),
+        (VISITORS, "ip addr flush dev lo && ip addr add 192.0.2.2/30 dev line"),
+        (LINE, f"sysctl -qw net.ipv4.conf.line.route_localnet=1 && tc qdisc add dev line {slow} && ip link set line up"),
+        (VISITORS, f"sysctl -qw net.ipv4.conf.line.route_localnet=1 && tc qdisc add dev line {slow} && ip link set line up "
+                   "&& ip route add 127.0.0.1 dev line src 192.0.2.2"),
+    ):
+        r = sh(f"{inside(side)} sh -c '{commands}'")
+        assert r.returncode == 0, r.stderr
+    unit(LINE_APP, 1, f"{HERE}/https-load app 127.0.0.1:8001", behind(line))
+    opens(8001, LINE)
+
+
+def client(line):
+    """What starts the load, on the processor of the load. Over a line it ends with this process."""
+    return (f"setpriv --pdeathsig KILL {inside(VISITORS)} " if line else "") + f"taskset -c 1 {HERE}/https-load"
 
 
 def certificate(name):
@@ -85,7 +146,7 @@ def prepare_php():
 
 
 def stop():
-    sh(f"systemctl stop {WEB}; systemctl reset-failed {WEB}; rm -f {STATE}/extra-* {STATE}/access.log")
+    sh(f"systemctl stop {WEB} {LINE_APP} {VISITORS} {LINE}; systemctl reset-failed {WEB}; rm -f {STATE}/extra-* {STATE}/access.log")
 
 
 def configuration(name):
@@ -149,16 +210,19 @@ def command(server, port=8443, pitu="pitu-https.toml", *, gzip=False):
     return f"/usr/bin/env {' '.join(variables)} {HERE}/{build} --serve {config} --certificates {STATE}/certs"
 
 
-def start(server):
+def start(server, line=""):
     stop()
-    unit(WEB, 0, command(server))
-    opens(8443)
+    if line:
+        draw(line)
+    unit(WEB, 0, command(server), behind(line))
+    opens(8443, VISITORS if line else None)
     time.sleep(0.3)
 
 
 def load(cell, warm, seconds, port=8443, name=WEB):
+    cell, _, line = cell.partition("@")
     proto, size, connections, streams, *rate = cell.split(":")
-    r = sh(f"ulimit -n 65536; taskset -c 1 {HERE}/https-load load to=127.0.0.1:{port} group={group(name)} proto={proto} size={size} "
+    r = sh(f"ulimit -n 65536; exec {client(line)} load to=127.0.0.1:{port} group={group(name)} proto={proto} size={size} "
            f"c={connections} m={streams} rate={rate[0] if rate else 0} warm={warm} for={seconds}")
     assert r.returncode == 0, r.stderr[-500:]
     return json.loads(r.stdout)
@@ -180,7 +244,7 @@ if __name__ == "__main__":
                 for server in servers[turn:] + servers[:turn]:
                     # A disturbed run is repeated. It stays in the file with a mark.
                     for _ in range(4):
-                        start(server)
+                        start(server, cell.partition("@")[2])
                         row = {"server": server, "cell": cell, "round": r + 1, **load(cell, warm, seconds)}
                         row["disturbed"] = disturbed(row)
                         file.write(json.dumps(row) + "\n")

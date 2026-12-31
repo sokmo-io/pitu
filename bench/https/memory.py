@@ -4,12 +4,32 @@ sites:<n>                 nothing happens
 idle:<proto>:<n>          connections that wait after one answer, three seconds later
 slow:<proto>:<n>          clients that take 4 KB of a 1 MB answer each second
 full:<cell of run.py>     busy connections, and one minute after them
+
+slow and full last until the processes need no more memory, see steady(). A row that
+was not steady after the longest time says so. @<ms>:<Mbit/s> behind a case puts the
+slow line of run.py between the clients and the server.
 """
-import json, re, subprocess, sys, time
+import json, re, statistics, subprocess, sys, time
 
 import run
 from failures import failures
-from run import HERE, STATE, WEB, certificate, configuration, group, opens, save, sh, unit
+from run import STATE, VISITORS, WEB, behind, certificate, client, configuration, draw, group, opens, save, sh, unit
+
+# Memory is steady when it stays below this much of its highest value for this many seconds.
+MORE, WINDOW = 1.02, 30
+# The time of a busy case. If its memory still grows, it runs again for the longest time.
+SECONDS = 60
+# A slow client needs 256 seconds for its answer, and has to be busy until the end.
+LONGEST = 180
+
+
+def steady(seen):
+    """Whether the memory no longer grows, from one value for each second.
+
+    It compares the highest values, because the memory of a busy server goes up and down.
+    """
+    before, last = seen[:-WINDOW], seen[-WINDOW:]
+    return bool(before) and max(last) < MORE * max(before)
 
 
 def memory():
@@ -25,12 +45,14 @@ def memory():
     return {key: round(value, 2) for key, value in now.items()}
 
 
-def start(server, sites):
+def start(server, sites, line=""):
     """Start a server with more sites, each with a certificate and an application of its own."""
     names = [f"site{index}.example.com" for index in range(1, sites)]
     for name in names:
         certificate(name)
     run.stop()
+    if line:
+        draw(line)
     sh(f"rm -f {STATE}/extra-*")
     if server.startswith("nginx"):
         save("extra-nginx.conf", "".join(
@@ -52,40 +74,52 @@ def start(server, sites):
     if server.startswith("pitu"):
         with open(f"{STATE}/pitu-8443.toml", "a") as file:
             file.writelines(f'[[sites]]\nhost = "{name}"\nport = {8002 + index}\nresponse.compress = false\n' for index, name in enumerate(names))
-    unit(WEB, 0, command)
-    opens(8443)
+    unit(WEB, 0, command, behind(line))
+    opens(8443, VISITORS if line else None)
     time.sleep(3)
 
 
-def case(server, words):
-    kind, *rest = words.split(":")
-    start(server, int(rest[0]) if kind == "sites" else 1)
+def case(server, words, seconds=SECONDS):
+    plain, _, line = words.partition("@")
+    kind, *rest = plain.split(":")
+    start(server, int(rest[0]) if kind == "sites" else 1, line)
     row = {"server": server, "case": words, "before": memory()}
     if kind == "sites":
         return row
     if kind == "full":
         proto, size, connections, streams, *rate = rest
-        command = f"load proto={proto} size={size} c={connections} m={streams} rate={rate[0] if rate else 0} warm=5 for=20"
+        command = f"load proto={proto} size={size} c={connections} m={streams} rate={rate[0] if rate else 0} warm=5 for={seconds}"
     else:
         command = f"hold proto={rest[0]} n={rest[1]} " + ("slow=1 size=1024" if kind == "slow" else "size=1")
-    client = subprocess.Popen(f"ulimit -n 65536; exec taskset -c 1 {HERE}/https-load {command}", shell=True, stdout=subprocess.PIPE, text=True)
+    load = subprocess.Popen(f"ulimit -n 65536; exec {client(line)} {command}", shell=True, stdout=subprocess.PIPE, text=True)
+    seen = []
     if kind == "full":
-        seen = []
-        while client.poll() is None:
+        while load.poll() is None:
             time.sleep(1)
             seen.append(memory())
-        row["during"] = max(seen, key=lambda now: now["pss"])
-        row["load"] = json.loads(client.stdout.read())
+        row["load"] = json.loads(load.stdout.read())
     else:
-        ready, closed = client.stdout.readline().split()
+        ready, closed = load.stdout.readline().split()
         assert ready == "READY"
         # Until the last connection is as quiet as the first.
         time.sleep(0 if kind == "slow" else 3)
-        row["closed"], row["during"] = int(closed), memory()
-        # It ends by itself when a connection closes.
-        assert client.poll() is None
-        client.kill()
-        client.wait()
+        row["closed"] = int(closed)
+        seen.append(memory())
+        while kind == "slow" and len(seen) < LONGEST and not steady([now["pss"] for now in seen]):
+            time.sleep(1)
+            seen.append(memory())
+            # It ends by itself when a connection closes.
+            assert load.poll() is None
+        assert load.poll() is None
+        load.kill()
+        load.wait()
+    row["during"] = max(seen, key=lambda now: now["pss"])
+    if kind != "idle":
+        # What the sockets hold goes up and down by itself, so one moment says little about them.
+        row["usual"] = {key: round(statistics.median(now[key] for now in seen[-WINDOW:]), 2) for key in ("pss", "sockets")}
+        row["seconds"], row["steady"] = len(seen), steady([now["pss"] for now in seen])
+        if kind == "full" and not row["steady"] and seconds < LONGEST:
+            return case(server, words, LONGEST)
     time.sleep(60 if kind == "full" else 5)
     row["after"] = memory()
     return row
@@ -95,9 +129,14 @@ def show(row):
     before, during = row["before"], row.get("during")
     line = f"{row['case']:20} {row['server']:20} before {before['pss']:6.1f} MiB (private {before['dirty']:.1f})"
     if during:
-        connections = int(row["case"].split(":")[3 if row["case"].startswith("full") else 2])
-        line += (f"  during {during['pss']:6.1f} (private {during['dirty']:.1f}, sockets {during['sockets']:.0f})  after {row['after']['pss']:6.1f}"
-                 f"  {(during['pss'] - before['pss']) * 1024 / connections:6.1f} KiB for each connection")
+        connections = int(row["case"].partition("@")[0].split(":")[3 if row["case"].startswith("full") else 2])
+        line += (f"  during {during['pss']:6.1f} (private {during['dirty']:.1f}) and {during['sockets']:.1f} in sockets  after {row['after']['pss']:6.1f}"
+                 f"  {(during['pss'] - before['pss']) * 1024 / connections:6.1f} KiB for each connection"
+                 f" and {(during['sockets'] - before['sockets']) * 1024 / connections:.1f} in sockets")
+    if "usual" in row:
+        line += f"  usually {row['usual']['pss']:.1f} and {row['usual']['sockets']:.1f}"
+    if not row.get("steady", True):
+        line += f"  NOT STEADY after {row['seconds']} s"
     if "closed" in row:
         line += f"  closed {row['closed']}"
     if "load" in row:
