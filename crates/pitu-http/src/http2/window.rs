@@ -69,9 +69,8 @@ impl Receiving {
         self.open > 0
     }
 
-    /// Whether it would be open without the last `untold` bytes.
-    pub(super) fn is_open_without(self, untold: u32) -> bool {
-        self.open > untold
+    pub(super) fn room(self) -> u32 {
+        self.open
     }
 
     /// Bytes arrived.

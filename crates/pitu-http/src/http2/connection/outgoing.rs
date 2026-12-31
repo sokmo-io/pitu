@@ -20,7 +20,7 @@ use super::super::hpack::{Encoder, Indexing};
 use super::super::news::From;
 use super::super::output::RECORD;
 use super::super::priority::{Candidate, choose};
-use super::super::streams::Stream;
+use super::super::streams::{Stream, UPLOAD};
 use super::super::work::{Answer, Head, Outgoing, Progress, Word, Work};
 use super::{Connection, SMALL, waker};
 use crate::visitor::Upload;
@@ -65,6 +65,16 @@ where
         };
         let before = std::mem::replace(&mut self.was_left, left);
         usize::try_from(left.saturating_sub(before)).unwrap_or(usize::MAX)
+    }
+
+    /// Nothing could leave now but windows that open, and the visitor does not need them
+    /// yet: the connection has room for another upload. So this never lasts long.
+    pub(super) fn can_hold_windows(&self, before: u32) -> bool {
+        let room = self.upload_room();
+        room < before
+            && room > UPLOAD
+            && self.output.has_only_windows()
+            && self.next_stream().is_none()
     }
 
     fn poll_batch(

@@ -414,6 +414,7 @@ where
             expired(Deadline::Connection);
             self.fail(error, now);
         }
+        let room = self.upload_room();
         let (mut read, mut written) = (0, 0);
         let (mut can_read, mut can_write) = (true, true);
         for round in 1..=ROUNDS {
@@ -440,7 +441,15 @@ where
                 }
             }
             is_moving |= self.work(now);
-            if can_write && written < TURN {
+            // The turn ends before the bytes do. If the first uploads of a burst got their
+            // windows now, the last ones would fall behind them by a turn, and wait for
+            // more of them each time (issue 213).
+            let held = if can_read && !may_read && self.can_hold_windows(room) {
+                self.output.control.len()
+            } else {
+                0
+            };
+            if can_write && written < TURN && held == 0 {
                 let before = written;
                 can_write = match self.poll_write(cx, now, &mut written) {
                     Poll::Ready(Err(error)) => return Poll::Ready(self.broken(error)),
@@ -449,8 +458,8 @@ where
                 is_moving |= written > before;
             }
             self.go_on_with_the_end(now);
-            // Frames that came up while the batch was filled.
-            is_moving |= can_write && written < TURN && !self.output.control.is_empty();
+            // A frame added since, such as GOAWAY, must leave even with held windows.
+            is_moving |= can_write && written < TURN && self.output.control.len() > held;
             let is_ending = matches!(self.stage, Stage::Ending { .. });
             if !is_moving && !is_ending && !self.news.is_there() {
                 if can_read && !may_read || written >= TURN {
@@ -677,7 +686,15 @@ where
     /// The visitor may send no part of any upload, because this side holds as much as it
     /// can for one connection. That lasts until the visitor could know that it is over.
     pub fn is_full(&self) -> bool {
-        !self.streams.receiving.is_open_without(self.output.untold())
+        self.upload_room() == 0
+    }
+
+    /// Only bytes charged to the connection can shrink the window the visitor knows about.
+    fn upload_room(&self) -> u32 {
+        self.streams
+            .receiving
+            .room()
+            .saturating_sub(self.output.untold())
     }
 
     /// Whether it is certain that a request follows. The type of a frame is known before
