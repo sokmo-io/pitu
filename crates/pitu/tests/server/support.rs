@@ -13,7 +13,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pitu::certificates::Folder;
-use pitu::config::Config;
+use pitu::config::{Config, VisitorEngine};
 use pitu::disk::Disk;
 use pitu::failures::{Failures, Reason, Writer};
 use pitu::live::Live;
@@ -33,7 +33,15 @@ pub fn is_own() -> bool {
 
 /// The same for the engine that reads visitors.
 pub fn is_own_visitor() -> bool {
-    env!("CARGO_CRATE_NAME").starts_with("server_visitor")
+    visitor_engine() == VisitorEngine::PituHttp
+}
+
+pub fn visitor_engine() -> VisitorEngine {
+    if env!("CARGO_CRATE_NAME").starts_with("server_visitor") {
+        VisitorEngine::PituHttp
+    } else {
+        VisitorEngine::Hyper
+    }
 }
 
 /// A configuration with the engines that this program tests.
@@ -43,12 +51,10 @@ pub fn with_engines(config: &str) -> String {
     if !is_own() {
         other += "application_client = 'hyper'\n";
     }
-    if is_own_visitor() {
-        other += "visitor_engine = 'pitu-http'\n";
-    }
-    if other == table {
-        return config.to_owned();
-    }
+    other += match visitor_engine() {
+        VisitorEngine::Hyper => "visitor_engine = 'hyper'\n",
+        VisitorEngine::PituHttp => "visitor_engine = 'pitu-http'\n",
+    };
     if config.contains(table) {
         return config.replacen(table, &other, 1);
     }
@@ -462,6 +468,10 @@ impl Proxy {
 
     pub fn secured_on_cores(cores: usize, config: &str, folder: &Path, drain: Duration) -> Self {
         let config = Config::parse(&with_engines(config)).unwrap();
+        Self::secured_config(cores, config, folder, drain)
+    }
+
+    pub fn secured_config(cores: usize, config: Config, folder: &Path, drain: Duration) -> Self {
         let folder = Folder::new(folder.to_owned()).unwrap();
         let (live, _) = Live::with_certificates(config, folder).unwrap();
         let [http, https] = [(); 2].map(|()| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap());
