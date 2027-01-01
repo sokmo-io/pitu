@@ -17,7 +17,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConnection, RootCertStore, ServerConfig};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex};
 
-use crate::frames::{CANCEL, DATA, END, HEADERS, Http2, SETTINGS, fields};
+use crate::frames::{CANCEL, DATA, END, HEADERS, Http2, SETTINGS, WINDOW, fields};
 use crate::issue::{KINDS, issue};
 use crate::secure::{Certificates, Client};
 use crate::support::{
@@ -533,8 +533,11 @@ fn a_window_that_becomes_smaller_keeps_no_places_beside_a_download() {
             http2.answers.remove(&download);
         }
         if taken >= 1 << 20 {
-            http2.allow(0, taken);
-            http2.allow(download, taken);
+            let more = u32::to_be_bytes(taken);
+            let allowed = [0, download].map(|stream| http2.try_send(WINDOW, 0, stream, more));
+            if allowed.iter().any(Result::is_err) {
+                break;
+            }
             taken = 0;
         }
     }
