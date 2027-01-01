@@ -50,12 +50,39 @@ pub fn write(output: &mut Vec<u8>, text: &[u8]) {
 ///
 /// [`Error::EndMark`] and [`Error::Padding`], with a part of the text in the output.
 pub fn read(packed: &[u8], output: &mut Vec<u8>) -> Result<(), Error> {
-    let mut rest = packed.iter();
+    let mut rest = packed;
     // The next `count` bits, from the highest one.
     let (mut bits, mut count) = (0_u64, 0);
+    // Far from the end, eight bytes at once. Then no code can be cut off.
+    while let Some(next) = rest.first_chunk() {
+        // The bits after `count` are read again the next time, and are the same.
+        bits |= u64::from_be_bytes(*next) >> count;
+        let whole = (63 - count) / 8;
+        rest = &rest[whole as usize..];
+        count += whole * 8;
+        // The shortest code has five bits, so at most seven fit.
+        let (mut text, mut size) = ([0; 8], 0);
+        while count >= LONGEST {
+            let (mut symbol, length) = SHORT_CODES[(bits >> (64 - SHORT)) as usize];
+            let mut length = u32::from(length);
+            if length == 0 {
+                let (long, its_length) = long_symbol((bits >> 32) as u32);
+                symbol = long.ok_or(Error::EndMark)?;
+                length = its_length;
+            }
+            text[size & 7] = symbol;
+            size += 1;
+            bits <<= length;
+            count -= length;
+        }
+        output.extend_from_slice(&text[..size]);
+    }
     loop {
         while count <= 56 {
-            let Some(&next) = rest.next() else { break };
+            let Some((&next, after)) = rest.split_first() else {
+                break;
+            };
+            rest = after;
             bits |= u64::from(next) << (56 - count);
             count += 8;
         }
@@ -84,6 +111,11 @@ fn first_symbol(window: u32) -> (Option<u8>, u32) {
     if length > 0 {
         return (Some(symbol), u32::from(length));
     }
+    long_symbol(window)
+}
+
+/// The same for a code of more than ten bits.
+fn long_symbol(window: u32) -> (Option<u8>, u32) {
     let mut length = SHORT + 1;
     while length < LONGEST && window >= LONG_CODES[length as usize].end {
         length += 1;
