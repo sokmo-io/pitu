@@ -105,6 +105,7 @@ enum Kind {
     DnsAddress,
     DnsUnknown,
     OpenFiles,
+    TcpMem,
     Certificate,
     Public,
     Storage,
@@ -432,6 +433,13 @@ fn inspect(
     .map_err(Diagnostic::file)?;
     pitu::config::check_pages(&config).map_err(|e| Diagnostic::file(LoadError::config(path, e)))?;
     server::files(&config, &locations, &mut report, pitu::open_files::raise());
+    if cfg!(target_os = "linux") {
+        server::tcp_memory(
+            &mut report,
+            std::fs::File::open("/proc/sys/net/ipv4/tcp_mem"),
+            rustix::param::page_size(),
+        );
+    }
     let folder = options.folder().map_err(Diagnostic::server)?;
     let names = acme_names(&config, &locations, Some(&folder), |at, message| {
         report.add(Kind::AcmeName, Level::Advice, Some(at), message);

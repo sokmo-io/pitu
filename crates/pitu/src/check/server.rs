@@ -1,7 +1,7 @@
 //! Checks that only make sense on the server.
 
 use std::collections::HashSet;
-use std::io;
+use std::io::{self, Read};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,6 +58,57 @@ pub(super) fn files(
              The limit is {limit}.{effect} Check the service's LimitNOFILE separately."
         ),
     );
+}
+
+pub(super) fn tcp_memory(report: &mut Report, file: io::Result<impl Read>, page_size: usize) {
+    let Ok(file) = file else { return };
+    let mut input = String::new();
+    // Never take a truncated prefix for the whole setting.
+    let mut bounded = file.take(128);
+    if bounded.read_to_string(&mut input).is_err() || bounded.limit() == 0 {
+        return;
+    }
+    let Some(limits) = doubled_tcp_limits(&input, page_size) else {
+        return;
+    };
+    report.add(
+        Kind::TcpMem,
+        Level::Advice,
+        None,
+        format!(
+            "With many large answers at once, Linux can run short of memory for TCP. \
+             It then shrinks the buffers and drops data, which slows the answers. \
+             Run sudo sysctl -w net.ipv4.tcp_mem=\"{limits}\". \
+             To keep the change after a restart, put net.ipv4.tcp_mem = {limits} in /etc/sysctl.d/99-pitu.conf. \
+             If another file there sets it already, change that line instead."
+        ),
+    );
+}
+
+fn doubled_tcp_limits(input: &str, page_size: usize) -> Option<String> {
+    let mut fields = input.split_ascii_whitespace();
+    let mut pages = || {
+        let field = fields.next()?;
+        if !field.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        field.parse::<usize>().ok()
+    };
+    let (low, pressure, high) = (pages()?, pages()?, pages()?);
+    if fields.next().is_some()
+        || page_size == 0
+        || low > pressure
+        || pressure > high
+        || pressure.checked_mul(page_size)? >= 64 * 1024 * 1024
+    {
+        return None;
+    }
+    Some(format!(
+        "{} {} {}",
+        low.checked_mul(2)?,
+        pressure.checked_mul(2)?,
+        high.checked_mul(2)?
+    ))
 }
 
 pub(super) fn disk(config: &Config, locations: &Locations, folders: &Folders, report: &mut Report) {
@@ -283,8 +334,89 @@ pub(super) fn connection(
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::file;
+    use std::process::ExitCode;
+
+    use super::super::tests::{file, json};
     use super::*;
+
+    fn tcp_report(file: io::Result<&[u8]>, page_size: usize) -> Report {
+        let mut report = Report::default();
+        tcp_memory(&mut report, file, page_size);
+        report
+    }
+
+    #[test]
+    fn tcp_memory_advice_doubles_all_three_limits() {
+        let report = tcp_report(Ok(b"10287\t13719\t20574\n"), 4096);
+        let [item] = &report.diagnostics[..] else {
+            panic!("expected one piece of advice about TCP memory");
+        };
+        for part in [
+            "many large answers",
+            "slow",
+            "sudo sysctl -w net.ipv4.tcp_mem=\"20574 27438 41148\"",
+            "/etc/sysctl.d/99-pitu.conf",
+            "net.ipv4.tcp_mem = 20574 27438 41148",
+        ] {
+            assert!(item.message.contains(part), "{}", item.message);
+        }
+    }
+
+    #[test]
+    fn tcp_memory_advice_in_json_keeps_success() {
+        let report = tcp_report(Ok(b"10287 13719 20574"), 4096);
+        assert_eq!(
+            json(report, ExitCode::SUCCESS),
+            serde_json::json!({"version":1, "ok":true, "diagnostics":[
+                {"kind":"tcp_mem", "result":"advice", "line":null, "column":null}
+            ]})
+        );
+    }
+
+    #[test]
+    fn tcp_memory_advice_depends_on_the_middle_limit_in_bytes() {
+        for page_size in [4096, 16384, 65536] {
+            let boundary = 64 * 1024 * 1024 / page_size;
+            for middle in [boundary - 1, boundary, boundary + 1, 29823] {
+                let input = format!("500 {middle} 50000");
+                let report = tcp_report(Ok(input.as_bytes()), page_size);
+                assert_eq!(
+                    report.diagnostics.len(),
+                    usize::from(middle < boundary),
+                    "{input}, page size {page_size}"
+                );
+                if let Some(item) = report.diagnostics.first() {
+                    let line = format!("net.ipv4.tcp_mem = 1000 {} 100000", middle * 2);
+                    assert!(item.message.contains(&line), "{}", item.message);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tcp_memory_advice_needs_a_complete_readable_setting() {
+        for error in [io::ErrorKind::NotFound, io::ErrorKind::PermissionDenied] {
+            assert!(tcp_report(Err(error.into()), 4096).diagnostics.is_empty());
+        }
+        for input in [
+            "",
+            "1 2",
+            "1 ? 3",
+            "1 2 3 4",
+            "1 -2 3",
+            "1 +2 3",
+            "1 2 3;exit",
+            "2 1 3",
+            "1 3 2",
+            "1 2 18446744073709551615",
+            "1 4503599627370496 4503599627370497",
+            &format!("1 2 3{}4", " ".repeat(4096)),
+        ] {
+            let report = tcp_report(Ok(input.as_bytes()), 4096);
+            assert!(report.diagnostics.is_empty(), "{input}");
+        }
+        assert_eq!(tcp_report(Ok(b"1 2 3"), 4096).diagnostics.len(), 1);
+    }
 
     #[test]
     fn a_shared_port_belongs_to_the_first_setting_in_file_order() {
