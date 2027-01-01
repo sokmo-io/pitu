@@ -40,6 +40,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [Phase 1 plan](plans/phase-1.md) | The work before Pitu can do Caddy's job on a Sokmo server, slice by slice |
 | [Feature inventory](features.md) · plan | Every feature with its priority and phase |
 | [Benchmarks](benchmarks.md) | What is measured, how, and the targets |
+| [Release Pitu](releasing.md) | The steps of a release, from the version to the notes |
 | [Changelog](../CHANGELOG.md) | What changed |
 
 ## Design
