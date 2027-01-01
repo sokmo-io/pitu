@@ -11,11 +11,12 @@ use pitu_http::fields::Limits;
 use pitu_http::http2::hpack::Decoder;
 
 use crate::fpm::Fpm;
-use crate::frames::{DATA, END, HEADERS, Http2, fields, frame};
+use crate::frames::{self, CANCEL, DATA, END, HEADERS, Http2, fields, frame};
 use crate::php::Place;
 use crate::secure::{Certificates, Client};
 use crate::support::{
-    App, CORES, PATIENCE, Proxy, get, header, is_own_visitor, measure, site, status, visitor_engine,
+    App, CORES, PATIENCE, Proxy, eventually, get, header, is_own_visitor, measure, site, status,
+    visitor_engine,
 };
 
 /// What a visitor gets, and what Pitu counts.
@@ -331,13 +332,12 @@ fn serve(test: &str, config: &str) -> (Proxy, Client, Certificates) {
 }
 
 fn over_http2(
-    (proxy, client): (&Proxy, &Client),
+    (proxy, http2): (&Proxy, &mut Http2),
     what: &str,
     request: &[(&str, &str)],
     expected: Seen<'_>,
 ) -> Option<String> {
     let before = refused(proxy);
-    let mut http2 = Http2::open(client, proxy);
     let stream = http2.get(request);
     let mut head = Vec::new();
     loop {
@@ -376,6 +376,12 @@ fn over_http2(
     (seen != expected).then(|| format!("{what}\n{seen:?}\n{expected:?}\n"))
 }
 
+const LARGE: Seen<'_> = text2("431", "36", "431 Request Header Fields Too Large\n");
+const BARE_LARGE: Seen<'_> = Seen {
+    line: "431",
+    ..RESET
+};
+
 #[test]
 fn over_http2_each_engine_answers_as_the_table_says() {
     let app = application();
@@ -391,7 +397,6 @@ fn over_http2_each_engine_answers_as_the_table_says() {
     let long = [&plain[..], &[("a", long.as_str())]].concat();
     let ok = served("200", "", "2");
     let bad = text2("400", "16", "400 Bad Request\n");
-    let large = text2("431", "36", "431 Request Header Fields Too Large\n");
     let broken = counted(RESET, 1);
     let method = "A".repeat(33);
     let mut wrong = String::new();
@@ -406,22 +411,14 @@ fn over_http2_each_engine_answers_as_the_table_says() {
             bad,
             bad,
         ),
-        ("101 headers", many("GET"), large, large),
+        ("101 headers", many("GET"), LARGE, LARGE),
         (
             "101 headers and HEAD",
             many("HEAD"),
-            Seen { body: "", ..large },
-            Seen { body: "", ..large },
+            Seen { body: "", ..LARGE },
+            Seen { body: "", ..LARGE },
         ),
-        (
-            "a head that is too large",
-            long,
-            Seen {
-                line: "431",
-                ..RESET
-            },
-            large,
-        ),
+        ("a head that is too large", long, BARE_LARGE, LARGE),
         ("another target", fields("GET", "*"), bad, broken),
         ("a fragment", fields("GET", "/a#b"), ok, broken),
         (
@@ -444,7 +441,8 @@ fn over_http2_each_engine_answers_as_the_table_says() {
         ),
     ] {
         let expected = if is_own_visitor() { own } else { hyper };
-        wrong.extend(over_http2((&proxy, &client), what, &request, expected));
+        let mut http2 = Http2::open(&client, &proxy);
+        wrong.extend(over_http2((&proxy, &mut http2), what, &request, expected));
     }
     assert!(wrong.is_empty(), "{wrong}");
     // Without the end of the request, or its length would be wrong for another reason.
@@ -460,6 +458,60 @@ fn over_http2_each_engine_answers_as_the_table_says() {
         (Some(413), 0)
     };
     assert_eq!((status, refused(&proxy) - before), expected);
+}
+
+#[test]
+fn a_head_one_byte_over_the_http2_limit_ends_only_its_request() {
+    let app = application();
+    measure();
+    let config = format!("[server]\nheader_kib = 8\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("head-limit", &config);
+    // Each call to over_http2 reads the answer with a fresh header table.
+    let mut http2 = Http2::with_settings(&client, &proxy, &[(1, 0)]);
+    let plain = fields("GET", "/");
+    // RFC 9113, section 6.5.2 counts 32 bytes per field, including pseudo-headers.
+    let used: usize = plain
+        .iter()
+        .map(|(name, value)| 32 + name.len() + value.len())
+        .sum();
+    let room = 8 * 1024 - used - 32 - "x-fill".len();
+    let ok = served("200", "", "2");
+    let large = if is_own_visitor() { LARGE } else { BARE_LARGE };
+    for (what, size, expected) in [
+        ("one byte under", room - 1, ok),
+        ("one byte over", room + 1, large),
+        ("after the refusal", 0, ok),
+    ] {
+        let filler = "x".repeat(size);
+        let mut request = plain.clone();
+        request.push(("x-fill", &filler));
+        if let Some(wrong) = over_http2((&proxy, &mut http2), what, &request, expected) {
+            panic!("{wrong}");
+        }
+    }
+    assert_eq!(app.requests(), ["GET /", "GET /"]);
+}
+
+#[test]
+fn cancelling_one_http2_upload_leaves_the_other_open() {
+    let app = App::echo("");
+    let (proxy, client, _certificates) = serve("cancel", &site(app.port, ""));
+    let mut http2 = Http2::open(&client, &proxy);
+    let cancel = http2.start(&fields("POST", "/cancel"));
+    let keep = http2.start(&fields("POST", "/keep"));
+    http2.send(DATA, 0, cancel, "one");
+    http2.send(DATA, 0, keep, "two");
+    eventually("both uploads are open", || proxy.load.requests.count() == 2);
+
+    http2.send(frames::RESET, 0, cancel, CANCEL.to_be_bytes());
+    eventually("one upload is left", || proxy.load.requests.count() == 1);
+    http2.send(DATA, END, keep, " more");
+    let answer = http2.answer(keep);
+    assert_eq!((answer.status, answer.ended), (Some(200), true));
+    assert_eq!(answer.body, b"two more");
+    eventually("both uploads are over", || proxy.load.requests.count() == 0);
+    drop(http2);
+    proxy.assert_settles(1);
 }
 
 /// RFC 9110, section 8.6: refuse it, or send it on once.
