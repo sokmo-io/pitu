@@ -636,10 +636,6 @@ fn a_request_behind_a_download_that_nobody_takes_buys_no_time() {
 
 #[test]
 fn the_end_of_an_answer_comes_with_its_last_part_if_the_window_has_room() {
-    if is_own_visitor() {
-        // It writes its frames itself, and its own tests look at them.
-        return;
-    }
     let app = app();
     let (proxy, client, _certificates) = serve("patience-end", app.port);
     let mut http2 = Http2::open(&client, &proxy);
@@ -650,6 +646,8 @@ fn the_end_of_an_answer_comes_with_its_last_part_if_the_window_has_room() {
             break frame;
         }
     };
+    assert_eq!(http2.answers[&stream].status, Some(200));
+    assert_eq!(http2.answers[&stream].body, [b'b'; 2_000]);
     assert_eq!((last.kind, last.payload.is_empty()), (DATA, false));
 }
 
