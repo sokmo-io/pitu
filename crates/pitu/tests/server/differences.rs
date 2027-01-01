@@ -157,6 +157,11 @@ fn over_http1_each_engine_answers_as_the_table_says() {
         ..text(line, "0", "")
     };
     let old = served("HTTP/1.0 200 OK", "", "2");
+    let misdirected = text(
+        "HTTP/1.1 421 Misdirected Request",
+        "24",
+        "421 Misdirected Request\n",
+    );
     let mut wrong = String::new();
     // The request, then what it gets with hyper and with `pitu-http`.
     for (request, hyper, own) in [
@@ -192,16 +197,8 @@ fn over_http1_each_engine_answers_as_the_table_says() {
         ),
         (
             "GET / HTTP/1.1\r\nHost: example.net\r\n\r\n".to_owned(),
-            text(
-                "HTTP/1.1 421 Misdirected Request",
-                "24",
-                "421 Misdirected Request\n",
-            ),
-            text(
-                "HTTP/1.1 421 Misdirected Request",
-                "24",
-                "421 Misdirected Request\n",
-            ),
+            misdirected,
+            misdirected,
         ),
         // hyper refuses these itself, and Pitu does not hear about it.
         (
@@ -231,6 +228,15 @@ fn over_http1_each_engine_answers_as_the_table_says() {
                 ..old
             },
             served("HTTP/1.1 200 OK", "keep-alive", "2"),
+        ),
+        (
+            "GET / HTTP/1.0\r\nHost: example.net\r\nConnection: keep-alive\r\n\r\n".to_owned(),
+            Seen {
+                line: "HTTP/1.0 421 Misdirected Request",
+                connection: "close, keep-alive",
+                ..misdirected
+            },
+            misdirected,
         ),
         (
             format!("GET /open HTTP/1.0\r\n{host}Connection: keep-alive\r\n\r\n"),
@@ -339,6 +345,34 @@ fn serve(test: &str, config: &str) -> (Proxy, Client, Certificates) {
     let client = certificates.issue("example.com", &["example.com"]);
     let proxy = Proxy::secured(config, certificates.path(), PATIENCE);
     (proxy, client, certificates)
+}
+
+#[test]
+fn only_one_engine_turns_off_old_priorities_in_its_first_http2_settings() {
+    const NO_RFC7540_PRIORITIES: u16 = 9;
+    let app = application();
+    let config = format!("[server]\nheader_kib = 8\n{}", site(app.port, ""));
+    let (proxy, client, _certificates) = serve("settings", &config);
+    let mut http2 = Http2::open(&client, &proxy);
+    let first = http2.frame().unwrap();
+    assert_eq!(
+        (first.kind, first.flags, first.stream),
+        (frames::SETTINGS, 0, 0)
+    );
+    assert_eq!(http2.settings[&3], 100);
+    assert_eq!(http2.settings[&4], 64 << 10);
+    assert_eq!(http2.settings[&6], 8 << 10);
+    assert_eq!(
+        http2.settings.get(&NO_RFC7540_PRIORITIES).copied(),
+        is_own_visitor().then_some(1)
+    );
+    // The acknowledgement of our settings can come before the connection window.
+    let mut update = http2.frame().unwrap();
+    if update.kind == frames::SETTINGS {
+        update = http2.frame().unwrap();
+    }
+    assert_eq!((update.kind, update.stream), (frames::WINDOW, 0));
+    assert_eq!(http2.window[&0], 1 << 20);
 }
 
 fn over_http2(
