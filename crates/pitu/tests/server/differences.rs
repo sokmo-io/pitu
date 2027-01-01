@@ -165,6 +165,16 @@ fn over_http1_each_engine_answers_as_the_table_says() {
         (format!("GET / HTTP/1.1\r\n{host}{host}\r\n"), BAD, BAD),
         (format!("GET * HTTP/1.1\r\n{host}\r\n"), BAD, BAD),
         (
+            format!("CONNECT / HTTP/1.1\r\n{host}\r\n"),
+            NOT_IMPLEMENTED,
+            BAD,
+        ),
+        (
+            "GET example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n".to_owned(),
+            BAD,
+            BAD,
+        ),
+        (
             "HEAD / HTTP/1.1\r\n\r\n".to_owned(),
             Seen { body: "", ..BAD },
             Seen { body: "", ..BAD },
@@ -446,18 +456,87 @@ fn over_http2_each_engine_answers_as_the_table_says() {
     }
     assert!(wrong.is_empty(), "{wrong}");
     // Without the end of the request, or its length would be wrong for another reason.
-    let before = refused(&proxy);
+    for (length, hyper) in [
+        ("9223372036854775808", Some(413)),
+        ("10000000000000000000", None),
+    ] {
+        let before = refused(&proxy);
+        let mut http2 = Http2::open(&client, &proxy);
+        let mut request = fields("POST", "/");
+        request.push(("content-length", length));
+        let stream = http2.start(&request);
+        let answer = http2.answer(stream);
+        let expected = if is_own_visitor() {
+            (None, 1)
+        } else {
+            (hyper, 0)
+        };
+        assert_eq!(
+            (answer.status, refused(&proxy) - before),
+            expected,
+            "{length}"
+        );
+        if answer.status.is_none() {
+            assert_eq!(answer.reset, Some(frames::PROTOCOL_ERROR), "{length}");
+        }
+    }
+}
+
+#[test]
+fn a_space_at_either_end_of_an_http2_value() {
+    let app = application();
+    let (proxy, client, _certificates) = serve("spaces", &site(app.port, ""));
     let mut http2 = Http2::open(&client, &proxy);
-    let mut request = fields("POST", "/");
-    request.push(("content-length", "9223372036854775808"));
-    let stream = http2.start(&request);
-    let status = http2.answer(stream).status;
-    let expected = if is_own_visitor() {
-        (None, 1)
-    } else {
-        (Some(413), 0)
-    };
-    assert_eq!((status, refused(&proxy) - before), expected);
+    for value in [" left", "right "] {
+        let before = app.heads().len();
+        let mut request = fields("GET", "/");
+        request.push(("x-test", value));
+        let stream = http2.get(&request);
+        let answer = http2.answer(stream);
+        let heads = app.heads();
+        if is_own_visitor() {
+            assert_eq!(answer.status, None);
+            assert_eq!(answer.reset, Some(frames::PROTOCOL_ERROR));
+            assert_eq!(heads.len(), before);
+        } else {
+            assert_eq!(answer.status, Some(200));
+            assert_eq!(heads.len(), before + 1);
+            // header() trims the very spaces we want to see on the wire.
+            assert!(heads[before].contains(&format!("\r\nx-test: {value}\r\n")));
+        }
+        assert_eq!(http2.status(&fields("GET", "/next")), Some(200));
+    }
+}
+
+#[test]
+fn a_cookie_in_many_parts_over_http2() {
+    let app = application();
+    let (proxy, client, _certificates) = serve("cookies", &site(app.port, ""));
+    // The four pseudo-headers also count towards the 300 fields of pitu-http.
+    for (parts, hyper, own) in [
+        (296, 200, 200),
+        (297, 200, 431),
+        (300, 200, 431),
+        (301, 200, 431),
+    ] {
+        let cookies: Vec<_> = (0..parts).map(|i| format!("c{i}=1")).collect();
+        let mut request = fields("GET", "/");
+        request.extend(cookies.iter().map(|part| ("cookie", part.as_str())));
+        let before = app.heads().len();
+        let mut http2 = Http2::open(&client, &proxy);
+        let expected = if is_own_visitor() { own } else { hyper };
+        assert_eq!(http2.status(&request), Some(expected), "{parts} parts");
+        let heads = app.heads();
+        if expected == 200 {
+            assert_eq!(heads.len(), before + 1);
+            assert_eq!(
+                header(&heads[before], "cookie"),
+                Some(cookies.join("; ").as_str())
+            );
+        } else {
+            assert_eq!(heads.len(), before);
+        }
+    }
 }
 
 #[test]
