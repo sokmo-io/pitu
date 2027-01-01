@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use pitu::config::{Config, VisitorEngine};
 use pitu_http::fields::Limits;
+use pitu_http::http2::frame::Setting;
 use pitu_http::http2::hpack::Decoder;
 
 use crate::fpm::Fpm;
@@ -433,6 +434,59 @@ fn only_one_engine_turns_off_old_priorities_in_its_first_http2_settings() {
     }
     assert_eq!((update.kind, update.stream), (frames::WINDOW, 0));
     assert_eq!(http2.window[&0], 1 << 20);
+}
+
+#[test]
+fn the_order_and_end_of_http2_answers_when_both_windows_open_together() {
+    let (proxy, client, _certificates) = serve("priority", &site(8001, ""));
+    // A challenge is already in memory. Neither answer can wait for the disk or an application.
+    let page = "x".repeat(24 << 10);
+    let _waiting = proxy
+        .live
+        .challenges()
+        .wait("example.com", "page", &page)
+        .unwrap();
+    let mut http2 = Http2::with_settings(&client, &proxy, &[(4, 1)]);
+    let [slow, urgent] = ["u=7", "u=0"].map(|priority| {
+        let mut request = fields("GET", "/.well-known/acme-challenge/page");
+        request.push(("priority", priority));
+        let stream = http2.get(&request);
+        assert_eq!(http2.first_status(stream), Some(200));
+        while http2.answers[&stream].body.is_empty() {
+            http2.frame().unwrap();
+        }
+        assert_eq!(http2.answers[&stream].body, b"x");
+        stream
+    });
+
+    // Each engine has taken both bodies. One SETTINGS gives both streams room for the rest.
+    let window = Setting::InitialWindowSize(32 << 10);
+    http2.send(frames::SETTINGS, 0, 0, window.to_bytes());
+    let mut turns = Vec::new();
+    while !http2.answers[&slow].ended || !http2.answers[&urgent].ended {
+        let frame = http2.frame().unwrap();
+        if frame.stream == 0 {
+            continue;
+        }
+        assert_eq!(frame.kind, DATA);
+        if !frame.payload.is_empty() {
+            turns.push(frame.stream);
+        }
+        if frame.flags & END != 0 {
+            // hyper took the whole part when only one byte fit, so its end comes separately.
+            assert_eq!(frame.payload.is_empty(), !is_own_visitor());
+        }
+    }
+    for stream in [slow, urgent] {
+        assert_eq!(http2.answers[&stream].body, page.as_bytes());
+    }
+    // Two heads and two first bytes cost four turns. The next two precede the eighth
+    // turn for the oldest stream. Which stream hyper starts with does not matter.
+    if is_own_visitor() {
+        assert_eq!(turns[..2], [urgent, urgent]);
+    } else {
+        assert_ne!(turns[0], turns[1]);
+    }
 }
 
 fn over_http2(
