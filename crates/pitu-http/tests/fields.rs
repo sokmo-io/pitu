@@ -100,6 +100,46 @@ fn every_byte_can_be_packed_at_every_place() {
 }
 
 #[test]
+fn a_long_text_is_unpacked_from_every_bit() {
+    for byte in 0..=u8::MAX {
+        for before in 0..24 {
+            let text = [vec![b'a'; before], vec![byte; 3], vec![b'e'; 24]].concat();
+            let mut packed = Vec::new();
+            huffman::write(&mut packed, &text);
+            assert_eq!(unpacked(&packed), Ok(text));
+        }
+    }
+}
+
+#[test]
+fn a_long_text_keeps_the_rules_for_its_end() {
+    for letters in 24..32 {
+        let text = vec![b'a'; letters];
+        let mut packed = Vec::new();
+        huffman::write(&mut packed, &text);
+        let whole = packed.len();
+        // A whole byte of ones is too much, and thirty ones are the end mark.
+        for (ones, error) in [
+            (1, Error::Padding),
+            (2, Error::Padding),
+            (4, Error::EndMark),
+        ] {
+            packed.resize(whole + ones, 0xff);
+            assert_eq!(unpacked(&packed), Err(error), "{letters} and {ones}");
+        }
+        // What follows the mark changes nothing.
+        packed.resize(whole + 40, 0);
+        assert_eq!(unpacked(&packed), Err(Error::EndMark), "{letters}");
+        // The unused bits must be ones.
+        packed.truncate(whole);
+        if letters % 8 != 0 {
+            packed[whole - 1] &= 0xfe;
+            assert_eq!(unpacked(&packed), Err(Error::Padding), "{letters}");
+        }
+    }
+}
+
+#[test]
 fn only_the_start_of_the_end_mark_may_follow() {
     type Case = (&'static [u8], Result<&'static [u8], Error>);
     let cases: &[Case] = &[

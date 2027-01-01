@@ -26,7 +26,8 @@ impl Case {
         let size = if path == "/" {
             SMALL
         } else {
-            self.check_head(&request);
+            self.check_request(&request);
+            Case::check_shared(&request);
             let body = request.into_body().collect().await.unwrap().to_bytes();
             assert_eq!(body, &BODY[..self.upload]);
             self.answer

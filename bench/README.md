@@ -14,6 +14,21 @@ cargo test --locked -p pitu-bench
 
 `tests/engines.rs` runs every scenario against both prototypes over HTTP/1.1 and HTTP/2.
 
+## Instructions per warm request
+
+On Linux with Valgrind installed and the dependencies cached, run from the repository root.
+
+```sh
+bench/instructions.sh
+bench/instructions.sh h2-upload
+```
+
+The table compares `pitu-http` with hyper for a small answer, a large answer and an upload over HTTP/1.1 and HTTP/2. The ratio is `pitu-http` divided by hyper. Give a case name from the table to see the 25 functions that execute the most instructions themselves in the `pitu-http` run.
+
+Each run starts with four requests on one connection in memory. The difference between two runs divided by the extra requests leaves out startup. For both engines, the count includes the visitor's side of the exchange and the check of the answer.
+
+The count leaves out the kernel, waiting, memory use and cache misses. Never report it as speed. Use the [HTTPS benchmarks](#https-on-one-small-server) for that.
+
 ## Switch a release by hand
 
 Each prototype listens on a Unix socket that only its user can open. One line asks for a switch, for example with `nc -U control.sock`:

@@ -37,11 +37,17 @@ impl Case {
         }
     }
 
-    pub fn check_head(&self, request: &Request<Upload>) {
+    pub fn check_request<B>(&self, request: &Request<B>) {
+        assert_eq!(request.method(), self.method());
         let path = request.uri().path_and_query().unwrap().as_str();
         assert_eq!(path, self.target);
         let cookie = request.headers()["cookie"].as_bytes();
         assert_eq!(cookie, self.cookie.as_bytes());
+    }
+
+    pub fn check_shared(request: &Request<Upload>) {
+        let path = request.uri().path_and_query().unwrap().as_str();
+        let cookie = request.headers()["cookie"].as_bytes();
         // The target and cookie share one head. HTTP/1 keeps the punctuation too.
         let gap = if request.version() == Version::HTTP_11 {
             b" HTTP/1.1\r\nCookie: ".len()
@@ -144,10 +150,17 @@ pub fn answer_http1<F: Future<Output = Response<Full<Bytes>>>>(
 }
 
 pub fn check_http1(io: &mut DuplexStream, size: usize) {
-    let mut expected = format!("HTTP/1.1 200 OK\r\ncontent-length: {size}\r\n\r\n").into_bytes();
-    expected.extend_from_slice(&BODY[..size]);
-    assert_eq!(take(io), expected);
+    assert_eq!(take(io), expected_http1(size, ""));
 }
+
+pub fn expected_http1(size: usize, fields: &str) -> Vec<u8> {
+    let mut expected =
+        format!("HTTP/1.1 200 OK\r\n{fields}content-length: {size}\r\n\r\n").into_bytes();
+    expected.extend_from_slice(&BODY[..size]);
+    expected
+}
+
+pub const POLLS: usize = 4;
 
 pub fn http2_poller<F: Future<Output = Response<Full<Bytes>>>>(
     server: DuplexStream,
@@ -157,7 +170,7 @@ pub fn http2_poller<F: Future<Output = Response<Full<Bytes>>>>(
     let mut connection = http2::Connection::new(server, http2::Limits::default(), now, application);
     move || {
         let mut cx = Context::from_waker(Waker::noop());
-        for _ in 0..4 {
+        for _ in 0..POLLS {
             assert!(connection.poll(&mut cx, now).is_pending());
         }
         connection.memory()
@@ -205,6 +218,10 @@ pub fn answer(mut bytes: &[u8], id: u32, size: usize) {
     bytes = bytes
         .strip_prefix(&expected[..])
         .expect("same header block");
+    check_data(bytes, id, size);
+}
+
+pub fn check_data(mut bytes: &[u8], id: u32, size: usize) {
     let mut left = size;
     while left > 0 {
         let (head, rest) = bytes.split_first_chunk::<HEAD_BYTES>().unwrap();

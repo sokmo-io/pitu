@@ -3,36 +3,17 @@
 //! with static bytes. Growing a buffer counts as another allocation.
 
 mod common;
+#[path = "common/warm.rs"]
+mod warm;
 
 use allocation_counter::{AllocationInfo, measure};
-use bytes::Bytes;
-use http::{Request, Response};
-use http_body_util::{BodyExt, Full};
-use pitu_http::visitor::Upload;
 use pitu_http::{request, visitor};
 use tokio::io::{AsyncWriteExt, duplex};
 
 use common::{
-    BODY, Case, LARGE, SMALL, answer_http1, check_http1, finish, http1_input, http2_poller,
-    response, start, take,
+    Case, LARGE, answer_http1, check_http1, finish, http1_input, http2_poller, start, take,
 };
-
-// After 256 KiB of answers HTTP/2 switches to larger batches. Warm those too.
-const WARM: u32 = 4;
-
-impl Case {
-    async fn serve(&self, request: Request<Upload>) -> Response<Full<Bytes>> {
-        self.check_head(&request);
-        let mut body = request.into_body();
-        let mut left = &BODY[..self.upload];
-        while let Some(frame) = body.frame().await {
-            let data = frame.unwrap().into_data().unwrap();
-            left = left.strip_prefix(&data[..]).unwrap();
-        }
-        assert_eq!(left, b"");
-        response(self.answer)
-    }
-}
+use warm::WARM;
 
 fn http1(case: &Case) -> AllocationInfo {
     let (mut io, server) = duplex(2 * LARGE);
@@ -40,7 +21,12 @@ fn http1(case: &Case) -> AllocationInfo {
     let input = http1_input(case);
     let mut exchange = || {
         finish(io.write_all(input.as_bytes())).unwrap();
-        let info = measure(|| answer_http1(&mut connection, |request| case.serve(request)));
+        let info = measure(|| {
+            answer_http1(&mut connection, |request| {
+                Case::check_shared(&request);
+                case.serve(request)
+            });
+        });
         check_http1(&mut io, case.answer);
         info
     };
@@ -52,26 +38,22 @@ fn http1(case: &Case) -> AllocationInfo {
 
 fn http2(case: &Case) -> AllocationInfo {
     let (mut io, server) = duplex(2 * LARGE);
-    let mut poll = http2_poller(server, |request| case.serve(request));
+    let mut poll = http2_poller(server, |request| {
+        Case::check_shared(&request);
+        case.serve(request)
+    });
     let window = (WARM + 1) * u32::try_from(LARGE).unwrap();
     finish(io.write_all(&start(window))).unwrap();
     poll();
     let _ = take(&mut io);
     let mut exchange = |id| {
         let mut info = AllocationInfo::default();
-        let mut send = |part: &[u8]| {
+        case.send_http2(id, |part| {
             finish(io.write_all(part)).unwrap();
             info += measure(|| {
                 poll();
             });
-        };
-        // The same split header frame as in memory.rs.
-        for byte in case.headers(id).chunks(1) {
-            send(byte);
-        }
-        for data in case.data(id) {
-            send(&data);
-        }
+        });
         case.check_answer(&take(&mut io), id);
         info
     };
@@ -86,12 +68,16 @@ async fn one_warm_request() {
     // Both ends are polled by hand, including a write for every header byte.
     tokio::task::unconstrained(async {
         println!("{:<24} {:>11} {:>10}", "case", "allocations", "bytes");
-        for (name, upload, answer, one, two) in [
-            ("small answer", 0, SMALL, (5, 3454), (23, 6408)),
-            ("large answer", 0, LARGE, (5, 2430), (23, 6408)),
-            ("large upload", LARGE, SMALL, (10, 167_639), (40, 107_073)),
+        for (name, case, one, two) in [
+            ("small answer", Case::small_answer(), (5, 3454), (23, 6408)),
+            ("large answer", Case::large_answer(), (5, 2430), (23, 6408)),
+            (
+                "large upload",
+                Case::large_upload(),
+                (10, 167_639),
+                (40, 107_073),
+            ),
         ] {
-            let case = Case::new(upload, answer);
             check(&format!("HTTP/1.1 {name}"), http1(&case), one);
             check(&format!("HTTP/2 {name}"), http2(&case), two);
         }
