@@ -458,7 +458,8 @@ fn json_distinguishes_a_restart_from_a_port_refusal_and_keeps_both_reasons() {
 
 #[test]
 fn json_reports_private_changes_without_the_values() {
-    let current = file("json-basic", SHOP);
+    let basic = format!("[server]\nvisitor_engine = 'hyper'\n{SHOP}");
+    let current = file("json-basic", &basic);
     let next = file(
         "json-private",
         "[server]\napplication_client = 'hyper'\nvisitor_engine = 'pitu-http'\nmax_connections = 500\n\
@@ -476,21 +477,15 @@ fn json_reports_private_changes_without_the_values() {
             assert!(!text.contains(private), "{text}");
         }
         let plain = plan(before, after);
-        for field in [
-            "directory",
-            "directory_ca",
-            "email",
-            "profile",
-            "storage",
-            "public",
-            "trusted_proxies",
-            "php.socket",
-            "php.processes",
+        let acme = ["directory", "directory_ca", "email", "profile", "storage"];
+        let site = ["public", "trusted_proxies", "php.socket", "php.processes"];
+        let global = [
             "networks",
             "max_connections",
             "application_client",
             "visitor_engine",
-        ] {
+        ];
+        for field in acme.into_iter().chain(site).chain(global) {
             assert!(
                 text.contains(&format!("\"{field}\"")) && plain.contains(field),
                 "{field}"

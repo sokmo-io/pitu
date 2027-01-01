@@ -330,7 +330,8 @@ async fn check_windows(own: bool) {
 
 #[tokio::test(start_paused = true)]
 async fn metrics_count_only_decisions_without_a_site_across_engines() {
-    let start = || Live::new(Config::parse(SHOP).unwrap()).unwrap();
+    let config = format!("[server]\nvisitor_engine='hyper'\n{SHOP}");
+    let start = || Live::new(Config::parse(&config).unwrap()).unwrap();
     let live = Arc::new(start().with_metrics(1));
     let (gateway, origin) = gateway(&live, 0);
     let totals = || live.server_metrics(&gateway.load, None).unwrap();
@@ -428,7 +429,7 @@ async fn metrics_http2_at_both_limits_and_out_of_reset_credit() {
     assert_eq!(totals.refused_without_site, 0);
     let folder = crate::maintenance::test_folder();
     let file = folder.path().join("hyper.toml");
-    std::fs::write(&file, SHOP).unwrap();
+    std::fs::write(&file, format!("[server]\nvisitor_engine='hyper'\n{SHOP}")).unwrap();
     live.reload(&file).unwrap();
     assert_eq!(live.server_metrics(&gateway.load, None).unwrap(), totals);
 }

@@ -6,6 +6,7 @@ use std::sync::mpsc::channel;
 use std::thread::sleep;
 use std::time::Duration;
 
+use pitu::config::{Config, VisitorEngine};
 use pitu_http::fields::Limits;
 use pitu_http::http2::hpack::Decoder;
 
@@ -14,7 +15,7 @@ use crate::frames::{DATA, END, HEADERS, Http2, fields, frame};
 use crate::php::Place;
 use crate::secure::{Certificates, Client};
 use crate::support::{
-    App, PATIENCE, Proxy, get, header, is_own_visitor, measure, site, status,
+    App, CORES, PATIENCE, Proxy, get, header, is_own_visitor, measure, site, status, visitor_engine,
 };
 
 /// What a visitor gets, and what Pitu counts.
@@ -270,6 +271,56 @@ fn over_http1_each_engine_answers_as_the_table_says() {
     visitor.send("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
     visitor.assert_closed();
     assert_eq!(refused(&proxy), before);
+}
+
+#[test]
+fn only_one_engine_skips_several_empty_lines_before_a_request() {
+    let app = application();
+    let proxy = Proxy::start(app.port);
+    let request = format!("\r\n\r\n{}", get("/"));
+    let expected = if is_own_visitor() { 400 } else { 200 };
+    assert_eq!(proxy.connect().ask(request).0, expected);
+}
+
+fn long_method_status(engine: VisitorEngine) -> u16 {
+    match engine {
+        VisitorEngine::Hyper => 200,
+        VisitorEngine::PituHttp => 501,
+    }
+}
+
+fn request_with_method(method: &str) -> String {
+    format!("{method} / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+}
+
+#[test]
+fn only_one_engine_passes_a_method_longer_than_32_bytes_over_http1() {
+    let app = application();
+    let proxy = Proxy::start(app.port);
+    let method = "A".repeat(33);
+    let expected = long_method_status(visitor_engine());
+    let request = request_with_method(&method);
+    assert_eq!(proxy.connect().ask(request).0, expected);
+    if is_own_visitor() {
+        assert_eq!(app.requests(), [""; 0]);
+    } else {
+        assert_eq!(app.requests(), [format!("{method} /")]);
+    }
+}
+
+#[test]
+fn without_a_setting_both_protocols_use_the_default_visitor_engine() {
+    let app = application();
+    let certificates = Certificates::new("default");
+    let client = certificates.issue("example.com", &["example.com"]);
+    let config = Config::parse(&site(app.port, "")).unwrap();
+    let proxy = Proxy::secured_config(CORES, config, certificates.path(), PATIENCE);
+    let expected = long_method_status(VisitorEngine::default());
+    let method = "A".repeat(33);
+    let mut http1 = client.connect(&proxy, "example.com").unwrap();
+    assert_eq!(http1.ask(request_with_method(&method)).0, expected);
+    let mut http2 = Http2::open(&client, &proxy);
+    assert_eq!(http2.status(&fields(&method, "/")), Some(expected));
 }
 
 fn serve(test: &str, config: &str) -> (Proxy, Client, Certificates) {
