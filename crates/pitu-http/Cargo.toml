@@ -35,5 +35,10 @@ harness = false
 name = "http2"
 harness = false
 
+# Its tests run with the others.
+[[example]]
+name = "instructions"
+test = true
+
 [lints]
 workspace = true
