@@ -66,6 +66,7 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [RFC 0016: Certificate alerts](rfcs/0016-certificate-alerts.md) · draft | When to tell the owner and how to try one site again after a repair |
 | [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
 | [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
+| [Idle connections](research/idle-close.md) | What happens when an application closes as the next request arrives |
 | [HTTP semantics in Pitu](research/rfc9110.md) | How Pitu serves files and forwards requests, with tests and known differences from RFC 9110 |
 | [HTTP/1.1 in Pitu](research/rfc9112.md) | Which tests cover the server and gateway rules in RFC 9112 |
 | [HTTP/2 in Pitu](research/rfc9113.md) | Which tests cover the server rules in RFC 9113 |

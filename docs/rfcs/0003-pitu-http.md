@@ -48,7 +48,7 @@ The client comes first for three reasons. It is where the most memory and time g
 | Chunked bodies | Limits for size lines and trailers, and a check against numbers that are too large |
 | Early answers | An upload goes on or stops cleanly when the application answers first. It never blocks. |
 | Using a connection again | Only after the whole request was sent and the whole answer was read, with no bytes left over |
-| Sending a request again | Only when nothing of it left Pitu. A request that may have arrived is never repeated. |
+| Sending a request again | When nothing left Pitu. After a write, only once on a new connection for a bodyless GET or HEAD without transfer coding or upgrade, if a previously used connection closed or reset before any answer byte, including interim answers. The original limits and deadline apply. |
 | WebSockets | Bytes pass only after the application answered 101. The connection is never used again. |
 | A visitor who leaves | The connection to the application is closed |
 

@@ -201,6 +201,8 @@ impl Server {
         let reporting = log.progress(&live, self.watchdog);
         let mut cores = Cores::start_with(&load.cores, drain, reporting, |core, later| {
             let gateway = Arc::new(Gateway {
+                #[cfg(test)]
+                fresh: std::sync::Mutex::default(),
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
                 pools: Arc::clone(&pools),
@@ -218,11 +220,7 @@ impl Server {
             });
             move |client, stopping| Arc::clone(&gateway).connection(client, stopping)
         })?;
-        let mut background = tokio::task::JoinSet::new();
-        if let Some(log) = &log.failures {
-            background.spawn(Arc::clone(&live).watch_config(Arc::clone(log)));
-        }
-        background.spawn(Arc::clone(&load.rates).reclaim(IDLE_CHECK));
+        let _background = background(&live, &load, &log);
         let mut shutdown = pin!(shutdown);
         let mut idle_check = interval(IDLE_CHECK);
         idle_check.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -281,6 +279,15 @@ impl Server {
         drop((worker, listeners));
         cores.stop().await
     }
+}
+
+fn background(live: &Arc<Live>, load: &Load, log: &Log) -> tokio::task::JoinSet<()> {
+    let mut background = tokio::task::JoinSet::new();
+    if let Some(log) = &log.failures {
+        background.spawn(Arc::clone(live).watch_config(Arc::clone(log)));
+    }
+    background.spawn(Arc::clone(&load.rates).reclaim(IDLE_CHECK));
+    background
 }
 
 fn idle_tick(

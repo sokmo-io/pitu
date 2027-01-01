@@ -63,9 +63,24 @@ async fn setup_log(
     }
     let gateway = Arc::new(gateway);
     let origin = origin(&gateway);
+    route.many = many;
+    // The first request has no previous exchange to rely on.
+    let app = if client == "pitu-http" {
+        fresh(&gateway, room)
+    } else {
+        lend(&gateway, route, room).await.0
+    };
+    (gateway, origin, app)
+}
+
+async fn lend(
+    gateway: &Arc<Gateway>,
+    route: Route,
+    room: usize,
+) -> (DuplexStream, Option<Current>) {
     let (stream, app) = duplex(room);
-    if client == "hyper" {
-        route.many = many;
+    if gateway.view.current().server().application_client == crate::config::ApplicationClient::Hyper
+    {
         let current = Current::default();
         let socket = Reported::new(stream, current.clone());
         let (sender, connection) = client::handshake(TokioIo::new(socket)).await.unwrap();
@@ -74,14 +89,15 @@ async fn setup_log(
         }));
         let connection = Application {
             sender,
-            current,
+            current: current.clone(),
             task,
         };
         gateway.pools[0].put(route, Instant::now(), connection);
+        (app, Some(current))
     } else {
         gateway.keep_test(route.owner, stream);
+        (app, None)
     }
-    (gateway, origin, app)
 }
 
 async fn http2(
@@ -488,6 +504,7 @@ async fn time_spent_connecting_does_not_count_against_a_blocked_write() {
             &facts,
             &gateway.watch(),
             &mut reservation,
+            false,
         )
         .await;
     assert!(matches!(result, Err(Failure::Application(Reason::NotRead))));
@@ -581,3 +598,13 @@ async fn failure_reasons_at_handoff() {
         }
     }
 }
+
+// A new socket and a pooled one must be distinguishable, even without TCP.
+fn fresh(gateway: &Gateway, room: usize) -> DuplexStream {
+    let (socket, app) = duplex(room);
+    assert!(gateway.fresh.lock().unwrap().replace(socket).is_none());
+    app
+}
+
+mod kept_close;
+mod repeat;

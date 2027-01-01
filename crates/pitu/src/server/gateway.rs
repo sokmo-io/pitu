@@ -141,6 +141,8 @@ pub(super) struct Route {
 
 /// What the connections of one core share.
 pub(super) struct Gateway {
+    #[cfg(test)]
+    pub(super) fresh: std::sync::Mutex<Option<tokio::io::DuplexStream>>,
     pub(super) view: View,
     pub(super) load: Arc<Load>,
     pub(super) copies: Arc<super::gzip::Copies>,
@@ -358,6 +360,7 @@ impl Gateway {
             let mut pending = Pending::default();
 
             let own = server.application_client == ApplicationClient::PituHttp;
+            let repeat = own && empty && crate::forwarding::can_repeat(&parts);
             // Without a body, because what follows belongs to the WebSocket.
             facts.agreed = facts.agreed.filter(|_| empty && for_websocket);
             let mut headers = None;
@@ -387,13 +390,14 @@ impl Gateway {
                         None => body,
                     };
                     let request = prepare(Request::from_parts(parts, body));
-                    let limits = destination.limits();
+                    let to = &destination;
+                    let limits = to.limits();
                     let uploading = facts.uploading.take();
                     let mut measured = |r, u| upload(r, limits, &watch, reservation.share(), u);
                     let forwarded = if let Some(caller) = accepted.caller {
                         let request = measured(request, uploading);
                         // On the heap, for the same reason as the caller.
-                        Box::pin(self.php(request, caller, &destination, many, &watch))
+                        Box::pin(self.php(request, caller, to, many, &watch))
                             .await
                             .map(|response| (response, None))
                     } else if own {
@@ -402,13 +406,12 @@ impl Gateway {
                         } else {
                             measured(request, uploading).map(Either::Right)
                         };
-                        let sent =
-                            self.exchange(request, &destination, &facts, &watch, reservation);
+                        let sent = self.exchange(request, to, &facts, &watch, reservation, repeat);
                         sent.await.map(|response| (response, None))
                     } else {
                         let request = measured(request, uploading);
                         // On the heap, or every request would keep room for this client.
-                        let sent = self.forward(request, &destination, many, &watch);
+                        let sent = self.forward(request, to, many, &watch);
                         Box::pin(sent).await.map(|(response, used)| {
                             (response.map(Answer::Incoming), Some(Box::new(used)))
                         })
@@ -424,9 +427,8 @@ impl Gateway {
             fit(&mut response, headers, is_head, many);
             self.compress(&mut response, offer.as_ref());
             // Bounds an answer of Pitu itself that the client does not read.
-            watch.answering(seconds(
-                stream_idle.unwrap_or_else(|| routes.server().idle_seconds),
-            ));
+            let idle = stream_idle.unwrap_or_else(|| routes.server().idle_seconds);
+            watch.answering(seconds(idle));
             let guard = guard.and_then(|g| g.handoff(&response, is_head));
             let reservation = reserved.unwrap_or_else(|| Reservation::local(place));
             let refused = stream_idle.is_none();
@@ -764,6 +766,7 @@ pub(super) mod tests {
         let site = config.sites[0].clone();
         let clock = || std::time::SystemTime::now() + Duration::from_secs(10);
         let gateway = Gateway {
+            fresh: std::sync::Mutex::default(),
             view: View::new(Arc::new(Live::new(config).unwrap())),
             load: Arc::new(Load::new(2)),
             // Newly written fixtures can be copied without waiting for the disk clock.

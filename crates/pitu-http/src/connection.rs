@@ -17,7 +17,7 @@ use crate::{Error, Exchange, Settings};
 /// `Connection` cannot hold one with half an answer on it.
 #[derive(Debug)]
 pub struct Connection<S> {
-    io: S,
+    pub(crate) io: S,
 }
 
 impl<S> Connection<S> {

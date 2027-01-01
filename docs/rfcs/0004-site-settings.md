@@ -185,7 +185,7 @@ Caddy has no limit on the response time or on idle streams, so these defaults ar
 
 An idle limit suits uploads, downloads and event streams better than a total time, which would cut off a large file on a slow line. It does not stop a client that sends one byte a minute, so slice 4 adds a fixed minimum body rate that is not a setting.
 
-**Waiting for a restart.** A deploy without a release switch restarts the application on the same port, and for a few seconds nothing listens there. Caddy holds requests during that time for Sokmo today. Pitu does the same: when the connection is refused, it tries again every 250 ms for up to `restart_wait_seconds`, then answers 502. Such a request never reached the application, so waiting is safe for every method. A request that reached the application is never sent again. At most 1,000 requests per site wait at once, and the rest get 502 immediately.
+**Waiting for a restart.** A deploy without a release switch restarts the application on the same port, and for a few seconds nothing listens there. Caddy holds requests during that time for Sokmo today. Pitu does the same: when the connection is refused, it tries again every 250 ms for up to `restart_wait_seconds`, then answers 502. Such a request never reached the application, so waiting is safe for every method. At most 1,000 requests per site wait at once, and the rest get 502 immediately.
 
 ### Paths
 
@@ -295,7 +295,7 @@ The checker has no warnings. The agent reads one result: the file is valid or it
 | No limit on uploads | 64 MiB unless the site sets another value. The agent must carry over a site's own upload limit before a server moves. |
 | No limit on response time, idle streams or connections | 300 s, one hour and the caps above |
 | Requests wait up to 10 s for a restart | The same |
-| A repeated `GET` when the connection to the application breaks | A 502. Pitu does not repeat a request that may have reached the application. |
+| A repeated `GET` when the connection to the application breaks | If a reused connection closes or resets after Pitu finishes writing a bodyless `GET` or `HEAD` with no transfer coding or upgrade but before any response byte arrives, `pitu-http` may send it once more on a fresh connection within the original deadline, even though the application may already have processed it. Set `application_client = "hyper"` in `[server]` to turn this off. |
 | HSTS and `Referrer-Policy` when absent, no `Server` | The same, plus `nosniff` and `SAMEORIGIN` when absent |
 
 The rows on uploads, time limits and repeated `GET` requests go into the parity checks.
