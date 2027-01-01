@@ -43,20 +43,16 @@ impl Body for Late {
 fn late(encoding: Encoding, release: oneshot::Receiver<()>) -> Response<Late> {
     let pool = Arc::new(Pool::default());
     let source = Answer::Text(Full::from(vec![0; TURN + 1]));
-    let (mut compressed, changed) = Compressed::start(
-        source,
-        pool.take(0, encoding).unwrap(),
-        buffer(OUTPUT).unwrap(),
-        true,
-        None,
-    );
+    let (mut compressed, changed) =
+        Compressed::start(source, pool.take(0, encoding).unwrap(), true, None);
     assert!(changed);
     compressed
         .stream
         .as_mut()
         .unwrap()
         .loan
-        .encoder()
+        .compressor()
+        .encoder
         .break_stream();
     let settings = crate::config::Server::default();
     let watch = Arc::new(Watch::new(&settings));

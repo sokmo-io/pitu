@@ -6,6 +6,7 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep_until};
 
 use super::encoder::Encoder;
+use super::{OUTPUT, buffer};
 use crate::compression::Encoding;
 use crate::load::{Gauge, Taken};
 
@@ -27,6 +28,7 @@ struct Idle {
 
 pub(super) struct Compressor {
     pub(super) encoder: Encoder,
+    pub(super) buffer: Vec<u8>,
     place: Taken,
 }
 
@@ -61,21 +63,22 @@ impl Pool {
         let mut compressor = match spare {
             Some(c) if c.encoder.encoding() == encoding => c,
             other => {
-                let place = match other {
-                    Some(spare) => {
-                        drop(spare.encoder);
-                        spare.place
-                    }
-                    None => self.count.take(LIMIT)?,
+                let (place, buffer) = match other {
+                    Some(spare) => (spare.place, spare.buffer),
+                    None => (self.count.take(LIMIT)?, Vec::new()),
                 };
                 Compressor {
                     encoder: Encoder::new(encoding)?,
+                    buffer,
                     place,
                 }
             }
         };
         // The last visitor may have left in the middle of a block.
         compressor.encoder.start()?;
+        if compressor.buffer.is_empty() {
+            compressor.buffer = buffer(OUTPUT).ok()?;
+        }
         Some(Loan {
             pool: Arc::clone(self),
             core,
@@ -95,7 +98,11 @@ impl Pool {
         })?;
         let mut encoder = Encoder::for_file(encoding)?;
         encoder.start()?;
-        Some(Compressor { encoder, place })
+        Some(Compressor {
+            encoder,
+            buffer: Vec::new(),
+            place,
+        })
     }
 
     fn keep(self: &Arc<Self>, core: usize, compressor: Compressor) {
@@ -140,12 +147,8 @@ impl Pool {
 }
 
 impl Loan {
-    pub(super) fn encoder(&mut self) -> &mut Encoder {
-        &mut self
-            .compressor
-            .as_mut()
-            .expect("only taken in drop")
-            .encoder
+    pub(super) fn compressor(&mut self) -> &mut Compressor {
+        self.compressor.as_mut().expect("only taken in drop")
     }
 }
 
@@ -214,7 +217,7 @@ mod tests {
         assert!(pool.take(2, Encoding::Gzip).is_none());
         busy.pop();
         let mut other = pool.take(2, Encoding::Gzip).unwrap();
-        assert_eq!(other.encoder().encoding(), Encoding::Gzip);
+        assert_eq!(other.compressor().encoder.encoding(), Encoding::Gzip);
         assert!(pool.take(0, Encoding::Zstd).is_none());
         drop(other);
         drop(busy);

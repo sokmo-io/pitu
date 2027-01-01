@@ -47,11 +47,10 @@ impl Gateway {
         let Some(loan) = self.compressors.take(self.core, encoding) else {
             return;
         };
-        let Ok(buffer) = buffer(OUTPUT) else { return };
         let body = mem::replace(response.body_mut(), Answer::Text(Full::default()));
         let flush = !matches!(body, Answer::File(_) | Answer::Text(_));
         let php = matches!(body, Answer::Whole(_) | Answer::Php(_)).then_some(&self.load.passing);
-        let (compressed, changed) = Compressed::start(body, loan, buffer, flush, php);
+        let (compressed, changed) = Compressed::start(body, loan, flush, php);
         if changed {
             encoded(response.headers_mut(), encoding, compressed.whole());
         }
@@ -86,16 +85,9 @@ pub(super) struct Compressed<B> {
 }
 
 impl<B: Body<Data = Bytes, Error = BoxError> + Unpin> Compressed<B> {
-    fn start(
-        mut source: B,
-        loan: Loan,
-        buffer: Vec<u8>,
-        flush: bool,
-        php: Option<&Arc<Gauge>>,
-    ) -> (Self, bool) {
+    fn start(mut source: B, loan: Loan, flush: bool, php: Option<&Arc<Gauge>>) -> (Self, bool) {
         let mut stream = Stream {
             loan,
-            buffer,
             input: Bytes::new(),
             stage: Stage::Read,
             remaining: source.size_hint().exact(),
@@ -226,7 +218,6 @@ enum Stage {
 struct Stream {
     loan: Loan,
     input: Bytes,
-    buffer: Vec<u8>,
     stage: Stage,
     remaining: Option<u64>,
     flush: bool,
@@ -238,22 +229,22 @@ struct Stream {
 impl Stream {
     /// The original is still available if encoding fails or saves nothing.
     fn whole(&mut self, input: &[u8]) -> Option<Bytes> {
-        if input.len() > self.buffer.len() {
-            self.buffer
-                .try_reserve_exact(input.len() - self.buffer.len())
-                .ok()?;
-            self.buffer.resize(input.len(), 0);
-        }
-        let result = self
-            .loan
-            .encoder()
-            .step(input, &mut self.buffer, Action::Finish)
+        let compressor = self.loan.compressor();
+        // A larger answer must not leave a larger buffer for the next stream.
+        let output = if input.len() > OUTPUT {
+            &mut buffer(input.len()).ok()?
+        } else {
+            &mut compressor.buffer
+        };
+        let result = compressor
+            .encoder
+            .step(input, output, Action::Finish)
             .ok()?;
         let size = result.made;
         if !result.complete || result.used != input.len() || size >= input.len() {
             return None;
         }
-        Some(Bytes::copy_from_slice(&self.buffer[..size]))
+        Some(Bytes::copy_from_slice(&output[..size]))
     }
 
     fn pause(&mut self, cx: &mut Context<'_>) -> Poll<()> {
@@ -275,14 +266,16 @@ impl Stream {
         written: usize,
         how: Action,
     ) -> Result<encoder::Progress, BoxError> {
-        if self.buffer.is_empty() {
-            self.buffer = buffer(OUTPUT)?;
+        let compressor = self.loan.compressor();
+        if compressor.buffer.is_empty() {
+            compressor.buffer = buffer(OUTPUT)?;
         }
         let available = left.min(self.input.len());
-        let progress =
-            self.loan
-                .encoder()
-                .step(&self.input[..available], &mut self.buffer[written..], how)?;
+        let progress = compressor.encoder.step(
+            &self.input[..available],
+            &mut compressor.buffer[written..],
+            how,
+        )?;
         let used = progress.used;
         if let Some(remaining) = &mut self.remaining {
             *remaining = remaining
@@ -375,13 +368,14 @@ impl Stream {
         if written == 0 && !matches!(self.stage, Stage::Done) {
             return Poll::Pending;
         }
+        let output = &mut self.loan.compressor().buffer;
         if written < OUTPUT / 2 {
             // A visitor who does not read can leave many flushed parts in the engine. Each would hold
             // the whole buffer.
-            return Poll::Ready(Ok(Bytes::copy_from_slice(&self.buffer[..written])));
+            return Poll::Ready(Ok(Bytes::copy_from_slice(&output[..written])));
         }
-        self.buffer.truncate(written);
-        Poll::Ready(Ok(mem::take(&mut self.buffer).into()))
+        output.truncate(written);
+        Poll::Ready(Ok(mem::take(output).into()))
     }
 }
 

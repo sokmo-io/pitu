@@ -50,14 +50,7 @@ fn begin(
     pieces: VecDeque<Step>,
     flush: bool,
 ) -> Compressed<Pieces> {
-    Compressed::start(
-        Pieces(pieces),
-        pool.take(0, encoding).unwrap(),
-        buffer(OUTPUT).unwrap(),
-        flush,
-        None,
-    )
-    .0
+    Compressed::start(Pieces(pieces), pool.take(0, encoding).unwrap(), flush, None).0
 }
 
 pub(super) fn generated(len: usize) -> Bytes {
@@ -169,13 +162,8 @@ async fn whole_php_returns_the_encoder_but_keeps_its_charge_until_the_last_byte(
         for original in [Bytes::from(vec![1; TURN]), generated(TURN)] {
             let data = php::counted(original.clone(), count.hold(TURN));
             let source = Answer::Text(Full::from(data));
-            let (mut body, changed) = Compressed::start(
-                source,
-                pool.take(0, encoding).unwrap(),
-                buffer(OUTPUT).unwrap(),
-                true,
-                Some(&count),
-            );
+            let (mut body, changed) =
+                Compressed::start(source, pool.take(0, encoding).unwrap(), true, Some(&count));
             assert_eq!(changed, original[0] == 1);
             assert!(pool.take(0, encoding).is_some());
             assert_eq!(count.count(), TURN);
@@ -340,7 +328,13 @@ async fn an_encoder_error_after_a_flush_cannot_write_a_trailer() {
         let mut body = begin(encoding, &pool, [part(), Step::Wait, part()].into(), true);
         let bytes = body.frame().await.unwrap().unwrap().into_data().unwrap();
         assert_eq!(decode(encoding, &bytes, 4, false), b"page");
-        body.stream.as_mut().unwrap().loan.encoder().break_stream();
+        body.stream
+            .as_mut()
+            .unwrap()
+            .loan
+            .compressor()
+            .encoder
+            .break_stream();
         assert!(body.frame().await.unwrap().is_err());
         assert!(!body.is_end_stream());
     }
