@@ -143,22 +143,19 @@ jobs:
           toolchain: "1.85"
       - run: cargo +1.85 check --locked --workspace --all-targets
 
+  # All targets share one build, which takes longer than a target runs.
   fuzz:
-    name: Fuzz ${{ matrix.target }}
+    name: Fuzz, part ${{ matrix.part }}
     strategy:
       fail-fast: false
       matrix:
-        target: [request, path, file, accept_encoding, config, certificate, records, handshake, answer, chunked, exchange, fastcgi, visitor, hpack, frames, streams, http3_request, http3_one_way, qpack]
+        part: [1, 2]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - run: cargo install --locked cargo-fuzz
-      - run: mkdir -p fuzz/corpus/${{ matrix.target }}
-      - run: >-
-          cargo +nightly fuzz run ${{ matrix.target }}
-          fuzz/corpus/${{ matrix.target }} fuzz/seeds/${{ matrix.target }}
-          -- -max_total_time=60 -max_len=2048
+      - run: fuzz/ci.sh ${{ matrix.part }} 2
 
   http3-proof:
     name: HTTP/3 proof
