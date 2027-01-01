@@ -15,8 +15,8 @@ use crate::frames::{self, CANCEL, DATA, END, HEADERS, Http2, fields, frame};
 use crate::php::Place;
 use crate::secure::{Certificates, Client};
 use crate::support::{
-    App, CORES, PATIENCE, Proxy, eventually, get, header, is_own_visitor, measure, site, status,
-    visitor_engine,
+    App, CORES, PATIENCE, Proxy, eventually, file, get, header, is_own_visitor, measure, site,
+    status, visitor_engine, write_config,
 };
 
 /// What a visitor gets, and what Pitu counts.
@@ -200,6 +200,14 @@ fn over_http1_each_engine_answers_as_the_table_says() {
             misdirected,
             misdirected,
         ),
+        // The visitor waits for 100 Continue. The first answer is also the last.
+        (
+            "POST / HTTP/1.1\r\nHost: example.net\r\nExpect: 100-continue\r\n\
+             Content-Length: 3\r\n\r\n"
+                .to_owned(),
+            misdirected,
+            misdirected,
+        ),
         // hyper refuses these itself, and Pitu does not hear about it.
         (
             format!("{post}Content-Length: 1\r\nContent-Length: 2\r\n\r\nab"),
@@ -288,6 +296,58 @@ fn over_http1_each_engine_answers_as_the_table_says() {
     visitor.send("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
     visitor.assert_closed();
     assert_eq!(refused(&proxy), before);
+}
+
+#[test]
+fn a_request_behind_a_small_upload_survives_an_early_answer() {
+    let app = App::start(|wire, head| {
+        if head.starts_with("POST ") {
+            wire.send("HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\n\r\n");
+            return wire.body(head).is_ok();
+        }
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        true
+    });
+    let proxy = Proxy::start(app.port);
+    let mut visitor = proxy.connect();
+    let post = "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 3\r\n\r\nabc";
+    visitor.send(format!("{post}{}", get("/next")));
+    assert_eq!(visitor.response(), Some((413, String::new())));
+    assert_eq!(visitor.response(), Some((200, "ok".into())));
+    assert_eq!(app.requests(), ["POST /", "GET /next"]);
+}
+
+#[test]
+fn a_new_head_limit_during_an_answer_on_a_busy_http1_connection() {
+    let (release, released) = channel::<()>();
+    let released = Mutex::new(released);
+    let app = App::start(move |wire, head| {
+        wire.send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\no");
+        if head.starts_with("GET /slow ") {
+            released.lock().unwrap().recv_timeout(PATIENCE).unwrap();
+        }
+        wire.send("k");
+        true
+    });
+    let config = |kib| format!("[server]\nheader_kib = {kib}\n{}", site(app.port, ""));
+    let proxy = Proxy::serve(&config(16), PATIENCE);
+    let mut visitor = proxy.connect();
+    visitor.send(get("/slow"));
+    assert_eq!(status(&visitor.head().unwrap()), 200);
+    assert_eq!(visitor.exactly(1).unwrap(), b"o");
+
+    let path = file("next.toml");
+    write_config(&path, &config(8));
+    proxy.live.reload(&path).unwrap();
+    // Queue the next request before hyper can give its buffers back.
+    let long = "a".repeat(9 << 10);
+    let next = format!("GET /next HTTP/1.1\r\nHost: example.com\r\nX-Long: {long}\r\n\r\n");
+    visitor.send(&next);
+    release.send(()).unwrap();
+    assert_eq!(visitor.exactly(1).unwrap(), b"k");
+    let expected = if is_own_visitor() { 431 } else { 200 };
+    assert_eq!(visitor.response().unwrap().0, expected);
+    assert_eq!(proxy.connect().ask(next).0, 431);
 }
 
 #[test]
