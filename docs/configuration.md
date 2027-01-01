@@ -508,6 +508,18 @@ Only [`--check` with `--server`](#checking-the-server) checks this limit. The se
 
 **CPU cores.** Pitu uses every core that the system gives it, but at most one for each 64 files that it may open. All limits hold for the whole server. There is no key for this. To use fewer cores, set `CPUAffinity` or `CPUQuota` in systemd. [How cores share the work](architecture.md#cores) is in the architecture notes.
 
+### A server with 1 GB
+
+With 1,000 answers of 100 KB open at once, Linux can run short of memory for TCP. It then shrinks the buffers and drops data, so visitors wait for TCP to send it again.
+
+Run [`pitu --check pitu.toml --server`](#checking-the-server). If the second number in `/proc/sys/net/ipv4/tcp_mem` times the page size is below 64 MiB, Pitu suggests doubling all three numbers (`tcp_mem` in JSON). It changes nothing. Save the original numbers first. For example, with `10287 13719 20574` and 4 KiB pages, run
+
+```sh
+sudo sysctl -w net.ipv4.tcp_mem="20574 27438 41148"
+```
+
+With these limits the kernel may use up to about 160 MiB for TCP under that load. To keep the change after a restart, put `net.ipv4.tcp_mem = 20574 27438 41148` in `/etc/sysctl.d/99-pitu.conf`. If another file in `/etc/sysctl.d` sets it already, change that line instead. After a restart, `sysctl net.ipv4.tcp_mem` shows the numbers in use. In a container, do all of this on the host. To go back, remove that line and run the command again with the three original numbers.
+
 ### The client for applications
 
 Pitu sends the requests to your applications with its [own code](rfcs/0003-pitu-http.md), `"pitu-http"`. `application_client` is **temporary**: it is the way back to the library hyper, which did this before. If something goes wrong with an application, write `application_client = "hyper"` in the `[server]` table and reload. WebSockets do not work with it. Then please [tell us](https://github.com/sokmo-io/pitu/issues). hyper stays for two releases, and the setting goes away with it. [Measured](research/engine-prototypes.md#the-second-deciding-run), `"pitu-http"` answers more requests or as many, and needs less memory. It became the default under the [original plan](rfcs/0003-pitu-http.md#result-for-part-1). The later p99 rule leaves four cases undecided.
@@ -791,6 +803,7 @@ For a setting in the file, the message points to its line and column. For a defa
 
 - Pitu binds and releases each HTTP and HTTPS address without listening. On Linux, if `/proc` shows the same executable listening there, check that it is the service for this file. Another instance would prevent startup. A busy port held by another program or an unknown listener is an error. Usually a shell user cannot open ports below 1024, so run the check once with `sudo` to see whether another program has port 80 or 443. The service gets this right from its unit.
 - Pitu raises its open file limit as it would at startup. The numbers apply to this shell. Compare the required limit with the service’s `LimitNOFILE`. An explicit `max_connections` that does not fit is an error. A lower default is advice.
+- On Linux, Pitu reads how much memory all TCP connections may use together and suggests more on a [server with about 1 GB](#a-server-with-1-gb).
 - Pitu opens `public` and `storage` as it would when serving files. On Linux it needs permission to search the folders, even when it cannot list them. If `public/storage` is a link and the site has no `storage`, Pitu advises setting it.
 - Access and ownership checks use the effective user ID (UID) of the command. If the result depends on that user, Pitu gives advice. Run the check as the service user before changing owners, because only then does it look behind such a problem. A missing folder or a socket path writable by other users remains an error.
 - Pitu connects over loopback once per application port, including ports set by path rules. It also connects once to each PHP-FPM socket that passed the path checks. It disconnects without sending data or waiting for a reply. A connection alone cannot tell whether the application works.
@@ -850,6 +863,7 @@ The panel gets one object on standard output, even if the file is missing or inv
 | `dns_unknown` | The lookup or local address check was inconclusive or ran out of time |
 | `certificate` | Certificates on disk and the issuer’s CA file |
 | `listener`, `open_files` | A listening address or the open file limit |
+| `tcp_mem` | The memory that Linux gives to all TCP connections, see [A server with 1 GB](#a-server-with-1-gb) |
 | `public`, `storage`, `storage_link` | A site folder or the link at `public/storage` |
 | `php_socket` | The path and ownership of a PHP-FPM socket |
 | `application`, `php_fpm` | A connection to an application or PHP-FPM |
