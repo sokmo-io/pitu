@@ -38,8 +38,8 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [Status and targets](status.md) | What works today, what Pitu must do before Sokmo recommends it, and a comparison with other servers |
 | [Roadmap](roadmap.md) | The phases, what is done, and the issue for each piece of work |
 | [Phase 1 plan](plans/phase-1.md) | The work before Pitu can do Caddy's job on a Sokmo server, slice by slice |
-| [Feature inventory](features.md) · plan | Every feature with its priority and phase |
-| [Benchmarks](benchmarks.md) | What is measured, how, and the targets |
+| [Feature inventory](features.md) · plan | Every planned feature with its priority and phase, from certificates and routing to Laravel maintenance pages and Reverb |
+| [Benchmarks](benchmarks.md) | How Pitu is measured beside nginx, Caddy, Apache and Traefik, on which machines, and the targets it has to meet |
 | [Release Pitu](releasing.md) | The steps of a release, from the version to the notes |
 | [Changelog](../CHANGELOG.md) | What changed |
 
@@ -48,10 +48,10 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | Page | What it covers |
 | --- | --- |
 | [Architecture](architecture.md) | How a request, a reload and a release switch work |
-| [RFC 0001: Why Pitu](rfcs/0001-pitu.md) | Why Pitu exists, and the alternatives |
-| [RFC 0002: The engine](rfcs/0002-engine.md) | Why it is built on hyper |
+| [RFC 0001: Why Pitu](rfcs/0001-pitu.md) | Why Sokmo needs a web server that knows which release answers, what it will not do, and the alternatives |
+| [RFC 0002: The engine](rfcs/0002-engine.md) | Why Pitu was built on hyper with rustls and not on Pingora: dependencies, control over releases, and speed |
 | [RFC 0003: Our own engine](rfcs/0003-pitu-http.md) | How an engine of our own takes over, one part at a time |
-| [RFC 0004: Site settings](rfcs/0004-site-settings.md) · plan | The settings of a site |
+| [RFC 0004: Site settings](rfcs/0004-site-settings.md) · plan | How limits, trusted proxies, path rules and access rules fit in one file, and which rule wins |
 | [RFC 0005: HTTP/2](rfcs/0005-http2-for-visitors.md) · draft | HTTP/2 for visitors in our own engine: memory, fairness and limits |
 | [RFC 0006: HTTP/3](rfcs/0006-http3.md) · draft | HTTP/3: the library for QUIC, our own layer above it, and the limits |
 | [RFC 0007: HTTP/1.1](rfcs/0007-http1-for-visitors.md) · draft | HTTP/1.1 for visitors: what a request may look like, and where the engine ends and Pitu begins |
@@ -64,12 +64,12 @@ Pitu is in early development. Pages marked **plan** describe what it will do. Ev
 | [RFC 0014: Connections](rfcs/0014-connections.md) · draft | Who may name a visitor, how to reach an application on a Unix socket and what to count for one site |
 | [RFC 0015: The control socket](rfcs/0015-control-socket.md) · draft | How to switch a release, recover a lost answer and know when the old application can stop |
 | [RFC 0016: Certificate alerts](rfcs/0016-certificate-alerts.md) · draft | When to tell the owner and how to try one site again after a repair |
-| [Existing servers](research/existing-servers.md) | What twelve other servers do, with sources |
-| [Engine prototypes](research/engine-prototypes.md) | The evidence behind RFC 0002 |
+| [Existing servers](research/existing-servers.md) | What nginx, Caddy, Apache, Traefik, HAProxy and seven others do when a site changes its release, with sources |
+| [Engine prototypes](research/engine-prototypes.md) | Two prototypes on hyper and Pingora compared: speed, memory, dependencies and what each leaves to Pitu |
 | [Idle connections](research/idle-close.md) | What happens when an application closes as the next request arrives |
 | [HTTP semantics in Pitu](research/rfc9110.md) | How Pitu serves files and forwards requests, with tests and known differences from RFC 9110 |
 | [HTTP/1.1 in Pitu](research/rfc9112.md) | Which tests cover the server and gateway rules in RFC 9112 |
-| [HTTP/2 in Pitu](research/rfc9113.md) | Which tests cover the server rules in RFC 9113 |
+| [HTTP/2 in Pitu](research/rfc9113.md) | Each server rule of RFC 9113 with the tests that cover it, and where Pitu is stricter than the standard |
 | [HTTP/2 priorities in Pitu](research/rfc9218.md) | Which tests cover the server and gateway rules in RFC 9218 |
 
 ## Work on it
