@@ -330,7 +330,7 @@ impl Activity {
                 let next = self.header.min(self.idle).min(self.last.stream);
                 return Some(now() + next.max(LEAST_LOOK));
             }
-            Phase::Idle if self.blocked => self.last.stream,
+            Phase::Idle | Phase::Head if self.blocked => self.last.stream,
             Phase::Idle => self.idle,
             Phase::Head => self.header,
             Phase::Asked | Phase::Leaving => return None,
@@ -352,7 +352,11 @@ impl Activity {
         match self.phase {
             Phase::Idle => {
                 self.next = Next::New;
-                self.enter(Phase::Head, now);
+                self.phase = Phase::Head;
+                // An early head must not give the visitor more time to take the last answer.
+                if !self.blocked {
+                    self.since = now;
+                }
             }
             // The limit counts from the first byte, so more bytes buy no time.
             Phase::Head | Phase::Lingering => {}
@@ -368,11 +372,13 @@ impl Activity {
     /// The client took some `bytes`.
     pub fn sent(&mut self, now: Instant, bytes: usize) {
         self.patience.moved(bytes, now);
-        self.blocked = false;
         // The end of a response can still be on its way after it finished.
-        if matches!(self.phase, Phase::Idle | Phase::Answering) {
+        if matches!(self.phase, Phase::Idle | Phase::Answering)
+            || (self.phase == Phase::Head && self.blocked)
+        {
             self.since = now;
         }
+        self.blocked = false;
     }
 
     /// The client did not take bytes that are ready.
@@ -756,6 +762,58 @@ mod tests {
         }
     }
 
+    fn waiting_answer(start: Instant) -> Activity {
+        let mut activity = Activity::new(start, &Server::default());
+        let get = Asked { body: false };
+        for event in [Received, get, Answering, Answered, Blocked] {
+            apply(&mut activity, event, start);
+        }
+        activity
+    }
+
+    #[test]
+    fn the_next_head_has_its_time_after_the_last_answer_leaves() {
+        let start = Instant::now();
+        let mut activity = waiting_answer(start);
+        activity.received(start + SECOND);
+        activity.limit_head(|| SECOND * 5);
+        for second in 2..=15 {
+            let now = start + SECOND * second;
+            assert!(activity.deadline(|| now).unwrap() > now, "{second}");
+            activity.sent(now, 1_000);
+            activity.blocked(now);
+        }
+        let end = start + SECOND * 16;
+        activity.sent(end, 1_000);
+        activity.caught_up(end);
+        for second in 0..=5 {
+            let now = end + SECOND * second;
+            activity.received(now);
+            activity.limit_head(|| panic!("the same head"));
+            assert_eq!(activity.deadline(|| now), Some(end + SECOND * 5));
+        }
+    }
+
+    #[test]
+    fn a_partial_head_never_buys_time_for_a_slow_reader() {
+        let start = Instant::now();
+        for (bytes, seconds) in [(0, 100), (1, 180)] {
+            let mut activity = waiting_answer(start);
+            for second in 1..seconds {
+                let now = start + SECOND * second;
+                activity.received(now);
+                let deadline = activity.deadline(|| now).unwrap();
+                assert!(deadline > now, "{bytes} at {second}");
+                if bytes > 0 {
+                    activity.sent(now, bytes);
+                    activity.blocked(now);
+                }
+            }
+            let end = start + SECOND * seconds;
+            assert_eq!(activity.deadline(|| end), Some(end), "{bytes}");
+        }
+    }
+
     /// Seconds from the start to the deadline, for events a second apart.
     #[tokio::test]
     #[expect(clippy::too_many_lines, reason = "one table")]
@@ -787,6 +845,12 @@ mod tests {
                 Some(6 + 60),
             ),
             // The next request does not help a client that still holds up the last one.
+            (
+                vec![
+                    Received, get, Answering, Received, Answered, Blocked, Sent, Blocked,
+                ],
+                Some(7 + 100),
+            ),
             (
                 vec![Received, get, Answering, Blocked, Answered, Received, get],
                 Some(4 + 180),

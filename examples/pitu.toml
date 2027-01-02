@@ -20,6 +20,7 @@ https = ["[::]:443"]
 max_connections = 10000
 max_connections_per_ip = 200
 max_requests_per_ip = 1000
+# If an HTTP/1.1 request starts early, its time begins when the previous answer has left Pitu.
 header_seconds = 10
 # On open HTTP/1.1 connections, "pitu-http" uses the new limit for the next
 # request after a reload. With "hyper" it can take 250 ms of silence.

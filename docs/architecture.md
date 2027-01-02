@@ -309,7 +309,9 @@ more. Pitu holds little memory for them.
 
 All limits go on while a connection rests. `idle_seconds` counts from the end of the last
 answer, or of its upload if that ends later, a part of a TLS record is not a request and buys no time, and the first byte of a
-request starts `header_seconds`. Pitu looks up that limit only when a head did not arrive
+request starts `header_seconds`. If the previous answer still waits for the visitor, the
+limits for slow visitors apply until it leaves. Only then does the time for the next head
+begin. Pitu looks up `header_seconds` only when a head did not arrive
 in one piece. A head whose first bytes came together with the request before it counts from
 the end of that answer, with the limit of then. With hyper that can start 250 ms later,
 when Pitu takes the bytes back. A rested connection sees a reload at its next request,
