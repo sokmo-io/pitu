@@ -32,6 +32,28 @@ fn open(proxy: &Proxy, count: usize) -> Vec<Wire> {
 }
 
 #[test]
+fn an_open_request_breaks_a_tie_between_connections() {
+    let app = App::start(|wire, _| {
+        wire.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n");
+        wire.assert_closed();
+        false
+    });
+    for number in [2, 4] {
+        let proxy = Proxy::on_cores(number, &site(app.port, ""), PATIENCE);
+        let mut busy = proxy.connect();
+        busy.send(get("/events"));
+        assert_eq!(status(&busy.head().unwrap()), 200);
+        let _quiet: Vec<_> = (1..number).map(|_| proxy.connect()).collect();
+        eventually("one on each core", || counts(&proxy) == vec![1; number]);
+        let _next = proxy.connect();
+        eventually("the next connection went to a quiet core", || {
+            let open = counts(&proxy);
+            open[0] == 1 && open.iter().sum::<usize>() == number + 1
+        });
+    }
+}
+
+#[test]
 fn long_connections_are_spread_evenly() {
     let app = App::start(|wire, _| {
         wire.send("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n");

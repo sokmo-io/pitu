@@ -14,7 +14,7 @@ use super::{Answer, CLIENT_CHECK, amount, refuse, seconds, status};
 use crate::config::Limits;
 use crate::failures::{AnswerFault, Reason};
 use crate::limits::{self, MAX_WAITING, Pace};
-use crate::load::{self, Asked, Load, Taken, Visitor};
+use crate::load::{self, Asked, Load, Requested, Visitor};
 use crate::proxy::Destination;
 use crate::turns;
 use crate::watch::{Moment, Read, Watch};
@@ -184,15 +184,15 @@ impl Reservation {
 /// The place of a request in all counts.
 #[derive(Debug)]
 pub(crate) struct Place {
-    _all: Taken,
+    _request: Requested,
     /// `None` until Pitu knows who the visitor is.
     visitor: Option<Asked>,
 }
 
 impl Place {
-    pub(super) fn new(all: Taken) -> Self {
+    pub(super) fn new(request: Requested) -> Self {
         Self {
-            _all: all,
+            _request: request,
             visitor: None,
         }
     }

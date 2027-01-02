@@ -14,6 +14,11 @@ fn counts() -> (usize, usize, usize, usize) {
     )
 }
 
+fn assert_requests(gateway: &Gateway, open: usize) {
+    assert_eq!(gateway.load.requests.count(), open);
+    assert_eq!(gateway.requests.count(), open);
+}
+
 async fn head(stream: &mut BufReader<DuplexStream>) -> String {
     let mut head = String::new();
     while !head.ends_with("\r\n\r\n") {
@@ -212,7 +217,7 @@ async fn the_head_the_answer_and_a_missing_upload_have_separate_limits() {
                     );
                 };
                 tokio::join!(server, visit);
-                assert_eq!(gateway.load.requests.count(), 0);
+                assert_requests(&gateway, 0);
                 assert!(origin.visitor.ask(1).is_some());
             }
         }
@@ -247,7 +252,7 @@ async fn an_empty_data_frame_still_ends_an_upload() {
                 assert!(progress > 0);
                 upload.send_data(hyper::body::Bytes::new(), true).unwrap();
                 assert_eq!(head(&mut app).await, "0\r\n\r\n");
-                assert_eq!(gateway.load.requests.count(), 1);
+                assert_requests(&gateway, 1);
                 assert!(origin.visitor.ask(1).is_none());
                 app.write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
                     .await
@@ -255,7 +260,7 @@ async fn an_empty_data_frame_still_ends_an_upload() {
                 assert_eq!(answer.await.unwrap().status(), 204);
             };
             tokio::join!(server, visit);
-            assert_eq!(gateway.load.requests.count(), 0);
+            assert_requests(&gateway, 0);
             assert!(origin.visitor.ask(1).is_some());
         }
     }
@@ -275,12 +280,13 @@ async fn a_cancelled_head_keeps_its_place_until_hyper_drops_it() {
             .unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         assert!(server.as_mut().poll(&mut cx).is_pending());
-        assert_eq!(gateway.load.requests.count(), 1);
+        assert_requests(&gateway, 1);
         // The connection task has the request but has not had a turn yet.
         drop(server);
+        assert_requests(&gateway, 1);
         assert!(origin.visitor.ask(1).is_none());
         tokio::task::yield_now().await;
-        assert_eq!(gateway.load.requests.count(), 0);
+        assert_requests(&gateway, 0);
         assert!(origin.visitor.ask(1).is_some());
     }
 }
@@ -307,11 +313,11 @@ async fn a_websocket_keeps_both_places_until_it_ends() {
             stream.write_all(b"hello").await.unwrap();
             app.read_exact(&mut [0; 5]).await.unwrap();
             tokio::time::sleep(Duration::from_secs(1)).await;
-            assert_eq!(gateway.load.requests.count(), 1);
+            assert_requests(&gateway, 1);
             assert!(origin.visitor.ask(1).is_none());
         };
         tokio::join!(server, visit);
-        assert_eq!(gateway.load.requests.count(), 0);
+        assert_requests(&gateway, 0);
         assert!(origin.visitor.ask(1).is_some());
     }
 }
@@ -341,13 +347,13 @@ async fn an_empty_get_keeps_both_places_while_its_answer_waits() {
                 let mut body = answer.await.unwrap().into_body();
                 assert_eq!(body.data().await.unwrap().unwrap(), "a");
                 stop.send(true).unwrap();
-                assert_eq!(gateway.load.requests.count(), 1);
+                assert_requests(&gateway, 1);
                 assert!(origin.visitor.ask(1).is_none());
                 body.flow_control().release_capacity(1).unwrap();
                 assert_eq!(body.data().await.unwrap().unwrap(), "b");
             };
             tokio::join!(server, visit);
-            assert_eq!(gateway.load.requests.count(), 0);
+            assert_requests(&gateway, 0);
             assert!(origin.visitor.ask(1).is_some());
         }
     }
@@ -461,12 +467,12 @@ async fn an_early_answer_leaves_the_place_with_the_blocked_head() {
                 .unwrap();
             assert!(head(&mut stream).await.starts_with("HTTP/1.1 204"));
             assert_eq!(counts().2, 1);
-            assert_eq!(gateway.load.requests.count(), 1);
+            assert_requests(&gateway, 1);
             assert!(origin.visitor.ask(1).is_none());
             head(&mut app).await;
         };
         tokio::join!(server, visit);
-        assert_eq!(gateway.load.requests.count(), 0);
+        assert_requests(&gateway, 0);
         assert!(origin.visitor.ask(1).is_some());
     }
 }

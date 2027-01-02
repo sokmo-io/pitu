@@ -492,8 +492,10 @@ requests, timers and connections to applications. So a request never waits for a
 lock or a thread of another core.
 
 The main thread only listens for signals, loads revisions and accepts
-connections. It gives each new connection to the core that has the
-[fewest open connections](../crates/pitu/src/cores.rs).
+connections. It [chooses the core](../crates/pitu/src/cores.rs) with the fewest
+open connections. When two cores have the same number, the one with fewer open
+requests gets the connection. A request counts for as long as it holds a place
+in the server limit, including any upload still running after an early answer.
 
 ### Why one thread accepts
 
@@ -526,16 +528,17 @@ Other reasons for this choice:
 - **systemd can hand over a socket later**, because Pitu needs only one for each
   address.
 
-It costs one step from thread to thread for each new connection, and nothing for
-each request. One thread can also accept only so many connections per second. On
-two cores that is [not the main limit](research/engine-prototypes.md#one-runtime-for-each-core):
+Each new connection takes one step from thread to thread. Each core updates
+its request count when a request starts and ends. One thread can also accept
+only so many connections per second. On two cores that is
+[not the main limit](research/engine-prototypes.md#one-runtime-for-each-core):
 a listener for each core that gives connections away when it has too many took 5%
 more new connections per second, and `SO_REUSEPORT` alone took 6% fewer. Servers
 with more cores are not measured.
 
-Two limits remain. Pitu counts connections and not their work, so one very busy
-connection weighs as much as a quiet one. And a connection never moves, so cores
-can differ after many connections of one core close. New ones fill that gap first.
+The request count only breaks ties. A core with one busy connection can still
+get the next connection before a core with two quiet ones. Existing connections
+never move, so the load can stay uneven until more connections arrive.
 
 ### What cores share
 

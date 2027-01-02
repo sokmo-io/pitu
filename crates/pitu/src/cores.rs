@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::load::{Gauge, Taken};
+use crate::load::{Gauge, Requests, Taken};
 
 /// Open files that must be allowed for each core. A server that may open so few
 /// files has no use for more cores, and its connections need the files.
@@ -73,6 +73,7 @@ struct Core<T> {
     /// Its length is bounded by the cap on connections.
     queue: mpsc::UnboundedSender<(T, Taken)>,
     open: Arc<Gauge>,
+    requests: Arc<Requests>,
 }
 
 impl<T: Send + 'static> Cores<T> {
@@ -95,14 +96,16 @@ impl<T: Send + 'static> Cores<T> {
         Serve: Fn(T, watch::Receiver<bool>) -> Serving + Send + 'static,
         Serving: Future<Output = ()> + Send + 'static,
     {
-        Self::start_with(open, drain, None, prepare)
+        Self::start_with(open, drain, None, |i, later| {
+            (Requests::new(&Arc::default()), prepare(i, later))
+        })
     }
 
     pub(crate) fn start_with<Serve, Serving>(
         open: &[Arc<Gauge>],
         drain: Duration,
         reporting: Option<Reporting>,
-        prepare: impl Fn(usize, &Later) -> Serve,
+        prepare: impl Fn(usize, &Later) -> (Arc<Requests>, Serve),
     ) -> io::Result<Self>
     where
         Serve: Fn(T, watch::Receiver<bool>) -> Serving + Send + 'static,
@@ -117,7 +120,7 @@ impl<T: Send + 'static> Cores<T> {
             let (report, result) = oneshot::channel();
             let (started, start) = std::sync::mpsc::channel();
             let later = Later::default();
-            let serve = prepare(index, &later);
+            let (requests, serve) = prepare(index, &later);
             let period = reporting.as_ref().map(|report| report.period);
             thread::Builder::new()
                 .name(format!("core-{index}"))
@@ -145,7 +148,11 @@ impl<T: Send + 'static> Cores<T> {
             beats.extend(start.recv().map_err(|_| failure())??);
             results.spawn(result);
             let open = Arc::clone(open);
-            cores.push(Core { queue, open });
+            cores.push(Core {
+                queue,
+                open,
+                requests,
+            });
         }
         let mut monitor = JoinSet::new();
         if let Some(reporting) = reporting {
@@ -158,9 +165,13 @@ impl<T: Send + 'static> Cores<T> {
         })
     }
 
-    /// Give a connection to the core that has the fewest.
+    /// Give a connection to the core with the fewest, breaking ties by open requests.
     pub fn assign(&self, connection: T) {
-        let Some(core) = self.cores.iter().min_by_key(|core| core.open.count()) else {
+        let Some(core) = self
+            .cores
+            .iter()
+            .min_by_key(|core| (core.open.count(), core.requests.count()))
+        else {
             return;
         };
         if let Some(place) = core.open.take(usize::MAX) {
@@ -296,9 +307,10 @@ mod tests {
             watchdog: None,
         };
         let cores = Cores::start_with(&gauges(1), DRAIN, Some(reporting), |_, _| {
-            |gate: std::sync::mpsc::Receiver<()>, _| async move {
+            let serve = |gate: std::sync::mpsc::Receiver<()>, _| async move {
                 gate.recv_timeout(Duration::from_secs(30)).unwrap();
-            }
+            };
+            (Requests::new(&Arc::default()), serve)
         })
         .unwrap();
         let (release, gate) = std::sync::mpsc::channel();
@@ -328,6 +340,44 @@ mod tests {
         assert_eq!(count(64), 1);
         assert!(count(256) <= 4);
         assert!(count(u64::MAX) >= count(256));
+    }
+
+    fn pair() -> (Cores<()>, impl Fn() -> [usize; 2]) {
+        let mut cores = Vec::new();
+        let all = Arc::default();
+        let queues = std::array::from_fn(|_| {
+            let (queue, receive) = mpsc::unbounded_channel();
+            cores.push(Core {
+                queue,
+                open: Arc::default(),
+                requests: Requests::new(&all),
+            });
+            receive
+        });
+        let pair = Cores {
+            monitor: JoinSet::new(),
+            cores,
+            results: JoinSet::new(),
+        };
+        (pair, move || {
+            queues.each_ref().map(mpsc::UnboundedReceiver::len)
+        })
+    }
+
+    #[test]
+    fn requests_break_only_a_tie_in_connections() {
+        let (pair, queued) = pair();
+        let _second = pair.cores[1].open.take(10).unwrap();
+        let _one = pair.cores[0].requests.take(3).unwrap();
+        let _another = pair.cores[1].requests.take(3).unwrap();
+        let _busy = pair.cores[0].requests.take(3).unwrap();
+        assert!(pair.cores[1].requests.take(3).is_none());
+        pair.assign(());
+        assert_eq!(queued(), [1, 0]);
+        pair.assign(());
+        assert_eq!(queued(), [1, 1]);
+        pair.assign(());
+        assert_eq!(queued(), [2, 1]);
     }
 
     #[tokio::test]

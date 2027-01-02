@@ -42,7 +42,7 @@ use crate::early::Early;
 use crate::failures::Reason;
 use crate::forwarding::{Peer, is_websocket};
 use crate::live::{Held, Revision, View};
-use crate::load::{Load, Visitor};
+use crate::load::{Load, Requests, Visitor};
 use crate::pool::Pool;
 use crate::proxy::{self, Action, Destination, Https};
 use crate::request::Refusal;
@@ -145,6 +145,7 @@ pub(super) struct Gateway {
     pub(super) fresh: std::sync::Mutex<Option<tokio::io::DuplexStream>>,
     pub(super) view: View,
     pub(super) load: Arc<Load>,
+    pub(super) requests: Arc<Requests>,
     pub(super) copies: Arc<super::gzip::Copies>,
     pub(super) builds: Arc<super::files::Builds>,
     pub(super) compressors: Arc<super::gzip::Pool>,
@@ -439,7 +440,7 @@ impl Gateway {
 
     /// The place of a request in the count of all, if one of the `limit` is free.
     fn place(&self, limit: u32) -> Option<Place> {
-        self.load.requests.take(amount(limit)).map(Place::new)
+        self.requests.take(amount(limit)).map(Place::new)
     }
 
     /// Say why a request failed, in the log and to the visitor.
@@ -765,10 +766,12 @@ pub(super) mod tests {
         let config = crate::config::Config::parse(&text).unwrap();
         let site = config.sites[0].clone();
         let clock = || std::time::SystemTime::now() + Duration::from_secs(10);
+        let load = Arc::new(Load::new(2));
         let gateway = Gateway {
             fresh: std::sync::Mutex::default(),
             view: View::new(Arc::new(Live::new(config).unwrap())),
-            load: Arc::new(Load::new(2)),
+            requests: Requests::new(&load.requests),
+            load,
             // Newly written fixtures can be copied without waiting for the disk clock.
             builds: Arc::new(super::super::files::Builds::new(clock)),
             copies: super::super::gzip::Copies::new(clock),
