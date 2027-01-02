@@ -189,8 +189,10 @@ pub struct Connection<S, A, F, B> {
 
     encoder: Encoder,
     output: Output,
-    /// The frames for answers until now.
-    sent: u64,
+    /// The turns that the answers had until now.
+    turns: u64,
+    /// Those that began while the connection had no window. See [`is_fair`](super::priority::is_fair).
+    shut_turns: u8,
     /// The visitor said something about priorities.
     has_priorities: bool,
 
@@ -259,7 +261,8 @@ where
             block: None,
             encoder: Encoder::default(),
             output,
-            sent: 0,
+            turns: 0,
+            shut_turns: 0,
             has_priorities: false,
             streams: Streams::new(),
             head_bytes: 0,

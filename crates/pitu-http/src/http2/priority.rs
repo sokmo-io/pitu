@@ -64,25 +64,38 @@ fn members(value: &[u8]) -> impl Iterator<Item = &[u8]> {
 pub(super) struct Candidate {
     pub(super) index: usize,
     pub(super) priority: Priority,
-    /// The number of the last frame that it sent, or of the last one before it came.
+    /// The number of the last turn that it had, or of the last one before it came.
     pub(super) served: u64,
 }
 
-/// Every so many frames, the one that waited longest goes first. So nothing starves.
+/// Every so many turns, the one that waited longest goes first. So nothing starves.
 const FAIR: u64 = 8;
 
-/// Which one sends frame `number`.
+/// Whether the next turn goes to the answer that waited longest, after `turns` of them. `shut` of
+/// those, where only the last three bits matter, began while the connection had no window. Only
+/// heads could have them, so they do not use up the fair turn of a body that waits for the window.
+pub(super) fn is_fair(turns: u64, shut: u8, has_window: bool) -> bool {
+    let shut = u64::from(shut);
+    let had = if has_window {
+        turns.wrapping_sub(shut)
+    } else {
+        shut
+    };
+    had % FAIR == FAIR - 1
+}
+
+/// Which one has the next turn. One that `is_fair` goes to the one that waited longest.
 ///
 /// The lowest urgency goes first. Within it, answers that are of no use in parts go one
 /// after the other, and then the others take turns. All of them take turns while the
 /// visitor `has_priorities` for none, because then nobody knows what helps it.
 pub(super) fn choose(
     candidates: impl Iterator<Item = Candidate>,
-    number: u64,
+    is_fair: bool,
     has_priorities: bool,
 ) -> Option<usize> {
     // Streams come in order of their IDs. On a tie keep the first.
-    let first = if !has_priorities || number % FAIR == 0 {
+    let first = if is_fair || !has_priorities {
         candidates.min_by_key(|candidate| candidate.served)
     } else {
         let key = |candidate: Candidate| {
@@ -180,7 +193,11 @@ mod tests {
         let mut order = Vec::new();
         for number in 1.. {
             let ready = answers.iter().filter(|(_, frames)| *frames > 0);
-            let Some(next) = choose(ready.map(|(one, _)| *one), number, has_priorities) else {
+            let Some(next) = choose(
+                ready.map(|(one, _)| *one),
+                number % FAIR == 0,
+                has_priorities,
+            ) else {
                 break;
             };
             order.push(streams[next].0);

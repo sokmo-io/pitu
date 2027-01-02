@@ -438,7 +438,7 @@ where
             head_bytes: head.memory,
             is_refusal: false,
         };
-        let served = self.sent;
+        let served = self.turns;
         let stream = self.streams.open(id, head.length, !ends_stream, work);
         stream.priority = priority.unwrap_or_default();
         stream.served = served;
@@ -494,7 +494,7 @@ where
             head_bytes: 0,
             is_refusal: true,
         };
-        let served = self.sent;
+        let served = self.turns;
         self.streams.open(id, None, !ends_stream, work).served = served;
     }
 

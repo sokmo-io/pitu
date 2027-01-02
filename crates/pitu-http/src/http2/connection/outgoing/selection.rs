@@ -45,7 +45,7 @@ fn time_next_stream() {
         for (count, ready) in [(1, 1), (8, 8), (32, 32), (100, 100), (100, 1)] {
             let mut connection = connection(count);
             connection.has_priorities = priorities;
-            connection.sent = u64::from(count);
+            connection.turns = u64::from(count);
             for (i, stream) in connection.streams.iter_mut().enumerate() {
                 if i < (count - ready) as usize {
                     stream.sending.take(USUAL_WINDOW);
@@ -65,8 +65,8 @@ fn time_next_stream() {
                     let current = black_box(&mut connection);
                     let (index, goes_on) = current.next_stream().unwrap();
                     black_box((index, goes_on));
-                    current.sent += 1;
-                    current.streams[index].served = current.sent;
+                    current.turns += 1;
+                    current.streams[index].served = current.turns;
                 }
                 *time = start.elapsed().as_secs_f64() * 1e9 / f64::from(calls);
             }
@@ -99,7 +99,7 @@ fn previous(connection: &TestConnection) -> Option<(usize, bool)> {
     let streams = &connection.streams;
     let has_window = streams.sending.room() > 0;
     let ready = || streams.iter().filter(|one| can_send(one, has_window));
-    let fair = !connection.has_priorities || (connection.sent + 1) % 8 == 0;
+    let fair = !connection.has_priorities || (connection.turns + 1) % 8 == 0;
     let first = ready().min_by_key(|one| {
         let Priority {
             urgency,
@@ -134,10 +134,14 @@ fn same_stream_and_room_as_before() {
             connection.streams.close(index as usize);
         }
         let sent = below(64);
-        connection.sent = u64::from(sent);
         connection.has_priorities = below(2) == 1;
         if below(4) == 0 {
             connection.streams.sending.take(USUAL_WINDOW);
+        }
+        let has_window = connection.streams.sending.room() > 0;
+        connection.turns = u64::from(sent);
+        if !has_window {
+            connection.shut_turns = u8::try_from(sent).unwrap();
         }
         for stream in connection.streams.iter_mut() {
             stream.served = u64::from(below(sent + 1));

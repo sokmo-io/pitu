@@ -99,7 +99,7 @@ With the default `header_kib = 32`:
 - The buffers of the kernel are not in the sum. Linux limits them for the whole server.
 - A tunnel is a stream like any other. Its two directions are in the lines for bodies and answers.
 - The sum is for one connection. What all of them may use together belongs to [issue 42](https://github.com/sokmo-io/pitu/issues/42).
-- The line for answers was 6,400 KiB, because the client for applications read 64 KiB for each stream. Now the connection tells each answer how much of it can leave: what both windows and the batch have room for, one frame if answers take turns, and at least 1 KiB. The answer reads no more than that. What is left is what comes together with a head, before anybody knows the room. With `application_client = "hyper"` nobody can tell the answers, so there it is still one part of 64 KiB for each stream.
+- The line for answers was 6,400 KiB, because the client for applications read 64 KiB for each stream. Now the connection tells each answer how much of it can leave: what both windows and the batch have room for, one turn if answers take [turns](#priorities), and at least 1 KiB. The answer reads no more than that. What is left is what comes together with a head, before anybody knows the room. With `application_client = "hyper"` nobody can tell the answers, so there it is still one part of 64 KiB for each stream.
 
 A usual visitor is far below this. A browser with 20 open requests and answers that leave at once needs the first and the fourth line, and 4 KiB for each request.
 
@@ -136,13 +136,15 @@ A usual visitor is far below this. A browser with 20 open requests and answers t
 
 [RFC 9218](https://www.rfc-editor.org/rfc/rfc9218) gives each request an urgency from 0 to 7, normally 3, and says whether parts of the answer are of use before the rest. Section 10 recommends the order. The older scheme in RFC 7540 is gone: Pitu says so in its first `SETTINGS`, and ignores what clients send for it.
 
-**Until a visitor says something about priorities, its answers take turns**, one frame each, as today. RFC 9218 would send them one after another then, and a long download could hold up an event stream. One bit for each connection remembers the first `priority` or `PRIORITY_UPDATE`. From then on:
+**Until a visitor says something about priorities, its answers take turns.** RFC 9218 would send them one after another then, and a long download could hold up an event stream.
+
+A turn is 32 KiB for a visitor who keeps up, and one frame for one who is behind. With one frame for everybody, many answers are under way at once and the end of each comes late. With 64 KiB, the others wait too long when 100 connections ask for ten answers each ([issue 213](https://github.com/sokmo-io/pitu/issues/213)). A turn ends with a record, and earlier when the answer has nothing ready or its window is shut. It uses its second record to the end, because a small rest would keep the end of an answer waiting for another round. No turn begins in the last 4 KiB of a batch. One bit for each connection remembers the first `priority` or `PRIORITY_UPDATE`. From then on:
 
 1. Read `priority` from the request, and `PRIORITY_UPDATE` for an open one. A value that cannot be read counts as not sent. An update that comes before its request only sets the bit. RFC 9218, section 7, says that a server should keep it, and the first version does not.
 2. Lower urgency numbers go first.
 3. Within an urgency, answers that are of no use in parts go first and one after another, in the order of the requests. Scripts and styles are of that kind.
-4. The others take turns, one frame each.
-5. **Every eighth frame goes to the stream that waited longest**, whatever its urgency. So nothing starves, not even a tunnel. Section 11 asks to think of them.
+4. The others take turns.
+5. **Every eighth turn goes to the stream that waited longest**, whatever its urgency. So nothing starves, not even a tunnel. Turns while the window of the connection is shut are counted apart. Only heads can have those, so they do not use up the turn of a body that waits for the window. Section 11 asks to think of them.
 
 In [one pass over at most 100 streams](../../bench/results/2026-12-31-http2-streams), Pitu keeps the place of the next answer and counts how many can send. A tie goes to the first in the list, which has the lowest stream number. The count tells Pitu when an answer can have the rest of the batch to itself because no other answer is ready. An application cannot change the priority with a header of its answer in the first version.
 
