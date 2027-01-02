@@ -757,7 +757,7 @@ cause counts as `unknown`.
 
 The row also counts request and response body bytes and elapsed
 microseconds. Each answer goes into one latency bucket with an inclusive
-limit from 100 µs to 1 s, or the overflow bucket. The sum of the buckets
+limit from 100 µs to 5 minutes, or the overflow bucket. The sum of the buckets
 gives the request count. All counters and sums saturate at the largest
 unsigned 64-bit value. The planned reader will take differences between
 totals.
