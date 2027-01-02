@@ -15,9 +15,25 @@ use std::time::Duration;
 
 use http::StatusCode;
 
-/// Inclusive upper limits in microseconds. The final bucket has no limit.
-pub const BOUNDS_US: [u64; 12] = [
-    100, 250, 500, 1_000, 2_000, 5_000, 10_000, 25_000, 50_000, 100_000, 500_000, 1_000_000,
+/// Inclusive upper limits in microseconds. The final bucket has no limit. Those of 5, 10 and 300 seconds are the
+/// default times to connect, to wait for a restart and to answer. They stay when a default changes, for the graphs.
+pub const BOUNDS_US: [u64; 16] = [
+    100,
+    250,
+    500,
+    1_000,
+    2_000,
+    5_000,
+    10_000,
+    25_000,
+    50_000,
+    100_000,
+    500_000,
+    1_000_000,
+    5_000_000,
+    10_000_000,
+    60_000_000,
+    300_000_000,
 ];
 
 const SEPARATE: [u16; 17] = [

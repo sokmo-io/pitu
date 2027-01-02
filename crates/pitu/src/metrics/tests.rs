@@ -80,6 +80,16 @@ fn counts_responses_per_site() {
 }
 
 #[test]
+fn request_times_keep_the_old_steps_and_cover_the_default_timeouts() {
+    let old = [
+        100, 250, 500, 1_000, 2_000, 5_000, 10_000, 25_000, 50_000, 100_000, 500_000, 1_000_000,
+    ];
+    let (kept, longer) = BOUNDS_US.split_at(old.len());
+    assert_eq!(kept, old);
+    assert_eq!(longer, [5_000_000, 10_000_000, 60_000_000, 300_000_000]);
+}
+
+#[test]
 fn boundaries_are_inclusive_without_rounding() {
     let row = SiteMetrics::default();
     drop(row.answer());
@@ -143,6 +153,7 @@ fn adding_workers_saturates_and_keeps_buckets_disjoint() {
         cell.store(u64::MAX, Relaxed);
     }
     second.answer().measure(0, 0, Duration::from_secs(3));
+    second.answer().measure(0, 0, Duration::from_secs(301));
     let total: SiteMetrics = [&first, &second].into_iter().sum();
     check_totals(&total, u64::MAX);
     assert_eq!(total.received_bytes(), u64::MAX);
@@ -150,8 +161,8 @@ fn adding_workers_saturates_and_keeps_buckets_disjoint() {
     assert_eq!(total.duration_us(), u64::MAX);
     assert_eq!(total.buckets()[0], 1);
     assert_eq!(total.buckets()[1..12], [0; 11]);
-    assert_eq!(total.buckets()[12], u64::MAX);
-    check_totals(&second, 2);
+    assert_eq!(&total.buckets()[12..], &[1, 0, 0, 0, u64::MAX]);
+    check_totals(&second, 3);
 }
 
 fn check_order(events: &[Evidence], expected: End) {

@@ -66,7 +66,7 @@ Give 101, 200, 201, 204, 206, 301, 302, 304, 308, 400, 403, 404, 429, 500, 502, 
 Use [BOUNDS_US](../../crates/pitu/src/metrics.rs) in seconds for `le`.
 
 ```text
-0.0001  0.00025  0.0005  0.001  0.002  0.005  0.01  0.025  0.05  0.1  0.5  1  +Inf
+0.0001  0.00025  0.0005  0.001  0.002  0.005  0.01  0.025  0.05  0.1  0.5  1  5  10  60  300  +Inf
 ```
 
 At publication keep the dates of the leaves selected for new handshakes, including supplied files and earlier certificates still serving a name. Read the first certificate of each chain as in [Current::of](../../crates/pitu/src/acme.rs). [Certificate::end](../../crates/pitu/src/tls.rs) is a separate, inclusive cutoff for serving a fallback. At the time of the read, skip a certificate only if its cutoff has passed. A current leaf can still be offered past expiry. Omit expiry if none serves or any serving leaf has an unknown date.
@@ -166,11 +166,11 @@ Give each [worker](../../crates/pitu/src/cores.rs) its own row per site. Align r
 
 | Bound | Arithmetic |
 | --- | --- |
-| One row | (23 codes + 5 ends + 2 byte counts + 13 buckets + 1 microsecond sum) × 8 = 352 bytes, padded to 384 at 128-byte alignment |
+| One row | (23 codes + 5 ends + 2 byte counts + 17 buckets + 1 microsecond sum) × 8 = 384 bytes at 128-byte alignment |
 | Counters for 400 sites on eight workers | 400 × 8 × 384 = 1,228,800 bytes before ownership, ids and gauges |
-| Series per site | 1 + 23 + 5 + 2 + 15 + 2 = 48 |
-| Series for 400 sites | 400 × 48 + 6 + 46 reasons + 2 results + 2 sides = 19,256 |
-| Text including HELP and TYPE | 19,256 × 352 + 16,384 = 6,794,496 bytes at most |
+| Series per site | 1 + 23 + 5 + 2 + 19 + 2 = 52 |
+| Series for 400 sites | 400 × 52 + 6 + 46 reasons + 2 results + 2 sides = 20,856 |
+| Text including HELP and TYPE | 20,856 × 352 + 16,384 = 7,357,696 bytes at most |
 
 Read each cell once. Sum disjoint buckets across workers before forming cumulative counts. Derive requests, count and `+Inf` from the same sum. Other totals can disagree briefly during traffic.
 
