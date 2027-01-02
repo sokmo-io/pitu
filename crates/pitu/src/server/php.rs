@@ -631,6 +631,15 @@ impl Asking {
     }
 }
 
+fn address(ip: IpAddr, buffer: &mut [u8]) -> Result<&[u8], TooLong> {
+    use std::io::Write;
+
+    let mut rest = &mut *buffer;
+    write!(rest, "{}", ip.to_canonical()).map_err(|_| TooLong)?;
+    let left = rest.len();
+    Ok(&buffer[..buffer.len() - left])
+}
+
 /// Everything that PHP gets as `$_SERVER`. Only the headers come from the visitor, and each
 /// of their names begins with `HTTP_`.
 fn params(asking: &Asking, folder: &Path) -> Result<Params, TooLong> {
@@ -679,10 +688,11 @@ fn params(asking: &Asking, folder: &Path) -> Result<Params, TooLong> {
     add("SERVER_PROTOCOL", version)?;
     add("SERVER_SOFTWARE", b"Pitu")?;
     add("SERVER_NAME", name)?;
-    let text = |address: IpAddr| address.to_canonical().to_string();
-    add("SERVER_ADDR", text(ends.server).as_bytes())?;
+    // At most eight groups of four digits and seven colons. Each add copies the value.
+    let mut text = [0; 39];
+    add("SERVER_ADDR", address(ends.server, &mut text)?)?;
     add("SERVER_PORT", client.port.to_string().as_bytes())?;
-    add("REMOTE_ADDR", text(client.address).as_bytes())?;
+    add("REMOTE_ADDR", address(client.address, &mut text)?)?;
     // Behind a proxy, nobody knows the port of the visitor.
     if !client.proxy.is_some_and(|proxy| proxy.names_visitor) {
         add("REMOTE_PORT", ends.client.to_string().as_bytes())?;
@@ -942,6 +952,8 @@ impl Reading {
     }
 }
 
+#[cfg(test)]
+mod addresses;
 #[cfg(test)]
 mod ahead;
 
