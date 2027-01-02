@@ -1,5 +1,7 @@
 //! The same bytes for this reader and for the server of hyper.
 
+mod answers;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -126,6 +128,20 @@ impl Wake for Woken {
     }
 }
 
+fn drive<F: Future>(mut connection: Pin<&mut F>) -> Option<F::Output> {
+    let woken = Arc::new(Woken::default());
+    let waker = Arc::clone(&woken).into();
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(result) = connection.as_mut().poll(&mut cx) {
+            break Some(result);
+        }
+        if !woken.0.swap(false, Ordering::Relaxed) {
+            break None;
+        }
+    }
+}
+
 fn hypers(bytes: &[u8]) -> Reading {
     let requests = Rc::new(RefCell::new(Vec::new()));
     let hears = Rc::default();
@@ -159,17 +175,7 @@ fn hypers(bytes: &[u8]) -> Reading {
     server.header_read_timeout(None);
     server.max_header_size(Limits::default().head_bytes);
     let mut connection = pin!(server.serve_connection(TokioIo::new(visitor), service));
-    let woken = Arc::new(Woken::default());
-    let waker = Arc::clone(&woken).into();
-    let mut cx = Context::from_waker(&waker);
-    let ended = loop {
-        if let Poll::Ready(result) = connection.as_mut().poll(&mut cx) {
-            break Some(result);
-        }
-        if !woken.0.swap(false, Ordering::Relaxed) {
-            break None;
-        }
-    };
+    let ended = drive(connection.as_mut());
     let hears = String::from_utf8(hears.take()).unwrap();
     let requests = requests.take();
     // The answers have no body, so the last one starts at the last status line.

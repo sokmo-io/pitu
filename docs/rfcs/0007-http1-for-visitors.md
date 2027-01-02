@@ -204,6 +204,14 @@ Pitu on hyper answers some of these cases in another way today. The list of diff
 
 RFC 0003 says that every test of Pitu passes without a change. For the first row that is not possible together with the rule that nothing unclear is accepted. **Decided on 24 December 2026: 400.** [Architecture](../architecture.md) already says so, and a program that sends both by accident has an error to fix. The five rows of [`raw.rs`](../../crates/pitu/tests/server/raw.rs) get another expectation for this engine in step 3, and hyper keeps the old one. The rest of that file expects what this table says.
 
+The [paired tests of answers](../../crates/pitu-http/tests/visitor/against_hyper/answers.rs) also compare what happens on an open connection. They lower `header_kib` from 32 to 8 and send a request with a 9 KiB field. They take the socket back from hyper at the same point as Pitu would, without waiting on a clock.
+
+| Case | hyper | pitu-http |
+| --- | --- | --- |
+| Reload while quiet | 200 while hyper still holds the socket, 431 once Pitu has taken it back | 431 in both cases |
+| Reload partway through an answer | The whole answer, then 200 for the next request | The whole answer, then 431 |
+| The engine gets an answer with an invalid `Content-Length` and no known body length | Closes without sending a byte | Returns the error before writing. Pitu can still send an empty 502 and close |
+
 ## What happens around an answer
 
 Tests here are in [`connection.rs`](../../crates/pitu-http/tests/visitor/connection.rs).
