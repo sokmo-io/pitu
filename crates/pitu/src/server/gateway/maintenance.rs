@@ -34,6 +34,45 @@ fn configured(text: &str) -> (Arc<Gateway>, Origin) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_partial_request_does_not_cut_short_the_page_with_hyper() {
+    slow_reader("hyper").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_partial_request_does_not_cut_short_the_page_with_pitu_http() {
+    slow_reader("pitu-http").await;
+}
+
+async fn slow_reader(engine: &str) {
+    let (gateway, origin) = closed(engine);
+    // Even the headers of the maintenance page cannot leave in one write.
+    let (mut client, socket) = duplex(64);
+    let (_tx, stopping) = watch::channel(false);
+    let server = gateway.http1(socket, &origin, stopping);
+    let visit = async {
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: example.com\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = vec![client.read_u8().await.unwrap()];
+        client.write_all(b"GET / HTTP/1.1\r\nHo").await.unwrap();
+        for _ in 0..12 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            reply.push(client.read_u8().await.unwrap());
+        }
+        let drain = Instant::now();
+        client.read_to_end(&mut reply).await.unwrap();
+        let reply = String::from_utf8(reply).unwrap();
+        assert!(
+            reply.ends_with("\r\n\r\n503 Service Unavailable\n"),
+            "{reply}"
+        );
+        assert_eq!(drain.elapsed().as_secs(), 10);
+    };
+    tokio::join!(server, visit);
+}
+
+#[tokio::test(start_paused = true)]
 async fn maintenance_precedes_upload_and_upgrade_but_uses_rate_allowance() {
     for engine in ["hyper", "pitu-http"] {
         for (method, extra) in [
