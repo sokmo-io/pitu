@@ -14,7 +14,7 @@ categories = ["web-programming::http-server", "network-programming"]
 
 [package.metadata.deb]
 maintainer = "Local Pitu build <root@localhost>"
-copyright = "2026 Asyraf Hussin"
+copyright = "2026-present Asyraf Hussin"
 license-file = ["../../LICENSE", "0"]
 section = "httpd"
 priority = "optional"
