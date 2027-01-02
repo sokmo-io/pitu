@@ -19,16 +19,32 @@ use super::super::frame::{Code, HEAD_BYTES, MOST_PAYLOAD, write};
 use super::super::hpack::{Encoder, Indexing};
 use super::super::news::From;
 use super::super::output::RECORD;
-use super::super::priority::{Candidate, choose};
+use super::super::priority::{Candidate, choose, is_fair};
 use super::super::streams::{Stream, UPLOAD};
 use super::super::work::{Answer, Head, Outgoing, Progress, Word, Work};
 use super::{Connection, SMALL, waker};
 use crate::visitor::Upload;
 
+/// How much a stream may send before the others are asked again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    /// One frame, because the visitor is behind.
+    Frame,
+    /// Up to [`TURN`].
+    Records,
+    /// One frame, and the next one too, because no other stream comes before it.
+    Open,
+}
+
 /// The largest part of a body in one frame. With its head it is one record.
 const MOST_PART: usize = RECORD - HEAD_BYTES;
 /// A larger part is cut at the end of a record, if at least this much fits into it.
 const LEAST_PART: usize = 4 * 1024;
+/// How much one of several answers sends before the next one has its turn, to a visitor who
+/// keeps up. With one record, many answers are under way at once and the end of each comes
+/// late. With a whole batch, the others wait too long (issue 213). A turn ends with a
+/// record, so one that begins inside of a record is shorter.
+const TURN: usize = 2 * RECORD;
 /// An answer may always give this much, also when only its end could leave. Reading a
 /// few bytes at a time would cost more than keeping these.
 const LEAST_ASKED: usize = 1024;
@@ -92,7 +108,11 @@ where
             let Some((index, goes_on)) = self.next_stream() else {
                 break;
             };
-            self.send(index, goes_on, &mut batch, most, now);
+            // A turn that begins here would count, and give its stream almost nothing.
+            if !goes_on && most > RECORD && most - batch.len() < LEAST_PART + HEAD_BYTES {
+                break;
+            }
+            self.take_turn(index, goes_on, &mut batch, most, now);
         }
         ready!(self.output.poll_batch(batch, &mut self.io, cx, taken))?;
         self.kept.clear();
@@ -119,14 +139,15 @@ where
                 served: stream.served,
             }
         });
-        let index = choose(candidates, self.sent + 1, self.has_priorities)?;
+        let is_fair = is_fair(self.turns, self.shut_turns, has_window);
+        let index = choose(candidates, is_fair, self.has_priorities)?;
         let is_first = self.has_priorities && !self.streams[index].priority.is_incremental;
         Some((index, is_first || count == 1))
     }
 
-    /// Write one frame of a stream, or find out that it has none. The batch is full with
-    /// `most` bytes.
-    fn send(
+    /// Write what one stream sends before the others are asked again. `goes_on` says that none
+    /// of them comes before it.
+    fn take_turn(
         &mut self,
         index: usize,
         goes_on: bool,
@@ -134,6 +155,43 @@ where
         most: usize,
         now: Instant,
     ) {
+        let turn = if goes_on {
+            Turn::Open
+        } else if most > RECORD {
+            Turn::Records
+        } else {
+            Turn::Frame
+        };
+        let end = if turn == Turn::Records {
+            most.min(batch.len() / RECORD * RECORD + TURN)
+        } else {
+            most
+        };
+        let has_window = self.streams.sending.room() > 0;
+        if !self.send(index, turn, batch, end, now) {
+            return;
+        }
+        // However many frames follow, they are one turn. The stream can be gone after them.
+        self.turns += 1;
+        self.shut_turns = self.shut_turns.wrapping_add(u8::from(!has_window));
+        self.streams[index].served = self.turns;
+        while turn == Turn::Records
+            && batch.len() + HEAD_BYTES < end
+            && can_send(&self.streams[index], self.streams.sending.room() > 0)
+            && self.send(index, turn, batch, end, now)
+        {}
+    }
+
+    /// Write one frame of a stream, or find out that it has none. The batch is full with
+    /// `most` bytes. Returns whether the frame counts as a turn.
+    fn send(
+        &mut self,
+        index: usize,
+        turn: Turn,
+        batch: &mut Vec<u8>,
+        most: usize,
+        now: Instant,
+    ) -> bool {
         let shared_room = self.streams.sending.room();
         let stream = &mut self.streams[index];
         let id = stream.id;
@@ -145,11 +203,11 @@ where
                 write::headers(batch, id, false, MOST_PAYLOAD, |output| {
                     encoder.block(output).status(StatusCode::CONTINUE);
                 });
-                return;
+                return false;
             }
         }
         match &mut stream.work.answer {
-            Answer::Waiting(..) | Answer::Done => return,
+            Answer::Waiting(..) | Answer::Done => return false,
             Answer::Head(head) => {
                 write_head(&mut self.encoder, head, id, batch);
                 stream.quiet.moved(now);
@@ -166,33 +224,33 @@ where
                     stream.work.is_awake = false;
                     let waker = waker(&mut self.wakers, &self.news, stream.slot, From::Answer);
                     let room = stream.sending.room().min(shared_room);
-                    let room = can_leave(room, batch.len(), most, goes_on).max(LEAST_ASKED);
+                    let room = can_leave(room, batch.len(), most, turn).max(LEAST_ASKED);
                     let mut cx = Context::from_waker(waker);
                     if body.poll(&mut cx, room, self.tell, self.read).is_pending() {
-                        return;
+                        return false;
                     }
                     stream.work.is_awake = true;
                     if body.progress() == Progress::Unknown {
                         // Any number of empty parts could follow, so others go first.
                         stream.work.is_awake = false;
                         waker.wake_by_ref();
-                        return;
+                        return false;
                     }
                 }
                 if body.progress() == Progress::Broken {
                     // The visitor has to see that something is missing.
                     write::reset(&mut self.output.control, id, Code::InternalError);
                     self.close(index, now);
-                    return;
+                    return false;
                 }
                 let room = stream.sending.room().min(shared_room);
                 // A visitor that opens its window by a few bytes gets no credit for that.
                 let is_starved = room < SMALL.min(body.part.len());
-                let part = cut(body.part.len().min(room), batch.len(), most);
+                let part = cut(body.part.len().min(room), batch.len(), most, turn);
                 let is_end = body.is_last() && part == body.part.len();
                 if part == 0 && !is_end {
                     // It was asked for its end, and there is more.
-                    return;
+                    return false;
                 }
                 let length = u32::try_from(part).unwrap_or(u32::MAX);
                 write::data(batch, id, length, is_end);
@@ -216,13 +274,11 @@ where
                 }
                 if part == 0 {
                     // An empty end must not use the turn of the oldest waiting stream.
-                    return;
+                    return false;
                 }
             }
         }
-        self.sent += 1;
-        let stream = &mut self.streams[index];
-        stream.served = self.sent;
+        true
     }
 }
 
@@ -279,11 +335,13 @@ fn may_ask<B>(body: &Outgoing<B>, has_window: bool) -> bool {
 
 /// How much of a part goes into a frame that starts after `filled` bytes of a batch. A batch
 /// of one record ends with it, however little fits, because what goes over it could wait too.
-fn cut(part: usize, filled: usize, most: usize) -> usize {
+fn cut(part: usize, filled: usize, most: usize, turn: Turn) -> usize {
     let room = RECORD - filled % RECORD;
     let part = part.min(MOST_PART);
     let fits_enough = most == RECORD || room >= LEAST_PART + HEAD_BYTES;
-    if part + HEAD_BYTES > room && fits_enough {
+    // At the end of a turn even a small part leaves: an answer can end with it.
+    let is_last = turn == Turn::Records && filled + room == most;
+    if part + HEAD_BYTES > room && (fits_enough || is_last) {
         room.saturating_sub(HEAD_BYTES)
     } else {
         part
@@ -291,10 +349,10 @@ fn cut(part: usize, filled: usize, most: usize) -> usize {
 }
 
 /// How many bytes of a part can leave with a batch that has `filled` bytes: those of one
-/// frame, or of all that follow up to `most` if the stream goes on.
-fn can_leave(room: usize, filled: usize, most: usize, goes_on: bool) -> usize {
-    let first = cut(room, filled, most);
-    if !goes_on {
+/// frame, or of all that follow up to `most`.
+fn can_leave(room: usize, filled: usize, most: usize, turn: Turn) -> usize {
+    let first = cut(room, filled, most, turn);
+    if turn == Turn::Frame {
         return first;
     }
     let left = most.saturating_sub(filled + HEAD_BYTES + first);
@@ -376,7 +434,8 @@ mod tests {
             (1 << 20, BATCH - 10, BATCH, true, 16_375),
             (1 << 20, BATCH - 10, BATCH, false, 16_375),
         ] {
-            let found = can_leave(room, filled, most, goes_on);
+            let turn = if goes_on { Turn::Open } else { Turn::Frame };
+            let found = can_leave(room, filled, most, turn);
             assert_eq!(found, expected, "{room} {filled} {most} {goes_on}");
         }
     }
@@ -397,7 +456,11 @@ mod tests {
             (5_000, RECORD - 4_104, 5_000),
             (100_000, RECORD - 1, 16_375),
         ] {
-            assert_eq!(cut(part, filled, BATCH), expected, "{part} {filled}");
+            assert_eq!(
+                cut(part, filled, BATCH, Turn::Open),
+                expected,
+                "{part} {filled}"
+            );
         }
         // Nothing goes over the end of a batch of one record.
         for (part, filled, expected) in [
@@ -406,7 +469,11 @@ mod tests {
             (5_000, RECORD - 10, 1),
             (1, RECORD - 10, 1),
         ] {
-            assert_eq!(cut(part, filled, RECORD), expected, "{part} {filled}");
+            assert_eq!(
+                cut(part, filled, RECORD, Turn::Open),
+                expected,
+                "{part} {filled}"
+            );
         }
     }
 }
