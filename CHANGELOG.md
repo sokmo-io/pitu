@@ -6,6 +6,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- If a [reused connection closes](docs/research/idle-close.md) after the whole request head was written and before any answer byte arrives, `pitu-http` may repeat a bodyless GET or HEAD once on a new connection within the original deadline. Pitu counts the repeat when its first byte leaves ([#40](https://github.com/sokmo-io/pitu/issues/40)).
 - `pitu --check --server` tells you when a small server should give TCP more memory, with the command to run. With 1,000 open answers of 100 KB, a server with 1 GB [was faster with it](docs/configuration.md#a-server-with-1-gb) ([#365](https://github.com/sokmo-io/pitu/issues/365)).
 - The [HTTP semantics table](docs/research/rfc9110.md) lists the tests and known differences for files and applications. File ranges now keep the full file’s `Vary`. Pitu drops `Content-Length` on 101 and 204 and when a 304 may refer to a compressed answer. It keeps the length if the 304 fields rule out compression of the 200 ([#82](https://github.com/sokmo-io/pitu/issues/82)).
 

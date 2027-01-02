@@ -65,3 +65,18 @@ fn response_has_only_the_three_working_settings() {
     assert_eq!(keys["immutable"]["items"]["type"], "string");
     assert_eq!(keys["immutable"]["uniqueItems"], true);
 }
+
+#[test]
+fn both_guides_warn_about_processing_a_request_twice_and_show_the_opt_out() {
+    for guide in [
+        include_str!("../../../docs/configuration.md"),
+        include_str!("../../../docs/rfcs/0004-site-settings.md"),
+    ] {
+        assert!(guide.lines().any(|line| {
+            line.contains("`GET`")
+                && line.contains("`HEAD`")
+                && line.contains("processed")
+                && line.contains(r#"`application_client = "hyper"`"#)
+        }));
+    }
+}

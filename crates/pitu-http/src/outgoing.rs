@@ -43,6 +43,7 @@ enum Leaving {
     Now,
     /// After one more look at the body, when other tasks had a turn.
     NextTurn,
+    Stopped,
 }
 
 thread_local! {
@@ -100,7 +101,7 @@ pub(crate) struct Outgoing<B> {
     /// The last chunk is written or among the bytes that go out next.
     ended: bool,
     unflushed: bool,
-    stopped: bool,
+    keep_head: bool,
     /// All bytes that the socket took so far.
     sent: u64,
 }
@@ -178,9 +179,46 @@ impl<B> Outgoing<B> {
             broken: None,
             ended: false,
             unflushed: false,
-            stopped: false,
+            keep_head: false,
             sent: 0,
         })
+    }
+
+    /// Only a head by itself can be rewound. A previous unsent attempt may
+    /// already have taken parts out of the body.
+    pub fn keep_head(&mut self)
+    where
+        B: Body,
+    {
+        self.keep_head = self.left == Some(0)
+            && self.parts.is_empty()
+            && self.body.as_ref().is_some_and(Body::is_end_stream);
+    }
+
+    pub fn forget_head(&mut self) {
+        if self.keep_head {
+            self.keep_head = false;
+            if self.written == self.framing.len() {
+                self.release();
+            }
+        }
+    }
+
+    fn release(&mut self) {
+        self.framing = Vec::new();
+        self.written = 0;
+    }
+
+    pub fn rewind(&mut self) -> bool {
+        if !self.keep_head || self.sent != self.framing.len() as u64 {
+            return false;
+        }
+        self.keep_head = false;
+        self.written = 0;
+        self.sent = 0;
+        self.leaving = Leaving::Now;
+        self.unflushed = false;
+        true
     }
 
     /// Bytes wait for the application to take them.
@@ -195,7 +233,7 @@ impl<B> Outgoing<B> {
 
     /// The application has the whole request.
     pub fn is_sent(&self) -> bool {
-        self.is_finished() && !self.stopped
+        self.is_finished() && self.leaving != Leaving::Stopped
     }
 
     /// How many bytes left so far.
@@ -210,14 +248,17 @@ impl<B> Outgoing<B> {
 
     /// Send nothing more.
     pub fn stop(&mut self) {
-        self.framing = Vec::new();
-        self.written = 0;
+        if self.keep_head {
+            self.written = self.framing.len();
+        } else {
+            self.release();
+        }
         self.parts = VecDeque::new();
         self.tail = b"";
         self.body = None;
         self.running = None;
         self.unflushed = false;
-        self.stopped = true;
+        self.leaving = Leaving::Stopped;
     }
 
     /// The body with the parts that it gave away already, if it is still whole.
@@ -268,10 +309,13 @@ impl<B> Outgoing<B> {
     fn advance(&mut self, mut taken: usize) {
         let framing = taken.min(self.framing.len() - self.written);
         self.written += framing;
-        // Only chunks need the buffer again. A body part can still be waiting.
-        if framing > 0 && self.written == self.framing.len() && self.left.is_some() {
-            self.framing = Vec::new();
-            self.written = 0;
+        // A long upload must not hold its head while a body part waits.
+        if framing > 0
+            && self.written == self.framing.len()
+            && self.left.is_some()
+            && !self.keep_head
+        {
+            self.release();
         }
         taken -= framing;
         while let Some(part) = self.parts.front_mut() {
@@ -287,8 +331,9 @@ impl<B> Outgoing<B> {
             return;
         }
         if self.ended || self.left == Some(0) {
-            self.framing = Vec::new();
-            self.written = 0;
+            if self.ended {
+                self.release();
+            }
             self.parts = VecDeque::new();
             // What the body has beyond its length must not reach the application.
             self.body = None;

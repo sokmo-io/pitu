@@ -416,3 +416,20 @@ fn connection_places_return_after_a_broken_answer_and_stop() {
     proxy.stop().join().unwrap();
     assert_eq!(places(), (0, 0));
 }
+
+#[test]
+fn closing_twice_counts_one_repeat_and_one_failed_visit() {
+    let app = App::beside_bystanders(|_, _| false);
+    measure();
+    let proxy = Proxy::start(app.port);
+    let mut visitor = proxy.connect();
+    assert_eq!(visitor.ask(get("/bystander")).0, 200);
+    assert_eq!(visitor.ask(get("/orders")).0, 502);
+    drop(visitor);
+    proxy.assert_settles(0);
+    let repeats = usize::from(crate::support::is_own());
+    assert_eq!(app.requests(), vec!["GET /orders"; 1 + repeats]);
+    assert_eq!(app.connections(), 1 + repeats);
+    assert_eq!(proxy.load.application_repeats(), repeats as u64);
+    assert_eq!(counts(&proxy, 2).responses(Some(StatusCode::BAD_GATEWAY)), 1);
+}

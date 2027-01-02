@@ -125,6 +125,23 @@ pub fn prepare(headers: &mut HeaderMap, host: &str, client: &Client) -> Result<(
     Ok(())
 }
 
+/// Check before forwarding removes the fields that describe the connection.
+pub(crate) fn can_repeat(parts: &Parts) -> bool {
+    let headers = &parts.headers;
+    matches!(parts.method, Method::GET | Method::HEAD)
+        && !headers.contains_key(header::TRANSFER_ENCODING)
+        && !headers.contains_key(header::UPGRADE)
+        && !headers
+            .get_all(header::CONNECTION)
+            .iter()
+            .flat_map(connection_options)
+            .any(|name| name.eq_ignore_ascii_case(b"upgrade"))
+        && headers
+            .get_all(header::CONTENT_LENGTH)
+            .iter()
+            .all(|value| crate::request::parse_length(value) == Some(0))
+}
+
 /// Whether a client asks to turn its connection into a WebSocket and nothing else.
 pub fn is_websocket(request: &Parts) -> bool {
     let headers = &request.headers;
@@ -251,6 +268,36 @@ mod tests {
             .collect();
         entries.sort();
         entries
+    }
+
+    #[test]
+    fn repeat_checks_the_original_fields() {
+        for (method, fields, allowed) in [
+            (Method::GET, &[][..], true),
+            (Method::HEAD, &[("content-length", "00")], true),
+            (Method::CONNECT, &[], false),
+            (Method::OPTIONS, &[], false),
+            (Method::GET, &[("content-length", "1")], false),
+            (Method::HEAD, &[("content-length", "+0")], false),
+            (
+                Method::GET,
+                &[("content-length", "18446744073709551616")],
+                false,
+            ),
+            (
+                Method::GET,
+                &[("content-length", "0"), ("content-length", "1")],
+                false,
+            ),
+            (Method::GET, &[("transfer-encoding", "chunked")], false),
+            (Method::GET, &[("upgrade", "h2c")], false),
+            (Method::HEAD, &[("connection", "close, UpGraDe")], false),
+        ] {
+            let (mut parts, ()) = http::Request::new(()).into_parts();
+            parts.method = method;
+            parts.headers = headers(fields);
+            assert_eq!(can_repeat(&parts), allowed, "{parts:?}");
+        }
     }
 
     #[test]

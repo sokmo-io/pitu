@@ -5,6 +5,8 @@
 //! answers before it has the whole request gets a task of its own, because then
 //! both directions have to go on, whatever the client takes.
 
+mod attempt;
+
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::io::{self, IoSlice};
@@ -133,6 +135,7 @@ impl Gateway {
         facts: &super::Facts<'_>,
         watch: &Watch,
         reservation: &mut Reservation,
+        repeat: bool,
     ) -> impl Future<Output = Result<Response<Answer>, Failure>> {
         let agreed = facts.agreed;
         if agreed.is_some() {
@@ -143,84 +146,101 @@ impl Gateway {
         let settings = super::settings(facts.many, facts.tells_room);
         let takes_turns = !facts.many && self.load.connections.count() <= few;
         let owner = Owner::of(destination);
+        let start = move |request, owner: &Owner| {
+            let kept = with_unused(|pool| pool.take(owner)).flatten();
+            self.start_exchange(request, settings, kept, destination)
+        };
+        let mut next = start(request, &owner);
         async move {
-            let (mut exchange, head) = loop {
-                let (connection, reused) = match with_unused(|pool| pool.take(&owner)).flatten() {
-                    Some(connection) => (connection, true),
-                    // On the heap, because few requests need a new one.
-                    None => (Box::pin(self.dial(destination)).await?, false),
-                };
-                let since = Instant::now();
+            let (exchange, head) = loop {
+                let (started, reused) = next.await?;
+                let broken = |error: &Error| reservation.broken(http_failure(error));
+                let mut exchange = started.map_err(|error| broken(&error))?;
+                if reused && repeat {
+                    exchange.keep_head();
+                }
+                let mut since = Instant::now();
                 let transfer = reservation.transfer();
                 if let Some(transfer) = transfer {
                     transfer.moved();
                 }
-                let exchange = connection.send(request, settings);
-                // On the heap, because every future on the way would keep room for it.
-                let mut exchange =
-                    Box::new(exchange.map_err(|error| reservation.broken(http_failure(&error)))?);
                 if takes_turns {
                     others_first().await;
                 }
-                let head = wait_for_head(&mut exchange, transfer, since, destination, watch);
+                let head =
+                    attempt::wait_for_head(&mut exchange, transfer, &mut since, destination, watch);
                 match head.await? {
                     Ok(head) => break (exchange, head),
-                    // The application closed an unused connection. Nothing of the
-                    // request left, or this would not give it back.
-                    Err(error) => match exchange.into_request().filter(|_| reused) {
-                        Some(unsent) => request = unsent,
-                        None => return Err(reservation.broken(http_failure(&error))),
-                    },
+                    Err(error @ Error::Unsent) if reused => {
+                        next = start(
+                            exchange.into_request().ok_or_else(|| broken(&error))?,
+                            &owner,
+                        );
+                    }
+                    Err(error) => {
+                        let send = exchange.into_repeat().ok_or_else(|| broken(&error))?;
+                        break Box::pin(self.repeat(send, since, destination, watch)).await?;
+                    }
                 }
             };
 
             if takes_turns {
                 others_first().await;
             }
-            let mut response = head;
-            strip_hop_by_hop(response.headers_mut());
-            *response.version_mut() = Version::HTTP_11;
-            reason_phrase(&mut response);
-            if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-                // `exchange` refuses this answer if nobody asked for it.
-                let (Some(agreed), Some((socket, unread))) = (agreed, exchange.into_tunnel())
-                else {
-                    return Err(Failure::Application(Why::Refused(AnswerFault::Upgrade)));
-                };
-                name_websocket(response.headers_mut());
-                let idle = seconds(destination.limits().stream_idle_seconds);
-                let tunnel = Box::new(Tunnel::new(socket, unread, idle, reservation.share()));
-                *agreed.lock().unwrap_or_else(PoisonError::into_inner) = Some(tunnel);
-                return Ok(response.map(|()| self.empty_answer(&owner)));
-            }
-            if exchange.stage() == Stage::Sent {
-                let gateway = Arc::clone(self);
-                return Ok(response.map(|()| {
-                    Answer::Own(Own {
-                        exchange,
-                        gateway,
-                        owner,
-                    })
-                }));
-            }
-            let transfer = reservation.share();
-            let announced = exchange.size_hint();
-            let rest = rest(destination.limits());
-            if exchange.is_end_stream() {
-                tokio::spawn(async move { finish(&mut exchange, &transfer, rest).await });
-                return Ok(response.map(|()| self.empty_answer(&owner)));
-            }
-            let origin = Box::new((Arc::clone(self), owner));
-            let (parts, next) = mpsc::channel(1);
-            tokio::spawn(both_ways(exchange, transfer, rest, parts));
-            Ok(response.map(|()| {
-                Answer::Early(EarlyAnswer {
-                    next,
-                    size: announced,
-                    origin,
-                })
-            }))
+            self.application_answer(exchange, head, owner, agreed, destination, reservation)
         }
+    }
+
+    fn application_answer(
+        self: &Arc<Self>,
+        mut exchange: Box<Exchange>,
+        mut response: Response<()>,
+        owner: Owner,
+        agreed: Option<&super::Agreed>,
+        destination: &Destination<'_>,
+        reservation: &mut Reservation,
+    ) -> Result<Response<Answer>, Failure> {
+        strip_hop_by_hop(response.headers_mut());
+        *response.version_mut() = Version::HTTP_11;
+        reason_phrase(&mut response);
+        if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+            // `exchange` refuses this answer if nobody asked for it.
+            let (Some(agreed), Some((socket, unread))) = (agreed, exchange.into_tunnel()) else {
+                return Err(Failure::Application(Why::Refused(AnswerFault::Upgrade)));
+            };
+            name_websocket(response.headers_mut());
+            let idle = seconds(destination.limits().stream_idle_seconds);
+            let tunnel = Box::new(Tunnel::new(socket, unread, idle, reservation.share()));
+            *agreed.lock().unwrap_or_else(PoisonError::into_inner) = Some(tunnel);
+            return Ok(response.map(|()| self.empty_answer(&owner)));
+        }
+        if exchange.stage() == Stage::Sent {
+            let gateway = Arc::clone(self);
+            return Ok(response.map(|()| {
+                Answer::Own(Own {
+                    exchange,
+                    gateway,
+                    owner,
+                })
+            }));
+        }
+        let transfer = reservation.share();
+        let announced = exchange.size_hint();
+        let rest = rest(destination.limits());
+        if exchange.is_end_stream() {
+            tokio::spawn(async move { finish(&mut exchange, &transfer, rest).await });
+            return Ok(response.map(|()| self.empty_answer(&owner)));
+        }
+        let origin = Box::new((Arc::clone(self), owner));
+        let (parts, next) = mpsc::channel(1);
+        tokio::spawn(both_ways(exchange, transfer, rest, parts));
+        Ok(response.map(|()| {
+            Answer::Early(EarlyAnswer {
+                next,
+                size: announced,
+                origin,
+            })
+        }))
     }
 
     /// A WebSocket handshake or an empty early answer has no body left to remember
@@ -238,6 +258,11 @@ impl Gateway {
 
     /// Open a connection to the application.
     async fn dial(&self, destination: &Destination<'_>) -> Result<Connection<Socket>, Failure> {
+        #[cfg(test)]
+        if let Some(stream) = self.fresh.lock().unwrap().take() {
+            let place = self.load.upstreams.take(10).unwrap();
+            return Ok(Connection::new(Socket::new(Box::new(stream), place)));
+        }
         let (stream, place) = self.open(destination).await?;
         #[cfg(test)]
         let stream: Transport = Box::new(stream);
@@ -309,35 +334,6 @@ fn reason_phrase(response: &mut Response<()>) {
             response.extensions_mut().insert(reason);
         }
     }
-}
-
-fn wait_for_head(
-    exchange: &mut Exchange,
-    transfer: Option<&Transfer>,
-    mut since: Instant,
-    destination: &Destination<'_>,
-    watch: &Watch,
-) -> impl Future<Output = Result<Result<Response<()>, Error>, Failure>> {
-    let mut alarm = Alarm::default();
-    poll_fn(move |cx| {
-        let head = if let Some(transfer) = transfer {
-            advance(exchange, transfer, cx, Exchange::poll_head)
-        } else {
-            let sent = exchange.sent_bytes();
-            let head = exchange.poll_head(cx);
-            if exchange.sent_bytes() != sent {
-                since = Instant::now();
-            }
-            head
-        };
-        if let Poll::Ready(head) = head {
-            return Poll::Ready(Ok(head));
-        }
-        let (limit, failure) = overdue(exchange.stage(), destination.limits());
-        let last = transfer.map_or(since, |t| t.progress().since);
-        ready!(alarm.poll(cx, last + limit));
-        Poll::Ready(Err(transfer.map_or(failure, |t| t.blame(failure, watch))))
-    })
 }
 
 fn tidy_unused<S: AsyncRead + Unpin>(

@@ -880,3 +880,90 @@ fn a_padded_length_and_the_last_field_fit_the_answer_head() {
         assert_eq!(result.map(|head| head.unwrap().0.framing), expected);
     }
 }
+
+#[test]
+fn a_partial_head_cannot_be_repeated() {
+    for end in [Step::Close, Step::Fail(std::io::ErrorKind::ConnectionReset)] {
+        for bite in 1..b"GET / HTTP/1.1\r\nhost: example.com\r\n\r\n".len() {
+            let wire = Wire::new([Step::Hear(1), end.clone()], bite);
+            let mut exchange = Connection::new(wire)
+                .send(request("GET", None, b""), Settings::default())
+                .unwrap();
+            exchange.keep_head();
+            assert!(run(exchange.head()).unwrap().is_err());
+            assert_eq!(exchange.sent_bytes(), bite as u64);
+            assert!(exchange.into_repeat().is_none(), "{end:?} after {bite}");
+        }
+    }
+}
+
+#[test]
+fn a_failed_flush_does_not_decide_whether_the_new_connection_can_be_kept() {
+    for close in [false, true] {
+        let mut ask = request("GET", None, b"");
+        if close {
+            ask.headers_mut()
+                .insert("connection", "close".parse().unwrap());
+        }
+        let wire = Wire::new([Step::BreakFlush, Step::Close], usize::MAX);
+        let mut exchange = Connection::new(wire)
+            .send(ask, Settings::default())
+            .unwrap();
+        exchange.keep_head();
+        assert!(matches!(run(exchange.head()), Some(Err(Error::Closed))));
+        let steps = script(b"HTTP/1.1 204 No Content\r\n\r\n", &[], false);
+        let send = exchange.into_repeat().unwrap();
+        let mut second = send(Connection::new(Wire::new(steps, usize::MAX)));
+        assert_eq!(run(second.head()).unwrap().unwrap().status(), 204);
+        assert_eq!(second.into_connection().is_some(), !close);
+    }
+}
+
+#[test]
+fn a_reset_can_repeat_a_complete_head_but_never_an_answer_byte() {
+    use std::io::ErrorKind::{ConnectionReset, Other, TimedOut};
+
+    for (method, body, protocol, prefix, kind, allowed) in [
+        ("GET", "", None, "", ConnectionReset, true),
+        ("HEAD", "", None, "", ConnectionReset, true),
+        ("GET", "", None, "H", ConnectionReset, false),
+        (
+            "GET",
+            "",
+            None,
+            "HTTP/1.1 103 Early Hints\r\n\r\n",
+            ConnectionReset,
+            false,
+        ),
+        ("GET", "", None, "", TimedOut, false),
+        ("GET", "", None, "", Other, false),
+        ("GET", "body", None, "", ConnectionReset, false),
+        ("HEAD", "body", None, "", ConnectionReset, false),
+        ("GET", "", Some("websocket"), "", ConnectionReset, false),
+        ("POST", "", None, "", ConnectionReset, false),
+        ("PUT", "", None, "", ConnectionReset, false),
+    ] {
+        let ask = request(method, protocol, body.as_bytes());
+        let steps = [
+            Step::Hear(1),
+            Step::Say(prefix.as_bytes().to_vec()),
+            Step::Fail(kind),
+        ];
+        let mut exchange = Connection::new(Wire::new(steps, usize::MAX))
+            .send(ask, Settings::default())
+            .unwrap();
+        exchange.keep_head();
+        assert!(run(exchange.head()).unwrap().is_err());
+        let send = exchange.into_repeat();
+        assert_eq!(send.is_some(), allowed, "{method} {prefix:?} {kind:?}");
+        if let Some(send) = send {
+            let second = Wire::new([Step::Hear(1), Step::Close], usize::MAX);
+            let heard = second.heard();
+            let mut exchange = send(Connection::new(second));
+            assert!(matches!(run(exchange.head()), Some(Err(Error::Closed))));
+            let expected = format!("{method} / HTTP/1.1\r\nhost: example.com\r\n\r\n");
+            assert_eq!(&*heard.lock().unwrap(), expected.as_bytes());
+            assert!(exchange.into_repeat().is_none());
+        }
+    }
+}

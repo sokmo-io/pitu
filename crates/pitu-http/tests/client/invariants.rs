@@ -28,6 +28,8 @@ pub enum Step {
     /// Wait until this many bytes arrived since the start.
     Hear(usize),
     Close,
+    BreakFlush,
+    Fail(io::ErrorKind),
 }
 
 /// A connection to an application that follows a script. After the last step it
@@ -81,11 +83,12 @@ impl AsyncRead for Wire {
                     return Poll::Pending;
                 }
                 Some(Step::Hear(bytes)) if heard >= *bytes => {}
-                Some(Step::Hear(_)) | None => {
+                Some(Step::Hear(_) | Step::BreakFlush) | None => {
                     self.reader = Some(cx.waker().clone());
                     return Poll::Pending;
                 }
                 Some(Step::Close) => return Poll::Ready(Ok(())),
+                Some(Step::Fail(kind)) => return Poll::Ready(Err((*kind).into())),
             }
             self.steps.pop_front();
         }
@@ -111,7 +114,11 @@ impl AsyncWrite for Wire {
         Poll::Ready(Ok(now))
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+    fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if matches!(self.steps.front(), Some(Step::BreakFlush)) {
+            self.steps.pop_front();
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
         Poll::Ready(Ok(()))
     }
 
@@ -467,6 +474,21 @@ pub fn check_connection(input: &[u8]) -> Option<bool> {
         part_bytes: if kind & 0x40 != 0 { 5 } else { 64 * 1024 },
         separate_values: kind & 0x80 != 0,
     };
+    // Any byte rules out a repeat, even if no head can be parsed from it.
+    let mut steps = script(answer, &[], false);
+    steps.push(Step::Fail(io::ErrorKind::ConnectionReset));
+    let wire = Wire::new(steps, 1 + usize::from(bite));
+    let written = wire.heard();
+    let mut trial = Connection::new(wire).send(ask(), settings).unwrap();
+    trial.keep_head();
+    let _ = run(trial.head());
+    assert_eq!(
+        trial.into_repeat().is_some(),
+        answer.is_empty()
+            && protocol.is_none()
+            && method != Method::POST
+            && written.lock().unwrap().ends_with(b"\r\n\r\n")
+    );
     let once = |cuts: &[usize], settings, bite| {
         let wire = Wire::new(script(answer, cuts, close), bite);
         let heard = wire.heard();

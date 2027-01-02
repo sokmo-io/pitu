@@ -23,7 +23,7 @@ max_requests_per_ip = 1000
 header_seconds = 10
 header_kib = 32
 idle_seconds = 60
-# Temporary. "hyper" is the way back if Pitu's own code has a problem with an application.
+# Set application_client = "hyper" to turn off repeats of a fully written GET or HEAD.
 application_client = "pitu-http"
 # Temporary, for tests of Pitu's own code: "pitu-http".
 # With "pitu-http", visitors can set the order of HTTP/2 answers. See docs/research/rfc9218.md.

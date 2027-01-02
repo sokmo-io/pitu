@@ -13,6 +13,7 @@ use crate::config::counted;
 /// Counts for one server. They hold for all its cores together.
 #[derive(Debug)]
 pub struct Load {
+    pub(crate) repeats: crate::metrics::Counter,
     pub(crate) rates: Arc<crate::rate::Table>,
     /// Client connections, including those without a request.
     pub connections: Arc<Gauge>,
@@ -41,6 +42,7 @@ impl Load {
     /// Nothing is open yet on any of `cores`.
     pub fn new(cores: usize) -> Self {
         Self {
+            repeats: crate::metrics::Counter::default(),
             rates: Arc::default(),
             connections: Arc::default(),
             requests: Arc::default(),
@@ -53,6 +55,11 @@ impl Load {
             waiting: Waiting::default(),
             cores: (0..cores).map(|_| Arc::default()).collect(),
         }
+    }
+
+    /// Bodyless requests repeated on a new application connection after a write.
+    pub fn application_repeats(&self) -> u64 {
+        self.repeats.get()
     }
 
     /// Times the rate table filled or a rule first needed a shared allowance.

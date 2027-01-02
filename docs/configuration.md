@@ -408,7 +408,9 @@ The table belongs to the `[[sites]]` entry above it.
 | `stream_idle_seconds` | 3600 | 1 to 86,400 | Time in which no byte moves while a body, an event stream or a WebSocket is open | The connection closes. Before a response has started: 504, or 408 when the client is the one that stopped. |
 | `restart_wait_seconds` | 10 | 0 to 60 | Waiting for an application that restarts, or for room in the queue of PHP-FPM | 502, or 503 if the queue is still full |
 
-**Waiting for a restart.** When nothing listens on the port of the application, Pitu tries again every 250 ms. It does the same when the system has no free port for the connection. Requests that started to wait together are spread over that time, so the application does not get them all at once. No part of the request was sent, so this is safe for every method. A request that may have reached the application is never sent again. At most 1,000 requests of a site wait at once, and more get 502 immediately. `0` turns waiting off.
+**Waiting for a restart.** When nothing listens on the port of the application, Pitu tries again every 250 ms. It does the same when the system has no free port for the connection. Requests that started to wait together are spread over that time, so the application does not get them all at once. No part of the request was sent, so this is safe for every method. At most 1,000 requests of a site wait at once, and more get 502 immediately. `0` turns waiting off.
+
+**Repeating a request.** If a reused connection closes or resets after Pitu finishes writing a bodyless `GET` or `HEAD` with no transfer coding or upgrade but before any response byte arrives, `pitu-http` may send it once more on a fresh connection within the original deadline, even though the application may already have processed it. Set `application_client = "hyper"` in `[server]` to turn this off.
 
 **Slow uploads.** Each upload starts with 20 seconds to spare. Waiting for the client uses that time. An upload earns back one second per 500 bytes, up to 20 seconds. A single upload that sends nothing gets 408 after 20 seconds of waiting. At 250 bytes per second it gets 408 after about 40 seconds.
 

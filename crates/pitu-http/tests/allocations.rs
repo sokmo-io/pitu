@@ -93,3 +93,47 @@ fn check(case: &str, info: AllocationInfo, (allocations, bytes): (u64, u64)) {
         "{case}: {count} allocations (limit {allocations}), {total} bytes (limit {bytes})"
     );
 }
+
+// The visitor cases above end at the handler. Measure the other side separately,
+// from a prepared request to an empty answer on a kept application connection.
+#[tokio::test(flavor = "current_thread")]
+async fn warm_application_get() {
+    use bytes::Bytes;
+    use http::Request;
+    use http_body_util::Empty;
+    use pitu_http::{Connection, Settings};
+    use std::task::{Context, Waker};
+
+    let (server, mut app) = duplex(4096);
+    let mut connection = Connection::new(server);
+    for n in 0..=WARM {
+        let request = Request::get("/orders")
+            .header("host", "example.com")
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        let mut pending = None;
+        let mut info = measure(|| {
+            let mut exchange = Box::new(connection.send(request, Settings::default()).unwrap());
+            if n != 0 {
+                exchange.keep_head();
+            }
+            assert!(
+                exchange
+                    .poll_head(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            pending = Some(exchange);
+        });
+        let mut exchange = pending.unwrap();
+        let head = take(&mut app);
+        assert_eq!(head, b"GET /orders HTTP/1.1\r\nhost: example.com\r\n\r\n");
+        finish(app.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")).unwrap();
+        info += measure(|| {
+            assert_eq!(finish(exchange.head()).unwrap().status(), 200);
+        });
+        connection = exchange.into_connection().unwrap();
+        if n == WARM {
+            check("application GET", info, (6, 733));
+        }
+    }
+}

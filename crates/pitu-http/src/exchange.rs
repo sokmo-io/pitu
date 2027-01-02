@@ -7,7 +7,7 @@ use std::task::{Context, Poll, ready};
 
 use bytes::{Bytes, BytesMut};
 use http::request::Parts;
-use http::{Request, Response, StatusCode};
+use http::{Method, Request, Response, StatusCode};
 use http_body::{Body, Frame, SizeHint};
 use tokio::io::{AsyncRead, AsyncWrite};
 
@@ -189,7 +189,36 @@ where
         self.outgoing.sent()
     }
 
-    /// The request, if nothing of it left. Only then may it be sent again, and only
+    /// On a previously used connection, keep the encoded head of a bodyless
+    /// GET or HEAD until the first answer byte. Call before sending, only
+    /// if the original request had no transfer coding or upgrade.
+    pub fn keep_head(&mut self) {
+        if self.asked.protocols.is_empty()
+            && self
+                .unsent
+                .as_ref()
+                .is_some_and(|p| matches!(p.method, Method::GET | Method::HEAD))
+        {
+            self.outgoing.keep_head();
+        }
+    }
+
+    /// If the whole head left before a close or reset without an answer,
+    /// release the socket and return a one-shot sender for a new connection.
+    /// The caller keeps the original deadline. See [`Self::keep_head`].
+    pub fn into_repeat(mut self) -> Option<impl FnOnce(Connection<S>) -> Self> {
+        if !matches!(self.reading, Reading::Failed) || !self.outgoing.rewind() {
+            return None;
+        }
+        drop(self.io);
+        Some(move |connection: Connection<S>| Self {
+            io: connection.io,
+            reading: Reading::Head,
+            ..self
+        })
+    }
+
+    /// The request, if nothing of it left. Send it only
     /// with [`Connection::send`]: its extensions hold what its body gave already.
     pub fn into_request(self) -> Option<Request<B>> {
         let mut parts = self.unsent?;
@@ -215,6 +244,11 @@ where
     }
 
     fn fail(&mut self, error: Error) -> Error {
+        if !matches!(error, Error::Closed)
+            && !matches!(&error, Error::Io(e) if e.kind() == std::io::ErrorKind::ConnectionReset)
+        {
+            self.outgoing.forget_head();
+        }
         self.reading = Reading::Failed;
         self.outgoing.give_up();
         self.unread = BytesMut::new();
@@ -235,7 +269,7 @@ where
             // Right before the first byte, and again in every poll until it left.
             // tokio reports nothing on a socket once a task had its share of time,
             // but then it does not take the byte either.
-            if self.unsent.is_some() {
+            if self.sent_bytes() == 0 {
                 if !is_quiet(&mut self.io, cx) {
                     return Poll::Ready(Err(Error::Unsent));
                 }
@@ -243,11 +277,17 @@ where
             }
             match ready!(self.outgoing.poll_write(&mut self.io, cx)) {
                 Ok(()) => self.unsent = None,
-                Err(_) if self.unsent.is_some() => return Poll::Ready(Err(Error::Unsent)),
-                Err(_) => {
-                    // It can have answered before it closed.
+                Err(_) if self.sent_bytes() == 0 => return Poll::Ready(Err(Error::Unsent)),
+                Err(error) => {
+                    if !matches!(
+                        error.kind(),
+                        std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                    ) {
+                        self.outgoing.forget_head();
+                    }
+                    // It can have answered before it closed. A stopped upload
+                    // already rules out reuse in begin, but only on this socket.
                     self.outgoing.stop();
-                    self.reusable = false;
                 }
             }
         }
@@ -282,7 +322,7 @@ where
                 bytes.len()
             });
             match ready!(arrived) {
-                Ok(1..) => {}
+                Ok(1..) => self.outgoing.forget_head(),
                 _ if !self.unread.is_empty() || self.interim != 0 => {
                     return Poll::Ready(Err(Error::Cut));
                 }
