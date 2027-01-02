@@ -7,11 +7,13 @@
 //! It does not hide a slow client. While the socket is full it takes nothing
 //! more, and whoever watches the socket sees only what really left.
 
+use std::cell::Cell;
 use std::io::{self, ErrorKind, IoSlice};
 use std::mem;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
+use std::thread::LocalKey;
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
@@ -22,6 +24,36 @@ const MOST: usize = 4 * RECORD;
 /// A visitor keeps up once the socket took this much without a wait. The system takes 128 KiB
 /// before it sends anything, so less than that says nothing about the visitor.
 const KEEPS_UP: usize = 4 * MOST;
+
+thread_local! {
+    // A core fills one batch at a time. A slow visitor must never borrow four records.
+    static ONE: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    static FOUR: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    #[cfg(test)]
+    static RESERVES: Cell<usize> = const { Cell::new(0) };
+}
+
+fn spare(size: usize) -> &'static LocalKey<Cell<Vec<u8>>> {
+    if size <= RECORD { &ONE } else { &FOUR }
+}
+
+/// A visitor who keeps up may use either, so that small answers find the one that the last of them gave back.
+fn borrow(most: usize) -> Vec<u8> {
+    let take =
+        |slot: &'static LocalKey<Cell<Vec<u8>>>| slot.try_with(Cell::take).unwrap_or_default();
+    let bytes = take(spare(most));
+    if bytes.capacity() == 0 {
+        take(&ONE)
+    } else {
+        bytes
+    }
+}
+
+/// Give both buffers back when the core has no more work.
+pub(crate) fn release() {
+    ONE.set(Vec::new());
+    FOUR.set(Vec::new());
+}
 
 /// A socket that gathers bytes until somebody calls [`Batch::poll_send`].
 #[derive(Debug)]
@@ -91,15 +123,35 @@ impl<S> Gathered<S> {
         }
     }
 
+    fn give_back(&mut self) {
+        let mut bytes = mem::take(&mut self.bytes);
+        if (1..=MOST).contains(&bytes.capacity()) {
+            bytes.clear();
+            let _ = spare(bytes.capacity()).try_with(|slot| slot.set(bytes));
+        }
+    }
+
     /// Append `part`, for which there is room below [`Self::most`].
     fn add(&mut self, part: &[u8]) {
+        if self.bytes.capacity() == 0 && !part.is_empty() {
+            self.bytes = borrow(self.most());
+        }
         let size = self.bytes.len() + part.len();
         if size > self.bytes.capacity() {
             // A vector that grows by itself doubles, also to twice of what may wait.
             let size = size.max(2 * self.bytes.capacity()).min(self.most());
+            #[cfg(test)]
+            RESERVES.set(RESERVES.get() + 1);
             self.bytes.reserve_exact(size - self.bytes.len());
         }
         self.bytes.extend_from_slice(part);
+    }
+}
+
+impl<S> Drop for Gathered<S> {
+    fn drop(&mut self) {
+        // The visitor may leave with part of a batch still waiting.
+        self.give_back();
     }
 }
 
@@ -118,7 +170,7 @@ impl<S: AsyncWrite + Unpin> Gathered<S> {
             self.sent += taken;
         }
         // A quiet connection keeps no memory for this.
-        self.bytes = Vec::new();
+        self.give_back();
         self.sent = 0;
         // TLS takes bytes that the socket below it has no room for. More of them
         // would only wait there.
@@ -251,6 +303,65 @@ mod tests {
             Poll::Ready(written) => Some(written.unwrap()),
             Poll::Pending => None,
         }
+    }
+
+    #[tokio::test]
+    async fn a_download_reuses_the_room_of_each_full_batch() {
+        let mut batch = batch(usize::MAX);
+        let answer = vec![b'x'; 100 * 1024];
+        batch.write_all(&answer).await.unwrap();
+        assert!(send(&batch).await);
+        let gathered = batch.gathered();
+        assert_eq!(gathered.socket.writes.concat(), answer);
+        assert_eq!(gathered.socket.writes.len(), 7);
+        assert_eq!(gathered.bytes.capacity(), 0);
+        assert_eq!(RESERVES.get(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_returns_only_empty_room() {
+        let mut first = batch(1);
+        first.write_all(&vec![b'x'; RECORD]).await.unwrap();
+        assert!(!send(&first).await);
+        let mut next = batch(usize::MAX);
+        next.write_all(b"one").await.unwrap();
+        assert!(send(&next).await);
+        drop(first);
+
+        RESERVES.set(0);
+        next.write_all(b"again").await.unwrap();
+        assert!(send(&next).await);
+        assert_eq!(next.gathered().socket.writes.concat(), b"oneagain");
+        assert_eq!(RESERVES.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn small_answers_reuse_the_room_when_the_visitor_keeps_up() {
+        let mut batch = batch(usize::MAX);
+        batch.write_all(&vec![b'x'; KEEPS_UP]).await.unwrap();
+        assert!(send(&batch).await);
+        RESERVES.set(0);
+        for _ in 0..3 {
+            batch.write_all(b"small").await.unwrap();
+            assert!(send(&batch).await);
+        }
+        assert_eq!(RESERVES.get(), 0);
+    }
+
+    #[test]
+    fn a_core_gives_both_buffers_back_when_it_parks() {
+        let runtime = crate::cores::runtime().start_paused(true).build().unwrap();
+        runtime.block_on(async {
+            let mut batch = batch(usize::MAX);
+            let answer = vec![b'x'; KEEPS_UP + 2 * MOST];
+            batch.write_all(&answer).await.unwrap();
+            assert!(send(&batch).await);
+            assert_eq!(RESERVES.get(), 2);
+
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            assert_eq!(ONE.take().capacity(), 0);
+            assert_eq!(FOUR.take().capacity(), 0);
+        });
     }
 
     #[tokio::test]
