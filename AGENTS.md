@@ -57,6 +57,7 @@ The same in every Sokmo repository. SOLID, DRY, KISS and clean code, as far as t
 
 **How code is changed**
 
+- The steps and their order, from the issue to the merge, are in [How a change gets into main](https://github.com/sokmo-io/.github/blob/main/WORKFLOW.md).
 - Every change belongs to an issue, and a pull request has one topic. A bug gets its issue before its repair.
 - A repair comes with a test that fails without it.
 - Before you add to a part that is already large, split it first, in a change of its own. Split by responsibility, never to get under a number.
