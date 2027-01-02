@@ -63,7 +63,7 @@ async fn check(engine: &str, method: &str, extra: &str, body: &str, end: End) {
         let mut next = BufReader::new(fresh(&gateway, room));
         // Any attempt to use another kept socket instead will stall here.
         let (_spare, _) = lend(&gateway, route, 4096).await;
-        assert_eq!(gateway.load.requests.count(), 1);
+        assert_requests(&gateway, 1);
         match end {
             End::Partial(part) => app.write_all(part).await.unwrap(),
             End::Leave => {
@@ -87,7 +87,7 @@ async fn check(engine: &str, method: &str, extra: &str, body: &str, end: End) {
             assert_eq!(next.read_u8().await.unwrap(), b'G');
         } else if repeats {
             assert_eq!(head(&mut next).await, original);
-            assert_eq!(gateway.load.requests.count(), 1);
+            assert_requests(&gateway, 1);
             assert!(origin.visitor.ask(1).is_none());
             match end {
                 End::Repeat => next.write_all(OK).await.unwrap(),
@@ -114,7 +114,7 @@ async fn check(engine: &str, method: &str, extra: &str, body: &str, end: End) {
     timeout(305 * SECOND, async { tokio::join!(server, visit) })
         .await
         .unwrap();
-    assert_eq!(gateway.load.requests.count(), 0);
+    assert_requests(&gateway, 0);
     assert!(origin.visitor.ask(1).is_some());
     let live = gateway.view.live();
     let totals = live.server_metrics(&gateway.load, None).unwrap();

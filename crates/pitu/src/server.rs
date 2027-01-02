@@ -205,6 +205,7 @@ impl Server {
                 fresh: std::sync::Mutex::default(),
                 view: View::new(Arc::clone(&live)),
                 load: Arc::clone(&load),
+                requests: crate::load::Requests::new(&load.requests),
                 pools: Arc::clone(&pools),
                 copies: Arc::clone(&copies),
                 builds: Arc::clone(&self.builds),
@@ -218,7 +219,9 @@ impl Server {
                 later: later.clone(),
                 core,
             });
-            move |client, stopping| Arc::clone(&gateway).connection(client, stopping)
+            let requests = Arc::clone(&gateway.requests);
+            let serve = move |client, stopping| Arc::clone(&gateway).connection(client, stopping);
+            (requests, serve)
         })?;
         let _background = background(&live, &load, &log);
         let mut shutdown = pin!(shutdown);

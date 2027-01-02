@@ -262,6 +262,45 @@ impl Drop for Ahead {
     }
 }
 
+/// Keep one reference per open request even though it counts in two places.
+#[derive(Debug)]
+pub(crate) struct Requests {
+    all: Arc<Gauge>,
+    here: AtomicUsize,
+}
+
+impl Requests {
+    pub(crate) fn new(all: &Arc<Gauge>) -> Arc<Self> {
+        Arc::new(Self {
+            all: Arc::clone(all),
+            here: AtomicUsize::new(0),
+        })
+    }
+
+    pub(crate) fn count(&self) -> usize {
+        self.here.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn take(self: &Arc<Self>, limit: usize) -> Option<Requested> {
+        if !raise(&self.all.0, limit) {
+            return None;
+        }
+        // Only the server-wide count enforces a limit.
+        self.here.fetch_add(1, Ordering::Relaxed);
+        Some(Requested(Arc::clone(self)))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Requested(Arc<Requests>);
+
+impl Drop for Requested {
+    fn drop(&mut self) {
+        self.0.here.fetch_sub(1, Ordering::Relaxed);
+        self.0.all.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// One of the things that a [`Gauge`] counts.
 #[derive(Debug)]
 pub struct Taken(Arc<Gauge>);

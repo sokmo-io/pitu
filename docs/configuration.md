@@ -496,6 +496,8 @@ A site cannot have a port on which Pitu itself receives connections for `127.0.0
 pitu.toml:3:8: Site 1: "example.com" cannot use port 80, because Pitu itself listens on [::]:80. Write the port of the application.
 ```
 
+**Choosing a core.** Pitu gives a new connection to the core with the fewest open connections. Open requests break a tie. The limits above apply across all cores.
+
 **One visitor.** With IPv6, a visitor is a whole `/64`, because one customer usually has at least that many addresses. A WebSocket and an event stream are open requests until they end. People in one office, or at a provider that shares its IPv4 addresses, count as one visitor. A higher number suits a server that they use a lot. A trusted proxy that does not say who the visitor is counts as one visitor too.
 
 **Open files.** Every request can need two sockets, and a large upload to a PHP site a file too. At startup Pitu raises its own limit on open files as far as the system allows. It needs twice `max_connections`, or three times if a site has `php`, and 64 more, one for each of the `processes` of each PHP socket and one more for that socket, one for each address after the first two, and on a server with more than 8 CPU cores another 4 for each core above 8. If a site has `public`, it also needs two for each folder in `public` and `storage` of all sites, because a reload opens the new ones before it closes the old ones, and one for each CPU core, at least 8. With one site that has both folders, that is 12 more. If that does not fit, Pitu lowers the default and says so, but it refuses a number that you wrote in the file:
