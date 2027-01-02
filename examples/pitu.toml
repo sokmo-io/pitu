@@ -29,6 +29,7 @@ idle_seconds = 60
 application_client = "pitu-http"
 # Temporary, for tests of Pitu's own code: "pitu-http".
 # With "pitu-http", visitors can set the order of HTTP/2 answers. See docs/research/rfc9218.md.
+# With "hyper", a busy core can reuse up to 80 KiB of buffers for HTTP/2 answers.
 visitor_engine = "hyper"
 
 [acme]

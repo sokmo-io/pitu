@@ -554,6 +554,8 @@ To go back, remove the line or write `"hyper"`, and reload. An open connection k
 
 The two settings do not depend on each other. WebSockets work with both engines for visitors, but not with `application_client = "hyper"`.
 
+With `visitor_engine = "hyper"`, each busy core can keep two empty buffers for HTTP/2 answers. One holds up to 16 KiB and the other up to 64 KiB for visitors who keep up. The core frees both when it has no more work. A quiet connection keeps neither.
+
 Both engines use the same settings for limits. They differ in these cases over HTTP/1.1.
 
 | | `"hyper"` | `"pitu-http"` |

@@ -76,6 +76,16 @@ struct Core<T> {
     requests: Arc<Requests>,
 }
 
+/// What every core runs on.
+pub(crate) fn runtime() -> runtime::Builder {
+    let mut builder = runtime::Builder::new_current_thread();
+    builder
+        .enable_io()
+        .enable_time()
+        .on_thread_park(crate::batch::release);
+    builder
+}
+
 impl<T: Send + 'static> Cores<T> {
     /// Start a thread for each gauge in `open`, which counts its connections.
     ///
@@ -125,10 +135,7 @@ impl<T: Send + 'static> Cores<T> {
             thread::Builder::new()
                 .name(format!("core-{index}"))
                 .spawn(move || {
-                    let runtime = runtime::Builder::new_current_thread()
-                        .enable_io()
-                        .enable_time()
-                        .build();
+                    let runtime = runtime().build();
                     match runtime {
                         Ok(runtime) => {
                             // Even the first signal has to come from the core itself.
