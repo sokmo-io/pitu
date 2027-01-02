@@ -33,6 +33,27 @@ fn serve(server: &str, port: u16, header: &str) -> (Proxy, Wire) {
     (proxy, Wire::open(address))
 }
 
+#[test]
+fn php_gets_each_visitor_on_one_proxy_connection() {
+    use crate::fpm::Fpm;
+    use crate::php::{Place, behind};
+
+    let place = Place::new();
+    let fpm = Fpm::page(1, "page");
+    let proxy = Proxy::serve(&behind("127.0.0.1", &place, &fpm.socket, ""), PATIENCE);
+    let mut wire = proxy.connect();
+    for visitor in ["2001:db8::1", "198.51.100.2"] {
+        let request =
+            format!("GET / HTTP/1.1\r\nHost: example.com\r\nX-Forwarded-For: {visitor}\r\n\r\n");
+        assert_eq!(wire.ask(request), (200, "page".into()));
+        let seen = fpm.seen();
+        let names = seen.last().unwrap();
+        assert_eq!(names["SERVER_ADDR"], "127.0.0.1");
+        assert_eq!(names["REMOTE_ADDR"], visitor);
+        assert!(!names.contains_key("REMOTE_PORT"));
+    }
+}
+
 /// An application that answers with the head it got.
 fn mirror() -> App {
     App::start(|wire, head| {
