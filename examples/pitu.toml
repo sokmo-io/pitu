@@ -21,6 +21,8 @@ max_connections = 10000
 max_connections_per_ip = 200
 max_requests_per_ip = 1000
 header_seconds = 10
+# On open HTTP/1.1 connections, "pitu-http" uses the new limit for the next
+# request after a reload. With "hyper" it can take 250 ms of silence.
 header_kib = 32
 idle_seconds = 60
 # Set application_client = "hyper" to turn off repeats of a fully written GET or HEAD.

@@ -552,7 +552,7 @@ To go back, remove the line or write `"hyper"`, and reload. An open connection k
 
 The two settings do not depend on each other. WebSockets work with both engines for visitors, but not with `application_client = "hyper"`.
 
-All limits in this file are the same with both. These are the differences on purpose over HTTP/1.1:
+Both engines use the same settings for limits. They differ in these cases over HTTP/1.1.
 
 | | `"hyper"` | `"pitu-http"` |
 | --- | --- | --- |
@@ -567,6 +567,11 @@ All limits in this file are the same with both. These are the differences on pur
 | `Transfer-Encoding: chunked, chunked` | 501 | 400 |
 | `Expect: 100-continue` in a list, or before another `Expect` line | Pitu sends no `100 Continue` | Pitu sends it |
 | The length on a 304 of an application | Left out | Kept |
+| A reload lowers `header_kib` on a quiet connection. The next request fits only the old limit | Accepted until Pitu takes the socket back [after 250 ms of silence](architecture.md#memory-of-a-quiet-connection). After that, 431 | 431 from the next request |
+| The same reload while an answer is on its way. The next request follows without a pause | The answer finishes and the next request is accepted | The answer finishes and the next request gets 431 |
+| Pitu gives the engine an answer it cannot write, such as one with an invalid `Content-Length` | The connection closes without an answer | Pitu sends 502 with no body and closes the connection |
+
+The last row concerns a mistake in Pitu. Pitu normally checks the application's answer before it reaches either engine.
 
 [RFC 0007](rfcs/0007-http1-for-visitors.md#what-a-request-may-look-like) has the answer to every other malformed request. And over HTTP/2:
 
@@ -1014,7 +1019,7 @@ Restoring the original text or reloading successfully before the second check pr
 - A request that waits for a restart keeps waiting for the port it started with. If another site gets that port, the request gets 502.
 - A site that keeps its `id` keeps its connections for each application port it still uses, including path ports. The next request uses the new path rules.
 - A request to PHP-FPM goes to the release where it began, also if its body is still arriving. Only when it cannot connect there, it takes the new socket and the new folder, always both together.
-- New limits apply from the next request on a connection. A request that has begun to arrive keeps its `header_seconds`, also behind one that is still open. Only if its first bytes came together with the request before it, its time starts after that answer, with the new limit. The new `idle_seconds` counts at the latest after the answer to the next one. `header_kib` applies to new connections, and to open ones over HTTP/1.1 at the latest after 250 ms without a request.
+- New limits apply from the next request on a connection. A request that has begun to arrive keeps its `header_seconds`, also behind one that is still open. Only if its first bytes came together with the request before it, its time starts after that answer, with the new limit. The new `idle_seconds` counts at the latest after the answer to the next one. `header_kib` applies to new connections. On open HTTP/1.1 connections, [`pitu-http` uses it for the next request](#the-engine-for-visitors). With hyper it can take 250 ms of silence after an answer.
 - Pitu reads all certificates again. A new one counts for new connections, and open ones go on with the old one.
 - A new or changed site gets its certificate after the reload, without another signal.
 - If Pitu refuses a reload, it still renews certificates on the previous schedule. A reload alone does not start a renewal again that is under way, while Pitu still gets the certificate of that site for the same names, from the same issuer and into the same storage.
